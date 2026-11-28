@@ -2,7 +2,6 @@ package cleanup
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/gowuwu/gowuwu/app"
@@ -21,28 +20,22 @@ type Result struct {
 	Removed int `json:"removed"`
 }
 
-type Module struct{ cfg Config }
-
-func New(cfg Config) *Module {
-	if cfg.Days == 0 {
-		cfg.Days = 90
-	}
-	return &Module{cfg: cfg}
+type Service struct {
+	days  int
+	store Store
 }
 
-func (m *Module) Setup(s *app.Server) error {
-	if m.cfg.Store == nil {
-		return errors.New("cleanup: Store is required")
+func New(cfg Config) *Service {
+	days := cfg.Days
+	if days <= 0 {
+		days = 90
 	}
-	if m.cfg.Days < 0 {
-		return errors.New("cleanup: Days must be >= 0")
-	}
-	return nil
+	return &Service{days: days, store: cfg.Store}
 }
 
-func (m *Module) Purge(c *app.Ctx[app.NoInput]) (Result, error) {
-	before := time.Now().AddDate(0, 0, -m.cfg.Days)
-	n, err := m.cfg.Store.PurgeClosed(c, before)
+func (s *Service) Purge(c *app.Ctx[app.NoInput]) (Result, error) {
+	before := time.Now().AddDate(0, 0, -s.days)
+	n, err := s.store.PurgeClosed(c, before)
 	if err != nil {
 		return Result{}, err
 	}

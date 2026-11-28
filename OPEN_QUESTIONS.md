@@ -30,8 +30,11 @@ Da decidere:
 - aggiungere una fase di pre-bind solo per i campi `path` (o un helper `c.Param("orgId")` cross-canale) disponibile ai plugin dopo l'auth;
 - oppure lasciare il caricamento del tenant-da-path a un helper dentro il comando, tenendo i plugin solo per ciò che deriva dalla sessione/trasporto.
 
-## 4. Comandi di un modulo usati senza registrare il modulo
+## 4. Registrazione op: 3 funzioni generiche vs `g.Handle(name, any)` vs `app.NoOutput`
 
-Sezione 10: un plugin creato da un modulo (come `access.Need` o `cache.Headers`) può essere tracciato dal framework per fallire al boot se il modulo non sta in `s.Modules(...)`. Ma un metodo di un modulo come `cl.Purge` passato a `app.Handle` è solo un `method value` Go: a runtime `reflect` non vede il receiver `*cleanup.Module`, quindi dimenticare `cl` in `s.Modules(...)` non viene intercettato.
+In Go non esiste il function overloading né i metodi generici su receiver, quindi per mantenere type-safety a compile-time (inclusa `channel.Confirm`) oggi `IDEADX.md` usa `app.Get`/`Post`/`Put`/`Patch`/`Delete` + `app.Handle`/`HandleVoid`/`HandleStream` (e `app.Call`/`CallVoid`/`CallStream` nei test).
 
-Da decidere: accettare che i costruttori dei moduli validino subito (o restituiscano `(*Module, error)`), oppure introdurre un modo esplicito per legare un comando al suo modulo.
+Alternative da tenere presenti prima di implementare:
+- tenere le 3 primitive (`Handle` / `HandleVoid` / `HandleStream`) + gli shorthand HTTP (stato attuale: massima type-safety a compile-time);
+- introdurre `app.NoOutput` (simmetrico a `app.NoInput`) così `Handle` e gli shorthand HTTP coprono anche i comandi senza body, eliminando `HandleVoid` (resterebbe solo `HandleStream`);
+- un solo metodo `g.Handle(name, fn any)` con controlli al boot via `reflect` (superficie API minima, ma errori di firma e `Confirm` rilevati solo al boot).

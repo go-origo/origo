@@ -186,6 +186,17 @@ func TestHTTP(t *testing.T) {
 			t.Fatalf("want /todos/t... redirect, got %q", loc)
 		}
 	})
+
+	t.Run("status module route serves version", func(t *testing.T) {
+		res, err := client.Get(srv.URL + "/status")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("want 200, got %d", res.StatusCode)
+		}
+	})
 }
 
 func TestWebhookSignature(t *testing.T) {

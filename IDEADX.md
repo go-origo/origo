@@ -7,7 +7,21 @@ Copre solo come si usa: la discussione sul design sta altrove.
 Il codice non gira ancora.
 
 gowuwu è un framework Go: scrivi un metodo e lo esponi su HTTP, CLI, MCP e cron.
-Il modulo è `github.com/gowuwu/gowuwu`. Ogni sezione aggiunge un concetto alla stessa app di todo, il modulo `todoapp`.
+Il core è `github.com/gowuwu/gowuwu` (leggero, senza dipendenze pesanti). I moduli per librerie esterne vivono in pacchetti separati con proprio `go.mod` sotto `github.com/gowuwu/contrib/...`.
+
+Ogni sezione aggiunge un concetto alla stessa app di todo, il modulo `todoapp`.
+
+## Architettura in 5 concetti (confini netti)
+
+Ogni pezzo ha una sola responsabilità e non può fare il lavoro di un altro:
+
+| Concetto | Responsabilità | Cosa NON fa |
+| --- | --- | --- |
+| **Comando** | Pura logica di dominio (`func(*app.Ctx[I]) ...`) su una struct/service normale | Non conosce canali, non ha lifecycle del server |
+| **Canale** | Trasporto (`HTTP`, `CLI`, `MCP`, `Cron`) acceso sul server | Non contiene logica di dominio |
+| **Op** | Collega un Comando ai suoi Canali e Plugin nel `main` | Non si registra fuori dal `main` |
+| **Plugin** | Logica **per-richiesta** (`Provide`, `Guard`, `Visible`, `Around`) | Non ha `Start`/`Stop`, non apre porte, non monta route fuori dalle op |
+| **Modulo** | Sottosistema con **lifecycle del processo** (`Start`/`Stop`) o **route HTTP proprie** fuori dalle op | Non definisce comandi di dominio; se un componente agisce solo sulle richieste, è un Plugin |
 
 ## 1. Un comando
 
@@ -34,12 +48,13 @@ func (t *Todos) List(c *app.Ctx[app.NoInput]) ([]Todo, error) { return t.db.List
 
 ```go
 func main() {
-	s := app.New(app.WithHTTP(":8080"), app.WithCLI(), app.WithMCP())
+	s := app.New("todoapp").HTTP(":8080").CLI().MCP()
 	s.Run()
 }
 ```
 
-- I canali sono spenti di default. Si accendono con `app.WithHTTP(addr)`, `app.WithCLI()`, `app.WithMCP(...)` e `app.WithCron()`.
+- `app.New(name)` prende il nome dell'app (usato da `--help`, OpenAPI, MCP e tracing). I canali sono spenti di default e si accendono con il builder: `.HTTP(addr)`, `.CLI()`, `.MCP(...)`, `.Cron()`.
+- Un'app solo CLI o solo MCP non chiama `.HTTP(...)`: la porta HTTP non è mai obbligatoria.
 - `s.Build() (*app.Built, error)` controlla tutto (tag, route, nomi, plugin, segreti, moduli) ed esegue `Setup` sui moduli.
 - `s.Run()` chiama `Build()`, stampa tutti gli errori e non parte se qualcosa non va. SIGTERM chiude il server in modo pulito.
 - I moduli avviano `Start`/`Stop` solo nelle modalità server (`serve` e `cron`), mai nelle invocazioni one-shot (`cli`, `mcp` su stdio, `--plan`). Su `cli` e `mcp` stdio i log vanno su `stderr`, così `stdout` resta pulito per JSON e JSON-RPC.
@@ -52,15 +67,16 @@ Un'op collega un comando ai canali. Nel main, tra `app.New` e `s.Run`:
 db := OpenDB()
 todos := NewTodos(db)
 g := s.Group("todos")
-app.Handle(g, "list", todos.List).Get("").CLI().MCP().Doc(app.Doc{Summary: "List todos"})
+app.Get(g, "list", "", todos.List).CLI().MCP().Doc(app.Doc{Summary: "List todos"})
 ```
 
-- Ci sono tre funzioni generiche tipate a compile-time per registrare un comando su un gruppo:
+- Per le op HTTP standard (`func(*app.Ctx[I]) (O, error)`) ci sono gli shorthand tipati a compile-time: `app.Get`, `app.Post`, `app.Put`, `app.Patch`, `app.Delete` (prendono `g, name, path, fn`).
+- Per tutti gli altri casi (op senza HTTP come cron/CLI-only, comandi senza output o in streaming) ci sono le tre primitive generiche:
   - `app.Handle(g, name, fn)` per `func(*app.Ctx[I]) (O, error)`
   - `app.HandleVoid(g, name, fn)` per `func(*app.Ctx[I]) error`
   - `app.HandleStream(g, name, fn)` per `func(*app.Ctx[I]) iter.Seq2[O, error]`
-- Il nome si scrive sempre. Il nome completo è `todos.list`: è l'operationId, il comando CLI `todoapp todos list` e il tool MCP `todos.list`.
-- `.Get(path)` espone l'op su HTTP, qui come `GET /todos`. Gli altri metodi sono `.Post`, `.Put`, `.Patch` e `.Delete`.
+- Il nome si scrive sempre in modo esplicito (così un refactor del metodo Go non rompe i client). Il nome completo è `todos.list`: è l'operationId, il comando CLI `todoapp todos list` e il tool MCP `todos.list`.
+- Su `Handle`/`HandleVoid`/`HandleStream`, i metodi `.Get(path)`, `.Post(path)`, `.Put(path)`, `.Patch(path)` e `.Delete(path)` espongono l'op su HTTP.
 - `.CLI(...)`, `.MCP(...)` e `.Cron(spec)` aggiungono gli altri canali.
 - `.MaxBody(bytes)` imposta il limite del body HTTP per l'op (default 1 MiB; oltre il limite risponde 413).
 - I canali si scrivono solo qui, nel main. Un'op senza canali è un errore di boot.
@@ -82,7 +98,7 @@ todoapp mcp
 - `todoapp cron` avvia lo scheduler dei cron come processo separato, così più repliche di `serve` non duplicano i job. (`todoapp serve --with-cron` li esegue insieme in sviluppo o su nodo singolo.)
 - `todoapp todos list` esegue l'op e stampa il JSON su `stdout`.
 - `todoapp mcp` è MCP su stdio. La voce in `.mcp.json` è `{"command": "todoapp", "args": ["mcp"]}`.
-- `app.WithMCP()` abilita solo stdio. `app.WithMCP(channel.MCPConfig{Path: "/mcp", Secret: ...})` abilita sia stdio sia l'endpoint HTTP su `/mcp`; senza `Path`, abilita solo stdio con quella config.
+- `.MCP()` abilita solo stdio. `.MCP(channel.MCPConfig{Path: "/mcp", Secret: ...})` abilita sia stdio sia l'endpoint HTTP su `/mcp`; senza `Path`, abilita solo stdio con quella config.
 - Su errore la CLI scrive `CODE: title: detail` su stderr ed esce con 1, o con 2 per input non valido.
 
 ## 5. Input
@@ -110,7 +126,7 @@ func (t *Todos) Get(c *app.Ctx[GetTodo]) (Todo, error) {
 	return t.db.Get(c, c.Input.ID)
 }
 
-app.Handle(g, "get", todos.Get).Get("/{id}").CLI().MCP().Doc(app.Doc{Summary: "Get a todo"})
+app.Get(g, "get", "/{id}", todos.Get).CLI().MCP().Doc(app.Doc{Summary: "Get a todo"})
 ```
 
 - `c.Input` è già letto e validato. `default:"20"` imposta un default. Il body scrive solo i campi `json`.
@@ -148,7 +164,7 @@ return Todo{}, ErrNotFound.Detail("no todo with id %q", c.Input.ID)
 - `errors.Is(err, ErrNotFound)` funziona anche dopo `.Detail(...)` o `.With(...)`.
 - `Doc{Errors: []error{ErrNotFound}}` elenca gli errori dell'op per `--help`, MCP e OpenAPI.
 - `problem.Typed[T]` aggiunge un payload tipato. Con `type Quota struct{ Max int }` e `var ErrTooMany = problem.Typed[Quota](http.StatusTooManyRequests, "TOO_MANY_TODOS", "Too many todos")`, il comando fa `return Todo{}, ErrTooMany.With(Quota{Max: 500})`.
-- `app.WithProblemBase(url)` imposta la base di `type`.
+- `.ProblemBase(url)` sul server imposta la base di `type`.
 
 | Canale | Cosa succede con un errore |
 | --- | --- |
@@ -187,7 +203,7 @@ func (in CreateTodo) Validate() error {
 
 ## 8. Cron
 
-Un'op con `.Cron` gira a orario nel processo `todoapp cron`. Il canale si accende con `app.WithCron()`.
+Un'op con `.Cron` gira a orario nel processo `todoapp cron`. Il canale si accende con `.Cron()` sul builder del server.
 
 ```go
 func (t *Todos) Remind(c *app.Ctx[app.NoInput]) error { return t.db.RemindOpen(c) }
@@ -200,7 +216,7 @@ app.HandleVoid(s.Group("jobs"), "remind", todos.Remind).Cron("0 8 * * *").
 
 ## 9. Plugin
 
-Un plugin influenza la catena delle op dove lo metti: lavora su ogni richiesta, prima e intorno al comando. È un valore. Questo dà l'utente corrente:
+Un plugin lavora **solo sulle richieste**, prima e intorno al comando. Non ha `Start`/`Stop` né route proprie. È un valore `*app.Plugin`. Questo dà l'utente corrente:
 
 ```go
 type User struct{ ID, Org, Role string }
@@ -254,88 +270,116 @@ type GetTodo struct {
 - Un campo che chiede un tipo o un `plugin:"..."` che nessun plugin della catena dà è un errore di boot. Un'op che funziona senza utente non usa `session`.
 - I plugin girano e solo dopo si legge il body: senza token la risposta è 401, non 422.
 
-## 10. Moduli
+Plugin pronti nel core (stdlib pura, zero dipendenze esterne):
 
-Un modulo può intaccare tutta l'app: installa plugin ovunque, monta le sue route, parte e si ferma con il server. Le op e i loro canali restano nel main. È un valore con metodi opzionali: `Setup(s *app.Server) error`, `Start(ctx) error` e `Stop(ctx) error`.
+- **`security`**: `security.Headers(cfg)` (header di sicurezza, CORS, CSRF) da montare con `s.Use(...)`, e `security.RateLimit(rate)` da montare sui gruppi che lo vogliono (così webhook o endpoint interni non ereditano limiti non voluti).
+- **`authz`**: `access := authz.New(...)` produce i plugin `access.Need(perm)`.
 
-```go
-sec := security.New(security.Config{CORS: security.CORS{Origins: []string{"https://todo.example"}}})
-
-s.Modules(
-	observability.New(observability.Config{Addr: ":9090", Ready: observability.Checks{"db": db.Ping}}),
-	sec,
-	openapi.New(openapi.Config{UI: "/docs"}),
-)
-```
-
-- In `Setup` un modulo installa i plugin globali dell'app (`s.Use`) e monta le sue route fuori dalle op.
-- Un plugin che serve solo su alcune op è un campo o metodo del modulo (es. `access.Need(...)`, `sec.RateLimit(...)`, `cache.Headers`), e **non** viene installato anche in `Setup`. Usare un plugin di un modulo non registrato in `s.Modules(...)` è un errore di boot.
-- Un modulo non espone mai op sui canali. Dà comandi, e il main li registra come gli altri. Qui `cl := cleanup.New(cleanup.Config{Days: 90, Store: db})` è un modulo dell'app con il comando `Purge`:
-
-```go
-app.Handle(s.Group("jobs"), "purge", cl.Purge).Cron("0 3 * * *").
-	Doc(app.Doc{Summary: "Purge old todos", Effect: effect.Destructive})
-```
-
-- `s.Modules(a, b, c)` esegue `Setup` nell'ordine scritto: i plugin che un modulo installa via `s.Use` in `Setup` prendono posizione esattamente lì, rispettando la stessa regola d'ordine di `s.Use` nel main. `Start` segue lo stesso ordine; `Stop` gira al contrario.
-- `observability` va prima di `security` così il tracing vede anche i rifiuti CORS/CSRF e i 429 del rate limit.
-- La config è una struct o opzioni `With*`. Il valore zero è il default.
-
-I moduli pronti:
-
-- **`security`** installa header di sicurezza, CORS e CSRF su tutta l'app, ed espone `RateLimit(cfg)` come plugin da montare sui gruppi che lo vogliono (così webhook o endpoint interni possono avere limiti diversi o nessuno).
-- **`observability`** installa il tracing e serve `/livez`, `/readyz` e `/metrics` sulla sua porta (solo in modalità server). I check di readiness stanno in `Ready`.
-- **`openapi`** è spento se non lo aggiungi, come ogni modulo fuori da `s.Modules`. `openapi.New(openapi.Config{UI: "/docs"})` serve `/openapi.json` e la UI.
-- **`authz`** gestisce i permessi.
-
-Un modulo si scrive così:
+Un plugin riutilizzabile si scrive come semplice funzione che restituisce `*app.Plugin`:
 
 ```go
 package cachectl
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/gowuwu/gowuwu/app"
 	"github.com/gowuwu/gowuwu/channel"
 )
 
-type Config struct{ MaxAge int } // secondi; zero è no-store
+func NoStore() *app.Plugin { return MaxAge(0) }
+
+func MaxAge(seconds int) *app.Plugin {
+	value := "no-store"
+	if seconds > 0 {
+		value = fmt.Sprintf("public, max-age=%d", seconds)
+	}
+	return &app.Plugin{
+		Name:     "cachectl",
+		Channels: []channel.Kind{channel.HTTP},
+		Around: func(c *app.Context, next func(*app.Context) error) error {
+			if h := c.ResponseHeader(); h != nil {
+				h.Set("Cache-Control", value)
+			}
+			return next(c)
+		},
+	}
+}
+```
+
+## 10. Moduli ed ecosistema
+
+Un **modulo** è un sottosistema che possiede un **lifecycle del processo** (`Start(ctx) error`, `Stop(ctx) error`) o **route HTTP proprie** fuori dalle op (montate in `Setup(s *app.Server) error`). Non espone comandi di dominio: per la logica di dominio si scrive una struct/service normale (es. `cleanup.New(...)`), per la logica per-richiesta si scrive un Plugin.
+
+Il core (`github.com/gowuwu/gowuwu`) resta leggero. I moduli che incapsulano librerie esterne vivono in moduli Go separati sotto `github.com/gowuwu/contrib/...` (ciascuno con il proprio `go.mod`, così importi solo ciò che usi):
+
+- **`github.com/gowuwu/contrib/observability`**: installa il tracing OpenTelemetry e serve `/livez`, `/readyz` e `/metrics` Prometheus sulla sua porta (solo in modalità server).
+- **`github.com/gowuwu/contrib/openapi`**: serve `/openapi.json` e la UI (`/docs`).
+- Altri adapter per librerie famose (es. `contrib/redis`, `contrib/jwt`, `contrib/pgx`) seguono la stessa struttura.
+
+```go
+s.Modules(
+	observability.New(observability.Config{Addr: ":9090", Ready: observability.Checks{"db": db.Ping}}),
+	openapi.New(openapi.Config{UI: "/docs"}),
+)
+```
+
+- `s.Modules(a, b, c)` esegue `Setup` nell'ordine scritto: i plugin che un modulo installa via `s.Use` in `Setup` (come il tracing di `observability`) precedono gli `s.Use(...)` scritti dopo nel main. `Start` segue lo stesso ordine; `Stop` gira al contrario.
+- Mettere `s.Modules(observability, ...)` prima di `s.Use(security.Headers(...))` fa sì che il tracing veda anche i rifiuti CORS/CSRF e i 429 del rate limit.
+
+Un modulo dell'app (con route propria e `Start`/`Stop`) si scrive così:
+
+```go
+package status
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/gowuwu/gowuwu/app"
+)
 
 type Module struct {
-	cfg     Config
-	Headers *app.Plugin
+	version string
+	started atomic.Int64
 }
 
-func New(cfg Config) *Module {
-	m := &Module{cfg: cfg}
-	m.Headers = &app.Plugin{Name: "cachectl", Channels: []channel.Kind{channel.HTTP}, Around: m.around}
-	return m
-}
+func New(version string) *Module { return &Module{version: version} }
 
 func (m *Module) Setup(s *app.Server) error {
-	if m.cfg.MaxAge < 0 {
-		return errors.New("cachectl: MaxAge must be >= 0")
+	if m.version == "" {
+		return errors.New("status: version is required")
 	}
+	s.HandleHTTP("GET /status", m.serve)
 	return nil
 }
 
-func (m *Module) around(c *app.Context, next func(*app.Context) error) error {
-	if h := c.ResponseHeader(); h != nil {
-		if m.cfg.MaxAge == 0 {
-			h.Set("Cache-Control", "no-store")
-		} else {
-			h.Set("Cache-Control", fmt.Sprintf("public, max-age=%d", m.cfg.MaxAge))
-		}
-	}
-	return next(c)
+func (m *Module) Start(ctx context.Context) error {
+	m.started.Store(time.Now().UTC().Unix())
+	return nil
+}
+
+func (m *Module) Stop(ctx context.Context) error {
+	m.started.Store(0)
+	return nil
+}
+
+func (m *Module) serve(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]any{
+		"version": m.version,
+		"started": m.started.Load(),
+	})
 }
 ```
 
 ## 11. Permessi
 
-Il modulo `authz` lega i permessi ai ruoli.
+Il package `authz` lega i permessi ai ruoli e produce plugin `Need`. Non è un modulo (non ha lifecycle né route).
 
 ```go
 var (
@@ -350,7 +394,6 @@ r := g.With(access.Need(TodosRead))  // le op che leggono
 w := g.With(access.Need(TodosWrite)) // le op che scrivono
 ```
 
-- `access` è un modulo: va nella stessa chiamata, `s.Modules(..., access)`.
 - `access.Need(TodosRead)` è un plugin con `Guard` (403 `PERMISSION_DENIED`) e `Visible` (MCP `tools/list` nasconde i tool che il chiamante non può usare).
 - Le regole sulle righe stanno nel comando:
 
@@ -384,7 +427,7 @@ func askDelete(in DeleteTodo) string { return fmt.Sprintf("Delete todo %s?", in.
 - CLI: chiede y/N. `--yes` salta la domanda negli script.
 - MCP: il server risponde "needs confirmation" con un token firmato che lega `(op, chiamante, hash canonico dell'input, nonce, scadenza)` (TTL default 5 minuti). Il client chiede alla persona e ripete la chiamata con il token. Un client che non sa chiedere riceve un rifiuto.
 - La chiave della firma è `channel.MCPConfig{Secret: …}` ed è **obbligatoria al boot** se almeno un'op ha `.MCP(channel.Confirm(...))`.
-- Ogni token vale **una volta sola**: di default il server tiene i nonce consumati in una cache in-memory limitata; su più repliche si passa `ConfirmStore` in `channel.MCPConfig`.
+- Ogni token vale **una volta sola**: di default il server tiene i nonce consumati in una cache in-memory limitata; su più repliche si passa `ConfirmStore` in `channel.MCPConfig` (es. da `contrib/redis`).
 - Un'op con `io.Reader` (`body:"raw"`) non può usare `channel.Confirm` (errore di boot: lo stream si legge una volta sola).
 
 ## 13. Body e stream
@@ -413,9 +456,9 @@ app.HandleStream(r, "export", todos.Export).Get("/export").CLI().Doc(app.Doc{Sum
 $ todoapp --plan
 todos.list       GET /todos           cli mcp  read
   observability  main.go:40
-  security       main.go:41
-  session        main.go:45
-  authz.need     main.go:47
+  security       main.go:44
+  session        main.go:47
+  authz.need     main.go:49
 todos.delete     DELETE /todos/{id}   cli!     destructive
 mcp: todos.list todos.get todos.create todos.update
 ```
@@ -447,11 +490,11 @@ import (
 	"os"
 	"strings"
 
+	"github.com/gowuwu/contrib/observability"
 	"github.com/gowuwu/gowuwu/app"
 	"github.com/gowuwu/gowuwu/authz"
 	"github.com/gowuwu/gowuwu/channel"
 	"github.com/gowuwu/gowuwu/effect"
-	"github.com/gowuwu/gowuwu/observability"
 	"github.com/gowuwu/gowuwu/security"
 )
 
@@ -483,25 +526,28 @@ func main() {
 	todos := NewTodos(db)
 	roles := authz.Roles{"member": {TodosRead, TodosWrite}}
 	access := authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }})
-	sec := security.New(security.Config{CORS: security.CORS{Origins: []string{"https://todo.example"}}})
 
-	s := app.New(app.WithHTTP(":8080"), app.WithCLI(), app.WithMCP(), app.WithCron())
+	s := app.New("todoapp").HTTP(":8080").CLI().MCP().Cron()
 	s.Modules(
 		observability.New(observability.Config{Addr: ":9090", Ready: observability.Checks{"db": db.Ping}}),
-		sec,
-		access,
+	)
+	s.Use(
+		security.Headers(security.Config{CORS: security.CORS{Origins: []string{"https://todo.example"}}}),
 	)
 
-	g := s.Group("todos").Use(session, sec.RateLimit(security.Rate{PerMinute: 120}))
+	g := s.Group("todos").Use(
+		security.RateLimit(security.Rate{PerMinute: 120}),
+		session,
+	)
 
 	r := g.With(access.Need(TodosRead))
-	app.Handle(r, "list", todos.List).Get("").CLI().MCP().Doc(app.Doc{Summary: "List todos"})
-	app.Handle(r, "get", todos.Get).Get("/{id}").CLI().MCP().
+	app.Get(r, "list", "", todos.List).CLI().MCP().Doc(app.Doc{Summary: "List todos"})
+	app.Get(r, "get", "/{id}", todos.Get).CLI().MCP().
 		Doc(app.Doc{Summary: "Get a todo", Errors: []error{ErrNotFound}})
 
 	w := g.With(access.Need(TodosWrite))
-	app.Handle(w, "create", todos.Create).Post("").CLI().MCP().Doc(app.Doc{Summary: "Create a todo"})
-	app.Handle(w, "update", todos.Update).Patch("/{id}").CLI().MCP().
+	app.Post(w, "create", "", todos.Create).CLI().MCP().Doc(app.Doc{Summary: "Create a todo"})
+	app.Patch(w, "update", "/{id}", todos.Update).CLI().MCP().
 		Doc(app.Doc{Summary: "Update a todo", Errors: []error{ErrNotFound, ErrNotTheOwner}})
 	app.HandleVoid(w, "delete", todos.Delete).Delete("/{id}").CLI(channel.Confirm(askDelete)).
 		Doc(app.Doc{Summary: "Delete a todo"})

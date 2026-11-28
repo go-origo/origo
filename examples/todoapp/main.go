@@ -3,16 +3,17 @@ package main
 import (
 	"fmt"
 
+	"github.com/gowuwu/contrib/observability"
+	"github.com/gowuwu/contrib/openapi"
 	"github.com/gowuwu/gowuwu/app"
 	"github.com/gowuwu/gowuwu/authz"
 	"github.com/gowuwu/gowuwu/channel"
 	"github.com/gowuwu/gowuwu/effect"
-	"github.com/gowuwu/gowuwu/observability"
-	"github.com/gowuwu/gowuwu/openapi"
 	"github.com/gowuwu/gowuwu/security"
 
 	"github.com/gowuwu/gowuwu/examples/todoapp/internal/cachectl"
 	"github.com/gowuwu/gowuwu/examples/todoapp/internal/cleanup"
+	"github.com/gowuwu/gowuwu/examples/todoapp/internal/status"
 )
 
 func main() {
@@ -22,48 +23,46 @@ func main() {
 func newServer(cfg Config, db *DB) *app.Server {
 	todos := NewTodos(db)
 	hooks := NewHooks(db, cfg.HookSecret, cfg.HookOrg)
-	sec := security.New(security.Config{CORS: security.CORS{Origins: cfg.Origins}})
-	cache := cachectl.New(cachectl.Config{MaxAge: 0})
-	access := authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }})
 	cl := cleanup.New(cleanup.Config{Days: 90, Store: db})
+	access := authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }})
 
-	s := app.New(
-		app.WithHTTP(cfg.Addr),
-		app.WithCLI(),
-		app.WithMCP(channel.MCPConfig{Path: "/mcp", Secret: cfg.MCPSecret}),
-		app.WithCron(),
-		app.WithProblemBase("https://todo.example/problems/"),
-	)
+	s := app.New("todoapp").
+		HTTP(cfg.Addr).
+		CLI().
+		MCP(channel.MCPConfig{Path: "/mcp", Secret: cfg.MCPSecret}).
+		Cron().
+		ProblemBase("https://todo.example/problems/")
 
 	s.Modules(
 		observability.New(observability.Config{Addr: cfg.MetricsAddr, Ready: observability.Checks{"db": db.Ping}}),
-		sec,
 		openapi.New(openapi.Config{UI: "/docs"}),
-		cache,
-		access,
-		cl,
+		status.New("1.0.0"),
 	)
-	s.Use(reqid, slowlog)
+	s.Use(
+		security.Headers(security.Config{CORS: security.CORS{Origins: cfg.Origins}}),
+		reqid,
+		slowlog,
+	)
 
 	g := s.Group("todos").Use(
-		sec.RateLimit(security.Rate{PerMinute: 120}),
-		cache.Headers,
+		security.RateLimit(security.Rate{PerMinute: 120}),
+		cachectl.NoStore(),
 		session,
 		orgOf(db),
 	)
 
 	r := g.With(access.Need(TodosRead))
-	app.Handle(r, "list", todos.List).Get("").CLI().MCP().
+	app.Get(r, "list", "", todos.List).CLI().MCP().
 		Doc(app.Doc{Summary: "List todos"})
-	app.Handle(r, "get", todos.Get).Get("/{id}").CLI().MCP().
+	app.Get(r, "get", "/{id}", todos.Get).CLI().MCP().
 		Doc(app.Doc{Summary: "Get a todo", Errors: []error{ErrNotFound}})
 
 	w := g.With(access.Need(TodosWrite))
-	app.Handle(w, "create", todos.Create).Post("").CLI().MCP().
+	app.Post(w, "create", "", todos.Create).CLI().MCP().
 		Doc(app.Doc{Summary: "Create a todo", Errors: []error{ErrTooMany}})
-	app.Handle(w, "quick", todos.QuickAdd).Post("/quick").
+	app.Post(w, "quick", "/quick", todos.QuickAdd).
 		Doc(app.Doc{Summary: "Create a todo from the HTML form", Errors: []error{ErrTooMany}})
-	app.Handle(w, "update", todos.Update).Patch("/{id}").CLI().MCP().
+	app.Patch(w, "update", "/{id}", todos.Update).CLI().MCP().
 		Doc(app.Doc{Summary: "Update a todo", Errors: []error{ErrNotFound, ErrNotTheOwner}})
 	app.HandleVoid(w, "delete", todos.Delete).Delete("/{id}").
 		CLI(channel.Confirm(askDelete)).MCP(channel.Confirm(askDelete)).
@@ -72,7 +71,7 @@ func newServer(cfg Config, db *DB) *app.Server {
 	a := g.With(access.Need(TodosAdmin))
 	app.HandleStream(a, "export", todos.Export).Get("/export").CLI().
 		Doc(app.Doc{Summary: "Export all todos of the org"})
-	app.Handle(a, "import", todos.Import).Post("/import").MaxBody(10 << 20).CLI().
+	app.Post(a, "import", "/import", todos.Import).MaxBody(10 << 20).CLI().
 		Doc(app.Doc{Summary: "Import todos from CSV", Errors: []error{ErrBadCSV, ErrTooMany}})
 
 	app.HandleVoid(s.Group("hooks"), "github", hooks.GitHub).Post("/github").
