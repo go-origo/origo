@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "todoapp": {
+      "command": "todoapp",
+      "args": ["mcp"],
+      "env": { "TODOAPP_TOKEN": "alice-token" }
+    }
+  }
+}
