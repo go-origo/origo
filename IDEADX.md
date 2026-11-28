@@ -77,7 +77,7 @@ func main() {
 - `s.Run()` controlla tutto all'avvio: tag, rotte, nomi e plugin. Se qualcosa non va, stampa tutti gli errori insieme e non parte.
 - Su SIGTERM finisce le richieste in corso, ferma i moduli ed esce.
 - `{id}` nel path vuole un campo `path:"id"` nell'input, altrimenti è un errore all'avvio.
-- L'OpenAPI è già su `/openapi.json`, con la UI su `/docs`.
+- Hai l'op su HTTP, `GET /todos/{id}`, e niente altro: nessuna OpenAPI. Per averla aggiungi il modulo: `s.Modules(openapi.New(openapi.Config{UI: "/docs"}))` (vedi «openapi»).
 
 ---
 
@@ -87,7 +87,7 @@ I canali sono quattro: HTTP, CLI, MCP e cron. Nessuno è acceso di default: acce
 
 | Opzione | A cosa serve |
 | --- | --- |
-| `app.WithTitle`, `app.WithVersion` | titolo e versione, nell'OpenAPI e in `todoapp version` |
+| `app.WithTitle`, `app.WithVersion` | titolo e versione, in `todoapp version` e, con il modulo `openapi`, nella spec |
 | `app.WithHTTP(":8080")` | il canale HTTP, su questo indirizzo |
 | `app.WithCLI(cfg ...channel.CLIConfig)` | il canale CLI; la config è facoltativa |
 | `app.WithMCP(cfg ...channel.MCPConfig)` | il canale MCP; la config è facoltativa |
@@ -180,6 +180,7 @@ g.Handle("get", todos.Get).
 - I canali: `.Get`, `.Post`, `.Put`, `.Patch`, `.Delete(path)` per HTTP, poi `.CLI(opts...)`, `.MCP(opts...)` e `.Cron("0 8 * * *")`.
 - Un'op senza canali è un errore all'avvio. Lo è anche un'op su un canale non acceso in `app.New`.
 - I canali di un'op si scrivono solo qui, nel cablaggio dell'app (`main` o `newServer`). È l'unico modo per esporre un'op.
+- `Doc` è il metadato dell'op e si scrive sempre: summary, descrizione, errori, effetto. Lo leggono `--help`, le descrizioni e gli schemi dei tool MCP e il piano. Il modulo `openapi`, se lo aggiungi, ne fa la spec.
 
 ### Gruppi
 
@@ -428,7 +429,7 @@ func (t *Todos) Export(c *app.Ctx[ExportTodos]) (iter.Seq2[Todo, error], error) 
 
 - Le regole sono quelle di go-playground/validator: `required`, `max=200`, `oneof=low high`. Il core le legge all'avvio.
 - Una regola sbagliata blocca l'avvio.
-- La stessa regola va nell'OpenAPI, nello schema MCP e in `--help`.
+- La stessa regola va nello schema MCP, in `--help` e, con il modulo `openapi`, nella spec.
 - Le regole custom stanno nel comando, con `problem.Invalid`.
 
 ```json
@@ -445,7 +446,7 @@ Per il body c'è `pointer`. Per path, query e header ci sono `in` e `name`. Su M
 
 ## Plugin
 
-Un plugin lavora sulle richieste: fornisce valori tipizzati, fa controlli, e aggiunge security ed errori all'OpenAPI.
+Un plugin lavora sulle richieste: fornisce valori tipizzati, fa controlli, e con il suo `Doc` dichiara security ed errori delle op dove gira.
 
 ```go
 // nel modulo security: m è il *security.Module
@@ -474,7 +475,7 @@ a.Grants = &app.Plugin{
 | `Guard` | un controllo che rifiuta con un problem: `app.Guard(f)` con `f(c *app.Context) error`; `app.Guard1(f)` se `f` riceve anche il valore di un altro plugin: `f(c *app.Context, v T) error` |
 | `Around` | `func(c *app.Context, next func(*app.Context) error) error`: avvolge il resto della catena |
 | `After`, `OnError` | dopo il comando: `app.After(f)` con `f(c *app.Context) error` e `app.OnError(f)` con `f(c *app.Context, err error) error`; `app.After1` e `app.OnError1` se `f` riceve anche un valore `v T` |
-| `Doc` | security ed errori per l'OpenAPI |
+| `Doc` | security ed errori: si aggiungono a quelli delle op dove gira, in `--help`, negli schemi MCP, nel piano e, se c'è il modulo `openapi`, nella spec |
 
 `*app.Context` è il contesto della richiesta: implementa `context.Context` e ha `Request()` e `Log()`. `*app.Ctx[T]` lo contiene e aggiunge `Input T`.
 
@@ -558,7 +559,7 @@ s.Use(sec.Headers, sec.CORS, sec.CSRF, sec.RateLimit) // i suoi plugin, dove vuo
 ```
 
 - La config si passa con una struct (`security.Config{…}`) o con opzioni `With*`. Una config vuota usa i default.
-- Un modulo che non passi a `s.Modules` è spento. `openapi` è acceso di default: se lo passi, il tuo prende il suo posto.
+- Un modulo che non passi a `s.Modules` è spento. Vale anche per `openapi`: senza il modulo non c'è nessuna spec.
 - I plugin di un modulo sono campi, e girano solo dove li metti con `Use`. Per sostituirne uno, metti il tuo al suo posto.
 - Se un modulo dipende da un altro, lo riceve nel costruttore, in `main`.
 - Se uno `Start` fallisce, i moduli già partiti si fermano in ordine inverso.
@@ -584,7 +585,7 @@ s.Group("jobs").Handle("purge", cl.Purge).
 - Senza HTTP, l'effetto si dichiara in `Doc.Effect`.
 - I parametri di un job, come `Days`, stanno nella config del modulo. `.Cron` prende solo l'orario.
 - Le rotte di una libreria, come quelle di Limen su `/auth/`, le monti in `main` con `s.Mount`.
-- `openapi` pubblica da solo `/docs` e `/openapi.json`: sono rotte di documentazione, non op.
+- Il modulo `openapi` pubblica da solo `/openapi.json` e, con `UI`, la sua pagina: sono rotte di documentazione, non op.
 
 ### Scrivere un modulo
 
@@ -754,7 +755,7 @@ w.Handle("create", todos.Create).Post("/").CLI().MCP()
 `Need` dà:
 
 - 403 `PERMISSION_DENIED` se il ruolo non ha il permesso;
-- nell'OpenAPI di `todos.create`: `security: [{cookieAuth: [todos:read, todos:write]}, {bearerAuth: [todos:read, todos:write]}]`, `x-permissions` e il 403;
+- con il modulo `openapi`, nella spec di `todos.create`: `security: [{cookieAuth: [todos:read, todos:write]}, {bearerAuth: [todos:read, todos:write]}]`, `x-permissions` e il 403;
 - in `--help`, le op che non puoi chiamare segnate;
 - in `tools/list`, solo i tool che puoi usare.
 
@@ -809,7 +810,7 @@ func view(u User, t *Todo) TodoView {
 ```
 
 ```ts
-// client generato dall'OpenAPI
+// client generato da /openapi.json (modulo openapi)
 type TodoView = {
   id: string; title: string; owner: string; // … gli altri campi di Todo
   can: { update: 'ALLOWED' | 'TODO_NOT_THE_OWNER' | 'TODO_LOCKED'; delete: 'ALLOWED' | 'TODO_NOT_THE_OWNER' };
@@ -913,14 +914,15 @@ s.Use(obs.Trace, locale.Locale) // subito dopo obs.Trace
 
 ### openapi
 
-È acceso di default, senza config: pubblica `/openapi.json` e la UI su `/docs`, senza sessione. Per cambiarlo, passa il tuo:
+È un modulo come gli altri: senza `s.Modules(docs)` l'app non ha OpenAPI.
 
 ```go
-docs := openapi.New(openapi.Config{UI: "/reference"}) // la UI su /reference
-s.Modules(docs)                                       // prende il posto di quello di default
+docs := openapi.New(openapi.Config{UI: "/docs"}) // la UI su /docs
+s.Modules(docs)                                  // /openapi.json e /docs, senza sessione
 ```
 
-- La spec viene dagli stessi dati degli altri canali: `Doc`, tag, il `Doc` dei plugin e `Need`.
+- Pubblica `/openapi.json`. Con `UI` pubblica anche la UI, su quel path. Con `openapi.Config{}` c'è solo `/openapi.json`.
+- La spec viene dagli stessi dati degli altri canali: il `Doc` delle op, i tag, il `Doc` dei plugin e `Need`.
 
 ---
 
@@ -1132,7 +1134,7 @@ func testParts() Parts {
 		locale:  i18n.New(i18n.Config{Default: "it", Catalog: translations}),
 		sec:     security.New(security.Config{}),
 		access:  authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }}),
-		docs:    openapi.New(openapi.Config{}),
+		docs:    openapi.New(openapi.Config{UI: "/docs"}),
 		session: apptest.Tokens("users", map[string]User{"alice": alice, "viewer": viewer}), // "Bearer alice"
 		authAPI: http.NotFoundHandler(),
 	}
@@ -1329,7 +1331,7 @@ func main() {
 			RateLimit: security.PerIP(300, time.Minute),
 		}),
 		access:  authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }}),
-		docs:    openapi.New(openapi.Config{}),
+		docs:    openapi.New(openapi.Config{UI: "/docs"}),
 		session: Session(lim),
 		authAPI: lim.Handler(),
 	}
