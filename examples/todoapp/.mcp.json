@@ -3,7 +3,10 @@
     "todoapp": {
       "command": "todoapp",
       "args": ["mcp"],
-      "env": { "TODOAPP_TOKEN": "alice-token" }
+      "env": {
+        "TODOAPP_TOKEN": "alice-token",
+        "TODOAPP_MCP_SECRET": "dev-mcp-secret"
+      }
     }
   }
 }

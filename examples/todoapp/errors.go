@@ -13,6 +13,7 @@ var (
 	ErrNotTheOwner     = problem.New(http.StatusForbidden, "NOT_THE_OWNER", "Only the owner can change this todo")
 	ErrBadCSV          = problem.New(http.StatusUnprocessableEntity, "BAD_CSV", "Invalid CSV")
 	ErrBadSignature    = problem.New(http.StatusUnauthorized, "BAD_SIGNATURE", "Invalid webhook signature")
+	ErrBadPayload      = problem.New(http.StatusUnprocessableEntity, "BAD_PAYLOAD", "Invalid webhook payload")
 
 	ErrTooMany = problem.Typed[Quota](http.StatusTooManyRequests, "TOO_MANY_TODOS", "Too many todos")
 )

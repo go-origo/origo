@@ -1,6 +1,10 @@
 package main
 
-import "github.com/gowuwu/gowuwu/authz"
+import (
+	"slices"
+
+	"github.com/gowuwu/gowuwu/authz"
+)
 
 var (
 	TodosRead  = authz.Perm("todos:read")
@@ -20,4 +24,8 @@ var (
 )
 
 func isOwner(u User, t Todo) bool        { return t.Owner == u.ID }
-func isOwnerOrAdmin(u User, t Todo) bool { return isOwner(u, t) || u.Role == "admin" }
+func isOwnerOrAdmin(u User, t Todo) bool { return isOwner(u, t) || hasPerm(u.Role, TodosAdmin) }
+
+func hasPerm(role string, perm authz.Permission) bool {
+	return slices.Contains(roles[role], perm)
+}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gowuwu/gowuwu/app"
 	"github.com/gowuwu/gowuwu/opt"
@@ -42,13 +43,10 @@ type CreateTodo struct {
 }
 
 func (in CreateTodo) Validate() error {
-	if in.Title == "inbox" {
-		return problem.Invalid("title", `"inbox" is reserved`)
+	if err := validateTitle(in.Title); err != nil {
+		return err
 	}
-	if in.Due != nil && in.Due.Before(time.Now()) {
-		return problem.Invalid("due", "must be in the future")
-	}
-	return nil
+	return validateDue(in.Due)
 }
 
 func (t *Todos) Create(c *app.Ctx[CreateTodo]) (Todo, error) {
@@ -63,25 +61,52 @@ type QuickAdd struct {
 	TZ    string `cookie:"tz" default:"UTC" validate:"timezone"`
 }
 
-func (t *Todos) QuickAdd(c *app.Ctx[QuickAdd]) (Todo, error) {
+func (in QuickAdd) Validate() error {
+	if err := validateTitle(in.Title); err != nil {
+		return err
+	}
+	if in.Due == "" {
+		return nil
+	}
+	due, err := parseDueDate(in.Due, in.TZ)
+	if err != nil {
+		return err
+	}
+	return validateDue(due)
+}
+
+func (t *Todos) QuickAdd(c *app.Ctx[QuickAdd]) (app.Response[Todo], error) {
 	in := c.Input
 	var due *time.Time
 	if in.Due != "" {
-		loc, _ := time.LoadLocation(in.TZ)
-		d, _ := time.ParseInLocation("2006-01-02", in.Due, loc)
-		due = &d
+		d, err := parseDueDate(in.Due, in.TZ)
+		if err != nil {
+			return app.Response[Todo]{}, err
+		}
+		due = d
 	}
-	return t.create(c, in.User, in.Org, in.Title, due)
+	todo, err := t.create(c, in.User, in.Org, in.Title, due)
+	if err != nil {
+		return app.Response[Todo]{}, err
+	}
+	return app.SeeOther("/todos/"+todo.ID, todo), nil
 }
 
 type UpdateTodo struct {
 	User User
 	ID   string `path:"id"`
 
-	Title  *string `json:"title" validate:"omitempty,max=200"`
-	Status *Status `json:"status" validate:"omitempty,oneof=open done"`
+	Title  *string `json:"title" validate:"omitnil,min=1,max=200"`
+	Status *Status `json:"status" validate:"omitnil,oneof=open done"`
 
 	Note opt.Nullable[string] `json:"note" validate:"omitempty,max=2000"`
+}
+
+func (in UpdateTodo) Validate() error {
+	if in.Title != nil {
+		return validateTitle(*in.Title)
+	}
+	return nil
 }
 
 func (t *Todos) Update(c *app.Ctx[UpdateTodo]) (Todo, error) {
@@ -126,7 +151,9 @@ func (t *Todos) Delete(c *app.Ctx[DeleteTodo]) error {
 	if err := canDelete.Check(c.Input.User, todo); err != nil {
 		return err
 	}
-	t.db.Delete(c, todo.Org, todo.ID)
+	if err := t.db.Delete(c, todo.Org, todo.ID); err != nil {
+		return err
+	}
 	c.Log().Info("todo deleted", "id", todo.ID, "by", c.Input.User.ID)
 	return nil
 }
@@ -140,8 +167,49 @@ func (t *Todos) find(ctx context.Context, u User, id string) (Todo, error) {
 }
 
 func (t *Todos) create(ctx context.Context, u User, o Org, title string, due *time.Time) (Todo, error) {
-	if max := o.Plan.MaxTodos(); t.db.Count(ctx, o.ID) >= max {
+	max := o.Plan.MaxTodos()
+	todo, ok, err := t.db.InsertIfUnderLimit(ctx, max, Todo{
+		Org:    o.ID,
+		Owner:  u.ID,
+		Title:  title,
+		Due:    due,
+		Status: StatusOpen,
+	})
+	if err != nil {
+		return Todo{}, err
+	}
+	if !ok {
 		return Todo{}, ErrTooMany.With(Quota{Max: max})
 	}
-	return t.db.Insert(ctx, Todo{Org: o.ID, Owner: u.ID, Title: title, Due: due, Status: StatusOpen})
+	return todo, nil
+}
+
+func validateTitle(title string) error {
+	if n := utf8.RuneCountInString(title); n == 0 || n > 200 {
+		return problem.Invalid("title", "must be 1-200 characters")
+	}
+	if title == "inbox" {
+		return problem.Invalid("title", `"inbox" is reserved`)
+	}
+	return nil
+}
+
+func validateDue(due *time.Time) error {
+	if due != nil && due.Before(time.Now()) {
+		return problem.Invalid("due", "must be in the future")
+	}
+	return nil
+}
+
+func parseDueDate(raw, tz string) (*time.Time, error) {
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, problem.Invalid("tz", "unknown timezone")
+	}
+	d, err := time.ParseInLocation("2006-01-02", raw, loc)
+	if err != nil {
+		return nil, problem.Invalid("due", "must be YYYY-MM-DD")
+	}
+	endOfDay := d.AddDate(0, 0, 1).Add(-time.Second)
+	return &endOfDay, nil
 }

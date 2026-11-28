@@ -13,9 +13,15 @@ import (
 var session = &app.Plugin{
 	Name: "session",
 	Provide: app.Provide(func(c *app.Context) (User, error) {
-		token := os.Getenv("TODOAPP_TOKEN")
+		var token string
 		if r := c.Request(); r != nil {
-			token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			var ok bool
+			token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok {
+				return User{}, ErrUnauthenticated
+			}
+		} else {
+			token = os.Getenv("TODOAPP_TOKEN")
 		}
 		if u, ok := verify(token); ok {
 			return u, nil
@@ -41,19 +47,27 @@ func orgOf(db *DB) *app.Plugin {
 			}
 			return nil
 		}),
-		Doc: app.Doc{Errors: []error{ErrOrgSuspended}},
+		Doc: app.Doc{Errors: []error{ErrUnauthenticated, ErrOrgSuspended}},
 	}
 }
 
 var reqid = &app.Plugin{
 	Name: "reqid",
 	Provide: app.ProvideNamed("id", func(c *app.Context) (string, error) {
-		if r := c.Request(); r != nil && r.Header.Get("X-Request-Id") != "" {
-			return r.Header.Get("X-Request-Id"), nil
+		id := ""
+		if r := c.Request(); r != nil {
+			id = r.Header.Get("X-Request-Id")
 		}
-		b := make([]byte, 8)
-		rand.Read(b)
-		return hex.EncodeToString(b), nil
+		if id == "" {
+			b := make([]byte, 8)
+			rand.Read(b)
+			id = hex.EncodeToString(b)
+		}
+		c.WithLogger(c.Log().With("req_id", id))
+		if h := c.ResponseHeader(); h != nil {
+			h.Set("X-Request-Id", id)
+		}
+		return id, nil
 	}),
 }
 
@@ -63,7 +77,7 @@ var slowlog = &app.Plugin{
 		start := time.Now()
 		err := next(c)
 		if d := time.Since(start); d > 500*time.Millisecond {
-			c.Log().Warn("slow op", "took", d, "err", err)
+			c.Log().Warn("slow op", "op", c.Op().Name, "channel", c.Channel(), "took", d, "err", err)
 		}
 		return err
 	},

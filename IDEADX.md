@@ -39,8 +39,10 @@ func main() {
 }
 ```
 
-- I canali sono spenti di default. Si accendono con `app.WithHTTP(addr)`, `app.WithCLI()`, `app.WithMCP()` e `app.WithCron()`.
-- `s.Run()` controlla tutto: tag, route, nomi, plugin. Stampa tutti gli errori e non parte se qualcosa non va. SIGTERM chiude il server in modo pulito.
+- I canali sono spenti di default. Si accendono con `app.WithHTTP(addr)`, `app.WithCLI()`, `app.WithMCP(...)` e `app.WithCron()`.
+- `s.Build() (*app.Built, error)` controlla tutto (tag, route, nomi, plugin, segreti, moduli) ed esegue `Setup` sui moduli.
+- `s.Run()` chiama `Build()`, stampa tutti gli errori e non parte se qualcosa non va. SIGTERM chiude il server in modo pulito.
+- I moduli avviano `Start`/`Stop` solo nelle modalità server (`serve` e `cron`), mai nelle invocazioni one-shot (`cli`, `mcp` su stdio, `--plan`). Su `cli` e `mcp` stdio i log vanno su `stderr`, così `stdout` resta pulito per JSON e JSON-RPC.
 
 ## 3. Le op
 
@@ -50,28 +52,37 @@ Un'op collega un comando ai canali. Nel main, tra `app.New` e `s.Run`:
 db := OpenDB()
 todos := NewTodos(db)
 g := s.Group("todos")
-g.Handle("list", todos.List).Get("").CLI().MCP().Doc(app.Doc{Summary: "List todos"})
+app.Handle(g, "list", todos.List).Get("").CLI().MCP().Doc(app.Doc{Summary: "List todos"})
 ```
 
-- `Handle` prende il nome, che si scrive sempre, e il comando. Il nome completo è `todos.list`: è l'operationId, il comando CLI `todoapp todos list` e il tool MCP `todos.list`.
+- Ci sono tre funzioni generiche tipate a compile-time per registrare un comando su un gruppo:
+  - `app.Handle(g, name, fn)` per `func(*app.Ctx[I]) (O, error)`
+  - `app.HandleVoid(g, name, fn)` per `func(*app.Ctx[I]) error`
+  - `app.HandleStream(g, name, fn)` per `func(*app.Ctx[I]) iter.Seq2[O, error]`
+- Il nome si scrive sempre. Il nome completo è `todos.list`: è l'operationId, il comando CLI `todoapp todos list` e il tool MCP `todos.list`.
 - `.Get(path)` espone l'op su HTTP, qui come `GET /todos`. Gli altri metodi sono `.Post`, `.Put`, `.Patch` e `.Delete`.
-- `.CLI()`, `.MCP()` e `.Cron(spec)` aggiungono gli altri canali.
+- `.CLI(...)`, `.MCP(...)` e `.Cron(spec)` aggiungono gli altri canali.
+- `.MaxBody(bytes)` imposta il limite del body HTTP per l'op (default 1 MiB; oltre il limite risponde 413).
 - I canali si scrivono solo qui, nel main. Un'op senza canali è un errore di boot.
 - `.Doc` si scrive sempre. La leggono `--help` della CLI, la descrizione del tool MCP, il piano e il modulo `openapi` se c'è.
 - Ogni op ha un effetto del package `effect`: `effect.Read`, `effect.Write` o `effect.Destructive`. Deriva dal metodo HTTP: GET è `effect.Read`, DELETE è `effect.Destructive`, gli altri sono `effect.Write`.
 - Un'op senza HTTP scrive l'effetto nella doc: `app.Doc{Effect: effect.Write}`. MCP usa l'effetto per gli hint del tool.
-- Un gruppo dà un prefisso al nome (`todos.`) e un prefisso al path (`/todos`).
+- Un gruppo dà un prefisso al nome (`todos.`) e un prefisso al path (`/todos`). `g.With(plugins...)` crea una vista sullo stesso gruppo che aggiunge solo plugin, senza cambiare nome o path.
 
 ## 4. Come si usa
 
 ```txt
 todoapp serve
+todoapp cron
 todoapp todos list
 todoapp mcp
 ```
 
-- `todoapp serve` avvia il server HTTP. `todoapp todos list` esegue l'op e stampa il JSON.
-- `todoapp mcp` è MCP su stdio. La voce in `.mcp.json` è `{"command": "todoapp", "args": ["mcp"]}`. MCP su HTTP si accende con `app.WithMCP(channel.MCPConfig{Path: "/mcp"})`.
+- `todoapp serve` avvia il server HTTP (e MCP su HTTP se configurato) insieme ai moduli.
+- `todoapp cron` avvia lo scheduler dei cron come processo separato, così più repliche di `serve` non duplicano i job. (`todoapp serve --with-cron` li esegue insieme in sviluppo o su nodo singolo.)
+- `todoapp todos list` esegue l'op e stampa il JSON su `stdout`.
+- `todoapp mcp` è MCP su stdio. La voce in `.mcp.json` è `{"command": "todoapp", "args": ["mcp"]}`.
+- `app.WithMCP()` abilita solo stdio. `app.WithMCP(channel.MCPConfig{Path: "/mcp", Secret: ...})` abilita sia stdio sia l'endpoint HTTP su `/mcp`; senza `Path`, abilita solo stdio con quella config.
 - Su errore la CLI scrive `CODE: title: detail` su stderr ed esce con 1, o con 2 per input non valido.
 
 ## 5. Input
@@ -83,8 +94,8 @@ Ogni campo dell'input dice da dove arriva.
 | `path` | un segmento del path |
 | `query` | la query string |
 | `header` | un header |
-| `cookie` | un cookie |
-| `form` | un campo di form |
+| `cookie` | un cookie (solo HTTP) |
+| `form` | un campo di form (solo HTTP) |
 | `json` | un campo del body JSON |
 | `body:"raw"` | tutto il body, come `[]byte` o `io.Reader` |
 | `plugin:"ns.name"` | un valore preciso di un plugin |
@@ -99,10 +110,12 @@ func (t *Todos) Get(c *app.Ctx[GetTodo]) (Todo, error) {
 	return t.db.Get(c, c.Input.ID)
 }
 
-g.Handle("get", todos.Get).Get("/{id}").CLI().MCP().Doc(app.Doc{Summary: "Get a todo"})
+app.Handle(g, "get", todos.Get).Get("/{id}").CLI().MCP().Doc(app.Doc{Summary: "Get a todo"})
 ```
 
-- `c.Input` è già letto e validato. Un puntatore è opzionale. `default:"20"` imposta un default. Il body scrive solo i campi `json`.
+- `c.Input` è già letto e validato. `default:"20"` imposta un default. Il body scrive solo i campi `json`.
+- Un puntatore `*T` è facoltativo e **non accetta `null`**: mandare `"title": null` su `*string` dà 422 (`code: "null"`).
+- `opt.Nullable[T]` è facoltativo e accetta `null`: distingue assente (`!IsSet()`), `null` esplicito (`IsNull()`) e un valore (`IsSet() && !IsNull()`, `Value()`). Con ``Note opt.Nullable[string] `json:"note"` ``, `"note": null` cancella la nota e senza `note` resta com'è.
 
 ```go
 type ListTodos struct {
@@ -110,17 +123,18 @@ type ListTodos struct {
 }
 
 type UpdateTodo struct {
-	ID    string  `path:"id"`
-	Title *string `json:"title"`
+	ID    string               `path:"id"`
+	Title *string              `json:"title" validate:"omitnil,min=1,max=200"`
+	Note  opt.Nullable[string] `json:"note" validate:"omitempty,max=2000"`
 }
 ```
 
 - `List` ora prende `*app.Ctx[ListTodos]`.
-- `opt.Nullable[T]` distingue assente, `null` e un valore: con ``Note opt.Nullable[string] `json:"note"` ``, `"note": null` cancella la nota e senza `note` resta com'è.
 - Un campo senza tag di tipo base (`string`, `int`…) è un errore di boot.
-- Sulla CLI i campi `path` diventano argomenti e gli altri `--flag`: `todoapp todos update 1 --title "Buy milk"`. Su MCP tutto è un solo oggetto JSON.
+- Esporre su CLI o MCP un comando che usa tag solo HTTP (`cookie`, `form`) è un errore di boot.
+- Sulla CLI i campi `path` diventano argomenti posizionali (nell'ordine in cui compaiono nel path HTTP, o nell'ordine dei campi se non c'è HTTP) e gli altri diventano `--flag`: `todoapp todos update 1 --title "Buy milk"`. Per ogni `opt.Nullable[T]` esiste anche `--clear-<flag>` (es. `--clear-note`) per inviare `null`. Su MCP tutto è un solo oggetto JSON.
 
-## 6. Errori
+## 6. Errori e risposte
 
 Gli errori vengono dal package `problem` (RFC 9457).
 
@@ -131,6 +145,7 @@ var ErrNotFound = problem.New(http.StatusNotFound, "TODO_NOT_FOUND", "Todo not f
 return Todo{}, ErrNotFound.Detail("no todo with id %q", c.Input.ID)
 ```
 
+- `errors.Is(err, ErrNotFound)` funziona anche dopo `.Detail(...)` o `.With(...)`.
 - `Doc{Errors: []error{ErrNotFound}}` elenca gli errori dell'op per `--help`, MCP e OpenAPI.
 - `problem.Typed[T]` aggiunge un payload tipato. Con `type Quota struct{ Max int }` e `var ErrTooMany = problem.Typed[Quota](http.StatusTooManyRequests, "TOO_MANY_TODOS", "Too many todos")`, il comando fa `return Todo{}, ErrTooMany.With(Quota{Max: 500})`.
 - `app.WithProblemBase(url)` imposta la base di `type`.
@@ -141,7 +156,12 @@ return Todo{}, ErrNotFound.Detail("no todo with id %q", c.Input.ID)
 | CLI | stderr più un exit code |
 | MCP | un risultato `isError` con il JSON del problem |
 
-- Gli status di successo sono 200, 201 per POST e 204 quando il comando restituisce solo `error`. Gli errori sono sempre in inglese.
+- Gli status HTTP di successo di default sono 200, 201 per POST e 204 quando il comando restituisce solo `error`. Gli errori sono sempre in inglese.
+- Quando un comando deve scegliere uno status diverso o fare un redirect, restituisce `app.Response[T]`:
+  - `app.OK(v)` forza 200 (utile per azioni `POST` come import o search);
+  - `app.Status(http.StatusAccepted, v)` imposta uno status esplicito;
+  - `app.SeeOther(location, v)` risponde 303 con `Location` (es. dopo un form HTML).
+  Su CLI e MCP `app.Response[T]` si scompatta nel valore `v`.
 
 ## 7. Validazione
 
@@ -160,19 +180,19 @@ func (in CreateTodo) Validate() error {
 }
 ```
 
-- I tag `validate` usano le parole del validator go-playground.
+- I tag `validate` usano le parole del validator go-playground. Su `opt.Nullable[T]` il framework estrae il valore interno prima di validarlo (e salta se assente o `null`).
 - `Validate` è opzionale e gira dopo i tag. Valgono entrambi.
 - Gli errori escono come 422. `problem.Invalid(field, msg)` lega l'errore a un campo.
 - Le regole dei tag compaiono in `--help`, nello schema MCP e nella spec OpenAPI (con il modulo `openapi`).
 
 ## 8. Cron
 
-Un'op con `.Cron` gira a orario. Il canale si accende con `app.WithCron()`.
+Un'op con `.Cron` gira a orario nel processo `todoapp cron`. Il canale si accende con `app.WithCron()`.
 
 ```go
 func (t *Todos) Remind(c *app.Ctx[app.NoInput]) error { return t.db.RemindOpen(c) }
 
-s.Group("jobs").Handle("remind", todos.Remind).Cron("0 8 * * *").
+app.HandleVoid(s.Group("jobs"), "remind", todos.Remind).Cron("0 8 * * *").
 	Doc(app.Doc{Summary: "Remind owners of open todos", Effect: effect.Write})
 ```
 
@@ -190,9 +210,15 @@ var ErrUnauthenticated = problem.New(http.StatusUnauthorized, "UNAUTHENTICATED",
 var session = &app.Plugin{
 	Name: "session",
 	Provide: app.Provide(func(c *app.Context) (User, error) {
-		token := os.Getenv("TODOAPP_TOKEN")
+		var token string
 		if r := c.Request(); r != nil {
-			token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			var ok bool
+			token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok {
+				return User{}, ErrUnauthenticated
+			}
+		} else {
+			token = os.Getenv("TODOAPP_TOKEN")
 		}
 		if u, ok := verify(token); ok {
 			return u, nil
@@ -213,13 +239,19 @@ type GetTodo struct {
 ```
 
 - `session` è codice dell'app. `verify` controlla il token con la libreria di auth che preferisci.
-- `c.Request()` è la richiesta HTTP su HTTP e su MCP via HTTP. È nil su CLI, cron e MCP stdio: lì l'esempio legge il token da `TODOAPP_TOKEN`, una scelta dell'app.
-- I campi sono `Name`, `Channels`, `Provide`, `Guard`, `Around` e `Doc`. `Channels` è un `[]channel.Kind` (`channel.HTTP`, `channel.CLI`, `channel.MCP`, `channel.Cron`); di default sono tutti.
-- `Provide` è `app.Provide(f)`. `f` riceve `c` e anche valori di altri plugin: `func(c *app.Context, u User) (Org, error)`. Ogni valore dato ha un nome solo, e si controlla al boot.
-- `Guard` è `app.Guard(f)`, un controllo che rifiuta con un problem. `Around` è `func(c *app.Context, next func(*app.Context) error) error`. Avvolge il resto: serve per trace, tempi e tutto ciò che accade dopo il comando.
-- Un plugin gira solo dove lo metti: `s.Use(...)` sull'app, `g.Use(...)` su un gruppo, `.Use(...)` su un'op. L'ordine è quello scritto: app, gruppo, op.
-- Un'op che non vuole un plugin sta in un gruppo senza quel plugin. `g.Group("")` è un sottogruppo che aggiunge solo plugin.
-- Un campo che chiede un tipo che nessun plugin della catena dà è un errore di boot. Un'op che funziona senza utente non usa `session`.
+- Su `c *app.Context` sono disponibili:
+  - `c.Request()` (`*http.Request`, nil su CLI, cron e MCP stdio);
+  - `c.ResponseHeader()` (`http.Header`, nil fuori da HTTP) e `c.SetCookie(*http.Cookie)`;
+  - `c.Op()` (nome ed `Effect` dell'op corrente) e `c.Channel()` (`channel.Kind`);
+  - `c.Log()` e `c.WithLogger(l)` per arricchire il logger per i plugin e il comando a valle.
+- I campi di `app.Plugin` sono `Name`, `Channels`, `Provide`, `Guard`, `Visible`, `Around` e `Doc`. `Channels` è un `[]channel.Kind` (`channel.HTTP`, `channel.CLI`, `channel.MCP`, `channel.Cron`); di default sono tutti.
+- `Provide` è `app.Provide(f)` (per tipo) o `app.ProvideNamed(name, f)` (per nome, referenziato con `plugin:"<plugin>.<name>"`). `f` riceve `c` e anche valori di altri plugin: `func(c *app.Context, u User) (Org, error)`. Le firme e le dipendenze si controllano al boot; due plugin nella stessa catena non possono fornire lo stesso tipo o lo stesso nome.
+- `Guard` è `app.Guard(f)`, un controllo che riceve `c` ed eventuali valori di plugin (`func(c *app.Context, o Org) error`) e rifiuta con un problem.
+- `Visible` è opzionale (`app.Visible(f)`, stessa firma di `Guard` ma restituisce `bool`): MCP `tools/list` esegue la catena `Provide` una volta per il chiamante e nasconde i tool per cui un `Visible` restituisce `false`, senza eseguire `Around` né il comando.
+- `Around` è `func(c *app.Context, next func(*app.Context) error) error`. Avvolge il resto: serve per header di risposta, trace, tempi e tutto ciò che accade dopo il comando.
+- Un plugin gira solo dove lo metti: `s.Use(...)` sull'app, `g.Use(...)` o `g.With(...)` su un gruppo, `.Use(...)` su un'op. L'ordine è quello scritto: app, gruppo, op.
+- Un'op che non vuole un plugin sta in un gruppo senza quel plugin.
+- Un campo che chiede un tipo o un `plugin:"..."` che nessun plugin della catena dà è un errore di boot. Un'op che funziona senza utente non usa `session`.
 - I plugin girano e solo dopo si legge il body: senza token la risposta è 401, non 422.
 
 ## 10. Moduli
@@ -227,28 +259,32 @@ type GetTodo struct {
 Un modulo può intaccare tutta l'app: installa plugin ovunque, monta le sue route, parte e si ferma con il server. Le op e i loro canali restano nel main. È un valore con metodi opzionali: `Setup(s *app.Server) error`, `Start(ctx) error` e `Stop(ctx) error`.
 
 ```go
+sec := security.New(security.Config{CORS: security.CORS{Origins: []string{"https://todo.example"}}})
+
 s.Modules(
-	security.New(security.Config{CORS: security.CORS{Origins: []string{"https://todo.example"}}}),
 	observability.New(observability.Config{Addr: ":9090", Ready: observability.Checks{"db": db.Ping}}),
+	sec,
 	openapi.New(openapi.Config{UI: "/docs"}),
 )
 ```
 
-- In `Setup` un modulo installa i suoi plugin per tutta l'app (`s.Use`) e monta le sue route fuori dalle op. Basta aggiungere il modulo.
-- Un modulo non espone mai op sui canali. Dà comandi, e il main li registra come gli altri. Qui `cl := cleanup.New(cleanup.Config{Days: 90})` è un modulo dell'app con il comando `Purge`:
+- In `Setup` un modulo installa i plugin globali dell'app (`s.Use`) e monta le sue route fuori dalle op.
+- Un plugin che serve solo su alcune op è un campo o metodo del modulo (es. `access.Need(...)`, `sec.RateLimit(...)`, `cache.Headers`), e **non** viene installato anche in `Setup`. Usare un plugin di un modulo non registrato in `s.Modules(...)` è un errore di boot.
+- Un modulo non espone mai op sui canali. Dà comandi, e il main li registra come gli altri. Qui `cl := cleanup.New(cleanup.Config{Days: 90, Store: db})` è un modulo dell'app con il comando `Purge`:
 
 ```go
-s.Group("jobs").Handle("purge", cl.Purge).Cron("0 3 * * *").
+app.Handle(s.Group("jobs"), "purge", cl.Purge).Cron("0 3 * * *").
 	Doc(app.Doc{Summary: "Purge old todos", Effect: effect.Destructive})
 ```
 
-- `s.Modules(a, b, c)` è l'ordine di Start, dei loro plugin e della richiesta. Stop gira al contrario.
-- La config è una struct o opzioni `With*`. Il valore zero è il default. I plugin per alcune op soltanto sono campi del modulo, da usare dove vuoi (es. `Need` del modulo `authz`).
+- `s.Modules(a, b, c)` esegue `Setup` nell'ordine scritto: i plugin che un modulo installa via `s.Use` in `Setup` prendono posizione esattamente lì, rispettando la stessa regola d'ordine di `s.Use` nel main. `Start` segue lo stesso ordine; `Stop` gira al contrario.
+- `observability` va prima di `security` così il tracing vede anche i rifiuti CORS/CSRF e i 429 del rate limit.
+- La config è una struct o opzioni `With*`. Il valore zero è il default.
 
 I moduli pronti:
 
-- **`security`** installa header di sicurezza, CORS, CSRF e rate limit su tutta l'app.
-- **`observability`** installa il tracing e serve `/livez`, `/readyz` e `/metrics` sulla sua porta. I check di readiness stanno in `Ready`.
+- **`security`** installa header di sicurezza, CORS e CSRF su tutta l'app, ed espone `RateLimit(cfg)` come plugin da montare sui gruppi che lo vogliono (così webhook o endpoint interni possono avere limiti diversi o nessuno).
+- **`observability`** installa il tracing e serve `/livez`, `/readyz` e `/metrics` sulla sua porta (solo in modalità server). I check di readiness stanno in `Ready`.
 - **`openapi`** è spento se non lo aggiungi, come ogni modulo fuori da `s.Modules`. `openapi.New(openapi.Config{UI: "/docs"})` serve `/openapi.json` e la UI.
 - **`authz`** gestisce i permessi.
 
@@ -256,6 +292,14 @@ Un modulo si scrive così:
 
 ```go
 package cachectl
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/gowuwu/gowuwu/app"
+	"github.com/gowuwu/gowuwu/channel"
+)
 
 type Config struct{ MaxAge int } // secondi; zero è no-store
 
@@ -274,12 +318,18 @@ func (m *Module) Setup(s *app.Server) error {
 	if m.cfg.MaxAge < 0 {
 		return errors.New("cachectl: MaxAge must be >= 0")
 	}
-	s.Use(m.Headers)
 	return nil
 }
 
 func (m *Module) around(c *app.Context, next func(*app.Context) error) error {
-	return next(c) // qui scrive Cache-Control sulla risposta
+	if h := c.ResponseHeader(); h != nil {
+		if m.cfg.MaxAge == 0 {
+			h.Set("Cache-Control", "no-store")
+		} else {
+			h.Set("Cache-Control", fmt.Sprintf("public, max-age=%d", m.cfg.MaxAge))
+		}
+	}
+	return next(c)
 }
 ```
 
@@ -296,12 +346,12 @@ var (
 roles := authz.Roles{"member": {TodosRead, TodosWrite}}
 access := authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }})
 
-r := g.Group("").Use(access.Need(TodosRead))  // le op che leggono
-w := g.Group("").Use(access.Need(TodosWrite)) // le op che scrivono
+r := g.With(access.Need(TodosRead))  // le op che leggono
+w := g.With(access.Need(TodosWrite)) // le op che scrivono
 ```
 
 - `access` è un modulo: va nella stessa chiamata, `s.Modules(..., access)`.
-- `access.Need(TodosRead)` è un plugin. Dà un 403 `PERMISSION_DENIED`, e MCP nasconde i tool che il chiamante non può usare.
+- `access.Need(TodosRead)` è un plugin con `Guard` (403 `PERMISSION_DENIED`) e `Visible` (MCP `tools/list` nasconde i tool che il chiamante non può usare).
 - Le regole sulle righe stanno nel comando:
 
 ```go
@@ -324,16 +374,18 @@ if err := canUpdate.Check(u, todo); err != nil {
 Un'op chiede conferma a una persona, canale per canale.
 
 ```go
-w.Handle("delete", todos.Delete).Delete("/{id}").CLI(channel.Confirm(askDelete)).
+app.HandleVoid(w, "delete", todos.Delete).Delete("/{id}").CLI(channel.Confirm(askDelete)).
 	Doc(app.Doc{Summary: "Delete a todo"})
 
 func askDelete(in DeleteTodo) string { return fmt.Sprintf("Delete todo %s?", in.ID) }
 ```
 
-- `.CLI(channel.Confirm(ask))` e `.MCP(channel.Confirm(ask))` si scelgono per canale. `ask` riceve l'input e restituisce la domanda. I metodi HTTP non prendono opzioni.
+- `.CLI(channel.Confirm(ask))` e `.MCP(channel.Confirm(ask))` si scelgono per canale. `ask` riceve `I` (controllato a compile-time) e restituisce la domanda. I metodi HTTP non prendono opzioni.
 - CLI: chiede y/N. `--yes` salta la domanda negli script.
-- MCP: il server risponde "needs confirmation" con una conferma firmata che scade. Il client chiede alla persona e ripete la chiamata con la conferma. Un client che non sa chiedere riceve un rifiuto.
-- Il server non salva niente. La chiave della firma è `channel.MCPConfig{Secret: …}`.
+- MCP: il server risponde "needs confirmation" con un token firmato che lega `(op, chiamante, hash canonico dell'input, nonce, scadenza)` (TTL default 5 minuti). Il client chiede alla persona e ripete la chiamata con il token. Un client che non sa chiedere riceve un rifiuto.
+- La chiave della firma è `channel.MCPConfig{Secret: …}` ed è **obbligatoria al boot** se almeno un'op ha `.MCP(channel.Confirm(...))`.
+- Ogni token vale **una volta sola**: di default il server tiene i nonce consumati in una cache in-memory limitata; su più repliche si passa `ConfirmStore` in `channel.MCPConfig`.
+- Un'op con `io.Reader` (`body:"raw"`) non può usare `channel.Confirm` (errore di boot: lo stream si legge una volta sola).
 
 ## 13. Body e stream
 
@@ -344,11 +396,14 @@ func (t *Todos) Export(c *app.Ctx[ExportTodos]) iter.Seq2[Todo, error] {
 	return t.db.All(c, c.Input.User.Org)
 }
 
-r.Handle("export", todos.Export).Get("/export").CLI().Doc(app.Doc{Summary: "Export todos"})
+app.HandleStream(r, "export", todos.Export).Get("/export").CLI().Doc(app.Doc{Summary: "Export todos"})
 ```
 
-- Un comando che restituisce `iter.Seq2[T, error]` su HTTP scrive un array JSON elemento per elemento, sulla CLI una riga per elemento, e su MCP raccoglie tutto in un solo risultato.
-- `body:"raw"` dà `[]byte` (tutto il body) o `io.Reader` (uno stream), come ``CSV io.Reader `body:"raw"` ``. Sulla CLI è stdin. Su MCP è una stringa base64.
+- Un comando che restituisce `iter.Seq2[T, error]`:
+  - su **HTTP** risponde `application/x-ndjson`, una riga JSON per elemento, con flush incrementale. Se l'errore avviene prima del primo elemento, risponde con lo status del problem e `application/problem+json`; se avviene a metà stream, scrive come ultima riga il JSON del problem e chiude lo stream;
+  - sulla **CLI** scrive una riga JSON per elemento (NDJSON);
+  - su **MCP** raccoglie gli elementi in un solo risultato (o `isError` con il problem).
+- `body:"raw"` dà `[]byte` (tutto il body, entro `MaxBody`) o `io.Reader` (uno stream), come ``CSV io.Reader `body:"raw"` ``. Sulla CLI è stdin. Su MCP è una stringa base64.
 
 ## 14. Il piano
 
@@ -357,11 +412,11 @@ r.Handle("export", todos.Export).Get("/export").CLI().Doc(app.Doc{Summary: "Expo
 ```txt
 $ todoapp --plan
 todos.list       GET /todos           cli mcp  read
-  security       main.go:40
-  observability  main.go:41
+  observability  main.go:40
+  security       main.go:41
   session        main.go:45
   authz.need     main.go:47
-todos.delete     DELETE /todos/{id}   cli      destructive
+todos.delete     DELETE /todos/{id}   cli!     destructive
 mcp: todos.list todos.get todos.create todos.update
 ```
 
@@ -369,14 +424,15 @@ mcp: todos.list todos.get todos.create todos.update
 
 ## 15. Test
 
-`app.Call` prova il comando da solo, senza plugin: i campi dei plugin si riempiono a mano. `s.Handler()` con `httptest` prova le op montate con i loro plugin.
+`app.Call` (insieme a `app.CallVoid` e `app.CallStream`) prova il comando da solo, senza plugin: i campi si riempiono a mano. `s.Build()` + `b.Handler()` con `httptest` prova le op montate con i loro plugin senza avviare cron o porte di osservabilità.
 
 ```go
 alice := User{ID: "u1", Org: "acme", Role: "member"}
 title := "Buy milk"
 got, err := app.Call(todos.Update, UpdateTodo{User: alice, ID: "1", Title: &title})
 
-srv := httptest.NewServer(s.Handler())
+b, err := s.Build()
+srv := httptest.NewServer(b.Handler())
 res, _ := http.Get(srv.URL + "/todos/1") // 401: manca il token
 ```
 
@@ -404,9 +460,15 @@ type User struct{ ID, Org, Role string }
 var session = &app.Plugin{
 	Name: "session",
 	Provide: app.Provide(func(c *app.Context) (User, error) {
-		token := os.Getenv("TODOAPP_TOKEN")
+		var token string
 		if r := c.Request(); r != nil {
-			token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			var ok bool
+			token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+			if !ok {
+				return User{}, ErrUnauthenticated
+			}
+		} else {
+			token = os.Getenv("TODOAPP_TOKEN")
 		}
 		if u, ok := verify(token); ok {
 			return u, nil
@@ -421,29 +483,30 @@ func main() {
 	todos := NewTodos(db)
 	roles := authz.Roles{"member": {TodosRead, TodosWrite}}
 	access := authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }})
+	sec := security.New(security.Config{CORS: security.CORS{Origins: []string{"https://todo.example"}}})
 
 	s := app.New(app.WithHTTP(":8080"), app.WithCLI(), app.WithMCP(), app.WithCron())
 	s.Modules(
-		security.New(security.Config{CORS: security.CORS{Origins: []string{"https://todo.example"}}}),
 		observability.New(observability.Config{Addr: ":9090", Ready: observability.Checks{"db": db.Ping}}),
+		sec,
 		access,
 	)
 
-	g := s.Group("todos").Use(session)
+	g := s.Group("todos").Use(session, sec.RateLimit(security.Rate{PerMinute: 120}))
 
-	r := g.Group("").Use(access.Need(TodosRead))
-	r.Handle("list", todos.List).Get("").CLI().MCP().Doc(app.Doc{Summary: "List todos"})
-	r.Handle("get", todos.Get).Get("/{id}").CLI().MCP().
+	r := g.With(access.Need(TodosRead))
+	app.Handle(r, "list", todos.List).Get("").CLI().MCP().Doc(app.Doc{Summary: "List todos"})
+	app.Handle(r, "get", todos.Get).Get("/{id}").CLI().MCP().
 		Doc(app.Doc{Summary: "Get a todo", Errors: []error{ErrNotFound}})
 
-	w := g.Group("").Use(access.Need(TodosWrite))
-	w.Handle("create", todos.Create).Post("").CLI().MCP().Doc(app.Doc{Summary: "Create a todo"})
-	w.Handle("update", todos.Update).Patch("/{id}").CLI().MCP().
+	w := g.With(access.Need(TodosWrite))
+	app.Handle(w, "create", todos.Create).Post("").CLI().MCP().Doc(app.Doc{Summary: "Create a todo"})
+	app.Handle(w, "update", todos.Update).Patch("/{id}").CLI().MCP().
 		Doc(app.Doc{Summary: "Update a todo", Errors: []error{ErrNotFound, ErrNotTheOwner}})
-	w.Handle("delete", todos.Delete).Delete("/{id}").CLI(channel.Confirm(askDelete)).
+	app.HandleVoid(w, "delete", todos.Delete).Delete("/{id}").CLI(channel.Confirm(askDelete)).
 		Doc(app.Doc{Summary: "Delete a todo"})
 
-	s.Group("jobs").Handle("remind", todos.Remind).Cron("0 8 * * *").
+	app.HandleVoid(s.Group("jobs"), "remind", todos.Remind).Cron("0 8 * * *").
 		Doc(app.Doc{Summary: "Remind owners of open todos", Effect: effect.Write})
 	s.Run()
 }
@@ -525,7 +588,14 @@ func (t *Todos) Create(c *app.Ctx[CreateTodo]) (Todo, error) {
 type UpdateTodo struct {
 	User  User
 	ID    string  `path:"id"`
-	Title *string `json:"title"`
+	Title *string `json:"title" validate:"omitnil,min=1,max=200"`
+}
+
+func (in UpdateTodo) Validate() error {
+	if in.Title != nil && *in.Title == "inbox" {
+		return problem.Invalid("title", `"inbox" is reserved`)
+	}
+	return nil
 }
 
 func (t *Todos) Update(c *app.Ctx[UpdateTodo]) (Todo, error) {

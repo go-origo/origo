@@ -50,7 +50,7 @@ func (db *DB) List(ctx context.Context, org string, f Filter) ([]Todo, error) {
 			continue
 		}
 		out = append(out, t)
-		if len(out) == f.Limit {
+		if f.Limit > 0 && len(out) >= f.Limit {
 			break
 		}
 	}
@@ -65,17 +65,37 @@ func (db *DB) Find(ctx context.Context, org, id string) (Todo, bool) {
 }
 
 func (db *DB) Count(ctx context.Context, org string) int {
-	return len(db.sorted(org))
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.countLocked(org)
 }
 
 func (db *DB) Insert(ctx context.Context, t Todo) (Todo, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
-	db.next++
-	t.ID = fmt.Sprintf("t%06d", db.next)
-	t.Created = time.Now().UTC()
-	db.todos[t.ID] = t
-	return t, nil
+	return db.insertLocked(t), nil
+}
+
+func (db *DB) InsertIfUnderLimit(ctx context.Context, max int, t Todo) (Todo, bool, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.countLocked(t.Org) >= max {
+		return Todo{}, false, nil
+	}
+	return db.insertLocked(t), true, nil
+}
+
+func (db *DB) InsertBatchIfUnderLimit(ctx context.Context, org string, max int, items []Todo) ([]Todo, bool, error) {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.countLocked(org)+len(items) > max {
+		return nil, false, nil
+	}
+	out := make([]Todo, 0, len(items))
+	for _, t := range items {
+		out = append(out, db.insertLocked(t))
+	}
+	return out, true, nil
 }
 
 func (db *DB) Save(ctx context.Context, t Todo) error {
@@ -85,12 +105,13 @@ func (db *DB) Save(ctx context.Context, t Todo) error {
 	return nil
 }
 
-func (db *DB) Delete(ctx context.Context, org, id string) {
+func (db *DB) Delete(ctx context.Context, org, id string) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if t, ok := db.todos[id]; ok && t.Org == org {
 		delete(db.todos, id)
 	}
+	return nil
 }
 
 func (db *DB) All(ctx context.Context, org string) iter.Seq2[Todo, error] {
@@ -129,6 +150,24 @@ func (db *DB) PurgeClosed(ctx context.Context, before time.Time) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+func (db *DB) countLocked(org string) int {
+	n := 0
+	for _, t := range db.todos {
+		if t.Org == org {
+			n++
+		}
+	}
+	return n
+}
+
+func (db *DB) insertLocked(t Todo) Todo {
+	db.next++
+	t.ID = fmt.Sprintf("t%06d", db.next)
+	t.Created = time.Now().UTC()
+	db.todos[t.ID] = t
+	return t
 }
 
 func (db *DB) sorted(org string) []Todo {
