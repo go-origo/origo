@@ -16,7 +16,7 @@
 go get github.com/gowuwu/gowuwu
 ```
 
-I pacchetti sono `app`, `channel`, `problem`, `opt`, `authz`, `observability`, `security`, `i18n`, `openapi` e `apptest`. Si importano così: `github.com/gowuwu/gowuwu/app`.
+I pacchetti sono `app`, `channel`, `problem`, `opt`, `authz`, `observability`, `security`, `i18n`, `openapi`, `apptest` e `authztest`. Si importano così: `github.com/gowuwu/gowuwu/app`.
 
 ---
 
