@@ -180,7 +180,7 @@ s.Group("jobs").Handle("remind", todos.Remind).Cron("0 8 * * *").
 
 ## 9. Plugin
 
-Un plugin lavora sulle richieste. È un valore. Questo dà l'utente corrente:
+Un plugin influenza la catena delle op dove lo metti: lavora su ogni richiesta, prima e intorno al comando. È un valore. Questo dà l'utente corrente:
 
 ```go
 type User struct{ ID, Org, Role string }
@@ -203,7 +203,7 @@ var session = &app.Plugin{
 }
 ```
 
-- Il gruppo lo usa con `g.Use(session)`, e da qui ogni input delle todo lo chiede per tipo con un campo `User User`:
+- Il gruppo lo usa con `g := s.Group("todos").Use(session)`, e da qui ogni input delle todo lo chiede per tipo con un campo `User User`:
 
 ```go
 type GetTodo struct {
@@ -224,7 +224,7 @@ type GetTodo struct {
 
 ## 10. Moduli
 
-Un modulo estende tutta l'app. È un valore con metodi opzionali: `Setup(s *app.Server) error`, `Start(ctx) error` e `Stop(ctx) error`.
+Un modulo può intaccare tutta l'app: installa plugin ovunque, monta le sue route, parte e si ferma con il server. Le op e i loro canali restano nel main. È un valore con metodi opzionali: `Setup(s *app.Server) error`, `Start(ctx) error` e `Stop(ctx) error`.
 
 ```go
 s.Modules(
@@ -296,10 +296,8 @@ var (
 roles := authz.Roles{"member": {TodosRead, TodosWrite}}
 access := authz.New(authz.Config[User]{Roles: roles, Role: func(u User) string { return u.Role }})
 
-r := g.Group("")
-r.Use(access.Need(TodosRead))
-w := g.Group("")
-w.Use(access.Need(TodosWrite))
+r := g.Group("").Use(access.Need(TodosRead))  // le op che leggono
+w := g.Group("").Use(access.Need(TodosWrite)) // le op che scrivono
 ```
 
 - `access` è un modulo: va nella stessa chiamata, `s.Modules(..., access)`.
@@ -361,8 +359,8 @@ $ todoapp --plan
 todos.list       GET /todos           cli mcp  read
   security       main.go:40
   observability  main.go:41
-  session        main.go:46
-  authz.need     main.go:49
+  session        main.go:45
+  authz.need     main.go:47
 todos.delete     DELETE /todos/{id}   cli      destructive
 mcp: todos.list todos.get todos.create todos.update
 ```
@@ -431,17 +429,14 @@ func main() {
 		access,
 	)
 
-	g := s.Group("todos")
-	g.Use(session)
+	g := s.Group("todos").Use(session)
 
-	r := g.Group("")
-	r.Use(access.Need(TodosRead))
+	r := g.Group("").Use(access.Need(TodosRead))
 	r.Handle("list", todos.List).Get("").CLI().MCP().Doc(app.Doc{Summary: "List todos"})
 	r.Handle("get", todos.Get).Get("/{id}").CLI().MCP().
 		Doc(app.Doc{Summary: "Get a todo", Errors: []error{ErrNotFound}})
 
-	w := g.Group("")
-	w.Use(access.Need(TodosWrite))
+	w := g.Group("").Use(access.Need(TodosWrite))
 	w.Handle("create", todos.Create).Post("").CLI().MCP().Doc(app.Doc{Summary: "Create a todo"})
 	w.Handle("update", todos.Update).Patch("/{id}").CLI().MCP().
 		Doc(app.Doc{Summary: "Update a todo", Errors: []error{ErrNotFound, ErrNotTheOwner}})
