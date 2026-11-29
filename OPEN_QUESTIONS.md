@@ -96,3 +96,35 @@ Il binding per nome (path se c'è il `{parametro}`, query per GET e DELETE, body
 - **la sorgente**: c'è già con i tag `path`, `query`, `header`, `cookie` e `body`;
 - **il nome sul filo**: `json` cambia il nome nel body, ma va chiarito se vale anche per query, flag CLI e proprietà MCP, oppure se serve un tag per canale;
 - **il nome pubblico del comando**: `.Name` c'è già, ma rinominare un metodo o un campo cambia l'API pubblica senza che nessuno se ne accorga. Un override scritto (`.Name("todos.cleanup")`, `json:"dueAt"`) blocca il nome. Va deciso se in CI basta il confronto con `app.Spec()` o se il framework deve avvisare quando un nome pubblico deriva solo dal nome Go.
+
+---
+
+Le voci 1-5 citano righe e sezioni di `IDEADX-improved.md` al commit `bf641a6`, e alcune API sono cambiate da allora. Le voci sotto si riferiscono alla versione attuale. Il codice provato è in [`prototype/`](prototype/README.md). Dove c'è una proposta, non è ancora decisa.
+
+## 6. Come fa un comando a scegliere lo status HTTP
+
+Sezione 8: `.Status(201)` si scrive fuori dal comando, che quindi non può scegliere lo status in base al risultato. Servono tre cose insieme:
+
+- il comando può scegliere il risultato;
+- OpenAPI conosce in anticipo tutti gli status possibili;
+- il core e il comando non conoscono HTTP.
+
+Proposta: come `gowuwu.NotFound` diventa 404, anche i risultati hanno un significato valido per ogni canale. Il tipo di output dice quali sono possibili, e `web` li trasforma in status. Per esempio `gowuwu.Created[Todo]` diventa 201, mentre `gowuwu.Saved[Todo]` può diventare 200 o 201. Gli altri canali usano solo la `Todo`. I nomi sono da decidere. Una piccola prova fuori dal prototipo funziona, ma non è ancora nel prototipo. Vanno definiti anche redirect, file, header e cookie.
+
+## 7. Perché MCP e tRPC si montano e HTTP no
+
+Sezioni 8 e 9: `web` apre la porta e gestisce le rotte, mentre `mcp` e `trpc` si montano dentro `web` con `app.Mount`. Così `web` ha un ruolo diverso dagli altri canali.
+
+Proposta, non ancora provata: un piccolo pacchetto esterno al core gestisce solo il server HTTP, cioè porta, middleware e path. `web`, `mcp`, `trpc` e i canali della community lo usano tutti allo stesso modo, e il server si crea una volta sola. Nel main non servono più `Mount`: il path è nella config del canale, come `mcp.Config{Path: "/mcp"}`. Un canale apre il suo path solo se almeno un comando è collegato.
+
+## 8. Canali solo sul comando o anche sul gruppo
+
+Oggi `.CLI()`, `.MCP()` e gli altri si scrivono su ogni comando, come `.Get(...)`. Su un gruppo si scriverebbe meno, ma si potrebbero esporre anche comandi aggiunti lì da un modulo. Orientamento attuale: solo sul comando, senza scorciatoie speciali per i canali ufficiali.
+
+## 9. `unsafe` in `app.Call`
+
+`app.Call(ctx, todos.Create, in)` deve sapere a quale istanza di `Todos` appartiene il metodo. Go non offre un modo documentato, quindi il prototipo usa `unsafe` in un solo file. Se il layout interno di Go cambia, le chiamate ai metodi danno errore. Va provato a ogni nuova versione di Go. L'alternativa senza `unsafe` è tenere in una variabile ogni comando da chiamare.
+
+## 10. Utente di un comando chiamato da un handler
+
+Con `app.Call(r.Context(), ...)`, il comando usa lo stesso utente e gli stessi altri dati della richiesta, come la lingua. Un altro utente si imposta con `auth.WithUser`. Va confermato che sia il default giusto.

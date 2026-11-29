@@ -1,0 +1,26 @@
+go 1.27
+
+use (
+	./app
+	./attack
+	./audit
+	./auth
+	./calls
+	./compile
+	./cycle
+	./direct
+	./example
+	./gowuwu
+	./hello
+	./identity
+	./lang
+	./layouts
+	./shop
+	./timeout
+	./todo
+	./topic
+	./trpc
+	./trpcapp
+	./trpchttp
+	./zone
+)
