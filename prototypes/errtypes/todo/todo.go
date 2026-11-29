@@ -17,14 +17,15 @@ type Todo struct {
 var (
 	ErrNotFound = gowuwu.NewError(http.StatusNotFound, "todo not found")
 	ErrReserved = gowuwu.NewError(http.StatusBadRequest, "this title is reserved")
+	ErrTooMany  = gowuwu.NewError(http.StatusTooManyRequests, "too many todos")
 )
 
 type TooMany struct {
 	Max int `json:"max"`
 }
 
-func (TooMany) Error() string { return "too many todos" }
-func (TooMany) Status() int   { return http.StatusTooManyRequests }
+func (TooMany) Error() string { return ErrTooMany.Error() }
+func (TooMany) Unwrap() error { return ErrTooMany }
 
 type Store struct {
 	mu    sync.Mutex

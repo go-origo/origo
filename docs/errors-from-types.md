@@ -14,12 +14,14 @@ Un errore si dichiara sul tipo a cui appartiene, e ogni comando che nomina quel 
 
 Al build, per ogni comando, il framework:
 
-1. legge la firma del comando: tipo di input, tipo di output e campi del `Ctx`;
+1. legge la firma del comando: il tipo di input e i campi del `Ctx`, ma non l'output;
 2. percorre quei tipi, i loro campi embedded e i tipi dei campi, ricorsivamente;
 3. per ogni tipo raccoglie gli errori dichiarati;
 4. toglie i doppioni e scrive il risultato in OpenAPI.
 
-È lo stesso meccanismo che il design usa già per `app.Provide(f, ErrX)`, che documenta l'errore solo nei comandi che usano il valore. Qui lo si estende a input e output.
+È lo stesso meccanismo che il design usa già per `app.Provide(f, ErrX)`, che documenta l'errore solo nei comandi che usano il valore. Qui lo si estende all'input.
+
+L'output resta fuori di proposito. Un comando che restituisce una `Todo` con dentro un `TodoID` non può dare "todo non trovata" solo per questo: se si camminasse anche l'output, `List` mostrerebbe il 404 di `TodoID`.
 
 Le due soluzioni cambiano solo il passo 3: dove sta la dichiarazione. In A è un metodo sul tipo, in B è una registrazione fuori dal tipo.
 
@@ -31,12 +33,13 @@ Il tipo dichiara i suoi errori con un metodo, come fa con `String()` o `MarshalJ
 var (
 	ErrNotFound = gowuwu.NewError(404, "todo not found")
 	ErrReserved = gowuwu.NewError(400, "this title is reserved")
+	ErrTooMany  = gowuwu.NewError(429, "too many todos")
 )
 
 type TooMany struct{ Max int }
 
-func (TooMany) Error() string { return "too many todos" }
-func (TooMany) Status() int   { return 429 }
+func (TooMany) Error() string { return ErrTooMany.Error() }
+func (TooMany) Unwrap() error { return ErrTooMany }
 
 type TodoID struct{ ID int }
 
@@ -84,7 +87,7 @@ g.Put("/{id}", todos.Update)
 ```
 
 - `EditTodo` non dichiara il 404: lo eredita da `TodoID`, che contiene per embedding.
-- `TooMany` è un errore-struct: il suo campo `Max` diventa lo schema del corpo del 429.
+- `TooMany` è un errore-struct: il suo campo `Max` diventa lo schema del corpo del 429. Lo status e il tipo di errore li prende da `ErrTooMany`, restituito da `Unwrap`. Così `errors.Is(err, ErrTooMany)` funziona, e lo status si scrive in un modo solo per tutti gli errori.
 
 ## Soluzione B: registrazione `gowuwu.Errors[T](...)`
 
@@ -138,11 +141,11 @@ Servono solo tre cose che la reflection di Go vede davvero: la firma del comando
 
 Un prototipo completo, con tutte e due le soluzioni, un server HTTP vero, lo spec OpenAPI e i test, sta in `prototypes/errtypes/` (`go test ./...`, `go run ./cmd/spec`).
 
-1. **Dal comando al tipo di input.** `reflect.TypeOf(todos.Get)` dà `func(*Ctx[TodoID]) (Todo, error)`. I generici a runtime sono già istanziati, quindi `Ctx[TodoID]` è un tipo concreto con un campo `In` di tipo `TodoID`: basta `FieldByName("In")`. `Out(0)` dà l'output.
+1. **Dal comando al tipo di input.** `reflect.TypeOf(todos.Get)` dà `func(*Ctx[TodoID]) (Todo, error)`. I generici a runtime sono già istanziati, quindi `Ctx[TodoID]` è un tipo concreto con un campo `In` di tipo `TodoID`: basta `FieldByName("In")`. Il framework cammina il `Ctx` intero, così trova anche i valori dati dalle estensioni.
 2. **Il tipo dice se ha errori.** In A: `reflect.PointerTo(t).Implements(errorer)`. Si controlla `*T` perché il suo insieme di metodi comprende anche quelli con receiver puntatore. In B: una ricerca nella mappa `map[reflect.Type][]error`.
 3. **Il metodo si chiama su un valore zero.** `reflect.New(t).Interface().(Errorer).Errors()`. Funziona perché `Errors()` restituisce una lista fissa e non legge i campi.
 4. **Si visitano tutti i campi.** `NumField()` e `Field(i).Type`, ricorsivamente, con una mappa `seen` contro cicli e doppioni. Così `EditTodo` prende il 404 di `TodoID` anche se definisce un suo `Errors()` che nasconde quello promosso.
-5. **Gli errori-struct danno lo schema.** I campi esportati di `TooMany` diventano il corpo del 429. Lo status viene da `Status() int`.
+5. **Gli errori-struct danno lo schema.** I campi esportati di `TooMany` diventano il corpo del 429. Lo status viene dall'errore restituito da `Unwrap()`, letto con `errors.As`. Funziona già sul valore zero `TooMany{}`.
 6. **Gira una volta, al build.** A runtime non costa niente.
 
 Sul linker: il framework deve usare una type assertion a un'interfaccia nota (`.(Errorer)`), mai `MethodByName`. Con `MethodByName` il linker deve tenere tutti i metodi esportati del programma e il binario cresce. Con l'assertion tiene solo i metodi `Errors() []error`.
@@ -211,6 +214,6 @@ A come strada normale, B solo per i tipi che non sono nostri. Nel framework sono
 Da decidere:
 
 - [ ] `.Errors(...)` sulle rotte resta per i casi rari o sparisce del tutto?
-- [ ] Lo status degli errori-struct viene da un metodo `Status() int` o da un tag sul tipo?
+- [x] Lo status degli errori-struct viene da `Unwrap()` verso un errore del framework, lo stesso modo usato per tutti gli altri. Niente `Status() int` sui tipi dell'app.
 - [ ] Se lo stesso tipo dichiara errori sia con il metodo sia con la registrazione: si sommano o l'app non parte?
 - [ ] La registrazione B è globale o legata all'app (`gowuwu.Errors[T](app, ...)`), così i test non condividono stato?

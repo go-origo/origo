@@ -106,7 +106,7 @@ func (a *App) build() {
 		if len(fields(r.in)) > 0 {
 			errs = append(errs, ErrInvalid)
 		}
-		errs = append(errs, collectErrors(r.in, r.out)...)
+		errs = append(errs, collectErrors(r.ctx)...)
 		r.errs = dedupe(append(errs, errInternal))
 	}
 }

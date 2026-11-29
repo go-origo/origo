@@ -3,6 +3,7 @@ package errtypes_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"errtypes/appa"
 	"errtypes/appb"
 	"errtypes/gowuwu"
+	"errtypes/todo"
 )
 
 type spec map[string]any
@@ -82,6 +84,9 @@ func TestSpecErrors(t *testing.T) {
 		max := tooMany["properties"].(map[string]any)["max"].(map[string]any)
 		if max["type"] != "integer" || !slices.Contains(tooMany["required"].([]any), any("max")) {
 			t.Errorf("%s POST /todos 429 schema has no required integer max: %v", name, tooMany)
+		}
+		if !errors.Is(todo.TooMany{Max: 1}, todo.ErrTooMany) {
+			t.Errorf("TooMany does not unwrap to ErrTooMany")
 		}
 
 		update := s.responses("/todos/{id}", "PUT")
@@ -161,12 +166,24 @@ func (Net) Ping(c *gowuwu.Ctx[Ping]) (string, error) {
 	return "pong", nil
 }
 
+type Host struct {
+	Name string `json:"name" validate:"required"`
+}
+
+func (Net) Resolve(c *gowuwu.Ctx[Host]) (netip.Addr, error) {
+	return netip.MustParseAddr("10.0.0.1"), nil
+}
+
 func TestForeignTypeWithB(t *testing.T) {
 	app := gowuwu.New("net", "1.0.0")
 	app.Post("/ping", Net{}.Ping)
+	app.Get("/resolve", Net{}.Resolve)
 	s := specOf(t, app)
 	if got := codes(s.responses("/ping", "POST")); !slices.Equal(got, []string{"200", "400", "422", "500"}) {
 		t.Fatalf("responses %v", got)
+	}
+	if got := codes(s.responses("/resolve", "GET")); !slices.Equal(got, []string{"200", "400", "500"}) {
+		t.Fatalf("output types must not add errors, got %v", got)
 	}
 
 	srv := httptest.NewServer(app.Handler())
