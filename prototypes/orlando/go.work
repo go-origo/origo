@@ -1,0 +1,8 @@
+go 1.27
+
+use (
+	./checks/body
+	./checks/go-error-bug
+	./example
+	./gowuwu
+)

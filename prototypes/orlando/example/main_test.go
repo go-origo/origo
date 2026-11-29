@@ -1,0 +1,367 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"example.com/todoapp/api"
+	"example.com/todoapp/app"
+	"example.com/todoapp/auth"
+	"example.com/todoapp/health"
+	"example.com/todoapp/ops"
+	"example.com/todoapp/reports"
+	"example.com/todoapp/todos"
+	"example.com/todoapp/topic"
+	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/web"
+)
+
+func init() { slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil))) }
+
+func TestHTTP(t *testing.T) {
+	h, err := routes(&todos.Service{}).Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []struct {
+		method, path, body, who string
+		status                  int
+		part                    string
+	}{
+		{"POST", "/todos", `{"title":" Milk "}`, "ada", 201, `{"id":1,"title":"Milk","by":"ada"}`},
+		{"POST", "/todos", `{"title":"Milk"}`, "", 401, `"code":"sign_in_first","detail":"sign in first"`},
+		{"POST", "/todos", `{}`, "ada", 400, `"code":"invalid_input"`},
+		{"POST", "/todos", `{"title":"inbox"}`, "ada", 400, `"code":"title_reserved"`},
+		{"POST", "/todos", `{"title":"paid"}`, "ada", 402, `"code":"no_credit","detail":"no credit left"`},
+		{"POST", "/todos", `{"title":"many"}`, "ada", 429, `"max":500`},
+		{"GET", "/todos", "", "", 200, `[{"id":1`},
+		{"GET", "/todos/99", "", "", 404, `"code":"todo_not_found"`},
+		{"PUT", "/todos/1", `{"title":"x"}`, "", 200, `{"id":1,"title":"x"`},
+		{"PUT", "/todos/2", `{"title":"x"}`, "", 201, `{"id":2`},
+		{"PUT", "/todos/3", `{"title":"x"}`, "", 500, `"code":"internal"`},
+		{"POST", "/todos/9/archive", "", "", 409, `"code":"already_archived"`},
+		{"GET", "/todos/export", "", "", 200, "1,Milk"},
+		{"POST", "/logout", "", "", 204, ""},
+		{"POST", "/session", `{"name":"ada","password":"right"}`, "", 200, `{"token":"ada"}`},
+		{"POST", "/session", `{"name":"ada","password":"no"}`, "", 401, `"code":"wrong_password"`},
+		{"GET", "/session", "", "ada", 200, `{"name":"ada"}`},
+		{"GET", "/session", "", "", 401, `"code":"sign_in_first"`},
+		{"GET", "/nothing", "", "", 404, `"code":"not_found"`},
+		{"POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"todo_get","arguments":{"id":1}}}`, "", 200, "Milk"},
+		{"POST", "/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"todo_get","arguments":{"id":99}}}`, "", 200, "todo not found"},
+		{"POST", "/sweep", "", "", 500, `"code":"internal"`},
+	} {
+		r := httptest.NewRequest(x.method, x.path, strings.NewReader(x.body))
+		r.Header.Set("Content-Type", "application/json")
+		if x.who != "" {
+			r.Header.Set("Authorization", x.who)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		hd := w.Header()
+		t.Logf("%-6s %-18s %d %s | type=%s location=%s link=%s cookie=%s retry=%s", x.method, x.path, w.Code, strings.TrimSpace(w.Body.String()), hd.Get("Content-Type"), hd.Get("Location"), hd.Get("Link"), hd.Get("Set-Cookie"), hd.Get("Retry-After"))
+		if w.Code != x.status || !strings.Contains(w.Body.String(), x.part) {
+			t.Errorf("want %d %s", x.status, x.part)
+		}
+	}
+}
+
+func TestCall(t *testing.T) {
+	a := routes(&todos.Service{})
+	if err := a.Build(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := auth.WithUser(t.Context(), auth.User{Name: "bob"})
+	out, err := reports.Make(ctx, a, " Tea ")
+	if err != nil || out.Title != "Tea" || out.Location != "/todos/1" {
+		t.Error(out, err)
+	}
+	if _, err := reports.Make(t.Context(), a, "Tea"); !errors.Is(err, auth.SignInFirst{}) {
+		t.Error(err)
+	}
+	_, err = a.Call(ctx, api.TodoCommands.Create, api.NewTodo{Title: "many"})
+	if many, ok := errors.AsType[api.TooManyTodos](err); !ok || many.Max != 500 || err.Error() != "too many todos" {
+		t.Error(err)
+	}
+	if _, err := a.Call(ctx, api.TodoCommands.Get, api.TodoID{ID: 99}); !errors.Is(err, api.TodoNotFound{}) || err.Error() != "db: todo not found" {
+		t.Error(err)
+	}
+	if _, err := a.Call(ctx, auth.SessionCommands.Me, nil); err != nil {
+		t.Error(err)
+	}
+	if _, err := reports.Make(ctx, a, ""); err == nil {
+		t.Error("empty title")
+	}
+}
+
+type quick struct{ api.TodoCommands } // a decorator: it changes one command, the rest goes through
+
+func (quick) Get(c *app.Ctx[api.TodoID]) (api.Todo, gowuwu.Err[api.TodoNotFound]) {
+	return api.Todo{ID: 42}, nil
+}
+
+func TestDecorator(t *testing.T) {
+	a := routes(quick{&todos.Service{}})
+	if err := a.Build(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Call(t.Context(), api.TodoCommands.Get, api.TodoID{ID: 1})
+	list, err2 := a.Call(t.Context(), api.TodoCommands.List, nil)
+	if got.ID != 42 || err != nil || len(list.Todos) != 1 || err2 != nil {
+		t.Error(got, err, list, err2)
+	}
+}
+
+func TestCLI(t *testing.T) {
+	s := &todos.Service{}
+	run := func(answer string, args ...string) (string, error) {
+		var out bytes.Buffer
+		cli.Out, cli.In = &out, strings.NewReader(answer)
+		err := routes(s).Exec(t.Context(), args...)
+		return out.String(), err
+	}
+	for _, x := range []struct {
+		answer, args string
+		deleted      int
+	}{
+		{"n\n", "todo delete 7", 0}, {"y\n", "todo delete 7", 1}, {"", "todo delete 8 --yes", 2}, {"y\n", "todo delete 500", 2},
+	} {
+		out, err := run(x.answer, strings.Fields(x.args)...)
+		t.Logf("%-22s out=%q err=%v deleted=%v", x.args, out, err, s.Deleted)
+		if len(s.Deleted) != x.deleted {
+			t.Error("deleted", s.Deleted)
+		}
+	}
+	out, err := run("", "todo", "logout")
+	t.Logf("logout out=%q err=%v", out, err)
+	if strings.Contains(out, "SECRET") {
+		t.Error("the cookie was printed")
+	}
+	out, err = run("", "--meta", "Authorization=ada", "todo", "create", "Milk")
+	t.Logf("create out=%s err=%v", strings.Join(strings.Fields(out), ""), err)
+}
+
+func TestTopic(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	got := make(chan error, 3)
+	cfg := topic.Config{Subscribe: func(_ context.Context, name string, handle func([]byte) error) {
+		go func() { got <- handle([]byte(`{"title":"x"}`)); got <- handle([]byte(`{"title":1}`)); cancel() }()
+	}}
+	a := newApp(cfg, web.Config{Addr: "127.0.0.1:0"})
+	a.Bind[api.TodoCommands](&todos.Service{})
+	a.Use(todoRoutes)
+	a.Add(api.TodoCommands.Logout)
+	a.Add(api.TodoCommands.Sweep)
+	if err := a.Exec(ctx); err != nil {
+		t.Error(err)
+	}
+	t.Log("topic, nobody signed in:", <-got, "|", <-got)
+}
+
+func TestSpecWithoutImplementation(t *testing.T) {
+	spec, err := routes(nil).Spec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(t.TempDir(), "openapi.json"), spec, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := routes(nil).Exec(t.Context()); err == nil || !strings.Contains(err.Error(), "Bind") {
+		t.Error(err)
+	}
+}
+
+type (
+	Copied struct {
+		gowuwu.NotFound[api.TodoNotFound]
+	}
+	NoStatus struct{ gowuwu.Fail[NoStatus] }
+	BadCode  struct {
+		gowuwu.Fail[BadCode] `status:"400" code:"Bad Code"`
+	}
+	SameCode struct {
+		gowuwu.Fail[SameCode] `status:"400" code:"todo_not_found"`
+	}
+)
+
+type BadCommands interface {
+	One(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err4[Copied, NoStatus, BadCode, SameCode])
+	Two(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err2[api.TodoNotFound, SameCode])
+	Three(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err[*SameCode])
+	Forgotten(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
+}
+
+func newApp(configs ...any) *app.App {
+	return gowuwu.NewApp[app.App](append(configs, auth.Config{FindUser: findUser})...)
+}
+
+func TestBuildErrors(t *testing.T) {
+	show := func(name string, err error) {
+		if t.Logf("%s:\n%v", name, err); err == nil {
+			t.Error(name)
+		}
+	}
+	a := newApp()
+	a.Add(BadCommands.One)
+	a.Add(BadCommands.Two)
+	a.Add(BadCommands.Three)
+	show("bad errors", a.Build())
+	b := newApp()
+	b.Add(GoodCommands.Two)
+	show("forgotten command", b.Build())
+	show("no config", gowuwu.NewApp[app.App]().Build())
+	show("unknown config", newApp(struct{ X int }{}).Build())
+	show("extension needs web", gowuwu.New().Use(health.Check).Build())
+	c := newApp()
+	c.Command(auth.SessionCommands.Me).CLI()
+	show("command not added", c.Build())
+	_, err := routes(nil).Handler()
+	show("no Bind", err)
+}
+
+type GoodCommands interface {
+	Two(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
+	Forgotten(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
+}
+
+type OneCommands interface {
+	Run(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors)
+}
+type OtherCommands interface {
+	Run(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors)
+}
+type ran struct{}
+
+func (ran) Run(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors) { return "ok", nil }
+
+// An extension acts where it is used: on that App and below, not above or beside it.
+func TestScope(t *testing.T) {
+	var log []string
+	mark := func(s string) func(*gowuwu.App) {
+		return func(a *gowuwu.App) {
+			a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error { log = append(log, s); return next(c) })
+		}
+	}
+	a := newApp()
+	a.Bind[OneCommands](ran{})
+	a.Bind[OtherCommands](ran{})
+	a.Use(mark("all"))
+	admin := a.New().Use(mark("admin"))
+	admin.Add(OneCommands.Run).Use(mark("command"))
+	a.Add(OtherCommands.Run)
+	if err := a.Build(); err != nil {
+		t.Fatal(err)
+	}
+	a.Call(t.Context(), OneCommands.Run, nil)
+	a.Call(t.Context(), OtherCommands.Run, nil)
+	if got := strings.Join(log, " "); got != "all admin command all" {
+		t.Error(got)
+	}
+}
+
+func TestFullExtension(t *testing.T) {
+	var mu sync.Mutex
+	var log []string
+	add := func(s string) { mu.Lock(); defer mu.Unlock(); log = append(log, s) }
+	worked := make(chan bool)
+	monitor := ops.Monitor(func() func() { add("open"); return func() { add("close") } },
+		func() { add("work"); close(worked) }, func(name string) { add(name) })
+
+	h, err := routes(&todos.Service{}).Use(monitor).Use(health.Check).Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/health", nil))
+	if w.Body.String() != "ok" || !slices.Contains(log, "todo.create") || !slices.Contains(log, "session.signIn") {
+		t.Error(w.Body, log)
+	}
+	log = nil
+
+	t.Setenv("PORT", "0")
+	a := newApp(topic.Config{Subscribe: func(context.Context, string, func([]byte) error) {}}, web.Config{Addr: "127.0.0.1:0"})
+	a.Bind[OneCommands](ran{})
+	a.Use(monitor)
+	a.Add(OneCommands.Run).Get("/x")
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { <-worked; cancel() }()
+	if err := a.Exec(ctx); err != nil {
+		t.Error(err)
+	}
+	t.Log("run:", log)
+	if i, j, k := slices.Index(log, "open"), slices.Index(log, "work"), slices.Index(log, "close"); i < 0 || j < i || k < j {
+		t.Error("order", log)
+	}
+}
+
+func TestCron(t *testing.T) {
+	runs := make(chan bool, 100)
+	a := newApp(web.Config{Addr: "127.0.0.1:0"})
+	a.Bind[OneCommands](ran{})
+	a.Use(func(a *gowuwu.App) {
+		a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error {
+			runs <- c.Channel() == "cron"
+			return next(c)
+		})
+	})
+	a.Add(OneCommands.Run).Cron("@every 10ms")
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	go func() { <-runs; <-runs; cancel() }()
+	if err := a.Exec(ctx); err != nil || ctx.Err() != context.Canceled {
+		t.Error(err, ctx.Err())
+	}
+}
+
+// An app with only the CLI. auth and ops work there too, without HTTP.
+type cliApp struct {
+	gowuwu.Core[cliApp]
+	cli.CommandLine[cliApp]
+	auth.Auth[cliApp]
+}
+
+func TestWithoutHTTP(t *testing.T) {
+	run := func(connect bool, args ...string) (string, []string, error) {
+		var out bytes.Buffer
+		var log []string
+		cli.Out = &out
+		a := gowuwu.NewApp[cliApp](auth.Config{FindUser: findUser, Login: login})
+		a.Use(ops.Monitor(func() func() { log = append(log, "open"); return func() { log = append(log, "close") } }, func() {}, func(string) {}))
+		if connect {
+			a.Command(auth.SessionCommands.SignIn).CLI()
+			a.Command(auth.SessionCommands.Me).CLI()
+		}
+		err := a.Exec(t.Context(), args...)
+		return strings.Join(strings.Fields(out.String()), ""), log, err
+	}
+	for _, x := range []struct {
+		args, out, err string
+	}{
+		{"session signIn ada right", `{"token":"ada"}`, ""},
+		{"session signIn ada no", "", "wrong password"},
+		{"--meta Authorization=ada session me", `{"name":"ada"}`, ""},
+		{"session me", "", "sign in first"},
+	} {
+		out, log, err := run(true, strings.Fields(x.args)...)
+		t.Logf("%-38s out=%s err=%v %v", x.args, out, err, log)
+		if out != x.out || (err == nil) != (x.err == "") || err != nil && err.Error() != x.err || strings.Join(log, " ") != "open close" {
+			t.Error("want", x.out, x.err)
+		}
+	}
+	if out, _, err := run(false, "session", "me"); err == nil || out != "" {
+		t.Error("a command nobody connected can run:", out)
+	}
+}
