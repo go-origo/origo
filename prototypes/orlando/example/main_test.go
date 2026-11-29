@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"example.com/todoapp/api"
 	"example.com/todoapp/app"
 	"example.com/todoapp/auth"
 	"example.com/todoapp/health"
@@ -91,11 +90,11 @@ func TestCall(t *testing.T) {
 	if _, err := reports.Make(t.Context(), a, "Tea"); !errors.Is(err, auth.SignInFirst{}) {
 		t.Error(err)
 	}
-	_, err = a.Call(ctx, api.TodoCommands.Create, api.NewTodo{Title: "many"})
-	if many, ok := errors.AsType[api.TooManyTodos](err); !ok || many.Max != 500 || err.Error() != "too many todos" {
+	_, err = a.Call(ctx, todos.TodoCommands.Create, todos.NewTodo{Title: "many"})
+	if many, ok := errors.AsType[todos.TooManyTodos](err); !ok || many.Max != 500 || err.Error() != "too many todos" {
 		t.Error(err)
 	}
-	if _, err := a.Call(ctx, api.TodoCommands.Get, api.TodoID{ID: 99}); !errors.Is(err, api.TodoNotFound{}) || err.Error() != "db: todo not found" {
+	if _, err := a.Call(ctx, todos.TodoCommands.Get, todos.TodoID{ID: 99}); !errors.Is(err, todos.TodoNotFound{}) || err.Error() != "db: todo not found" {
 		t.Error(err)
 	}
 	if _, err := a.Call(ctx, auth.SessionCommands.Me, nil); err != nil {
@@ -106,10 +105,10 @@ func TestCall(t *testing.T) {
 	}
 }
 
-type quick struct{ api.TodoCommands } // a decorator: it changes one command, the rest goes through
+type quick struct{ todos.TodoCommands } // a decorator: it changes one command, the rest goes through
 
-func (quick) Get(c *app.Ctx[api.TodoID]) (api.Todo, gowuwu.Err[api.TodoNotFound]) {
-	return api.Todo{ID: 42}, nil
+func (quick) Get(c *app.Ctx[todos.TodoID]) (todos.Todo, gowuwu.Err[todos.TodoNotFound]) {
+	return todos.Todo{ID: 42}, nil
 }
 
 func TestDecorator(t *testing.T) {
@@ -117,8 +116,8 @@ func TestDecorator(t *testing.T) {
 	if err := a.Build(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := a.Call(t.Context(), api.TodoCommands.Get, api.TodoID{ID: 1})
-	list, err2 := a.Call(t.Context(), api.TodoCommands.List, nil)
+	got, err := a.Call(t.Context(), todos.TodoCommands.Get, todos.TodoID{ID: 1})
+	list, err2 := a.Call(t.Context(), todos.TodoCommands.List, nil)
 	if got.ID != 42 || err != nil || len(list.Todos) != 1 || err2 != nil {
 		t.Error(got, err, list, err2)
 	}
@@ -149,7 +148,7 @@ func TestCLI(t *testing.T) {
 	if strings.Contains(out, "SECRET") {
 		t.Error("the cookie was printed")
 	}
-	out, err = run("", "--meta", "Authorization=ada", "todo", "create", "Milk")
+	out, err = run("", "todo", "create", "Milk", "--authorization", "ada")
 	t.Logf("create out=%s err=%v", strings.Join(strings.Fields(out), ""), err)
 }
 
@@ -161,10 +160,10 @@ func TestTopic(t *testing.T) {
 		go func() { got <- handle([]byte(`{"title":"x"}`)); got <- handle([]byte(`{"title":1}`)); cancel() }()
 	}}
 	a := newApp(cfg, web.Config{Addr: "127.0.0.1:0"})
-	a.Bind[api.TodoCommands](&todos.Service{})
+	a.Bind[todos.TodoCommands](&todos.Service{})
 	a.Use(todoRoutes)
-	a.Add(api.TodoCommands.Logout)
-	a.Add(api.TodoCommands.Sweep)
+	a.Add(todos.TodoCommands.Logout)
+	a.Add(todos.TodoCommands.Sweep)
 	if err := a.Exec(ctx); err != nil {
 		t.Error(err)
 	}
@@ -186,7 +185,7 @@ func TestSpecWithoutImplementation(t *testing.T) {
 
 type (
 	Copied struct {
-		gowuwu.NotFound[api.TodoNotFound]
+		gowuwu.NotFound[todos.TodoNotFound]
 	}
 	NoStatus struct{ gowuwu.Fail[NoStatus] }
 	BadCode  struct {
@@ -199,7 +198,7 @@ type (
 
 type BadCommands interface {
 	One(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err4[Copied, NoStatus, BadCode, SameCode])
-	Two(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err2[api.TodoNotFound, SameCode])
+	Two(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err2[todos.TodoNotFound, SameCode])
 	Three(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err[*SameCode])
 	Forgotten(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
 }
@@ -252,14 +251,14 @@ func TestScope(t *testing.T) {
 	var log []string
 	mark := func(s string) func(*gowuwu.App) {
 		return func(a *gowuwu.App) {
-			a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error { log = append(log, s); return next(c) })
+			a.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error { log = append(log, s); return next(c) })
 		}
 	}
 	a := newApp()
 	a.Bind[OneCommands](ran{})
 	a.Bind[OtherCommands](ran{})
 	a.Use(mark("all"))
-	admin := a.New().Use(mark("admin"))
+	admin := a.Branch().Use(mark("admin"))
 	admin.Add(OneCommands.Run).Use(mark("command"))
 	a.Add(OtherCommands.Run)
 	if err := a.Build(); err != nil {
@@ -312,7 +311,7 @@ func TestCron(t *testing.T) {
 	a := newApp(web.Config{Addr: "127.0.0.1:0"})
 	a.Bind[OneCommands](ran{})
 	a.Use(func(a *gowuwu.App) {
-		a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error {
+		a.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
 			runs <- c.Channel() == "cron"
 			return next(c)
 		})
@@ -352,7 +351,7 @@ func TestWithoutHTTP(t *testing.T) {
 	}{
 		{"session signIn ada right", `{"token":"ada"}`, ""},
 		{"session signIn ada no", "", "wrong password"},
-		{"--meta Authorization=ada session me", `{"name":"ada"}`, ""},
+		{"session me --authorization ada", `{"name":"ada"}`, ""},
 		{"session me", "", "sign in first"},
 	} {
 		out, log, err := run(true, strings.Fields(x.args)...)

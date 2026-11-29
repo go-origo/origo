@@ -43,9 +43,6 @@ func (r *Routes[S]) Path(path string) *S {
 	return r.Set(prefix(path))
 }
 
-// Status replaces the status of a command's route: 200, or 204 without output.
-func (r *Routes[S]) Status(code int) *S { return r.SetCommand(Status(code)) }
-
 // Middleware adds net/http middleware to every route below.
 func (r *Routes[S]) Middleware(m ...func(http.Handler) http.Handler) *S {
 	return r.Append(middleware(m))
@@ -115,7 +112,7 @@ func (r *Routes[S]) Mount(pattern string, h http.Handler) *S {
 	return r.At(r.Here())
 }
 
-// Handler builds the app and returns the routes below this place: the app, a group or one
+// Handler builds the app and returns the routes below this place: an App or one
 // command. It opens no port.
 func (r *Routes[S]) Handler() (http.Handler, error) {
 	here := r.Here()
@@ -151,9 +148,6 @@ type (
 		pattern string
 		h       http.Handler
 	}
-
-	// Status is an HTTP status.
-	Status int
 )
 
 // ---- building --------------------------------------------------------------
@@ -204,12 +198,8 @@ func (*Routes[S]) Setup(app *gowuwu.App) {
 }
 
 func (s *server) connect(cmd *gowuwu.Command) error {
-	status, hasStatus := cmd.Find[Status]()
 	rt, ok := cmd.Find[route]()
 	if !ok {
-		if hasStatus {
-			return errors.New("Status needs a route: add Get, Post...")
-		}
 		return nil
 	}
 	var path strings.Builder
@@ -223,12 +213,15 @@ func (s *server) connect(cmd *gowuwu.Command) error {
 	if !strings.HasPrefix(rt.path, "/") {
 		return fmt.Errorf("the path %q must start with /", rt.path)
 	}
-	e := &endpoint{route: rt, status: int(status)}
+	e := &endpoint{route: rt}
 	name := strings.TrimSpace(rt.method + " " + rt.path)
 	cmd.Expose("http", name)
 	s.endpoints[cmd] = e
 	if rt.raw {
 		cmd.Name = name
+		if len(cmd.Fields) > 0 {
+			return fmt.Errorf("a rule needs the input %q, but a handler has no input: rules above it can only use headers and cookies", cmd.Fields[0].Name)
+		}
 		return nil
 	}
 	if e.status == 0 {

@@ -114,7 +114,6 @@ func (a *Core[S]) Add[C any, A AnyApp, I, O any, L failures](cmd func(C, *AppCtx
 		out, err := cmd(impl, x)
 		return out, err
 	})
-	n.cmd.fn, n.cmd.method = nil, false // Call doesn't use it
 	n.cmd.Name = name
 	var errs L
 	for _, f := range errs.failures() {

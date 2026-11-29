@@ -269,14 +269,15 @@ func readJSON(data []byte, fields []Field) (map[string]Raw, error) {
 	return known, nil
 }
 
-func (c *Command) decode(call *Call) error {
+// decode reads, prepares and checks an input. Commands and rules both use it.
+func decode(call *Call, input any, fields []Field, read func(Field) (Raw, bool, error)) error {
 	bad := badInput("the input is not valid")
-	in := reflect.ValueOf(call.in).Elem()
-	for _, f := range c.fields {
-		if call.req.Read == nil {
+	in := reflect.ValueOf(input).Elem()
+	for _, f := range fields {
+		if read == nil {
 			break
 		}
-		raw, ok, err := call.req.Read(f)
+		raw, ok, err := read(f)
 		if err != nil {
 			return &readError{err}
 		}
@@ -290,16 +291,16 @@ func (c *Command) decode(call *Call) error {
 		return bad
 	}
 	if call.req.Prepare != nil {
-		if err := call.req.Prepare(call.in); err != nil {
+		if err := call.req.Prepare(input); err != nil {
 			return err
 		}
 	}
-	if t, ok := call.in.(interface{ InTransform(context.Context) error }); ok {
+	if t, ok := input.(interface{ InTransform(context.Context) error }); ok {
 		if err := t.InTransform(call); err != nil {
 			return err
 		}
 	}
-	for _, f := range c.fields {
+	for _, f := range fields {
 		if msg := f.check(in.FieldByIndex(f.index)); msg != "" {
 			bad.Fields = append(bad.Fields, FieldError{f.Name, msg})
 		}

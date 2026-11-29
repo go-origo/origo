@@ -70,7 +70,7 @@ func (e *endpoint) handler(cmd *gowuwu.Command) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			x := &exchange{w: &reply{ResponseWriter: w}, r: r}
 			err := cmd.Run(context.WithValue(r.Context(), exchangeKey{}, x),
-				gowuwu.Request{Channel: "http", Meta: r.Header.Get, SetMeta: w.Header().Set},
+				gowuwu.Request{Channel: "http", Header: r.Header.Get, Cookie: cookieOf(r)},
 				func(any) error { return nil })
 			if err != nil && x.w.started { // too late for an error, so don't let it look complete
 				slog.Error("a rule failed after the handler had answered", "handler", cmd.Name, "error", err)
@@ -87,7 +87,7 @@ func (e *endpoint) handler(cmd *gowuwu.Command) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in := input{e: e, w: w, r: r, query: r.URL.Query()}
 		stream := streamer{e: e, w: w, r: r}
-		req := gowuwu.Request{Channel: "http", Meta: r.Header.Get, SetMeta: w.Header().Set, Read: in.read}
+		req := gowuwu.Request{Channel: "http", Header: r.Header.Get, Cookie: cookieOf(r), Read: in.read}
 		status := e.status
 		req.Details = func(out any) (err error) { status, err = e.details(w, out); return err }
 		err := cmd.Run(r.Context(), req, func(out any) error {
@@ -121,6 +121,16 @@ func (e *endpoint) handler(cmd *gowuwu.Command) http.Handler {
 			stream.start() // it may have had no items
 		}
 	})
+}
+
+func cookieOf(r *http.Request) func(string) string {
+	return func(name string) string {
+		c, err := r.Cookie(name)
+		if err != nil {
+			return ""
+		}
+		return c.Value
+	}
 }
 
 // input reads the fields of one request.

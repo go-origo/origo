@@ -7,9 +7,7 @@ import (
 	"iter"
 	"log/slog"
 	"reflect"
-	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
@@ -28,17 +26,18 @@ type Stream[T any] = iter.Seq2[T, error]
 
 // ---- what extension authors write -----------------------------------------
 
-// Wrapper runs around a command, on every channel and in every Call. next returns when the
+// wrapper runs around a command, on every channel and in every Call. next returns when the
 // command is done: for a stream, after the last item was sent. Its error can also be a panic
 // or a Must method below. A wrapper can read or replace c.Output.
-type Wrapper = func(c *Call, next Next) error
+type wrapper = func(c *Call, next Next) error
 type Next = func(ctx context.Context) error
 
 // Command is one command and everything that applies to it. Changing its fields after Build
 // doesn't change how it runs.
 type Command struct {
 	Name, Doc string
-	Fields    []Field
+	Fields    []Field // of the command's input, and of its rules' inputs
+	Outside   []Outside
 	Errors    []*Error
 	In, Out   reflect.Type // In is nil without input. Out is nil without output, or a stream's item
 	Output    reflect.Type // the whole output. Out is only its body
@@ -46,16 +45,13 @@ type Command struct {
 	At        string // file:line of Add
 
 	node   *node
-	wraps  []Wrapper
+	wraps  []wrapper
 	app    reflect.Type // the App of AppCtx[App, In], or nil
-	fn     funcPtr      // how Call recognises it. nil for an endpoint
-	method bool         // fn is a method value that captured only a pointer
 	run    func(call *Call, in any) (any, error)
 	newIn  func() any
 	fields []Field // the pipeline uses these three, not the public ones
 	out    reflect.Type
 	stream bool
-	bare   bool // made by Test
 	on     map[string]string
 	only   string
 	body   body
@@ -74,7 +70,11 @@ func (c *Command) open() {
 }
 
 // Wrap adds code around this command. Later wrappers are closer to the command.
-func (c *Command) Wrap(w Wrapper) { c.open(); c.wraps = append(c.wraps, w) }
+func (c *Command) Wrap(w func(c *Ctx[NoInput], next Next) error) {
+	c.wrap(func(call *Call, next Next) error { return w(&Ctx[NoInput]{call: call}, next) })
+}
+
+func (c *Command) wrap(w wrapper) { c.open(); c.wraps = append(c.wraps, w) }
 
 // Expose says where a channel offers this command. Run refuses every other channel, and two
 // commands can't share an address.
@@ -152,23 +152,6 @@ func (c *Call) Channel() string {
 	return c.req.Channel
 }
 
-// Meta reads what a channel received with the input, such as an HTTP header or --meta on
-// the CLI. In a call from Go it is empty, except in a handler, which shares its own. Use
-// Value.With to give something else.
-func (c *Call) Meta(key string) string {
-	if c == nil || c.state == nil || c.req.Meta == nil {
-		return ""
-	}
-	return c.req.Meta(key)
-}
-
-// SetMeta adds something to the reply, such as an HTTP header. Channels may ignore it.
-func (c *Call) SetMeta(key, value string) {
-	if c != nil && c.state != nil && c.req.SetMeta != nil {
-		c.req.SetMeta(key, value)
-	}
-}
-
 // Find is Command.Find for the command that is running.
 func (c *Call) Find[T any]() (v T, ok bool) {
 	if c == nil || c.state == nil {
@@ -182,10 +165,7 @@ func (c *Call) Input() (any, error) {
 	if c == nil || c.state == nil {
 		return nil, errNoCall
 	}
-	if c.cmd.bare {
-		return c.in, nil
-	}
-	_, err := c.get(c.root, inputKey{}, "input", func(c *Call) (any, error) { return nil, c.cmd.decode(c) })
+	_, err := c.get(c.root, inputKey{}, "input", func(c *Call) (any, error) { return nil, decode(c, c.in, c.cmd.fields, c.req.Read) })
 	if err != nil {
 		return nil, err
 	}
@@ -220,7 +200,6 @@ var (
 
 	// Only F, T.M-fm and (*T).M-fm are names the user wrote. A closure can be called wrap.func1,
 	// but also wrap.1 after inlining, so it is safer to list what is accepted.
-	named = regexp.MustCompile(`^[\pL_][\pL\pN_]*(\[\.\.\.\])?$|^(\(\*)?[\pL_][\pL\pN_]*(\[\.\.\.\])?\)?\.[\pL_][\pL\pN_]*-fm$`)
 )
 
 func newCommand[A AnyApp, I, O any](n *node, fn func(*AppCtx[A, I]) (O, error)) *Command {
@@ -230,9 +209,6 @@ func newCommand[A AnyApp, I, O any](n *node, fn func(*AppCtx[A, I]) (O, error)) 
 		c.Name, c.In = "nil at "+c.At, nil // no more errors about it
 		return c
 	}
-	c.fn = pointerTo(fn)
-	c.method = layoutKnown && isPointerMethod(c.fn)
-	c.Name = nameOf(funcName(c.fn))
 	if t := reflect.TypeFor[A](); t != noAppT {
 		c.app = t
 	}
@@ -270,19 +246,6 @@ func newCommand[A AnyApp, I, O any](n *node, fn func(*AppCtx[A, I]) (O, error)) 
 	return c
 }
 
-func nameOf(full string) string {
-	s := full[strings.LastIndexByte(full, '/')+1:]
-	_, s, _ = strings.Cut(s, ".")
-	if !named.MatchString(s) || strings.HasPrefix(full, "reflect.") {
-		return ""
-	}
-	parts := strings.Split(strings.NewReplacer("(*", "", ")", "", "[...]", "", "-fm", "").Replace(s), ".")
-	for i := range parts {
-		parts[i] = camel(parts[i])
-	}
-	return strings.Join(parts, ".")
-}
-
 func (c *Command) resolve() {
 	n := c.node
 	c.on = map[string]string{}
@@ -299,6 +262,11 @@ func (c *Command) resolve() {
 			n.fail("%v: %w", c, err)
 		}
 		c.Fields = slices.Clone(c.fields)
+	}
+	for _, n := range slices.Backward(slices.Collect(n.up)) {
+		for _, r := range n.rules {
+			c.addRule(r)
+		}
 	}
 }
 
@@ -317,9 +285,9 @@ func (c *Command) extend() {
 
 // Request is what a channel gives to a command.
 type Request struct {
-	Channel string // the name given to Expose
-	Meta    func(key string) string
-	SetMeta func(key, value string)
+	Channel string                   // the name given to Expose
+	Header  func(name string) string // what rules can read outside the input. Only trusted data
+	Cookie  func(name string) string
 	Read    func(f Field) (v Raw, ok bool, err error) // ok is false when the caller didn't send it
 	Prepare func(in any) error                        // after Read and before InTransform: for the channel's own input method
 	Confirm func() error                              // after validation, right before the command

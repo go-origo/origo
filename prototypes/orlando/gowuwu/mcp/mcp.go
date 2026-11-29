@@ -139,7 +139,7 @@ func call(ctx context.Context, meta func(string) string, cmds []*gowuwu.Command,
 		if !isTool(cmd) || toolName(cmd) != name {
 			continue
 		}
-		err := cmd.Run(ctx, gowuwu.Request{Channel: "mcp", Meta: meta, Read: gowuwu.ReadJSON(args, cmd.Fields)}, func(out any) error {
+		err := cmd.Run(ctx, gowuwu.Request{Channel: "mcp", Header: meta, Read: gowuwu.ReadJSON(args, cmd.Fields)}, func(out any) error {
 			b, err := gowuwu.JSON(out)
 			result = text(string(b), false)
 			return err

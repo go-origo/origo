@@ -11,39 +11,6 @@ import (
 	"sync/atomic"
 )
 
-// Call runs a command from Go code, with every rule above it and its validation. It needs no
-// channel. It accepts commands added here or below, and returns their real errors. Use nil for
-// NoInput. A Stream runs the command each time it is read, so some errors arrive in the loop.
-//
-// It doesn't work inside a command: commands share ordinary Go functions instead.
-func (a *Core[S]) callFn[A AnyApp, I, O any](ctx context.Context, cmd func(*AppCtx[A, I]) (O, error), in I) (out O, err error) {
-	if a.node == nil {
-		return out, errors.New("gowuwu: Call needs an app made by gowuwu.New or NewApp")
-	}
-	if err := a.node.core.usable(); err != nil {
-		return out, err
-	}
-	c, err := a.node.lookup(pointerTo(cmd))
-	if err != nil {
-		return out, err
-	}
-	return direct[I, O](ctx, c, in)
-}
-
-// Test runs only the command's own function: no rules and no validation. Values come from ctx,
-// and Must methods work. Use Call to test everything.
-func Test[A AnyApp, I, O any](ctx context.Context, cmd func(*AppCtx[A, I]) (O, error), in I) (out O, err error) {
-	k := &core{}
-	k.root = &node{core: k}
-	c := newCommand(k.root, cmd)
-	if err := errors.Join(k.errs...); err != nil {
-		return out, err
-	}
-	c.bare = true
-	k.state.Store(built)
-	return direct[I, O](ctx, c, in)
-}
-
 func direct[I, O any](ctx context.Context, c *Command, in I) (out O, err error) {
 	if err := c.canStart(ctx); err != nil {
 		return out, err
@@ -64,7 +31,7 @@ func direct[I, O any](ctx context.Context, c *Command, in I) (out O, err error) 
 func (c *Command) goCall(ctx context.Context, in any) *Call {
 	s := &state{cmd: c, in: in}
 	if h, _ := ctx.Value(callKey{}).(*Call); h != nil && h.endpoint {
-		s.req.Meta = h.req.Meta
+		s.req.Header, s.req.Cookie = h.req.Header, h.req.Cookie
 	}
 	return &Call{ctx: ctx, state: s}
 }

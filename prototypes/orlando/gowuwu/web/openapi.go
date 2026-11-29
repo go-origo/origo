@@ -42,7 +42,9 @@ func (s *server) spec(cmds []*gowuwu.Command) ([]byte, error) {
 	}
 	return json.Marshal(object{
 		"openapi": "3.1.0", "info": object{"title": about.title, "version": about.version},
-		"paths": paths, "components": object{"schemas": schemas.Named()},
+		"paths": paths, "components": object{"schemas": schemas.Named(), "securitySchemes": object{
+			"authorization": object{"type": "apiKey", "in": "header", "name": "Authorization"},
+		}},
 	}, json.Deterministic(true))
 }
 
@@ -60,11 +62,20 @@ func (e *endpoint) operation(cmd *gowuwu.Command, s *gowuwu.Schemas) object {
 		params = append(params, object{"name": p.name, "in": p.from,
 			"required": p.Required || p.from == "path", "schema": s.Field(p.Field)})
 	}
+	for _, o := range cmd.Outside {
+		if strings.EqualFold(o.Name, "Authorization") && o.From == "header" {
+			op["security"] = []object{{"authorization": []string{}}} // OpenAPI ignores it as a parameter
+		} else if !slices.ContainsFunc(params, func(p object) bool {
+			return p["in"] == o.From && strings.EqualFold(p["name"].(string), o.Name)
+		}) {
+			params = append(params, object{"name": o.Name, "in": o.From, "required": o.Required, "schema": object{"type": "string"}})
+		}
+	}
 	if params != nil {
 		op["parameters"] = params
 	}
 	errs := slices.Clone(cmd.Errors)
-	if len(cmd.Fields) > 0 {
+	if len(cmd.Fields)+len(cmd.Outside) > 0 {
 		errs = append(errs, errBadInput)
 	}
 	if e.body != nil {

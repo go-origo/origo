@@ -15,6 +15,11 @@ type Config struct {
 	Login    func(ctx context.Context, name, password string) (token string, err error)
 }
 
+// Credentials is the input of the SignedIn rule.
+type Credentials struct {
+	Token string `header:"Authorization"`
+}
+
 type SignInFirst struct {
 	gowuwu.Unauthenticated[SignInFirst]
 }
@@ -24,11 +29,18 @@ type SignInFirst struct {
 type Auth[S any] struct{ gowuwu.Ext[S] }
 
 func (a *Auth[S]) SignedIn() *S {
-	return a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error {
-		if _, err := user.Get(c); err != nil {
+	return a.Wrap(func(c *gowuwu.Ctx[Credentials], next gowuwu.Next) error {
+		if _, err := user.Get(c); err == nil {
+			return next(c) // somebody above already knows who it is
+		}
+		if c.In.Token == "" {
+			return SignInFirst{}
+		}
+		u, err := c.Config[Config]().FindUser(c, c.In.Token)
+		if err != nil {
 			return err
 		}
-		return next(c)
+		return next(user.With(c, u))
 	}, SignInFirst{})
 }
 
@@ -36,13 +48,8 @@ func (a Auth[S]) MustUser() User { return user.Must(a.Ctx()) }
 
 func WithUser(ctx context.Context, u User) context.Context { return user.With(ctx, u) }
 
-var user = gowuwu.NewValue(func(c *gowuwu.Call) (User, error) {
-	token := c.Meta("Authorization")
-	if token == "" {
-		return User{}, SignInFirst{}
-	}
-	return c.Config[Config]().FindUser(c, token)
-})
+// user is set by SignedIn or WithUser.
+var user = gowuwu.NewValue(func(*gowuwu.Call) (User, error) { return User{}, SignInFirst{} })
 
 // ---- everything else it adds
 
@@ -71,11 +78,11 @@ func commands(a *App) {
 }
 
 type SessionCommands interface {
-	SignIn(c *Ctx[Credentials]) (Token, gowuwu.Err[WrongPassword])
+	SignIn(c *Ctx[Login]) (Token, gowuwu.Err[WrongPassword])
 	Me(c *Ctx[gowuwu.NoInput]) (User, gowuwu.NoErrors)
 }
 
-type Credentials struct {
+type Login struct {
 	Name     string `validate:"required"`
 	Password string `validate:"required"`
 }
@@ -88,7 +95,7 @@ type WrongPassword struct {
 
 type session struct{ cfg Config }
 
-func (s session) SignIn(c *Ctx[Credentials]) (Token, gowuwu.Err[WrongPassword]) {
+func (s session) SignIn(c *Ctx[Login]) (Token, gowuwu.Err[WrongPassword]) {
 	token, err := s.cfg.Login(c, c.In.Name, c.In.Password)
 	return Token{token}, err
 }

@@ -32,7 +32,7 @@ func Monitor(open func() (stop func()), work func(), seen func(command string)) 
 }
 
 func Log(a *gowuwu.App) {
-	a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error {
+	a.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
 		start := time.Now()
 		err := next(c)
 		slog.Info("call", "channel", c.Channel(), "took", time.Since(start), "err", err)

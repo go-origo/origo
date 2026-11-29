@@ -143,7 +143,7 @@ func (e *Ext[S]) bind(self any, n *node) error {
 
 func (e *Ext[S]) made() *node {
 	if e.node == nil {
-		panic(fmt.Sprintf("gowuwu: this %v was not made by NewApp, New or Add: chain methods don't work inside a command", reflect.TypeFor[S]()))
+		panic(fmt.Sprintf("gowuwu: this %v was not made by NewApp, Branch or Add: chain methods don't work inside a command", reflect.TypeFor[S]()))
 	}
 	return e.node
 }
@@ -209,7 +209,7 @@ func (e *Ext[S]) Endpoint(channel string, run func(ctx context.Context) error) *
 		return nil, run(&Call{ctx: c, state: c.state, try: c.try, endpoint: true})
 	})
 	if cmd := g.node.cmd; cmd != nil {
-		cmd.only, cmd.fn = channel, nil
+		cmd.only = channel
 	}
 	return g
 }
@@ -319,8 +319,7 @@ type core struct {
 	root      *node
 	nodes     []*node // one per command
 	errs      []error
-	installed map[string]bool        // function name prefixes of the extensions in App
-	byCode    map[uintptr][]*Command // for Call
+	installed map[string]bool // function name prefixes of the extensions in App
 	cmds      []*Command
 	ready     []scoped
 	starts    []scoped
@@ -348,6 +347,7 @@ type node struct {
 	parent   *node
 	settings []setting
 	each     []func(*Command) error
+	rules    []ruleInfo
 	cmd      *Command
 }
 
@@ -435,10 +435,10 @@ func (a *Core[S]) addFn[A AnyApp, I, O any](cmd func(*AppCtx[A, I]) (O, error)) 
 	return spawn[S](n)
 }
 
-// New makes another App below this one. What is set on it applies only there.
-func (a *Core[S]) New() *S {
+// Branch makes another App below this one. It follows every rule above it. What is set on it applies only there.
+func (a *Core[S]) Branch() *S {
 	n := a.open().child()
-	n.parentIsCommand("New was called on")
+	n.parentIsCommand("Branch was called on")
 	return spawn[S](n)
 }
 
@@ -553,7 +553,7 @@ func (k *core) check() error {
 	for _, n := range k.nodes {
 		c := n.cmd
 		if c.Name == "" {
-			n.fail("%v: this function has no name of its own: add .Name(\"...\")", c)
+			n.fail("%v: this has no name: add .Name(\"...\")", c)
 		} else if other := names[c.Name]; other != nil {
 			n.fail("%v and %v are both called %q: add .Name(\"...\") to one", other, c, c.Name)
 		}
@@ -572,12 +572,8 @@ func (k *core) check() error {
 		return errors.Join(k.errs...)
 	}
 	k.state.Store(finishing)
-	k.byCode = map[uintptr][]*Command{}
 	for _, n := range k.nodes {
 		k.cmds = append(k.cmds, n.cmd)
-		if f := n.cmd.fn; f != nil {
-			k.byCode[codeOf(f)] = append(k.byCode[codeOf(f)], n.cmd)
-		}
 	}
 	k.errs = append(k.errs, k.contracts().missing()...)
 	for t := range k.unused {

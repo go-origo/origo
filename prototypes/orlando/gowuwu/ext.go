@@ -17,33 +17,18 @@ func (a *Core[S]) Use[P any, PP AppType[P]](extension func(PP)) *S {
 	return a.self
 }
 
-// Wrap runs w around every command here and below, on every channel and in every Call. errs
-// are the errors that w can return.
-func (e *Ext[S]) Wrap(w Wrapper, errs ...Failure) *S {
-	n := e.open()
-	var public []*Error
-	for _, err := range errs {
-		public = append(public, n.declare(err))
-	}
-	n.each = append(n.each, func(c *Command) error {
-		c.Wrap(w)
-		for _, e := range public {
-			c.addError(e)
-		}
-		return nil
-	})
-	return e.self
-}
-
 // Core repeats what extensions need from Ext. Otherwise these would be ambiguous in an App with
 // more than one extension.
-func (a *Core[S]) Wrap(w Wrapper, errs ...Failure) *S { return a.Ext.Wrap(w, errs...) }
-func (a *Core[S]) Link(channel, address string) *S    { return a.Ext.Link(channel, address) }
-func (a *Core[S]) Config[T any]() T                   { return a.Ext.Config[T]() }
-func (a *Core[S]) Set(v any) *S                       { return a.Ext.Set(v) }
-func (a *Core[S]) Find[T any]() (T, bool)             { return a.Ext.Find[T]() }
-func (a *Core[S]) All[T any]() []T                    { return a.Ext.All[T]() }
-func (a *Core[S]) Fail(text string) *S                { return a.Ext.Fail(text) }
+func (a *Core[S]) Wrap[A AnyApp, I any](rule func(c *AppCtx[A, I], next Next) error, errs ...Failure) *S {
+	return a.Ext.Wrap(rule, errs...)
+}
+
+func (a *Core[S]) Link(channel, address string) *S { return a.Ext.Link(channel, address) }
+func (a *Core[S]) Config[T any]() T                { return a.Ext.Config[T]() }
+func (a *Core[S]) Set(v any) *S                    { return a.Ext.Set(v) }
+func (a *Core[S]) Find[T any]() (T, bool)          { return a.Ext.Find[T]() }
+func (a *Core[S]) All[T any]() []T                 { return a.Ext.All[T]() }
+func (a *Core[S]) Fail(text string) *S             { return a.Ext.Fail(text) }
 
 // Link is a command connected to a channel.
 type Link struct {
@@ -172,11 +157,14 @@ func bodyPlan(t reflect.Type) (body, error) {
 		}
 		return nil
 	}
-	if custom(t) {
+	if custom(t) && clean(t) {
 		return body{typ: t, all: true}, nil
 	}
 	if err := walk(t, nil); err != nil {
 		return body{typ: t, all: true}, err
+	}
+	if custom(t) {
+		return body{typ: t, all: true}, fmt.Errorf("%v has its own JSON, so its tags would be ignored: move the body to a field with body:\"*\"", t)
 	}
 	switch {
 	case !detail:
@@ -202,7 +190,7 @@ func clean(t reflect.Type) bool {
 	for f := range t.Fields() {
 		_, status := f.Tag.Lookup("status")
 		_, header := f.Tag.Lookup("header")
-		if status || header || f.Anonymous && f.Type.Kind() == reflect.Struct && !clean(f.Type) {
+		if status || header || f.Tag.Get("body") == "*" || f.Anonymous && f.Type.Kind() == reflect.Struct && !clean(f.Type) {
 			return false
 		}
 	}

@@ -37,6 +37,22 @@ type CommandLine[S any] struct{ gowuwu.Ext[S] }
 func (c *CommandLine[S]) CLI() *S { return c.Link("cli", "") }
 
 func (*CommandLine[S]) Setup(app *gowuwu.App) {
+	app.Ready(func() error {
+		for _, l := range app.Links("cli") {
+			seen := map[string]bool{"yes": true}
+			for _, f := range l.Fields {
+				seen[strings.ToLower(f.Name)] = true
+			}
+			for _, o := range l.Outside {
+				if name := strings.ToLower(o.Name); seen[name] {
+					return fmt.Errorf("%v: the flag --%s would have two meanings: rename the field", l.Command, name)
+				} else {
+					seen[name] = true
+				}
+			}
+		}
+		return nil
+	})
 	app.Main(func(ctx context.Context, args []string) (bool, error) {
 		return run(ctx, app.Links("cli"), args)
 	})
@@ -50,19 +66,13 @@ func run(ctx context.Context, links []*gowuwu.Link, args []string) (bool, error)
 	for _, l := range links {
 		byName[l.Address] = l
 	}
-	meta := map[string]string{}
-	for len(args) > 1 && args[0] == "--meta" {
-		key, value, _ := strings.Cut(args[1], "=")
-		meta[strings.ToLower(key)] = value
-		args = args[2:]
-	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		help(links)
 		return true, nil
 	}
 	for n := len(args); n > 0; n-- {
 		if l := byName[strings.Join(args[:n], ".")]; l != nil {
-			return true, call(ctx, l, meta, args[n:])
+			return true, call(ctx, l, args[n:])
 		}
 	}
 	return false, nil // another extension may know it
@@ -77,6 +87,9 @@ func usage(cmd *gowuwu.Link) string {
 			s += " [--" + f.Name + "]"
 		}
 	}
+	for _, o := range cmd.Outside {
+		s += " [--" + strings.ToLower(o.Name) + "]"
+	}
 	return s
 }
 
@@ -87,10 +100,15 @@ func help(cmds []*gowuwu.Link) {
 	}
 }
 
-func call(ctx context.Context, cmd *gowuwu.Link, meta map[string]string, args []string) error {
+func call(ctx context.Context, cmd *gowuwu.Link, args []string) error {
 	yes := slices.Contains(args, "--yes")
 	args = slices.DeleteFunc(args, func(a string) bool { return a == "--yes" })
 	a := &Args{}
+	outside := map[string]string{}
+	args, err := readOutside(cmd, args, outside)
+	if err != nil {
+		return err
+	}
 	values, err := parse(cmd, args)
 	if err != nil {
 		return fmt.Errorf("%w\nusage: %s", err, usage(cmd))
@@ -113,7 +131,8 @@ func call(ctx context.Context, cmd *gowuwu.Link, meta map[string]string, args []
 			}
 			return nil
 		},
-		Meta: func(key string) string { return meta[strings.ToLower(key)] },
+		Header: func(name string) string { return outside["header "+strings.ToLower(name)] },
+		Cookie: func(name string) string { return outside["cookie "+strings.ToLower(name)] },
 		Read: func(f gowuwu.Field) (gowuwu.Raw, bool, error) {
 			v, ok := values[f.Name]
 			if ok && !f.Textual() {
@@ -127,6 +146,31 @@ func call(ctx context.Context, cmd *gowuwu.Link, meta map[string]string, args []
 		}
 		return write(out, !cmd.Stream)
 	})
+}
+
+// readOutside takes the flags of the headers and cookies that rules read, such as
+// --authorization.
+func readOutside(cmd *gowuwu.Link, args []string, into map[string]string) (rest []string, err error) {
+next:
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		name, value, has := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
+		for _, o := range cmd.Outside {
+			if strings.HasPrefix(arg, "--") && name == strings.ToLower(o.Name) {
+				if !has {
+					if len(args) == 0 {
+						return nil, fmt.Errorf("--%s needs a value", name)
+					}
+					value, args = args[0], args[1:]
+				}
+				into[o.From+" "+name] = value
+				continue next
+			}
+		}
+		rest = append(rest, arg)
+	}
+	return rest, nil
 }
 
 func write(v any, indent bool) error {

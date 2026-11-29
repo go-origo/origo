@@ -1,42 +1,32 @@
-# gowuwu: proposta di Orlando
+# gowuwu
 
-È un'alternativa a `IDEADX.md`, che resta com'è. Qui ci sono solo le parti che cambiano. Il resto, come il binding dell'input e i tag di validazione, per ora rimane come in `IDEADX.md`.
-
-L'idea: **i comandi si definiscono prima, in un'interfaccia**. La firma dice cosa vuole il comando e cosa dà.
+**gowuwu prende dei comandi e li collega a uno o più canali**, come HTTP, CLI, MCP o uno scritto da te. I comandi si definiscono prima, in un'interfaccia. La firma dice cosa vuole il comando e cosa dà:
 
 ```go
 Archive(c *app.Ctx[TodoID]) (Todo, error)
 //              input       output
 ```
 
-**Come dichiarare gli errori di un comando è ancora da decidere.** La sezione 2 propone una sintassi alternativa, già usata dal prototipo in `prototypes/orlando/`. Gli altri esempi usano un normale `error`, quindi nelle firme e negli errori sono diversi dal codice del prototipo.
-
-| | `IDEADX.md` | Qui |
-| --- | --- | --- |
-| Comandi | metodi di una struct | metodi di un'interfaccia, implementati da una struct |
-| Registrazione | `app.Add(todos.Create)` | `app.Add(api.TodoCommands.Create)` |
-| Chiamata dal codice | `app.Call(ctx, todos.Create, in)` | `app.Call(ctx, api.TodoCommands.Create, in)` |
-| Errori del comando | `Errors()` sull'input e `gowuwu.Errors[T]` | da decidere. Alternativa: nella firma (sezione 2) |
-| Errori nuovi | 8 tipi, più `.With(web.Status(402))` | `gowuwu.NewError(402, "no_credit", "no credit left")`, più gli shortcut |
-| Codici degli errori in OpenAPI | non ci sono | un enum preciso per ogni comando e status |
-| Body della risposta | il campo `Body` | i campi senza tag |
-| Conferma | `.Confirm("... {id}?")` nella catena | nel metodo `CLI()` dell'input |
-| Gruppi | `app.Group()`, e `*gowuwu.Group` nelle estensioni | `app.New()`: un'altra `App`, anche nelle estensioni |
-| Estensioni | una funzione che riceve un `*gowuwu.Group`, senza i metodi delle altre estensioni | una funzione che riceve un'`App` e può fare tutto, anche senza HTTP |
-| Da incorporare in `App` | `gowuwu.App[App]` | `gowuwu.Core[App]`. `gowuwu.App` è l'unica app già pronta e ha solo il core |
+**Come dichiarare gli errori di un comando è ancora da decidere.** La sezione 2 propone una sintassi alternativa, usata dal prototipo in `prototypes/orlando/`. Gli altri esempi usano un normale `error`, quindi firme ed errori sono diversi da quelli del prototipo.
 
 ## 1. I comandi
 
+**Tutto quello che riguarda una cosa sta nello stesso file:** interfaccia, input, output, errori e codice dei comandi.
+
 ```txt
 app/app.go       App e Ctx
-api/todos.go     interfaccia, input, output ed errori
-todos/todos.go   implementazione
+todos/todos.go   tutto sulle todo
+users/users.go   tutto sugli utenti
 main.go          collega tutto
 ```
 
-`api/todos.go`:
+In alto ci sono l'interfaccia e quello che usano più comandi. Poi **ogni comando ha accanto il suo input, il suo output e i suoi errori**.
+
+`todos/todos.go`:
 
 ```go
+package todos
+
 type TodoCommands interface {
 	List(c *app.Ctx[gowuwu.NoInput]) (Page, error)
 	Create(c *app.Ctx[NewTodo]) (Created, error)
@@ -44,25 +34,75 @@ type TodoCommands interface {
 	Archive(c *app.Ctx[TodoID]) (Todo, error)
 	Delete(c *app.Ctx[DeleteTodo]) (gowuwu.NoOutput, error)
 }
-```
 
-`todos/todos.go`:
-
-```go
 type Service struct{ db *DB }
 
-func (s *Service) Create(c *app.Ctx[api.NewTodo]) (api.Created, error) {
-	if c.In.Title == "inbox" {
-		return api.Created{}, api.ErrTitleReserved
-	}
-	todo, err := s.db.Insert(c, c.In.Title, c.Ext().MustUser().Name)
-	return api.Created{Location: fmt.Sprintf("/todos/%d", todo.ID), Todo: todo}, err
+func New(db *DB) *Service { return &Service{db} }
+
+// ---- usati da più comandi
+
+type Todo struct {
+	ID       int
+	Title    string
+	By       string
+	Archived bool
 }
 
-func (s *Service) Get(c *app.Ctx[api.TodoID]) (api.Todo, error) {
+type TodoID struct {
+	ID int `validate:"required"`
+}
+
+var ErrTodoNotFound = gowuwu.NotFound("todo_not_found", "todo not found")
+
+// ---- create
+
+type NewTodo struct {
+	Title string `validate:"required,max=100"`
+}
+
+type Created struct {
+	Status   int    `status:"201"`
+	Location string `header:"Location"`
+	Todo
+}
+
+var ErrTitleReserved = gowuwu.Invalid("title_reserved", "title reserved")
+
+func (s *Service) Create(c *app.Ctx[NewTodo]) (Created, error) {
+	if c.In.Title == "inbox" {
+		return Created{}, ErrTitleReserved
+	}
+	todo, err := s.db.Insert(c, c.In.Title, c.Ext().MustUser().Name)
+	return Created{Location: fmt.Sprintf("/todos/%d", todo.ID), Todo: todo}, err
+}
+
+// ---- get
+
+func (s *Service) Get(c *app.Ctx[TodoID]) (Todo, error) {
 	return s.db.Get(c, c.In.ID)
 }
+
+// ---- archive
+
+var ErrAlreadyArchived = gowuwu.Conflict("already_archived", "already archived")
+
+func (s *Service) Archive(c *app.Ctx[TodoID]) (Todo, error) {
+	todo, err := s.db.Get(c, c.In.ID)
+	if err != nil {
+		return Todo{}, err
+	}
+	if todo.Archived {
+		return Todo{}, ErrAlreadyArchived
+	}
+	return s.db.Archive(c, todo.ID)
+}
+
+// list e delete seguono lo stesso schema
 ```
+
+- Per capire o cambiare `Create` basta guardare la sua parte del file, più la sua riga nell'interfaccia.
+- Nel codice non servono prefissi: si scrive semplicemente `NewTodo`.
+- Se il file diventa troppo lungo, si può dividere per comando nello stesso package. Per esempio, `create.go` contiene **input, output, errori e codice** di `Create`. Non si divide mai per tipo, con un file per gli input e uno per gli errori. L'interfaccia resta in `todos.go`, perché in Go si scrive tutta in un punto.
 
 `main.go`:
 
@@ -71,14 +111,14 @@ a := gowuwu.NewApp[app.App](
 	web.Config{Addr: ":8080"},
 	auth.Config{FindUser: db.FindUser},
 )
-a.Bind[api.TodoCommands](todos.New(db)) // chi implementa i comandi
+a.Bind[todos.TodoCommands](todos.New(db)) // chi implementa i comandi
 
-t := a.New().Path("/todos")
-t.Add(api.TodoCommands.List).Get("").CLI()
-t.Add(api.TodoCommands.Create).Post("").SignedIn().CLI()
-t.Add(api.TodoCommands.Get).Get("/{id}").CLI()
-t.Add(api.TodoCommands.Archive).Post("/{id}/archive")
-t.Add(api.TodoCommands.Delete).Delete("/{id}").CLI()
+t := a.Branch().Path("/todos")
+t.Add(todos.TodoCommands.List).Get("").CLI()
+t.Add(todos.TodoCommands.Create).Post("").SignedIn().CLI()
+t.Add(todos.TodoCommands.Get).Get("/{id}").CLI()
+t.Add(todos.TodoCommands.Archive).Post("/{id}/archive")
+t.Add(todos.TodoCommands.Delete).Delete("/{id}").CLI()
 
 a.Run()
 ```
@@ -93,17 +133,15 @@ a.Run()
 ### Chiamare un comando
 
 ```go
-created, err := a.Call(ctx, api.TodoCommands.Create, api.NewTodo{Title: "Milk"})
+created, err := a.Call(ctx, todos.TodoCommands.Create, todos.NewTodo{Title: "Milk"})
 // created.Title, created.Location
 ```
 
 - Input e output sono tipizzati. Con un input sbagliato non compila.
 - Regole e validazione valgono sempre. Chiamare a mano un metodo dell'implementazione, invece, le salta.
-- Chi chiama non conosce l'implementazione, quindi non si creano import ciclici.
+- Chi chiama importa `todos`, ma non gli serve l'istanza di `Service`. `todos` importa `app`, mai il contrario, quindi qui non c'è un import ciclico. Come sempre in Go, invece, due package come `todos` e `users` non possono importarsi a vicenda.
 - `Call` restituisce l'errore originale.
 - Un comando non può chiamare un altro comando.
-
-`a.Call().Todo.Create(...)` non si può fare partendo da un'interfaccia: Go non crea campi o metodi mentre il programma gira, quindi servirebbe codice generato o scritto a mano. Con le interfacce nel package `api`, `api.TodoCommands.Create` ci si avvicina.
 
 ### Collegare un comando aggiunto da un'estensione
 
@@ -122,18 +160,46 @@ Anche qui il comando è tipizzato: non serve scriverne il nome in una stringa. S
 - **Si può cambiare un solo comando**, per esempio per aggiungere una cache. Gli altri passano all'originale:
 
 ```go
-type cached struct{ api.TodoCommands }
+type cached struct{ todos.TodoCommands }
 
-func (t cached) Get(c *app.Ctx[api.TodoID]) (api.Todo, error) {
+func (t cached) Get(c *app.Ctx[todos.TodoID]) (todos.Todo, error) {
 	// cache, poi t.TodoCommands.Get(c)
 }
 
-a.Bind[api.TodoCommands](cached{todos.New(db)})
+a.Bind[todos.TodoCommands](cached{todos.New(db)})
 ```
+
+### L'input
+
+I tag dicono da dove arriva ogni campo su HTTP:
+
+| Campo | Da dove arriva |
+| --- | --- |
+| con un tag `path`, `query`, `header`, `cookie` o `body` | da lì |
+| senza tag, con lo stesso nome di un `{parametro}` del path | path |
+| gli altri, con GET e DELETE | query |
+| gli altri, con POST, PUT e PATCH | body, JSON o form |
+
+Su CLI e MCP gli stessi campi diventano opzioni e parametri. Per le regole, `header` e `cookie` funzionano in modo diverso (sezione 6).
+
+```go
+type NewTodo struct {
+	Title string `validate:"required,max=100"`
+}
+
+func (in *NewTodo) InTransform(ctx context.Context) error {
+	in.Title = strings.TrimSpace(in.Title)
+	return nil
+}
+```
+
+`InTransform` è facoltativo e prepara i dati. Poi si controllano i tag `validate`, quelli di `go-playground/validator`. Alla fine gira `Validate`, anche lui facoltativo, per le regole che legano più campi. Se l'input non è valido, l'errore elenca i campi sbagliati.
 
 ## 2. Errori
 
 ### Definire un errore
+
+Qui gli errori sono insieme solo per mostrare le varie forme. Nel codice, ognuno sta vicino al comando che lo usa, oppure in alto se lo usano più comandi.
 
 ```go
 var (
@@ -146,15 +212,23 @@ var (
 
 - Un errore ha **status, codice e messaggio**. Il codice è per i client, il messaggio per le persone.
 - `NotFound(code, message)` è solo uno shortcut di `NewError(404, code, message)`. Lo stesso vale per `Invalid` (400), `Unauthenticated` (401), `Forbidden` (403), `Conflict` (409), `Limited` (429), `Unavailable` (503) e `Timeout` (504).
-- Non ci sono più `Kind`, `.With`, `web.Status` e `gowuwu.Errors[T]`.
-- Per ora un errore con dei dati resta una struct con `Unwrap`, come in `IDEADX.md`.
+
+Un errore con dei dati è una struct. `Unwrap` dice quale errore è, e i suoi campi vanno nella risposta:
+
+```go
+var ErrTooManyTodos = gowuwu.Limited("too_many_todos", "too many todos")
+
+type TooManyTodos struct{ Max int }
+
+func (TooManyTodos) Error() string { return ErrTooManyTodos.Error() }
+func (TooManyTodos) Unwrap() error { return ErrTooManyTodos }
+```
 
 ### Dichiarare gli errori di un comando: da decidere
 
 Qualunque sia la sintassi:
 
-- Gli errori appartengono al **comando**. Non stanno sull'input, sul service, nella registrazione o in un registro globale.
-- Non servono una struct e un metodo fatti solo per elencarli.
+- Gli errori appartengono al **comando** e non richiedono codice scritto solo per elencarli.
 - OpenAPI ha un enum preciso dei codici, che in TypeScript diventa una union di stringhe.
 - Chi registra un comando non deve conoscere i suoi errori.
 
@@ -187,7 +261,7 @@ Se uno status ha errori con e senza dati nel body, lo schema è un `oneOf`.
 
 ### Sintassi alternativa: errori nella firma
 
-È una proposta, **non una scelta già fatta**. È quella usata dal prototipo. Sostituirebbe anche il modo di definire gli errori visto sopra: non ci sarebbero due modi.
+È una proposta, **non una scelta già fatta**. Se la si sceglie, vale anche per definire gli errori, così resta un modo solo.
 
 ```go
 Archive(c *app.Ctx[TodoID]) (Todo, gowuwu.Err2[TodoNotFound, AlreadyArchived])
@@ -217,8 +291,7 @@ type NoCredit struct {
 
 - `NotFound` è solo uno **shortcut** di `Fail` con lo status 404. Lo stesso vale per `Invalid` (400), `Unauthenticated` (401), `Forbidden` (403), `Conflict` (409), `Limited` (429), `Unavailable` (503) e `Timeout` (504).
 - I tag `code` e `message` cambiano codice e messaggio. Per un messaggio che dipende dai dati si scrive un normale metodo `Error()`.
-- Rinominare la struct cambia anche il codice. Se i client lo usano già, il vecchio codice si tiene con `code:"..."`.
-- Non ci sono più `Kind`, `.With`, `web.Status`, `Unwrap` e `gowuwu.Errors[T]`.
+- Rinominare la struct cambia anche il codice. Per tenerlo uguale si usa `code:"..."`.
 
 **Un errore con dei dati segue le regole degli output:** i campi senza tag vanno nel body, gli altri negli header.
 
@@ -229,12 +302,12 @@ type TooManyTodos struct {
 	Max        int // nel body: "max": 500
 }
 
-return api.Created{}, api.TooManyTodos{Max: 500, RetryAfter: 60}
+return Created{}, TooManyTodos{Max: 500, RetryAfter: 60}
 ```
 
 #### Dichiarare gli errori nella firma
 
-Gli errori si scrivono **direttamente nella firma**, senza una struct o un metodo fatti solo per elencarli:
+Gli errori si scrivono **direttamente nella firma**:
 
 ```go
 List(c *app.Ctx[gowuwu.NoInput]) (Page, gowuwu.NoErrors)
@@ -255,19 +328,19 @@ Archive(c *app.Ctx[TodoID]) (Todo, ArchiveErrors)
 Nel comando si usano come normali errori:
 
 ```go
-func (s *Service) Archive(c *app.Ctx[api.TodoID]) (api.Todo, api.ArchiveErrors) {
+func (s *Service) Archive(c *app.Ctx[TodoID]) (Todo, ArchiveErrors) {
 	todo, err := s.db.Get(c, c.In.ID)
 	if err != nil {
-		return api.Todo{}, err
+		return Todo{}, err
 	}
 	if todo.Archived {
-		return api.Todo{}, api.AlreadyArchived{}
+		return Todo{}, AlreadyArchived{}
 	}
 	return s.db.Archive(c, todo.ID)
 }
 ```
 
-- Un `error` qualsiasi si può restituire così com'è. Chi chiama può usare `errors.Is(err, api.TodoNotFound{})` e, per leggere i dati, `errors.AsType[api.TooManyTodos](err)`.
+- Un `error` qualsiasi si può restituire così com'è. Chi chiama può usare `errors.Is(err, todos.TodoNotFound{})` e, per leggere i dati, `errors.AsType[todos.TooManyTodos](err)`.
 - **Non compilano:** un semplice `error` nella firma passata ad `Add`, un tipo che non è un errore dentro `Err2` e un'implementazione con errori diversi da quelli dell'interfaccia. Anche l'ordine deve essere lo stesso; un alias evita di riscriverlo.
 - **Bloccano l'avvio:** un nome sbagliato tra `[]`, uno status mancante, un codice non valido e due errori diversi con lo stesso codice nello stesso comando.
 - Gli errori delle regole, come quello di `.SignedIn()`, e quelli di validazione si aggiungono da soli.
@@ -279,7 +352,7 @@ Go non può controllare quali errori restituisce davvero il codice. Per questo *
 | Pro | Contro |
 | --- | --- |
 | tutto quello che dà un comando è nella firma | la firma è più lunga, e si scrive nell'interfaccia e nell'implementazione |
-| non servono struct o metodi solo per elencare gli errori | il numero in `Err2` ed `Err3` cambia con gli errori, fino a un massimo di 8 |
+| nessun codice scritto solo per elencare gli errori | il numero in `Err2` ed `Err3` cambia con gli errori, fino a un massimo di 8 |
 | un errore si definisce in una riga | il suo nome si scrive due volte: `TodoNotFound struct{ gowuwu.NotFound[TodoNotFound] }` |
 | i dati e gli header dell'errore, come `max` e `Retry-After`, sono in OpenAPI | un semplice `error` non basta: senza errori propri serve `gowuwu.NoErrors` |
 | con errori diversi tra interfaccia e implementazione, non compila | Go non controlla quali errori restituisce davvero il codice |
@@ -316,10 +389,10 @@ type LoggedOut struct { // nessun campo senza tag: niente body, 204
 }
 ```
 
-- Vale per ogni struct, quindi anche per una normale `Todo`: non ha tag, perciò è tutta body. `Body` non è un nome speciale.
+- Vale per ogni struct, quindi anche per una normale `Todo`: non ha tag, perciò è tutta body.
 - `body:"*"` serve quando il body è una lista, un numero o dei byte. Non si usa `body:""`, perché sull'input vuol già dire "questo campo arriva dal body".
 - Uno status fuori dal tag diventa un 500. Il comando però è già stato eseguito, quindi va trovato nei test.
-- Bloccano l'avvio: un cookie senza tag, `body:"*"` insieme ad altri campi del body, due campi del body con lo stesso nome, e un tipo incorporato con un JSON tutto suo, come `time.Time`.
+- Bloccano l'avvio: un cookie senza tag, `body:"*"` insieme ad altri campi del body, due campi del body con lo stesso nome, e un output con dei tag che ha un JSON tutto suo, anche perché incorpora un tipo come `time.Time`.
 - Se l'output e il tipo incorporato hanno entrambi `Status`, nel body resta quello del tipo incorporato. Nel codice, `out.Status` è lo status HTTP e `out.Order.Status` è l'altro.
 - Se dimentichi `header:"Location"`, il campo finisce nel body. Si vede in OpenAPI, ma l'app parte.
 
@@ -355,14 +428,14 @@ $ todoapp todo delete 8 --yes
 
 ## 5. Una sola `App`
 
-Non c'è più `Group`. `app.New()` crea **un'altra `App` sotto questa**, con gli stessi metodi:
+`app.Branch()` crea **un ramo: un'altra `App` sotto questa**, con gli stessi metodi:
 
 ```go
 a := gowuwu.NewApp[app.App](...)
 a.Use(ops.Log) // vale per tutta l'app
 
-admin := a.New().Path("/admin").SignedIn() // vale solo qui sotto
-admin.Add(api.UserCommands.Ban).Post("/ban")
+admin := a.Branch().Path("/admin").SignedIn() // vale solo qui sotto
+admin.Add(users.UserCommands.Ban).Post("/ban")
 ```
 
 La regola è una sola: **quello che metti su un'`App` vale per lei e per tutto quello che sta sotto**, non per chi sta sopra o accanto.
@@ -381,15 +454,15 @@ type App struct {
 type Ctx[In any] = gowuwu.AppCtx[App, In]
 ```
 
-Non c'è una `web.App` già pronta: HTTP è un'estensione come le altre. Per usarlo si aggiunge `web.Routes[App]`.
+HTTP è un'estensione come le altre. Per usarlo si aggiunge `web.Routes[App]`.
 
-## 6. Estensioni: come i plugin di Elysia
+## 6. Estensioni
 
 **Un'estensione è una funzione che riceve un'`App`. Può fare tutto quello che fai tu.** Se le basta il core, riceve `*gowuwu.App` e non dipende da nessun canale:
 
 ```go
 func Log(a *gowuwu.App) {
-	a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error {
+	a.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
 		start := time.Now()
 		err := next(c)
 		slog.Info("call", "channel", c.Channel(), "took", time.Since(start), "err", err)
@@ -399,7 +472,7 @@ func Log(a *gowuwu.App) {
 
 a.Use(Log)                        // tutta l'app, su ogni canale
 admin.Use(Log)                    // solo admin e quello che sta sotto
-admin.Add(api.UserCommands.Ban).Use(Log) // solo un comando
+admin.Add(users.UserCommands.Ban).Use(Log) // solo un comando
 ```
 
 Un'estensione con delle opzioni è una funzione che ne restituisce un'altra. Nemmeno questa usa HTTP:
@@ -422,7 +495,7 @@ a.Use(Monitor(db))
 | --- | --- |
 | aggiungere comandi | `Bind` e `Add` |
 | collegare un comando già aggiunto | `Command` |
-| creare un'`App` sotto questa | `New` |
+| creare un'`App` sotto questa | `Branch` |
 | usare altre estensioni | `Use` |
 | eseguire codice intorno ai comandi | `Wrap(regola, errori...)` |
 | vedere o modificare ogni comando prima dell'avvio | `Each` |
@@ -440,8 +513,8 @@ Anche la propria app si divide così, senza un altro concetto:
 
 ```go
 func addTodos(a *app.App) {
-	a.Add(api.TodoCommands.List).CLI()
-	a.Add(api.TodoCommands.Create).SignedIn().CLI()
+	a.Add(todos.TodoCommands.List).CLI()
+	a.Add(todos.TodoCommands.Create).SignedIn().CLI()
 }
 
 a.Use(addTodos)
@@ -468,9 +541,7 @@ Chi la usa scrive `a.Use(health.Check)`. Se nella sua `App` manca `web.Routes`, 
 
 ### Aggiungere anche dei metodi
 
-Per aggiungere un metodo alla catena, come `.SignedIn()`, o a `c.Ext()`, come `MustUser()`, serve una struct che contiene `gowuwu.Ext[S]`. L'utente la aggiunge alla sua `App` con una riga.
-
-Questa è la differenza principale da Elysia. In TypeScript `.use()` può cambiare il tipo dell'app, in Go no: i metodi devono esistere quando il programma viene compilato.
+Per aggiungere un metodo alla catena, come `.SignedIn()`, o a `c.Ext()`, come `MustUser()`, serve una struct che contiene `gowuwu.Ext[S]`. L'utente la aggiunge alla sua `App` con una riga, perché in Go i metodi devono esistere quando il programma viene compilato.
 
 `Setup` è facoltativo: **è un'estensione che parte da sola** quando la struct è in `App`. Così la stessa riga può aggiungere anche comandi, regole e tutto il resto.
 
@@ -488,31 +559,40 @@ type Config struct {
 
 var ErrSignIn = gowuwu.Unauthenticated("sign_in_first", "sign in first")
 
+// L'input della regola
+type Credentials struct {
+	Token string `header:"Authorization"`
+}
+
 // I metodi
 
 type Auth[S any] struct{ gowuwu.Ext[S] }
 
 // Nella catena: .SignedIn()
 func (a *Auth[S]) SignedIn() *S {
-	return a.Wrap(func(c *gowuwu.Call, next gowuwu.Next) error {
-		if _, err := user.Get(c); err != nil {
+	return a.Wrap(func(c *gowuwu.Ctx[Credentials], next gowuwu.Next) error {
+		if _, err := user.Get(c); err == nil {
+			return next(c) // l'utente è già stato trovato, per esempio da una regola dell'app
+		}
+		if c.In.Token == "" {
+			return ErrSignIn
+		}
+		u, err := c.Config[Config]().FindUser(c, c.In.Token)
+		if err != nil {
 			return err
 		}
-		return next(c)
+		return next(user.With(c, u))
 	}, ErrSignIn) // va anche in OpenAPI
 }
 
 // Nei comandi: c.Ext().MustUser()
 func (a Auth[S]) MustUser() User { return user.Must(a.Ctx()) }
 
-// Si calcola solo quando serve, di norma una volta per chiamata.
-var user = gowuwu.NewValue(func(c *gowuwu.Call) (User, error) {
-	token := c.Meta("Authorization") // un header su HTTP, --meta sulla CLI
-	if token == "" {
-		return User{}, ErrSignIn
-	}
-	return c.Config[Config]().FindUser(c, token)
-})
+// Per le regole dell'app e per i test
+func WithUser(ctx context.Context, u User) context.Context { return user.With(ctx, u) }
+
+// Lo impostano SignedIn o WithUser.
+var user = gowuwu.NewValue(func(*gowuwu.Call) (User, error) { return User{}, ErrSignIn })
 
 // I comandi
 
@@ -541,7 +621,7 @@ func commands(a *App) {
 }
 
 type SessionCommands interface {
-	SignIn(c *Ctx[Credentials]) (Token, error)
+	SignIn(c *Ctx[Login]) (Token, error)
 	Me(c *Ctx[gowuwu.NoInput]) (User, error)
 }
 ```
@@ -555,7 +635,7 @@ a.Command(auth.SessionCommands.Me).Get("/session").CLI()  // HTTP e CLI
 
 Finché non li colleghi, questi comandi non sono esposti. Si possono però già chiamare dal codice, con le loro regole: `a.Call(ctx, auth.SessionCommands.Me, nil)`.
 
-`Credentials`, `Token` e l'implementazione `session` si scrivono come in qualsiasi app. Il codice completo, con la sintassi alternativa degli errori, è in `prototypes/orlando/example/auth/auth.go`.
+`Login`, `Token` e l'implementazione `session` si scrivono come in qualsiasi app. Il codice completo, con la sintassi alternativa degli errori, è in `prototypes/orlando/example/auth/auth.go`.
 
 ### Scrivere un canale
 
@@ -598,13 +678,103 @@ Con `topic.Topics[App]` in `App` si scrive `.Topic("todos.new")`.
 
 `web`, `cli`, `mcp` e `cron` sono fatti nello stesso modo, con `Setup` e le API pubbliche. Alcuni usano anche funzioni pubbliche per casi avanzati, come `cmd.Expose`, o `Here`, `At` ed `Endpoint` per `web.Handle`. Un'estensione normale non ne ha bisogno.
 
+### Le regole hanno un input, come i comandi
+
+Una regola riceve lo stesso `Ctx[In]` di un comando. Usa **gli stessi tag, lo stesso `InTransform`, la stessa validazione e gli stessi metodi per canale**:
+
+```go
+type Tenant struct {
+	Tenant string `header:"X-Tenant" validate:"required,max=20"`
+}
+
+func (t *Tenant) InTransform(context.Context) error {
+	t.Tenant = strings.ToLower(strings.TrimSpace(t.Tenant))
+	return nil
+}
+
+a.Wrap(func(c *gowuwu.Ctx[Tenant], next gowuwu.Next) error {
+	slog.Info("call", "tenant", c.In.Tenant)
+	return next(c)
+})
+```
+
+Una regola senza input usa `gowuwu.NoInput`, come un comando. Se usa i metodi delle estensioni, riceve `*app.Ctx[In]` e può chiamare `c.Ext()`.
+
+**L'estensione dice cosa le serve, e il canale sa come leggerlo. Nessuno dei due conosce l'altro.**
+
+| | `header` e `cookie` di una regola | gli altri campi |
+| --- | --- | --- |
+| HTTP | header e cookie della richiesta | path, query o body, come nei comandi |
+| CLI | `--authorization ada` | un'opzione o un argomento, come nei comandi |
+| MCP | via HTTP, l'header della richiesta. I cookie non ci sono ancora. Via stdio sono vuoti | un parametro del tool |
+| Canale custom | quello che mette in `Request.Header` e `Request.Cookie` | come l'input del comando |
+| `a.Call` | `gowuwu.WithInput(ctx, auth.Credentials{Token: "ada"})`. In un handler aggiunto con `Handle` si leggono dalla richiesta | se il campo c'è anche nel comando, il suo valore. Altrimenti `WithInput` |
+
+**Sicurezza:**
+
+- **`header` e `cookie` di una regola arrivano solo dal canale.** Non si possono mettere nel body, in un messaggio o tra i parametri scelti dal modello. Se il canale non li dà, sono vuoti, quindi `.SignedIn()` blocca il comando.
+- **Se una regola e un comando hanno lo stesso campo, partono dallo stesso valore**, anche con `WithInput`. Una regola non può ricevere `OrgID: 1` mentre il comando riceve `OrgID: 2`. Se usano un tipo o una sorgente diversi, l'app non parte. `InTransform` può però cambiare uno dei due: non va usato sui campi che decidono i permessi.
+- **Ogni regola legge il suo input quando tocca a lei**, prima dell'input del comando. Senza login, un JSON sbagliato dà 401, non 400. Vale se `.SignedIn()` è la prima regola che può bloccare la chiamata.
+- Per questo `Token` non ha `validate:"required"`: senza token la risposta sarebbe 400, non 401.
+
+Anche un campo del path può servire solo alla regola:
+
+```go
+type Org struct {
+	OrgID int `path:"orgID" validate:"required"`
+}
+
+func member(c *app.Ctx[Org], next gowuwu.Next) error {
+	if !isMember(c, c.In.OrgID, c.Ext().MustUser()) {
+		return ErrNotAMember
+	}
+	return next(c)
+}
+
+o := a.Branch().Path("/orgs/{orgID}").SignedIn().Wrap(member, ErrNotAMember)
+o.Add(orgs.OrgCommands.Members).Get("/members") // Members non ha bisogno di OrgID
+```
+
+Gli input delle regole finiscono **da soli** in OpenAPI, nelle opzioni della CLI e, tranne `header` e `cookie`, nei parametri di MCP. In OpenAPI, `Authorization` diventa un `securityScheme`, perché OpenAPI lo ignora se è un normale parametro header.
+
+#### Un canale custom
+
+Se i suoi messaggi hanno degli header, basta questa riga. `.SignedIn()` funziona senza cambiare `auth` e senza altro codice nell'app:
+
+```go
+req := link.JSON(msg.Data)
+req.Header = msg.Headers.Get
+err := link.Run(ctx, req, nil)
+```
+
+**Alcuni canali non hanno un token, ma sanno già chi è l'utente**, come una chat. Non devono far finta che sia un header, perché su un altro canale chiunque potrebbe inviare lo stesso header. Il canale mette quindi il suo dato nel normale `context` di Go, con una chiave privata, e offre una funzione tipizzata per leggerlo. L'app, che conosce sia la chat sia `auth`, li collega con una regola:
+
+```go
+func fromChat(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
+	if msg, ok := chat.MessageOf(c); ok {
+		return next(auth.WithUser(c, auth.User{Name: msg.From}))
+	}
+	return next(c)
+}
+
+a.Wrap(fromChat) // prima di .SignedIn()
+```
+
+Il canale deve mettere in `Header`, in `Cookie` e nel `context` solo dati che non arrivano dall'input. Se un dato dice già chi è l'utente, come `From`, il canale deve averlo verificato. Un token, invece, lo controlla `auth`.
+
+#### Da sapere
+
+- **`MustUser()` trova l'utente solo se prima c'è `.SignedIn()` o `WithUser`.** Senza nessuno dei due, il comando fallisce: non può partire con un utente vuoto. Il framework non può però controllarlo all'avvio, quindi va coperto da un test.
+- Una regola sopra un handler aggiunto con `Handle` può usare solo header e cookie, perché un handler non ha un input. Se le serve altro, l'app non parte.
+- `--authorization` può restare nella cronologia del terminale. Per leggere il token da un file o da una variabile d'ambiente si può usare il metodo `CLI()` dell'input. Nel prototipo `auth` non lo fa.
+
 ## 7. Cosa è stato provato
 
-Il prototipo è in `prototypes/orlando/` e parte da una copia del v0.1. I test si lanciano da `prototypes/orlando/example` con `go test ./...`. **Il prototipo usa la sintassi alternativa degli errori.** `NewError` e i suoi shortcut sono stati provati solo in una versione precedente. Funzionano:
+Il prototipo è in `prototypes/orlando/`. I test si lanciano con `go test ./...`, sia da `prototypes/orlando/example` sia da `prototypes/orlando/gowuwu`. **Il prototipo usa la sintassi alternativa degli errori:** `NewError`, i suoi shortcut e gli errori con `Unwrap` non ci sono. Per la validazione conosce solo `required`, `min` e `max`, e non ha ancora `Validate`. Funzionano:
 
 - **Comandi:** `Bind`, `Add`, `Call` da un altro package e un'implementazione che cambia un solo comando. `Call` trova il comando dal contratto, senza `unsafe`.
 - **Errori, con la sintassi alternativa:** struct da una riga, status, messaggio, dati e header. Anche `errors.Is`, `errors.AsType`, un errore restituito dal DB con `%w` e uno non dichiarato. Non sono stati provati un codice valido scelto con il tag `code` e un metodo `Error()` scritto a mano.
-- **Errori di compilazione, con la sintassi alternativa:** `error` nella firma, un tipo che non è un errore, implementazione con errori diversi. L'alias compila. Con la versione precedente degli errori erano stati provati anche un'implementazione incompleta e un input sbagliato.
+- **Errori di compilazione:** implementazione incompleta e input sbagliato. Con la sintassi alternativa, anche `error` nella firma, un tipo che non è un errore e un'implementazione con errori diversi. L'alias compila.
 - **Errori all'avvio:** errori definiti male, comando dimenticato, `Bind` mancante, configurazione mancante o sconosciuta, `Command` su un comando non aggiunto ed estensione che ne richiede un'altra assente.
 - **Estensioni:**
   - **Senza HTTP:** in un'app con la sola CLI funzionano `auth`, con login e utente, e `ops`. Tra le dipendenze di `auth`, `ops` e `topic` non ci sono `web` né `net/http`.
@@ -612,7 +782,13 @@ Il prototipo è in `prototypes/orlando/` e parte da una copia del v0.1. I test s
   - `ops` usa un'altra estensione e aggiunge `Init`, `Start` ed `Each`.
   - `health` dichiara di aver bisogno di HTTP. Se manca, l'app non parte.
   - Le regole valgono solo dove si usa l'estensione: tutta l'app, un'`App` sotto o un comando.
-  - `Init` apre prima di `Start` e chiude alla fine. Nel prototipo c'è solo questo ordine, non tutto lo spegnimento descritto in `IDEADX.md`.
+  - `Init` apre prima di `Start` e chiude alla fine.
+- **Input delle regole**, in `example/rule_input_test.go`, con il vero `auth`:
+  - HTTP, CLI, MCP via HTTP, un canale custom con header, una chat che sa già chi scrive e un canale che non dà niente;
+  - **tentativi di falsificare il login** con un token nel body, nella query, nei parametri MCP e nel messaggio: tutti bloccati;
+  - 401 prima degli errori dell'input, validazione, `InTransform`, `CLI()` e un campo del path solo nella regola;
+  - `a.Call` con `WithUser`, con `WithInput` e da un handler. Se regola e comando hanno lo stesso campo, ricevono lo stesso valore;
+  - OpenAPI e gli errori all'avvio: tipo o sorgente diversi, opzioni della CLI uguali, parametro del path mancante, handler senza input. Non sono stati provati i cookie nell'input di una regola.
 - **Canali:**
   - **HTTP:** status, header, cookie, lista, CSV, `Handle` e `Mount`.
   - **CLI:** conferma (sì, no, `--yes` e input non valido) e logout, che non mostra il cookie.
@@ -620,8 +796,9 @@ Il prototipo è in `prototypes/orlando/` e parte da una copia del v0.1. I test s
   - **Cron:** solo con `@every`.
   - **`topic`:** si avvia, riceve i messaggi e si ferma. Nel test, senza un utente, `.SignedIn()` li blocca. Non è stato provato un messaggio accettato.
 - **OpenAPI:** generato senza l'implementazione di `TodoCommands`. Con `openapi-typescript` 7.4.4 e TypeScript 5.6.3 sono esatte le union di `Archive` e del login di `auth`. Anche `max` e `Retry-After` hanno il tipo giusto. Il `oneOf` non è stato provato.
+- **Body:** due campi `Status` e tutti i blocchi all'avvio della sezione 3.
 
-Gli stessi test passano con `-race`, `-trimpath`, `-ldflags=-s` e senza ottimizzazioni, su Go 1.27.4. Alcuni blocchi della sezione 3 sono stati provati solo in un test separato, `prototypes/orlando/checks/body`: due campi `Status`, cookie senza tag, tipi con un JSON tutto loro e `body:"*"` con altri campi.
+Gli stessi test passano con `-race`, `-trimpath`, `-ldflags=-s` e senza ottimizzazioni, su Go 1.27.4.
 
 ### Attenzione: un problema di Go con la sintassi alternativa
 
@@ -639,13 +816,13 @@ Per vederlo, da `prototypes/orlando/checks/go-error-bug` si lancia `go test -v`:
 
 ## 8. Da decidere o provare
 
-1. **Le firme si scrivono due volte**, nell'interfaccia e nell'implementazione. Anche un comando piccolo ha bisogno di un'interfaccia.
-2. **Come dichiarare gli errori di un comando** (sezione 2). La firma è solo una proposta.
-3. **Un'estensione non può attivarne un'altra che manca in `App`**: può solo richiederla. È una scelta, per non esporre canali di nascosto.
-4. **Funzioni legate a un canale facoltativo:** oggi un'estensione non può dire "se c'è HTTP, aggiungi anche questa rotta". Può offrirla in una funzione separata, come `health.Check`, che usa solo chi la vuole.
-5. **MCP e cron nel prototipo sono incompleti.** Gli stream non sono stati provati con questo design. `MCP(*mcp.Request)` e i metodi `HTTP()` ancora non esistono, e sull'output manca anche `CLI()`.
-6. **`Init` nei test:** `IDEADX.md` usa `app.Init(ctx)` anche per aprire le risorse nei test. Qui `Init` registra una risorsa, quindi per i test serve un altro nome. `NewResource`, invece, manca nel prototipo.
+1. **Come dichiarare gli errori di un comando** (sezione 2). La firma è solo una proposta.
+2. **Le firme si scrivono due volte**, nell'interfaccia e nell'implementazione. Anche un comando piccolo ha bisogno di un'interfaccia.
+3. **Funzioni legate a un canale facoltativo:** un'estensione non può dire "se c'è HTTP, aggiungi anche questa rotta". Può offrirla in una funzione separata, come `health.Check`, che usa solo chi la vuole.
+4. **Header di risposta nelle regole:** una regola non può aggiungerli. Potrebbe avere un output, come i comandi. Bisogna decidere cosa succede se regola e comando impostano lo stesso header.
+5. **Canali incompleti:** MCP e cron sono solo una base, e gli stream non sono stati provati. Mancano `MCP(*mcp.Request)`, i metodi `HTTP()` e `CLI()` sull'output.
+6. **Spegnimento:** vanno decisi tutti i passaggi e come aprire e chiudere le risorse nei test.
 7. **Interfacce:** quelle generiche (`Crud[T]`) vengono rifiutate. Se `Both` incorpora `Dotted`, `Both.Run` e `Dotted.Run` sono comandi diversi. Ogni interfaccia ha una sola implementazione per app.
-8. **Nomi delle funzioni:** il framework riconosce `api.TodoCommands.Create` dal nome che Go dà alla funzione, un formato che Go non garantisce. Se non lo riconosce, l'app non parte. Va provato a ogni nuova versione di Go.
-9. **`Location` ripete il path** scelto da chi registra. Si potrebbe ricavare da `api.TodoCommands.Get`, ma è solo un'idea.
-10. **Nomi:** `Core`, `Bind`, `Command`, `New`, `Wrap` e `Link` si possono ancora cambiare. Vale anche per quelli della sintassi alternativa.
+8. **Nomi delle funzioni:** il framework riconosce `todos.TodoCommands.Create` dal nome che Go dà alla funzione, un formato che Go non garantisce. Se non lo riconosce, l'app non parte. Va provato a ogni nuova versione di Go.
+9. **`Location` ripete il path** scelto da chi registra. Si potrebbe ricavare da `todos.TodoCommands.Get`, ma è solo un'idea.
+10. **Nomi:** `Core`, `Bind`, `Command`, `Wrap` e `Link` si possono ancora cambiare. Vale anche per quelli della sintassi alternativa.
