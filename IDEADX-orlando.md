@@ -9,14 +9,15 @@ Archive(c *app.Ctx[TodoID]) (Todo, error)
 
 **Come dichiarare gli errori di un comando è ancora da decidere.** La sezione 2 propone una sintassi alternativa, usata dal prototipo in `prototypes/orlando/`. Gli altri esempi usano un normale `error`, quindi firme ed errori sono diversi da quelli del prototipo.
 
-> **@orls0xF:** accetto le note di @akiidjk, comprese le proposte in `OPEN_QUESTIONS.md`, con una precisazione sui file (sezione 1). Restano quattro domande:
+> **@orls0xF:** accetto le note di @akiidjk, comprese le proposte in `OPEN_QUESTIONS.md`, con una precisazione sui file (sezione 1). Restano cinque domande:
 >
 > - serve `Bind`? (sezione 1)
+> - i tag possono iniziare con il nome del canale? (sezione 1)
 > - un tag al posto del campo `Body`? (sezione 3)
 > - servono due forme di regola? (sezione 6)
 > - `Expose` è solo un altro nome per `Link`? (sezione 6)
 >
-> Dove una nota accettata e il testo dicono cose diverse, **vale la nota**. Per le quattro domande non c'è ancora una scelta. Decise queste cose, mettiamo tutto nel testo e togliamo le note.
+> Dove una nota accettata e il testo dicono cose diverse, **vale la nota**. Per le cinque domande non c'è ancora una scelta. Decise queste cose, mettiamo tutto nel testo e togliamo le note.
 
 ## 1. I comandi
 
@@ -256,6 +257,66 @@ func (in *NewTodo) InTransform(ctx context.Context) error {
 ```
 
 `InTransform` è facoltativo e prepara i dati. Poi si controllano i tag `validate`, quelli di `go-playground/validator`. Alla fine gira `Validate`, anche lui facoltativo, per le regole che legano più campi. Se l'input non è valido, l'errore elenca i campi sbagliati.
+
+> **@orls0xF:** per me è più chiaro se i tag di un canale iniziano con il suo nome. Si capisce subito chi li usa, e vanno bene con i metodi `HTTP()` e `CLI()`:
+>
+> ```go
+> type Search struct {
+> 	Page int `http:"query=page"` // su CLI e MCP resta un normale valore
+> }
+>
+> type Created struct {
+> 	Status   int    `http:"status=201"`
+> 	Location string `http:"header=Location"`
+> 	Todo     `result:"*"`
+> }
+> ```
+>
+> - Quello che vale per tutti i canali non ha un prefisso, come `validate` e `result`.
+> - Ogni tag contiene **una cosa sola**, e `default:"text/csv"` resta separato. Così non inventiamo un mini linguaggio.
+> - Se un comando ha una rotta HTTP, un errore come `http:"qurey=page"` nel suo input può bloccare l'avvio. Oggi `qurey:"page"` viene ignorato. Gli altri canali dovrebbero controllare allo stesso modo i loro tag.
+> - Contro: i tag sono più lunghi, e Go controlla quello che c'è tra virgolette solo all'avvio.
+>
+> **Nelle regole, lo stesso campo può avere un tag per ogni canale:**
+>
+> ```go
+> type Credentials struct {
+> 	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization"`
+> }
+> ```
+>
+> - Se un campo di una regola ha `header`, `cookie` o `flag` nel tag di un canale, **non arriva mai dal normale input del comando**. Ogni canale legge solo il suo tag. Se non c'è, il campo resta vuoto. `path` e `query` funzionano come adesso.
+> - Così un token scelto dal modello su MCP o scritto in un messaggio non vale come login. Se invece `http:"header=..."` fosse un normale valore per gli altri canali, **il login si potrebbe falsificare**: l'ho provato su MCP e su una coda.
+> - I tag sono solo testo, quindi `auth` non importa nessun canale.
+> - Contro: il tag va ripetuto per ogni canale. Se ne manca uno, quel canale non può fare il login: è scomodo, ma sicuro.
+>
+> `auth` non può conoscere un canale custom, come `queue`. Per un token, al canale non basta più impostare `Header`, come nella sezione 6. **Serve anche una regola dell'app, che conosce tutti e due**, come per la chat:
+>
+> ```go
+> type QueueLogin struct {
+> 	Token string `queue:"header=Authorization"`
+> }
+>
+> func fromQueue(c *gowuwu.Ctx[QueueLogin], next gowuwu.Next) error {
+> 	if c.In.Token == "" {
+> 		return next(c)
+> 	}
+> 	u, err := findUser(c, c.In.Token)
+> 	if err != nil {
+> 		return err
+> 	}
+> 	return next(auth.WithUser(c, u))
+> }
+>
+> a.Wrap(fromQueue) // prima di .SignedIn()
+> ```
+>
+> L'ho provato su copie del prototipo. Con un tag per ogni canale del test, coda compresa, passano tutti i test. Funziona anche `fromQueue`, con `auth` che non conosce la coda. Il blocco di `qurey` e un'app con la sola CLI, che non mostra cookie e header dell'output, li ho provati in una copia con un altro tag nelle regole. **Non ho provato** i cookie nelle regole né un'opzione della CLI con un nome diverso dall'header, come `cli:"flag=token"`. Il prototipo va adattato perché ogni canale usi il nome scritto nel suo tag.
+>
+> Ti piace? Se sì, restano due cose da decidere:
+>
+> 1. **I tag dei canali custom negli output.** Nella prova il core riconosce status e header nei tag `http`, così gli altri canali non li mostrano. Non riconosce però `topic:"key"`: con `result:"*"` l'app non parte, mentre senza il campo finisce nel risultato. Serve un modo per riconoscere questi tag anche se il canale non è installato. Fino ad allora li userei solo per i canali ufficiali.
+> 2. **Lo status.** Hai scritto che non è un dettaglio di `web`, parlando degli errori. Io userei `http:"status=201"` per i successi e lascerei nel core lo status degli errori, come in `NewError(402, ...)`. Ti va bene?
 
 ## 2. Errori
 
@@ -500,7 +561,7 @@ type LoggedOut struct { // nessun campo senza tag: niente body, 204
 > - Se nessun campo ha un tag, il framework non può accorgersi che ne manca uno. Per esempio, `struct{ Token string; Todo }` va tutta nella risposta. Con `Body`, invece, `struct{ Token string; Body Todo }` bloccherebbe l'avvio. Una struct con il solo `Token` passa in tutti e due i casi.
 > - Un tipo con un JSON tutto suo, come `time.Time`, non si può incorporare così: serve un campo con un nome.
 >
-> Il tag si chiama ancora `body`, come `status` e `header`, ma i campi hanno il nome che vuoi e gli altri canali ricevono lo stesso valore. Se non vogliamo parole di HTTP per il risultato, il tag si può chiamare per esempio `result:"*"`.
+> Il tag si chiama ancora `body`, come `status` e `header`, ma i campi hanno il nome che vuoi e gli altri canali ricevono lo stesso valore. Se non vogliamo parole di HTTP per il risultato, il tag si può chiamare per esempio `result:"*"`. È il nome che preferisco con i tag per canale (sezione 1), perché il risultato vale per tutti.
 >
 > Agli errori con dati non si applica: il loro body è già quello dell'errore.
 >
