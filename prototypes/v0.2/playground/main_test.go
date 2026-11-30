@@ -76,6 +76,8 @@ func TestHTTP(t *testing.T) {
 		{"POST", "/logout", "", "", 204, ""},
 		{"GET", "/health", "", "", 200, "ok"},
 		{"GET", "/", "", "", 200, "<title>gowuwu playground</title>"},
+		{"GET", "/docs", "", "", 200, "/openapi.json"},
+		{"GET", "/source/todos/create.go", "", "", 200, "func (s *Service) Create("},
 		{"POST", "/sweep", "", "ada", 404, ""}, // cron and CLI only
 		{"POST", "/mcp", mcp("todo_get", `{"id":1}`), "", 200, "needs reason"},
 		{"POST", "/mcp", mcp("todo_get", `{"id":1,"reason":"asked"}`), "", 200, "Milk"},

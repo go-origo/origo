@@ -57,6 +57,29 @@ footer{color:var(--mute);font-size:13px}
 @media(max-width:900px){.play,.cols,.finds{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:619px){.fig{height:500px}.chips{grid-template-columns:minmax(0,1fr)}.console{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.console input{grid-column:1/-1}}
 @media(prefers-reduced-motion:reduce){#tok{transition:none}}
+.toprow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-top:12px}
+.toprow #status{margin-top:0}
+.links{display:flex;gap:8px;flex-wrap:wrap}
+.links a{font:600 14px system-ui,sans-serif;padding:8px 14px;min-height:40px;display:inline-flex;align-items:center;border:1px solid var(--rule);border-radius:6px;color:var(--ink);text-decoration:none}
+.links a:hover{border-color:var(--ink)}
+.links a.main{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#map [data-st]{cursor:pointer}
+.code{margin-top:20px;border:1px solid var(--rule);border-radius:8px;overflow:hidden;scroll-margin-top:12px}
+.codehead{padding:12px 14px 0;background:var(--panel);font-size:14px;color:var(--mute)}
+.codehead b{color:var(--ink)}
+.tabs{display:flex;flex-wrap:wrap;border-bottom:1px solid var(--rule);background:var(--panel)}
+.tabs button{font:600 14px system-ui,sans-serif;padding:10px 12px;min-height:44px;border:0;border-bottom:3px solid transparent;background:none;color:var(--ink);cursor:pointer}
+.tabs button:hover{background:var(--bg)}
+.tabs button[aria-selected=true]{border-bottom-color:var(--c);background:var(--bg)}
+.tabs button.none{color:var(--mute);font-weight:400}
+.snips{padding:14px;display:grid;gap:16px}
+.snip h4{margin:0 0 6px;font-size:14px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.snip h4 code{font-size:13px;color:var(--mute);font-weight:400}
+pre.src{tab-size:4;white-space:pre;overflow-x:auto;overflow-wrap:normal;padding:12px 14px 12px 0;line-height:1.6;background:#1b1d22;color:#abb2bf;border-color:#2c313a;font-family:"JetBrains Mono",ui-monospace,Menlo,Consolas,monospace}
+.ln{display:inline-block;width:3.6em;padding-right:1.2em;text-align:right;color:#4b5263;user-select:none}
+.ig{display:inline-block;width:4ch;box-shadow:inset 1px 0 #333842}
+.kw{color:#c678dd}.fn{color:#61afef}.ty{color:#e5c07b}.va{color:#e06c75}.st{color:#98c379}.tg{color:#98c379}.co{color:#7f848e;font-style:italic}.nu,.ct{color:#d19a66}.op,.bi{color:#56b6c2}.b0{color:#e5c07b}.b1{color:#c678dd}.b2{color:#61afef}
+.note{color:var(--mute);margin:0;max-width:none}
 </style>
 </head>
 <body>
@@ -64,11 +87,19 @@ footer{color:var(--mute);font-size:13px}
 <section class="band"><div class="wrap">
   <h1>Una chiamata, quattro canali, una sola linea</h1>
   <p class="lede">Ogni stazione è una fase di una chiamata gowuwu. Gli scenari HTTP e MCP partono davvero contro questo server, e il gettone si ferma dove si è fermata la risposta. CLI, coda e cron non girano nel browser: per quelli c'è il comando da lanciare e l'output registrato.</p>
-  <div id="status"><i></i><span>Controllo il server…</span></div>
+  <div class="toprow">
+    <div id="status"><i></i><span>Controllo il server…</span></div>
+    <div class="links"><a class="main" href="/docs" target="_blank" rel="noopener">OpenAPI · Swagger UI</a><a href="/openapi.json" target="_blank" rel="noopener">openapi.json</a><a href="#codice">Il codice</a></div>
+  </div>
   <div class="fig" id="fig" role="img" aria-label="Le fasi di una chiamata, dalle regole all'output"><svg id="map"></svg></div>
   <div class="play">
     <div class="chips" id="chips"></div>
     <div class="out" id="out" aria-live="polite"></div>
+  </div>
+  <div class="code" id="codice">
+    <div class="codehead">Il codice che gira per <b id="codecmd"></b> alla stazione <b id="codest"></b>. Clicca una stazione sulla linea o una scheda.</div>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div class="snips" id="snips"></div>
   </div>
 </div></section>
 
@@ -222,14 +253,14 @@ function draw(){
   keys.forEach((k,i)=>{const y=yc+(i-1.5)*46,on=k===state.ch,b=x0-Math.abs(y-yc);
    base+=`<path d="M0 ${y}H${b}L${x0} ${yc}H${xs}" fill="none" stroke="${CH[k][1]}" stroke-width="${on?10:6}" stroke-linejoin="round" opacity="${on?1:.28}"/>`;
    lab+=`<text x="4" y="${y-10}" style="fill:${on?'var(--ink)':'var(--mute)'}">${CH[k][0]}</text>`;});
-  pts.forEach(([px,py],i)=>{lab+=`<text x="${px}" y="${i%2?py+38:py-26}" text-anchor="middle">${ST[i]}</text>`;});
+  pts.forEach(([px,py],i)=>{lab+=`<text data-st="${i}" x="${px}" y="${i%2?py+38:py-26}" text-anchor="middle">${ST[i]}</text>`;});
  }else{
   const xc=W*.3,y0=110,ys=y0+50,ye=H-24,gap=(ye-ys)/(ST.length-1);
   pts=ST.map((_,i)=>[xc,ys+i*gap]);
   keys.forEach((k,i)=>{const xx=xc+(i-1.5)*Math.min(44,W*.1),on=k===state.ch,b=y0-Math.abs(xx-xc);
    base+=`<path d="M${xx} 22V${b}L${xc} ${y0}V${ys}" fill="none" stroke="${CH[k][1]}" stroke-width="${on?10:6}" stroke-linejoin="round" opacity="${on?1:.28}"/>`;});
   lab+=`<text x="${xc+70}" y="40">${CH[state.ch][0]}</text>`;
-  pts.forEach(([px,py],i)=>{lab+=`<text x="${px+24}" y="${py+5}">${ST[i]}</text>`;});
+  pts.forEach(([px,py],i)=>{lab+=`<text data-st="${i}" x="${px+24}" y="${py+5}">${ST[i]}</text>`;});
  }
  const ok=state.stop>=ST.length,stop=Math.min(state.stop,ST.length-1),col=CH[state.ch][1];
  const first=pts[0],last=pts[ST.length-1],at=pts[stop];
@@ -241,7 +272,7 @@ function draw(){
    :`<circle cx="${px}" cy="${py}" r="10" fill="var(--bg)" stroke="${reached?'var(--ink)':'var(--mute)'}" stroke-width="4" opacity="${reached?1:.45}"/>`;
  });
  const prev=svg.querySelector('#tok'),pc=prev?[prev.getAttribute('cx'),prev.getAttribute('cy')]:first;
- svg.innerHTML=base+`<circle id="tok" cx="${pc[0]}" cy="${pc[1]}" r="7" fill="${ok?col:'var(--fail)'}" stroke="var(--bg)" stroke-width="3"/>`+lab;
+ svg.innerHTML=base+`<circle id="tok" cx="${pc[0]}" cy="${pc[1]}" r="7" fill="${ok?col:'var(--fail)'}" stroke="var(--bg)" stroke-width="3"/>`+lab+pts.map(([px,py],i)=>`<circle data-st="${i}" cx="${px}" cy="${py}" r="20" fill="transparent"><title>Il codice di ${ST[i]}</title></circle>`).join('');
  const tok=svg.querySelector('#tok');
  requestAnimationFrame(()=>requestAnimationFrame(()=>{tok.setAttribute('cx',at[0]);tok.setAttribute('cy',at[1]);}));
 }
@@ -260,10 +291,12 @@ function render(ch,title,kind,r,why){
  add('label','Risposta');add('',r.res,'pre');
  if(why)add('why',why,'p');
  draw();
+ showCode(r.stop>=ST.length?6:r.stop);
 }
 
 async function show(i){
  const x=SC[i];
+ curCmd=CMD_OF[x.t];
  chips.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(+b.dataset.i===i)));
  if(!x.live)return render(x.ch,x.t,'registrato',{req:x.req,res:x.res,stop:x.stop},x.why);
  const r=await send(...x.live);
@@ -275,10 +308,156 @@ $('console').addEventListener('submit',async e=>{
  e.preventDefault();
  chips.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed','false'));
  const path=$('c-path').value.trim()||'/';
+ curCmd=cmdOf($('c-method').value,path,$('c-body').value);
  const r=await send($('c-method').value,path,$('c-token').value,$('c-body').value.trim());
  render(path.startsWith('/mcp')?'mcp':'http','',r.down?'server spento':'dal vivo',r,'');
  $('out').scrollIntoView({behavior:'smooth',block:'nearest'});
 });
+// ---- code: which part of the playground runs at each station
+const R={
+ log:['ops/ops.go','func Log(','ops.Log: una regola su tutta l\'app'],
+ reasons:['ops/ops.go','func Reasons(','ops.Reasons: Each e cmd.Exposed scelgono i comandi su MCP'],
+ reason:['ops/ops.go','func needsReason(','needsReason: la regola che Reasons aggiunge, con il suo input'],
+ reasonIn:['ops/ops.go','type Reason struct','L\'input della regola needsReason'],
+ signed:['auth/auth.go','func (a *Auth[S]) SignedIn()','.SignedIn(): un metodo della catena, aggiunto da auth'],
+ cred:['auth/auth.go','type Credentials struct','L\'input di .SignedIn(): un campo protetto'],
+ member:['teams/teams.go','func Member(','teams.Member: una regola con input'],
+ team:['teams/teams.go','type Team struct','Input della regola e del comando: partono dallo stesso valore'],
+ notMember:['teams/teams.go','type NotAMember struct','L\'errore della regola'],
+ newTodo:['todos/create.go','type NewTodo struct','L\'input di Create, con i tag validate'],
+ inT:['todos/create.go','func (in *NewTodo) InTransform(','InTransform: gira prima della validazione'],
+ create:['todos/create.go','func (s *Service) Create(','Il comando'],
+ created:['todos/create.go','type Created struct','L\'output: status, header e risultato'],
+ reserved:['todos/create.go','type TitleReserved struct','Un errore con uno shortcut: 400'],
+ noCredit:['todos/create.go','type NoCredit struct','Un errore con uno status suo: 402'],
+ tooMany:['todos/create.go','type TooManyTodos struct','Un errore con dati e header: 429'],
+ iface:['todos/todos.go','type TodoCommands interface','Le firme: gli errori di ogni comando sono qui'],
+ search:['todos/todos.go','type Search struct','L\'input di List: un tag per canale'],
+ list:['todos/todos.go','func (s *Service) List(','Il comando'],
+ page:['todos/todos.go','type Page struct','L\'output: header Link e risultato'],
+ todoID:['todos/todos.go','type TodoID struct','L\'input: {id} su HTTP, il primo valore sulla CLI'],
+ get:['todos/todos.go','func (s *Service) Get(','Il comando: l\'errore avvolto con %w resta riconoscibile'],
+ notFound:['todos/todos.go','type TodoNotFound struct','L\'errore nella firma: 404'],
+ todo:['store/store.go','type Todo struct','L\'output: senza tag, tutto è il risultato'],
+ archive:['todos/archive.go','func (s *Service) Archive(','Il comando: due errori nella firma'],
+ already:['todos/archive.go','type AlreadyArchived struct','Un errore: 409'],
+ csv:['todos/export.go','type CSV struct','L\'output: un risultato grezzo con il suo Content-Type'],
+ export:['todos/export.go','func (s *Service) Export(','Il comando'],
+ delIn:['todos/delete.go','type DeleteTodo struct','L\'input'],
+ delCLI:['todos/delete.go','func (in *DeleteTodo) CLI(','Il metodo del canale CLI: prepara la conferma'],
+ del:['todos/delete.go','func (s *Service) Delete(','Il comando: nessun output'],
+ logout:['auth/auth.go','func (s session) Logout(','Il comando, aggiunto dall\'estensione auth'],
+ loggedOut:['auth/auth.go','type LoggedOut struct','L\'output: un cookie che la CLI non stampa'],
+ sweep:['todos/sweep.go','func (s *Service) Sweep(','Il comando'],
+ swept:['todos/sweep.go','type Swept struct','L\'output'],
+ teamTodos:['teams/teams.go','func (s *Service) Todos(','Il comando'],
+ wTodos:['main.go','func addTodos(','Il collegamento: rami, canali e .SignedIn()'],
+ wTeams:['main.go','func addTeams(','Il collegamento: un ramo con la regola Member'],
+ wApp:['main.go','func newApp(','L\'app: estensioni, Init, comandi di auth, Mount di MCP'],
+ app:['app/app.go','type App struct','App: i canali e le estensioni che usa'],
+ queue:['inbox.go','func handle(','La coda: WithInput passa il token, Call applica regole e validazione'],
+ queueStart:['inbox.go','func inbox(','Start: legge la cartella mentre l\'app gira']
+};
+const NO_CH='Questo input non ha un metodo per canale: bastano i tag. Sotto, l\'esempio di DeleteTodo.';
+const NO_IT='Questo input non ha InTransform: i valori arrivano al validatore così come sono.';
+const NO_CONF='Nessuna conferma: la chiede solo un metodo CLI() o MCP() dell\'input, come in DeleteTodo.';
+const NO_IN='Nessun input: il comando usa gowuwu.NoInput.';
+const PROF={
+ create:{w:['wTodos','app'],st:[['log','reasons','reason','signed','cred'],['newTodo','reasonIn','cred'],[NO_CH,'delCLI'],['inT'],['newTodo'],[NO_CONF],['iface','create','reserved','noCredit','tooMany'],['created']]},
+ list:{w:['wTodos'],st:[['log','reason'],['search','reasonIn'],[NO_CH],[NO_IT],['search'],[NO_CONF],['list'],['page']]},
+ get:{w:['wTodos'],st:[['log','reason'],['todoID','reasonIn'],[NO_CH],[NO_IT],['todoID'],[NO_CONF],['get','notFound'],['todo']]},
+ team:{w:['wTeams'],st:[['log','signed','member','notMember'],['team','cred'],[NO_CH],[NO_IT],['team'],[NO_CONF],['teamTodos'],['todo']]},
+ archive:{w:['wTodos'],st:[['log','reason','signed'],['todoID'],[NO_CH],[NO_IT],['todoID'],[NO_CONF],['iface','archive','notFound','already'],['todo']]},
+ export:{w:['wTodos'],st:[['log'],[NO_IN],[NO_CH],[NO_IT],[NO_IN],[NO_CONF],['export'],['csv']]},
+ delete:{w:['wTodos'],st:[['log','signed'],['delIn'],['delCLI'],[NO_IT],['delIn'],['delCLI'],['del','notFound'],['Nessun output: gowuwu.NoOutput. Su HTTP è un 204, sulla CLI non stampa niente.']]},
+ logout:{w:['wApp'],st:[['log'],[NO_IN],[NO_CH],[NO_IT],[NO_IN],[NO_CONF],['logout'],['loggedOut']]},
+ sweep:{w:['wTodos'],st:[['log','Nessun .SignedIn(): cron non ha un token.'],['Nessun input: cron non passa valori, quindi un campo obbligatorio bloccherebbe l\'avvio.'],[NO_CH],[NO_IT],[NO_IN],[NO_CONF],['sweep'],['swept']]},
+ queue:{w:['queueStart','queue'],st:[['log','reasons','reason','signed','cred'],['newTodo','cred'],['La coda non è un canale: nessun metodo per canale.'],['inT'],['newTodo'],[NO_CONF],['create'],['created']]}
+};
+const CMD_OF={'Crea una todo':'create','Senza token':'create','Body vuoto':'create','Titolo riservato':'create','Serve credito':'create','Token nel body':'create','Lista e pagine':'list','Team non tuo':'team','Archivia':'archive','Esporta CSV':'export','Tool senza motivo':'get','Tool con motivo':'list','Login finto da MCP':'create','Cancella e rispondi n':'delete','Logout dalla CLI':'logout','Messaggio dalla coda':'queue','Token dentro i dati':'queue','Cron pulisce':'sweep'};
+function cmdOf(method,path,body){
+ const tool=(body.match(/"name"\s*:\s*"todo_(\w+)"/)||[])[1];
+ if(path.startsWith('/mcp'))return {create:'create',get:'get',list:'list',archive:'archive'}[tool]||'list';
+ if(/\/archive$/.test(path))return 'archive';
+ if(path.startsWith('/todos/export'))return 'export';
+ if(path.startsWith('/teams/'))return 'team';
+ if(path.startsWith('/logout'))return 'logout';
+ if(/^\/todos\/\d+/.test(path))return method==='DELETE'?'delete':'get';
+ if(path.startsWith('/todos'))return method==='POST'?'create':'list';
+ return 'list';
+}
+let curCmd='create',curSt=6;
+const files={};
+const getFile=f=>files[f]??=fetch('/source/'+f).then(r=>{if(!r.ok)throw 0;return r.text();});
+const esc=t=>t.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// hlBlock colours Go like One Dark: keywords, calls, variables, types, strings, rainbow brackets.
+const KW=new Set('break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var'.split(' '));
+const TY=new Set('any bool byte complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr'.split(' '));
+const CT=new Set(['nil','true','false','iota']);
+const BI=new Set('append cap clear close copy delete len make max min new panic print println recover'.split(' '));
+const PKG=new Set('gowuwu time slog fmt strings http slices context errors os json filepath csv bytes strconv store app auth todos teams mcp web cli cron health ops embed'.split(' '));
+function hlBlock(lines){
+ let depth=0;
+ const re=/(\/\/.*$)|(`[^`]*`)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])+')|(\b\d+(?:\.\d+)?\b)|([A-Za-z_]\w*)|(:=|==|!=|<=|>=|&&|\|\||<-|\+\+|--|[-+*\/%<>!=&|^]=?)|([()[\]{}])/g;
+ const span=(c,t)=>`<span class="${c}">${esc(t)}</span>`;
+ return lines.map(line=>{
+  const lead=line.match(/^\t*/)[0].length;
+  let out='<span class="ig"> </span>'.repeat(lead),last=lead,m;
+  re.lastIndex=lead;
+  while((m=re.exec(line))){
+   out+=esc(line.slice(last,m.index));
+   const t=m[0],prev=line.slice(0,m.index).trimEnd().slice(-1),next=line.slice(re.lastIndex).trimStart()[0];
+   let c;
+   if(m[1])c='co';else if(m[2])c='tg';else if(m[3])c='st';else if(m[4])c='nu';else if(m[6])c='op';
+   else if(m[7]){if(')]}'.includes(t))depth=Math.max(0,depth-1);c='b'+depth%3;if('([{'.includes(t))depth++;}
+   else if(KW.has(t))c='kw';else if(CT.has(t))c='ct';else if(TY.has(t))c='ty';
+   else if(next==='('&&BI.has(t)&&prev!=='.')c='bi';
+   else if(next==='(')c='fn';
+   else if(PKG.has(t)&&next==='.')c='';
+   else if(next===':'&&!/^:=/.test(line.slice(re.lastIndex).trimStart()))c='va'; // a field in a literal
+   else if(/^[A-Z]/.test(t))c=prev==='.'&&!PKG.has(line.slice(0,m.index).match(/(\w+)\.$/)?.[1])?'va':'ty';
+   else c='va';
+   out+=c?span(c,t):esc(t);
+   last=re.lastIndex;
+  }
+  return out+esc(line.slice(last));
+ });
+}
+// block finds a top-level declaration and its comments, up to the closing brace or paren.
+function block(text,start){
+ const L=text.split('\n'),i=L.findIndex(l=>l.startsWith(start));
+ if(i<0)return null;
+ let s=i,e=i;
+ while(s>0&&L[s-1].startsWith('//'))s--;
+ if(/[{(]\s*$/.test(L[i])){e=i+1;while(e<L.length-1&&!/^[})]/.test(L[e]))e++;}
+ return {from:s+1,to:e+1,lines:L.slice(s,e+1)};
+}
+const tabs=$('tabs'),snips=$('snips');
+function showCode(i){
+ curSt=i;
+ const p=PROF[curCmd],entries=i<ST.length?p.st[i]:p.w;
+ $('codecmd').textContent=curCmd;
+ $('codest').textContent=i<ST.length?ST[i]:'Collegamento';
+ tabs.replaceChildren(...[...ST,'Collegamento'].map((name,j)=>{
+  const b=document.createElement('button');b.type='button';b.role='tab';b.textContent=name;b.dataset.st=j;
+  b.setAttribute('aria-selected',String(j===i));
+  if((j<ST.length?p.st[j]:p.w).every(x=>!R[x]))b.className='none';
+  return b;}));
+ tabs.style.setProperty('--c',CH[state.ch][1]);
+ snips.replaceChildren(...entries.map(x=>{
+  const d=document.createElement('div');
+  if(!R[x]){d.className='note';d.textContent=x;return d;}
+  const [file,start,label]=R[x];
+  d.className='snip';d.innerHTML=`<h4><span></span><code></code></h4><pre class="src">…</pre>`;
+  d.querySelector('h4 span').textContent=label;d.querySelector('h4 code').textContent=file;
+  getFile(file).then(t=>{const b=block(t,start);if(!b)throw 0;
+   d.querySelector('h4 code').textContent=`${file}:${b.from}-${b.to}`;
+   d.querySelector('pre').innerHTML=hlBlock(b.lines).map((l,k)=>`<span class="ln">${b.from+k}</span>${l}`).join('\n');})
+  .catch(()=>{d.querySelector('pre').textContent=`Codice non disponibile: avvia il server con go run . per leggere ${file}.`;});
+  return d;}));
+}
+tabs.addEventListener('click',e=>{const b=e.target.closest('[data-st]');if(b)showCode(+b.dataset.st);});
+svg.addEventListener('click',e=>{const t=e.target.closest('[data-st]');if(t){showCode(+t.dataset.st);$('codice').scrollIntoView({behavior:'smooth',block:'nearest'});}});
 new ResizeObserver(()=>draw()).observe(fig);
 
 fetch('/health').then(r=>{if(!r.ok)throw 0;$('status').className='on';$('status').lastChild.textContent='Server attivo: gli scenari partono dal vivo';})

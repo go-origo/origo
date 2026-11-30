@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gowuwu playground · OpenAPI</title>
+<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui.css">
+<style>body{margin:0}.back{display:block;padding:12px 16px;font:600 14px system-ui,sans-serif;border-bottom:1px solid #e3e6ea}</style>
+</head>
+<body>
+<a class="back" href="/">← Torna al playground</a> <!-- Swagger UI comes from unpkg: without internet, open /openapi.json -->
+<div id="ui"></div>
+<script src="https://unpkg.com/swagger-ui-dist@5.17.14/swagger-ui-bundle.js"></script>
+<script>
+if (window.SwaggerUIBundle) SwaggerUIBundle({url: '/openapi.json', dom_id: '#ui', tryItOutEnabled: true});
+else document.getElementById('ui').innerHTML = '<p style="padding:16px;font:16px system-ui">Swagger UI non si carica senza internet. Il documento è su <a href="/openapi.json">/openapi.json</a>.</p>';
+</script>
+</body>
+</html>

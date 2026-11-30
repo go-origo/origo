@@ -9,7 +9,11 @@ $ go run . mcp        # MCP su stdio
 $ go test ./...       # i test, anche con -race
 ```
 
-**Apri http://localhost:8080.** `index.html` è incorporata nel binario e servita su `/`. Gli scenari HTTP e MCP partono davvero contro il server, e c'è un campo per inviare richieste tue. Per CLI, coda e cron la pagina mostra il comando da lanciare e l'output registrato.
+**Apri http://localhost:8080.** `index.html` è incorporata nel binario e servita su `/`.
+
+- Gli scenari HTTP e MCP partono davvero contro il server, e c'è un campo per inviare richieste tue. Per CLI, coda e cron la pagina mostra il comando da lanciare e l'output registrato.
+- **Clicca una stazione della linea** (Regole, Input, … Output) per vedere il codice che gira lì per quel comando, con file e righe. Il server serve i suoi sorgenti su `/source/`, quindi il codice mostrato è sempre quello del repo. La scheda "Collegamento" mostra dove il comando viene collegato in `main.go`.
+- `/docs` è Swagger UI sul documento OpenAPI generato, e `/openapi.json` è il documento stesso. Swagger UI arriva da unpkg, quindi serve internet.
 
 Variabili: `PORT`, `PLAYGROUND_DB` (default `playground.json`), `PLAYGROUND_INBOX` (default `inbox/`) e `PLAYGROUND_SWEEP` (default `@every 1m`).
 

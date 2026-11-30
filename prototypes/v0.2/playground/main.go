@@ -7,7 +7,7 @@ package main
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"net/http"
 	"os"
 	"slices"
@@ -24,10 +24,23 @@ import (
 	"github.com/gowuwu/gowuwu/web"
 )
 
-// page is index.html: the playground in a browser, on GET /.
-//
-//go:embed index.html
-var page []byte
+// page is the playground in a browser, on GET /. docs is Swagger UI, on GET /docs.
+var (
+	//go:embed index.html
+	page []byte
+	//go:embed docs.html
+	docs []byte
+	// source is this module's code, so the page can show what runs at each step.
+	//go:embed *.go app auth health ops store teams todos
+	source embed.FS
+)
+
+func html(b []byte) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(b)
+	})
+}
 
 // users are fixed: the token is the name, so curl stays short.
 var users = map[string]struct {
@@ -81,10 +94,9 @@ func newApp(o options) *app.App {
 	a.Use(addTeams(teams.New(db)))
 	a.Use(ops.Reasons) // after or before the channels: Exposed gives the same answer
 	a.Use(health.Check)
-	a.Handle("GET /{$}", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(page)
-	}))
+	a.Handle("GET /{$}", html(page))
+	a.Handle("GET /docs", html(docs))
+	a.Handle("GET /source/", http.StripPrefix("/source/", http.FileServerFS(source)))
 	a.Mount("POST /mcp", a.MCPHandler())
 	if o.inbox != "" {
 		a.Use(inbox(o.inbox))
