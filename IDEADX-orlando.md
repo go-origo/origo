@@ -9,13 +9,14 @@ Archive(c *app.Ctx[TodoID]) (Todo, error)
 
 **Come dichiarare gli errori di un comando è ancora da decidere.** La sezione 2 propone una sintassi alternativa, usata dal prototipo in `prototypes/orlando/`. Gli altri esempi usano un normale `error`, quindi firme ed errori sono diversi da quelli del prototipo.
 
-> **@orls0xF:** accetto le note di @akiidjk, comprese le proposte in `OPEN_QUESTIONS.md`, con una precisazione sui file (sezione 1). Restano tre domande:
+> **@orls0xF:** accetto le note di @akiidjk, comprese le proposte in `OPEN_QUESTIONS.md`, con una precisazione sui file (sezione 1). Restano quattro domande:
 >
 > - serve `Bind`? (sezione 1)
+> - un tag al posto del campo `Body`? (sezione 3)
 > - servono due forme di regola? (sezione 6)
 > - `Expose` è solo un altro nome per `Link`? (sezione 6)
 >
-> Dove una nota accettata e il testo dicono cose diverse, **vale la nota**. Decise queste tre cose, mettiamo tutto nel testo e togliamo le note.
+> Dove una nota accettata e il testo dicono cose diverse, **vale la nota**. Per le quattro domande non c'è ancora una scelta. Decise queste cose, mettiamo tutto nel testo e togliamo le note.
 
 ## 1. I comandi
 
@@ -471,7 +472,39 @@ type LoggedOut struct { // nessun campo senza tag: niente body, 204
 >
 > Uno status fuori dal tag: sempre 500, anche in sviluppo.
 
-> **@orls0xF:** va bene `Body` esplicito. Anche con 20 valori nel body non servono 20 tag: stanno in un tipo dentro `Body`, oppure in `Body struct{ ... }`. I tag servono solo fuori da `Body`, come già adesso per status e header. Il costo è un livello in più, per esempio `created.Body.Title`, ma va bene lo stesso.
+> **@orls0xF:** giusto voler bloccare un tag dimenticato, ma un campo che deve chiamarsi proprio `Body` non mi convince:
+>
+> - **il framework lo riconosce dal nome**, mentre status e header si riconoscono dal tag;
+> - **il nome viene da HTTP**, ma quel valore è il risultato del comando e lo usano anche CLI e MCP;
+> - **`Body` può già essere un campo normale.** Per esempio, in `Comment{Author, Body}` diventerebbe tutta la risposta, oppure `Author`, senza tag, bloccherebbe l'avvio.
+>
+> Si può usare il tag `body:"*"`, che c'è già, su **un solo campo con qualsiasi nome**. Può essere anche un tipo incorporato:
+>
+> ```go
+> type Created struct {
+> 	Status   int    `status:"201"`
+> 	Location string `header:"Location"`
+> 	Todo     `body:"*"` // anche con 20 campi, un solo tag. Si scrive ancora created.Title
+> }
+>
+> type Page struct {
+> 	Link  string `header:"Link"`
+> 	Todos []Todo `body:"*"`
+> }
+> ```
+>
+> La regola è: **o nessun campo ha questi tag, o ce li hanno tutti**.
+>
+> - Senza tag, come in `Todo` o `Comment`, tutta la struct è il risultato.
+> - Se almeno un campo ha `status`, `header` o `body:"*"`, un campo senza uno di questi tag **blocca l'avvio**. Così un token senza tag accanto a `body:"*"` non finisce nella risposta.
+> - Se nessun campo ha un tag, il framework non può accorgersi che ne manca uno. Per esempio, `struct{ Token string; Todo }` va tutta nella risposta. Con `Body`, invece, `struct{ Token string; Body Todo }` bloccherebbe l'avvio. Una struct con il solo `Token` passa in tutti e due i casi.
+> - Un tipo con un JSON tutto suo, come `time.Time`, non si può incorporare così: serve un campo con un nome.
+>
+> Il tag si chiama ancora `body`, come `status` e `header`, ma i campi hanno il nome che vuoi e gli altri canali ricevono lo stesso valore. Se non vogliamo parole di HTTP per il risultato, il tag si può chiamare per esempio `result:"*"`.
+>
+> Agli errori con dati non si applica: il loro body è già quello dell'errore.
+>
+> L'ho provato su una copia del prototipo. Nell'esempio sono bastati due tag, in `Created` e `Saved`, e tutti i test passano. Ti va bene al posto di `Body`? E il tag lo chiameresti `body` o `result`?
 
 **Un canale riceve solo il body.** Status, header e cookie li riceve solo se li chiede, come fa `web`. Così un canale nuovo non mostra per sbaglio il cookie del login.
 
