@@ -64,12 +64,15 @@ Ogni concetto di `IDEADX.md`, con un riassunto e il link alla sezione in cui com
 
 | Concetto | Cosa è | Dove |
 | --- | --- | --- |
-| Status, codice e messaggio | Il codice è per i client, il messaggio per le persone. Il codice si scrive a mano | [4. Errori](IDEADX.md#4-errori) |
-| `NewError` e shortcut | `NewError(402, ...)`, e `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout` | [4. Errori](IDEADX.md#4-errori) |
+| Errori nella firma | L'unico modo: `Err`…`Err8` o `NoErrors` nella firma del comando. Errori diversi tra interfaccia e implementazione non compilano | [4. Errori](IDEADX.md#4-errori) |
+| Errore come tipo | `struct{ gowuwu.NotFound[TodoNotFound] }`: status dallo shortcut, codice e messaggio dal nome. `code` e `message` li cambiano | [4. Errori](IDEADX.md#4-errori) |
+| Shortcut e `Fail` | `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout`. Per gli altri status `gowuwu.Fail` con `status:"402"` | [4. Errori](IDEADX.md#4-errori) |
 | Status nel core | Non riguarda solo HTTP: la CLI lo traduce in un exit code, MCP in un errore del tool | [4. Errori](IDEADX.md#4-errori) |
-| Errore con dei dati | Una struct con `Unwrap`. I campi `http:"header=..."` diventano header, come `Retry-After`, gli altri vanno nella risposta | [4. Errori](IDEADX.md#4-errori) |
+| Errore con dei dati | Un tipo con dei campi. I campi `http:"header=..."` diventano header, come `Retry-After`, gli altri vanno nella risposta | [4. Errori](IDEADX.md#4-errori) |
 | Problem JSON | Su HTTP un errore è `application/problem+json` | [4. Errori](IDEADX.md#4-errori) |
 | Errori non dichiarati | Il client riceve un 500 generico, il log dice cosa è successo | [4. Errori](IDEADX.md#4-errori) |
+| `errors.Is` e `errors.AsType` | Chi chiama riconosce l'errore anche avvolto con `%w` | [4. Errori](IDEADX.md#4-errori) |
+| Errori delle regole | Una regola non ha firma: i suoi errori si scrivono dopo di lei, `a.Wrap(member, NotAMember{})` | [4. Errori](IDEADX.md#4-errori), [6. Regole](IDEADX.md#6-regole) |
 | Enum dei codici | In OpenAPI ogni comando e status ha un enum, che in TypeScript diventa una union. Con e senza dati: `oneOf` | [4. Errori](IDEADX.md#4-errori) |
 
 ## App e rami
@@ -146,12 +149,10 @@ Ogni concetto di `IDEADX.md`, con un riassunto e il link alla sezione in cui com
 
 | Concetto | Cosa è | Dove |
 | --- | --- | --- |
-| Dichiarare gli errori di un comando | La domanda più importante. Gli esempi usano un normale `error` | [10.1](IDEADX.md#1-come-si-dichiarano-gli-errori-di-un-comando) |
-| Errori nella firma | `Err`…`Err8` e `NoErrors`, con errori come tipi (`gowuwu.NotFound[T]`, `Fail[T]` con `status`, `code`, `message`). È la sintassi del prototipo | [10.1](IDEADX.md#1-come-si-dichiarano-gli-errori-di-un-comando) |
-| Possibile bug di Go | Nel codice generico che converte `Err` in `error`. Si riproduce in `prototypes/v0.2/checks/go-error-bug` | [10.1](IDEADX.md#1-come-si-dichiarano-gli-errori-di-un-comando) |
+| Possibile bug di Go con `Err` | Nel codice generico che converte `Err` in `error`. Si riproduce in `prototypes/v0.2/checks/go-error-bug` | [10.1](IDEADX.md#1-il-possibile-bug-di-go-con-err) |
 | `Init`, `Start` e `Config` su un ramo | Compilano e valgono per tutta l'app. Bloccarli romperebbe le estensioni | [10.2](IDEADX.md#2-cosa-fanno-init-start-e-config-su-un-ramo) |
 | Nome del tipo `gowuwu.Command` | Il tipo che riceve `Each` va rinominato | [10.3](IDEADX.md#3-come-chiamiamo-il-tipo-gowuwucommand) |
 | Header di risposta dalle regole | Proposta: la regola ha un output, e vince sul comando | [10.4](IDEADX.md#4-come-può-una-regola-aggiungere-header-alla-risposta) |
 | Lifecycle | MCP via stdio, `Call` prima di `Init`, spegnimento con lavoro aperto, app pronta, risorse nei test, testo della conferma | [10.5](IDEADX.md#5-cosa-manca-al-lifecycle) |
-| Cosa manca al prototipo | Metodi sull'output, `HTTP()` e `MCP()` sull'input, `NewError`, `Validate`, `Release`, exit code della CLI | [10.6](IDEADX.md#6-cosa-manca-al-prototipo) |
+| Cosa manca al prototipo | Metodi sull'output, `HTTP()` e `MCP()` sull'input, `Validate`, `Release`, exit code della CLI | [10.6](IDEADX.md#6-cosa-manca-al-prototipo) |
 | gRPC | Un modulo separato, con `api.proto` generato dalle struct e salvato nel repo. Si aggiunge solo se resta semplice | [10.7](IDEADX.md#7-aggiungiamo-grpc) |

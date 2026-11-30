@@ -5,7 +5,8 @@
 Un comando si scrive una volta sola, come un normale metodo Go con un input e un output. Regole, validazione ed errori valgono su tutti i canali e anche quando lo si chiama dal codice.
 
 - Le sezioni 1-8 descrivono il design. La 9 dice cosa è stato provato nel prototipo, in [`prototypes/v0.2/`](prototypes/v0.2/).
-- **Le domande aperte sono tutte nella sezione 10.** La più importante è come dichiarare gli errori di un comando. Fino ad allora, gli esempi usano un normale `error`. Il prototipo usa invece la sintassi alternativa della sezione 10, quindi le sue firme sono diverse.
+- **Le domande aperte sono tutte nella sezione 10.**
+- **Gli errori di un comando si scrivono nella sua firma**, ed è l'unico modo (sezione 4).
 
 ## 1. Un esempio completo
 
@@ -30,8 +31,8 @@ type Ctx[In any] = gowuwu.AppCtx[App, In]
 package todos
 
 type TodoCommands interface {
-	Create(c *app.Ctx[NewTodo]) (Created, error)
-	Get(c *app.Ctx[TodoID]) (Todo, error)
+	Create(c *app.Ctx[NewTodo]) (Created, gowuwu.NoErrors)
+	Get(c *app.Ctx[TodoID]) (Todo, gowuwu.Err[TodoNotFound])
 }
 
 type Service struct{ db *DB }
@@ -48,7 +49,9 @@ type TodoID struct {
 	ID int `validate:"required"`
 }
 
-func (s *Service) Get(c *app.Ctx[TodoID]) (Todo, error) {
+type TodoNotFound struct{ gowuwu.NotFound[TodoNotFound] } // 404, todo_not_found
+
+func (s *Service) Get(c *app.Ctx[TodoID]) (Todo, gowuwu.Err[TodoNotFound]) {
 	return s.db.Get(c, c.In.ID)
 }
 ```
@@ -68,7 +71,7 @@ type Created struct {
 	Todo     `result:"*"`
 }
 
-func (s *Service) Create(c *app.Ctx[NewTodo]) (Created, error) {
+func (s *Service) Create(c *app.Ctx[NewTodo]) (Created, gowuwu.NoErrors) {
 	todo, err := s.db.Insert(c, c.In.Title, c.Ext().MustUser().Name)
 	return Created{Location: fmt.Sprintf("/todos/%d", todo.ID), Todo: todo}, err
 }
@@ -170,7 +173,7 @@ Nei test si passa un'implementazione finta al posto di `todos.New(db)`. Si può 
 ```go
 type cached struct{ todos.TodoCommands }
 
-func (t cached) Get(c *app.Ctx[todos.TodoID]) (todos.Todo, error) {
+func (t cached) Get(c *app.Ctx[todos.TodoID]) (todos.Todo, gowuwu.Err[todos.TodoNotFound]) {
 	// cache, poi t.TodoCommands.Get(c)
 }
 
@@ -237,7 +240,7 @@ type Search struct {
 **Il core controlla i tag all'avvio, anche quelli dei canali che l'app non usa:**
 
 - `http:"qurey=page"` blocca l'avvio, perché `qurey` non esiste.
-- `header:"Location"` blocca l'avvio, perché manca il canale. L'errore dice di scrivere `http:"header=Location"`. Vale anche per `path`, `query`, `cookie`, `status`, `body` e `flag`. Nella sintassi alternativa degli errori, `status:"402"` accanto a `gowuwu.Fail` è invece corretto.
+- `header:"Location"` blocca l'avvio, perché manca il canale. L'errore dice di scrivere `http:"header=Location"`. Vale anche per `path`, `query`, `cookie`, `status`, `body` e `flag`. Solo accanto a `gowuwu.Fail` o a uno shortcut degli errori `status:"402"` è corretto, senza il prefisso del canale.
 - I tag delle altre librerie non cambiano niente per i canali, anche se contengono un `=`, come `jsonschema:"title=Todo"`.
 
 **Se però sbagli il nome del canale**, come in `htpp:"header=X-Token"`, sembra il tag di un'altra libreria:
@@ -346,32 +349,48 @@ $ todoapp todo delete 8 --yes
 
 ## 4. Errori
 
+**C'è un solo modo: un errore è un tipo, e gli errori di un comando si scrivono nella sua firma.**
+
 ```go
-var (
-	ErrTodoNotFound    = gowuwu.NotFound("todo_not_found", "todo not found")
-	ErrAlreadyArchived = gowuwu.Conflict("already_archived", "already archived")
-	ErrNoCredit        = gowuwu.NewError(402, "no_credit", "no credit left")
-)
+type TodoNotFound struct{ gowuwu.NotFound[TodoNotFound] } // 404, todo_not_found, "todo not found"
+
+type AlreadyArchived struct{ gowuwu.Conflict[AlreadyArchived] }
+
+type NoCredit struct {
+	gowuwu.Fail[NoCredit] `status:"402" message:"no credit left"`
+}
+
+type TodoCommands interface {
+	List(c *app.Ctx[gowuwu.NoInput]) (Page, gowuwu.NoErrors)
+	Get(c *app.Ctx[TodoID]) (Todo, gowuwu.Err[TodoNotFound])
+	Archive(c *app.Ctx[TodoID]) (Todo, gowuwu.Err2[TodoNotFound, AlreadyArchived])
+}
 ```
 
 - Un errore ha **status, codice e messaggio**. Il codice è per i client, il messaggio per le persone.
-- `NotFound(code, message)` è solo uno shortcut di `NewError(404, code, message)`. Lo stesso vale per `Invalid` (400), `Unauthenticated` (401), `Forbidden` (403), `Conflict` (409), `Limited` (429), `Unavailable` (503) e `Timeout` (504).
+- Tra `[]` si scrive il nome della struct stessa: codice e messaggio vengono da lì. `TodoNotFound` diventa `todo_not_found` e `"todo not found"`.
+- Gli shortcut sono `Invalid` (400), `Unauthenticated` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `Limited` (429), `Unavailable` (503) e `Timeout` (504). Per gli altri status si usa `gowuwu.Fail` con il tag `status`.
+- Accanto a `gowuwu.Fail` o a uno shortcut, `code` e `message` cambiano codice e messaggio. `code` serve anche a tenere lo stesso codice quando si rinomina la struct. Per un messaggio che dipende dai dati si scrive `Error()`.
 - **Lo status sta nel core**, perché non riguarda solo HTTP. Gli altri canali lo traducono a modo loro, per esempio in un exit code sulla CLI o in un errore del tool su MCP.
-- Il codice si scrive a mano, perché Go non può leggere il nome di una variabile mentre il programma gira.
 
-Un errore con dei dati è una struct, e `Unwrap` dice quale errore è. I campi con `http:"header=..."` diventano header, gli altri vanno nella risposta. Qui `result` non serve:
+**Un errore con dei dati** ha dei campi. Segue le regole degli output: i campi con `http:"header=..."` diventano header, gli altri vanno nella risposta:
 
 ```go
-var ErrTooManyTodos = gowuwu.Limited("too_many_todos", "too many todos")
-
 type TooManyTodos struct {
+	gowuwu.Limited[TooManyTodos]
 	RetryAfter int `http:"header=Retry-After"`
 	Max        int
 }
-
-func (TooManyTodos) Error() string { return ErrTooManyTodos.Error() }
-func (TooManyTodos) Unwrap() error { return ErrTooManyTodos }
 ```
+
+**La firma:**
+
+- Le firme vanno da `Err` a `Err8`, perché in Go un tipo non può avere un numero variabile di parametri. A una firma lunga si può dare un nome: `type ArchiveErrors = gowuwu.Err2[TodoNotFound, AlreadyArchived]`.
+- Un comando senza errori suoi usa `gowuwu.NoErrors`.
+- Nel comando si può restituire qualsiasi `error`, anche avvolto con `%w`. Chi chiama usa `errors.Is(err, todos.TodoNotFound{})` o `errors.AsType[todos.TooManyTodos](err)`.
+- Una regola non ha una firma, quindi i suoi errori si scrivono dopo di lei: `a.Wrap(member, NotAMember{})` (sezione 6).
+- **Non compilano:** un semplice `error` nella firma passata ad `Add`, un tipo che non è un errore, errori diversi o in un altro ordine tra interfaccia e implementazione.
+- **Bloccano l'avvio:** un nome sbagliato tra `[]`, uno status mancante, un codice non valido, due errori di un comando con lo stesso codice.
 
 Su HTTP un errore è `application/problem+json`:
 
@@ -379,7 +398,7 @@ Su HTTP un errore è `application/problem+json`:
 {"title": "Conflict", "status": 409, "code": "already_archived", "detail": "already archived"}
 ```
 
-**I canali mostrano solo gli errori dichiarati** dal comando o dalle sue regole e quelli del framework, come l'input non valido. Con qualsiasi altro errore, il client riceve un 500 generico e il log dice cosa è successo. Come dichiarare quelli di un comando è la prima domanda della sezione 10.
+**I canali mostrano solo gli errori dichiarati** nella firma del comando o dalle sue regole, e quelli del framework, come l'input non valido. Con qualsiasi altro errore, il client riceve un 500 generico e il log dice quale manca.
 
 In OpenAPI, ogni comando e status ha un enum con i soli codici possibili:
 
@@ -394,6 +413,14 @@ code: "already_archived" | "todo_locked";
 ```
 
 Se uno status ha errori con e senza dati, lo schema è un `oneOf`.
+
+| Pro | Contro |
+| --- | --- |
+| tutto quello che dà un comando è nella firma | la firma è più lunga, e si scrive due volte |
+| nessun codice scritto solo per elencare gli errori | il numero in `Err2` cambia con gli errori, fino a un massimo di 8 |
+| un errore si definisce in una riga | il suo nome si scrive due volte |
+| dati e header degli errori sono in OpenAPI | Go non controlla quali errori restituisce davvero il codice |
+| errori diversi tra interfaccia e implementazione non compilano | nel codice generico c'è un possibile bug di Go (sezione 10) |
 
 ## 5. App e rami
 
@@ -432,7 +459,7 @@ a.Wrap(logCall)
 ```
 
 - `Wrap` si può usare su tutta l'app, su un ramo o su un solo comando: `a.Add(todo.Create).Wrap(logCall)`.
-- Dopo la regola si scrivono i suoi errori, come in `a.Wrap(member, ErrNotAMember)`. Finiscono da soli in OpenAPI.
+- Una regola non ha una firma con gli errori, quindi i suoi si scrivono dopo di lei, come in `a.Wrap(member, NotAMember{})`. Finiscono da soli in OpenAPI.
 - `c.Channel()` si confronta con `gowuwu.HTTP`, `gowuwu.CLI`, `gowuwu.MCP` o `gowuwu.Cron`. Per una chiamata dal codice, nessuna di queste costanti è uguale.
 - Per usare i metodi delle estensioni, una regola riceve `*app.Ctx[In]` e chiama `c.Ext()`.
 
@@ -445,15 +472,17 @@ type Org struct {
 	OrgID int `http:"path=orgID" validate:"required"`
 }
 
+type NotAMember struct{ gowuwu.Forbidden[NotAMember] }
+
 func member(c *app.Ctx[Org], next gowuwu.Next) error {
 	if !isMember(c, c.In.OrgID, c.Ext().MustUser()) {
-		return ErrNotAMember
+		return NotAMember{}
 	}
 	return next(c)
 }
 
 org := orgs.New(db)
-o := a.Branch().Path("/orgs/{orgID}").SignedIn().Wrap(member, ErrNotAMember)
+o := a.Branch().Path("/orgs/{orgID}").SignedIn().Wrap(member, NotAMember{})
 o.Add(org.Members).Get("/members") // Members non ha bisogno di OrgID
 ```
 
@@ -493,7 +522,7 @@ Un'estensione può scegliere i comandi dentro `Each` e aggiungere una regola con
 ```go
 a.Each(func(cmd *gowuwu.Command) error {
 	if cmd.Exposed(gowuwu.MCP) {
-		cmd.Wrap(needsReason, ErrNeedsReason)
+		cmd.Wrap(needsReason, NeedsReason{})
 	}
 	return nil
 })
@@ -598,7 +627,9 @@ type Credentials struct {
 	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization"`
 }
 
-var ErrSignIn = gowuwu.Unauthenticated("sign_in_first", "sign in first")
+type SignInFirst struct{ gowuwu.Unauthenticated[SignInFirst] }
+
+type WrongPassword struct{ gowuwu.Unauthenticated[WrongPassword] }
 
 type Auth[S any] struct{ gowuwu.Ext[S] }
 
@@ -609,14 +640,14 @@ func (a *Auth[S]) SignedIn() *S {
 			return next(c) // l'utente c'è già, per esempio grazie a WithUser
 		}
 		if c.In.Token == "" {
-			return ErrSignIn
+			return SignInFirst{}
 		}
 		u, err := c.Config[Config]().FindUser(c, c.In.Token)
 		if err != nil {
 			return err
 		}
 		return next(user.With(c, u))
-	}, ErrSignIn)
+	}, SignInFirst{})
 }
 
 // Nei comandi: c.Ext().MustUser()
@@ -626,7 +657,7 @@ func (a Auth[S]) MustUser() User { return user.Must(a.Ctx()) }
 func WithUser(ctx context.Context, u User) context.Context { return user.With(ctx, u) }
 
 // Lo impostano SignedIn e WithUser
-var user = gowuwu.NewValue(func(*gowuwu.Call) (User, error) { return User{}, ErrSignIn })
+var user = gowuwu.NewValue(func(*gowuwu.Call) (User, error) { return User{}, SignInFirst{} })
 
 func (*Auth[S]) Setup(a *gowuwu.App) {
 	cfg := a.Config[Config]()
@@ -646,8 +677,8 @@ type Needs struct {
 type Ctx[In any] = gowuwu.AppCtx[Needs, In]
 
 type SessionCommands interface {
-	SignIn(c *Ctx[Login]) (Token, error)
-	Me(c *Ctx[gowuwu.NoInput]) (User, error)
+	SignIn(c *Ctx[Login]) (Token, gowuwu.Err[WrongPassword])
+	Me(c *Ctx[gowuwu.NoInput]) (User, gowuwu.NoErrors)
 }
 
 func commands(a *Needs) {
@@ -657,7 +688,7 @@ func commands(a *Needs) {
 }
 ```
 
-Il codice completo, con la sintassi alternativa degli errori, è in [`prototypes/v0.2/example/auth/auth.go`](prototypes/v0.2/example/auth/auth.go).
+Il codice completo è in [`prototypes/v0.2/example/auth/auth.go`](prototypes/v0.2/example/auth/auth.go).
 
 **L'estensione aggiunge comandi e regole, ma i canali li sceglie chi la usa:**
 
@@ -746,7 +777,7 @@ a.Start(func(ctx context.Context) error {
 
 - **Comandi:** `Add`, `Call`, `Command`, `CheckAll`, un'implementazione che cambia un solo comando e due valori della stessa interfaccia in due rami.
 - **Tag e output:** i tag validi, i blocchi all'avvio della sezione 3 e la lettura del tag giusto su ogni canale, nei comandi e nelle regole.
-- **Errori, con la sintassi alternativa:** status, messaggio, dati, header, `errors.Is`, `errors.AsType`, errori del DB con `%w` ed errori non dichiarati.
+- **Errori nella firma:** status, messaggio, dati, header, `errors.Is`, `errors.AsType`, errori del DB con `%w` ed errori non dichiarati.
 - **Regole:** ordine, input, stessi valori del comando e 401 prima degli errori dell'input. I tentativi di falsificare il login da body, query, MCP, CLI, WebSocket e coda sono tutti bloccati.
 - **`Exposed` e `cmd.Wrap`:** stesso risultato con l'estensione prima o dopo i canali, anche con `Command` e `Handle`. Le regole aggiunte leggono path, query e header, e in OpenAPI ci sono solo sul comando scelto. Se `Each` cambia un nome, CLI, MCP e OpenAPI usano quello nuovo.
 - **Estensioni:** `auth`, `ops` e `health`. `auth` e `ops` funzionano anche in un'app con la sola CLI e non dipendono da nessun canale né da `net/http`.
@@ -763,59 +794,13 @@ a.Start(func(ctx context.Context) error {
 
 - stream, MCP via stdio e cron con orari in cinque parti, che il prototipo accetta ma non esegue;
 - WebSocket con il login tramite cookie, un browser, una libreria o HTTP/2;
-- il `oneOf` in TypeScript e, nella sintassi alternativa, un codice valido scelto con il tag `code` e un metodo `Error()` scritto a mano.
+- il `oneOf` in TypeScript e un codice valido scelto con il tag `code` e un metodo `Error()` scritto a mano.
 
 MCP è solo una base: per esempio, non ha ancora `initialize` né le sessioni. La validazione conosce solo `required`, `min`, `max` e `omitempty`. Le altre parti che mancano sono nella sezione 10.
 
 ## 10. Domande aperte
 
-### 1. Come si dichiarano gli errori di un comando?
-
-**È la domanda più importante.** Go non può ricavarli leggendo il codice, quindi da qualche parte vanno scritti. La soluzione deve rispettare queste regole:
-
-- Gli errori appartengono al comando, senza codice scritto solo per elencarli.
-- OpenAPI ha un enum preciso dei codici.
-- Chi registra un comando non deve conoscere i suoi errori.
-
-Con un normale `error` non c'è ancora una soluzione. **L'alternativa è scriverli nella firma.** È la sintassi usata dal prototipo, ma non è ancora una scelta:
-
-```go
-List(c *app.Ctx[gowuwu.NoInput]) (Page, gowuwu.NoErrors)
-Get(c *app.Ctx[TodoID]) (Todo, gowuwu.Err[TodoNotFound])
-Archive(c *app.Ctx[TodoID]) (Todo, gowuwu.Err2[TodoNotFound, AlreadyArchived])
-```
-
-Se la scegliamo, sostituisce anche il modo di definire gli errori della sezione 4, così ne resta uno solo:
-
-```go
-type TodoNotFound struct{ gowuwu.NotFound[TodoNotFound] } // todo_not_found, "todo not found"
-
-type NoCredit struct {
-	gowuwu.Fail[NoCredit] `status:"402" message:"no credit left"`
-}
-
-type TooManyTodos struct {
-	gowuwu.Limited[TooManyTodos]
-	RetryAfter int `http:"header=Retry-After"`
-	Max        int
-}
-```
-
-- Tra `[]` si scrive il nome della struct stessa. Da lì vengono codice e messaggio. Accanto a `gowuwu.Fail`, `status` sceglie lo status, mentre `code` e `message` cambiano gli altri due valori. `code` serve anche a tenere lo stesso codice quando si rinomina la struct. Per un messaggio che dipende dai dati si scrive `Error()`.
-- Gli shortcut sono gli stessi della sezione 4. Per gli altri status si usa `gowuwu.Fail`.
-- Le firme vanno da `Err` a `Err8`, perché in Go un tipo non può avere un numero variabile di parametri. A una firma lunga si può dare un nome: `type ArchiveErrors = gowuwu.Err2[TodoNotFound, AlreadyArchived]`.
-- Nel comando si può restituire qualsiasi `error`. Chi chiama usa `errors.Is(err, todos.TodoNotFound{})` o `errors.AsType[todos.TooManyTodos](err)`.
-- **Non compilano:** un semplice `error` nella firma passata ad `Add`, un tipo che non è un errore ed errori diversi, o in un altro ordine, tra interfaccia e implementazione.
-- **Bloccano l'avvio:** un nome sbagliato tra `[]`, uno status mancante, un codice non valido e due errori di un comando con lo stesso codice.
-
-| Pro | Contro |
-| --- | --- |
-| tutto quello che dà un comando è nella firma | la firma è più lunga, e si scrive due volte |
-| nessun codice scritto solo per elencare gli errori | il numero in `Err2` cambia con gli errori, fino a un massimo di 8 |
-| un errore si definisce in una riga | il suo nome si scrive due volte |
-| dati e header degli errori sono in OpenAPI | senza errori propri serve `gowuwu.NoErrors` |
-| errori diversi tra interfaccia e implementazione non compilano | Go non controlla quali errori restituisce davvero il codice |
-| | nel codice generico c'è un possibile bug di Go |
+### 1. Il possibile bug di Go con `Err`
 
 **Il possibile bug** è in Go 1.27.4. Riguarda solo il codice generico che trasforma `Err` in un normale `error`, quando la lista di errori è ancora generica:
 
@@ -857,7 +842,6 @@ Va descritto come API pubblica, partendo dall'ordine di una chiamata (sezione 3)
 Queste parti sono nel design, ma vanno ancora scritte e provate:
 
 - i metodi sull'output, più `HTTP(*web.Request)` e `MCP(*mcp.Request)` sull'input;
-- `NewError`, i suoi shortcut e gli errori con `Unwrap`, se restano dopo la scelta della domanda 1;
 - `Validate` e tutti i tag di `go-playground/validator`;
 - `Release`;
 - gli exit code della CLI in base allo status dell'errore.
