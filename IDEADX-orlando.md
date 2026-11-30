@@ -9,6 +9,14 @@ Archive(c *app.Ctx[TodoID]) (Todo, error)
 
 **Come dichiarare gli errori di un comando è ancora da decidere.** La sezione 2 propone una sintassi alternativa, usata dal prototipo in `prototypes/orlando/`. Gli altri esempi usano un normale `error`, quindi firme ed errori sono diversi da quelli del prototipo.
 
+> **@orls0xF:** accetto le note di @akiidjk, comprese le proposte in `OPEN_QUESTIONS.md`, con una precisazione sui file (sezione 1). Restano tre domande:
+>
+> - serve `Bind`? (sezione 1)
+> - servono due forme di regola? (sezione 6)
+> - `Expose` è solo un altro nome per `Link`? (sezione 6)
+>
+> Dove una nota accettata e il testo dicono cose diverse, **vale la nota**. Decise queste tre cose, mettiamo tutto nel testo e togliamo le note.
+
 ## 1. I comandi
 
 **Tutto quello che riguarda una cosa sta nello stesso file:** interfaccia, input, output, errori e codice dei comandi.
@@ -120,6 +128,8 @@ func (s *Service) Archive(c *app.Ctx[TodoID]) (Todo, error) {
 > - Mai un file per tipo, cioè uno per gli input e uno per gli errori.
 > - Quello che usano più comandi sta in `todos.go`. Quando un tipo smette di essere condiviso, si sposta nel file del suo comando.
 
+> **@orls0xF:** d'accordo, un package per dominio va bene. Però è una scelta di chi scrive e organizza l'app: **il framework non impone niente e non mette limiti su package e file**. Nel documento resta quindi solo un consiglio.
+
 `main.go`:
 
 ```go
@@ -155,6 +165,31 @@ a.Run()
 > - ogni interfaccia ha una sola implementazione per app.
 >
 > Per il nome pubblico preferisco `todo.create`, ricavato dall'interfaccia. Questo resta il default, e si può cambiare con un override, per esempio `.Name("...")`. L'override serve anche a tenere fermo il nome pubblico quando si rinomina un metodo.
+
+> **@orls0xF:** non sono sicuro che `Bind` serva. Si potrebbe creare `todo` fuori e usarlo quando si aggiungono i comandi:
+>
+> ```go
+> // in todos.go: restituisce l'interfaccia. Se manca un metodo, non compila
+> func New(db *DB) TodoCommands { return &Service{db} }
+>
+> // in main.go
+> todo := todos.New(db)
+> t.Add(todo.Create).Post("").SignedIn().CLI()
+>
+> // Call e Command non cambiano
+> a.Call(ctx, todos.TodoCommands.Create, todos.NewTodo{Title: "Milk"})
+> ```
+>
+> L'ho provato su una copia del prototipo, e funzionano anche `auth` con i suoi comandi, OpenAPI e le implementazioni che cambiano un solo comando.
+>
+> - **Pro:** c'è un concetto in meno, il codice è normale Go e non si può più dimenticare `Bind`. Si possono anche usare due istanze in due rami, con `.Name(...)` per dare nomi diversi ai comandi e `Call` fatta dal ramo giusto.
+> - **Contro:** **il framework non si accorge più se dimentichi un comando.** Da `todo.Create` ricava il nome dell'interfaccia, ma non i suoi metodi. Un comando dimenticato non è esposto, e `Call` restituisce un errore.
+> - `todo` deve avere come tipo l'interfaccia. Con `*Service` l'app non parte. Con una struct come `cached` serve `var todo todos.TodoCommands = cached{...}`. Il nome che dà Go non distingue questa struct da un'interfaccia, quindi nella prova `Add` accetta solo tipi che finiscono in `Commands`. Non si accorge però di una struct con un nome così.
+> - Una funzione che aggiunge comandi deve ricevere `todo`, per esempio `a.Use(addTodos(todo))`. Anche per generare OpenAPI serve un'istanza, ma non un DB aperto, se `New` non lo usa.
+>
+> Per mantenere il controllo si può scrivere `t.Add(todos.TodoCommands.Create, todo)`. È più lungo e va ripetuto per ogni comando. Anche qui `todo` deve avere come tipo l'interfaccia, altrimenti non compila. Ho provato solo l'avvio.
+>
+> Per te il controllo sui comandi dimenticati vale un `Bind` in più?
 
 ### Chiamare un comando
 
@@ -436,6 +471,8 @@ type LoggedOut struct { // nessun campo senza tag: niente body, 204
 >
 > Uno status fuori dal tag: sempre 500, anche in sviluppo.
 
+> **@orls0xF:** va bene `Body` esplicito. Anche con 20 valori nel body non servono 20 tag: stanno in un tipo dentro `Body`, oppure in `Body struct{ ... }`. I tag servono solo fuori da `Body`, come già adesso per status e header. Il costo è un livello in più, per esempio `created.Body.Title`, ma va bene lo stesso.
+
 **Un canale riceve solo il body.** Status, header e cookie li riceve solo se li chiede, come fa `web`. Così un canale nuovo non mostra per sbaglio il cookie del login.
 
 > **@akiidjk:** sì, è una regola generale per tutti i canali.
@@ -580,6 +617,30 @@ Un'estensione semplice usa solo quello che le serve. `Log`, per esempio, usa sol
 >
 > - `a.Wrap(func(c *gowuwu.Ctx[In], next), errori...)` per i casi comuni;
 > - `Each` + `cmd.Wrap` di `IDEADX.md` per le estensioni che devono guardare il comando prima di decidere.
+
+> **@orls0xF:** a che serve la seconda forma, se esistono già le estensioni? Un'estensione può già usare `a.Wrap`, anche su un solo comando con `.Use(ext)`. Vorrei un modo solo.
+>
+> Negli esempi di `IDEADX.md`, `cmd.Wrap` serve per log, tracing e `auth`:
+>
+> - per `auth` basta `a.Wrap`, come in questo documento;
+> - anche per log e tracing basta `a.Wrap`, se una regola può leggere il nome del comando. Nel prototipo ora non può, ma si può aggiungere.
+>
+> `Each` + `cmd.Wrap` resta utile in un caso: quando l'estensione sceglie da sola i comandi **prima dell'avvio**, per esempio tutti quelli su MCP. Con `a.Wrap` e un `if`, in OpenAPI l'input e gli errori della regola finirebbero su tutti i comandi dove vale.
+>
+> Se questo caso ci serve, `cmd.Wrap` può usare **la stessa forma di `a.Wrap`**, con input ed errori:
+>
+> ```go
+> a.Each(func(cmd *gowuwu.Command) error {
+> 	if _, ok := cmd.Exposed("mcp"); ok {
+> 		cmd.Wrap(needsReason, ErrNeedsReason) // la stessa funzione che si passa ad a.Wrap
+> 	}
+> 	return nil
+> })
+> ```
+>
+> L'ho provato su una copia del prototipo, con la sintassi alternativa degli errori. Su HTTP funzionano header ed errore, e in OpenAPI li ha solo il comando scelto. **I campi da path e query invece non funzionano ancora:** `web` decide da dove arrivano prima che `Each` aggiunga la regola. Dovrebbe farlo dopo tutti gli `Each`, ma non l'ho provato.
+>
+> Ti serve questo caso? Se sì, va bene usare la stessa forma? Se no, possiamo togliere `cmd.Wrap`.
 
 Anche la propria app si divide così, senza un altro concetto:
 
@@ -772,6 +833,13 @@ Con `topic.Topics[App]` in `App` si scrive `.Topic("todos.new")`.
 >   - `Confirm`, per la conferma nel metodo `CLI()` (sezione 4);
 >   - `Header` e `Cookie`, per gli input delle regole;
 >   - `Details`, per i canali che chiedono l'output intero.
+
+> **@orls0xF:** ok per `Request`. Con `cmd.Expose` intendi solo cambiare il nome di `Link`, oppure usare tutto il meccanismo di `IDEADX.md`?
+>
+> - **Solo il nome:** si scrive `t.Expose("topic", name)` al posto di `t.Link("topic", name)`, e il resto dell'esempio non cambia. Andrebbe rinominato anche `Links`.
+> - **Tutto il meccanismo:** il metodo della catena usa `SetCommand`. Poi `Setup` usa `Each` e `Find` per chiamare `cmd.Expose`, e `Start` usa `cmd.Exposed` e `cmd.Run`. Così anche un canale semplice richiede più codice.
+>
+> Se intendi tutto il meccanismo, cosa permette di fare in più?
 
 ### Le regole hanno un input, come i comandi
 
