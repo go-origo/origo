@@ -193,6 +193,11 @@ a.Run()
 >
 > Per te il controllo sui comandi dimenticati vale un `Bind` in più?
 
+> **@akiidjk:** no, togliamo `Bind` e usiamo `t.Add(todo.Create)`. Il controllo sui comandi dimenticati non deve stare per forza nel framework:
+>
+> - una regola custom del linter (`go/analysis`) può controllare che ogni metodo di un'interfaccia `...Commands` venga aggiunto;
+> - in alternativa, o in aggiunta, un controllo da usare nei test, per esempio `gowuwu.CheckAll[todos.TodoCommands](t, app)`, che fallisce se manca un metodo. Non richiede niente oltre a `go test`.
+
 ### Chiamare un comando
 
 ```go
@@ -317,6 +322,12 @@ func (in *NewTodo) InTransform(ctx context.Context) error {
 >
 > 1. **I tag dei canali custom negli output.** Nella prova il core riconosce status e header nei tag `http`, così gli altri canali non li mostrano. Non riconosce però `topic:"key"`: con `result:"*"` l'app non parte, mentre senza il campo finisce nel risultato. Serve un modo per riconoscere questi tag anche se il canale non è installato. Fino ad allora li userei solo per i canali ufficiali.
 > 2. **Lo status.** Hai scritto che non è un dettaglio di `web`, parlando degli errori. Io userei `http:"status=201"` per i successi e lascerei nel core lo status degli errori, come in `NewError(402, ...)`. Ti va bene?
+
+> **@akiidjk:** sì, soprattutto per la sicurezza e il blocco di `qurey`.
+>
+> - Risultato: `result:"*"`.
+> - Status: ok, `http:"status=201"` per i successi e `NewError(402, ...)` nel core per gli errori.
+> - Tag custom: `nome:"tipo=valore"` è sempre di un canale e non va nel risultato. I tag generali non usano `=`. Da provare.
 
 ## 2. Errori
 
@@ -567,6 +578,8 @@ type LoggedOut struct { // nessun campo senza tag: niente body, 204
 >
 > L'ho provato su una copia del prototipo. Nell'esempio sono bastati due tag, in `Created` e `Saved`, e tutti i test passano. Ti va bene al posto di `Body`? E il tag lo chiameresti `body` o `result`?
 
+> **@akiidjk:** sì, il tag è molto meglio: mi ero espresso male, volevo solo che un campo dimenticato non finisse nella risposta. La regola "o nessun campo ha tag, o ce l'hanno tutti" copre questo caso. Per il nome del tag vedi la proposta dei tag per canale (sezione 1).
+
 **Un canale riceve solo il body.** Status, header e cookie li riceve solo se li chiede, come fa `web`. Così un canale nuovo non mostra per sbaglio il cookie del login.
 
 > **@akiidjk:** sì, è una regola generale per tutti i canali.
@@ -735,6 +748,16 @@ Un'estensione semplice usa solo quello che le serve. `Log`, per esempio, usa sol
 > L'ho provato su una copia del prototipo, con la sintassi alternativa degli errori. Su HTTP funzionano header ed errore, e in OpenAPI li ha solo il comando scelto. **I campi da path e query invece non funzionano ancora:** `web` decide da dove arrivano prima che `Each` aggiunga la regola. Dovrebbe farlo dopo tutti gli `Each`, ma non l'ho provato.
 >
 > Ti serve questo caso? Se sì, va bene usare la stessa forma? Se no, possiamo togliere `cmd.Wrap`.
+
+> **@akiidjk:** sì, il caso serve: "tutti i comandi esposti su MCP chiedono una motivazione" è realistico, e con `a.Wrap` più un `if` OpenAPI sarebbe sbagliato. Va bene la stessa forma. Così è **una sola regola, con la stessa firma**, e cambia solo chi la attacca:
+>
+> - `a.Wrap(regola, errori...)`: la attacca l'utente, su un ramo o su un comando. Anche `.SignedIn()` può chiamarla direttamente, senza segno e senza `Each`;
+> - `cmd.Wrap(regola, errori...)`: la attacca un'estensione dentro `Each`, quando sceglie lei i comandi.
+>
+> Ne vengono due cose:
+>
+> - **il nome del comando va nel `Ctx`**, per esempio `c.Command()`, così log e tracing bastano con `a.Wrap`;
+> - **i canali calcolano binding e OpenAPI dopo tutti gli `Each`**, così path e query funzionano anche con le regole aggiunte da `cmd.Wrap`. L'ho aggiunto al lifecycle in `OPEN_QUESTIONS.md`.
 
 Anche la propria app si divide così, senza un altro concetto:
 
@@ -934,6 +957,15 @@ Con `topic.Topics[App]` in `App` si scrive `.Topic("todos.new")`.
 > - **Tutto il meccanismo:** il metodo della catena usa `SetCommand`. Poi `Setup` usa `Each` e `Find` per chiamare `cmd.Expose`, e `Start` usa `cmd.Exposed` e `cmd.Run`. Così anche un canale semplice richiede più codice.
 >
 > Se intendi tutto il meccanismo, cosa permette di fare in più?
+
+> **@akiidjk:** solo il nome, con il tuo meccanismo. Il segno con `SetCommand` + `Each` permette solo che il collegamento lo faccia qualcuno diverso dal metodo della catena. Questo caso è già coperto da `cmd.Expose`, che i canali ufficiali usano nei casi avanzati. Lo schema diventa lo stesso delle regole:
+>
+> | | dalla catena (decide l'utente) | da `Each` (decide l'estensione) |
+> |---|---|---|
+> | Regole | `a.Wrap(...)` | `cmd.Wrap(...)` |
+> | Canali | `t.Expose("topic", n)` | `cmd.Expose("topic", n)` |
+>
+> `Links` lo rinominerei in `Exposed`, cioè `a.Exposed("topic")`, come `cmd.Exposed`.
 
 ### Le regole hanno un input, come i comandi
 

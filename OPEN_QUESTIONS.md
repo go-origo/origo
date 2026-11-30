@@ -11,7 +11,7 @@ La base è la tabella di `IDEADX.md`, sezione 10: dichiarazione, Build, Init, Se
 ### Lifecycle dell'app
 
 1. **Quando gira `Setup`/`Extend`?** Alla creazione dell'app, prima degli `Add` dell'utente? In quel caso può leggere solo la configurazione, mentre gli `Each`, che girano a Build, vedono tutti i comandi.
-2. **Dove sta `Ready`** (proposta di Orlando)? È la fine di Build, dopo tutti gli `Each`? Va messo nella tabella.
+2. **Dove sta `Ready`** (proposta di Orlando)? È la fine di Build, dopo tutti gli `Each`? Va messo nella tabella. In ogni caso i canali devono calcolare binding (path, query) e OpenAPI **dopo** tutti gli `Each`, perché `cmd.Wrap` può aggiungere a un comando una regola con il suo input. Nel prototipo `web` lo fa prima, e i campi da path e query della regola non funzionano.
 3. **`Init` gira per ogni comando della CLI?** Anche per `--help` o per un comando che non usa il DB? Proposta: per `--help` no.
 4. **`todoapp mcp` su stdio** è un comando della CLI o una fase Serve? Da questo dipende se partono gli `Start` e il cron.
 5. **`Call` dopo Build ma prima di `Init`:** è permesso? Se il comando usa una risorsa aperta da `Init`, nei test fallisce in modo poco chiaro.
