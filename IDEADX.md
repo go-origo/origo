@@ -4,7 +4,7 @@
 
 Un comando si scrive una volta sola, come un normale metodo Go con un input e un output. Regole, validazione ed errori valgono su tutti i canali e anche quando lo si chiama dal codice.
 
-- Le sezioni 1-8 descrivono il design. La 9 dice cosa è stato provato nel prototipo, in `prototypes/orlando/`.
+- Le sezioni 1-8 descrivono il design. La 9 dice cosa è stato provato nel prototipo, in [`prototypes/v0.2/`](prototypes/v0.2/).
 - **Le domande aperte sono tutte nella sezione 10.** La più importante è come dichiarare gli errori di un comando. Fino ad allora, gli esempi usano un normale `error`. Il prototipo usa invece la sintassi alternativa della sezione 10, quindi le sue firme sono diverse.
 
 ## 1. Un esempio completo
@@ -657,7 +657,7 @@ func commands(a *Needs) {
 }
 ```
 
-Il codice completo, con la sintassi alternativa degli errori, è in `prototypes/orlando/example/auth/auth.go`.
+Il codice completo, con la sintassi alternativa degli errori, è in [`prototypes/v0.2/example/auth/auth.go`](prototypes/v0.2/example/auth/auth.go).
 
 **L'estensione aggiunge comandi e regole, ma i canali li sceglie chi la usa:**
 
@@ -740,7 +740,7 @@ a.Start(func(ctx context.Context) error {
 
 ## 9. Il prototipo
 
-È in `prototypes/orlando/`. I test si lanciano con `go test ./...`, sia da `gowuwu/` sia da `example/`. Su Go 1.27.4 passano anche con `-race`, `-trimpath`, `-ldflags=-s` e senza ottimizzazioni.
+È in [`prototypes/v0.2/`](prototypes/v0.2/). I test si lanciano con `go test ./...` da [`gowuwu/`](prototypes/v0.2/gowuwu/), da [`example/`](prototypes/v0.2/example/) e da [`playground/`](prototypes/v0.2/playground/). Il playground è una todo app vera da provare a mano: vedi il suo [README](prototypes/v0.2/playground/README.md). Su Go 1.27.4 passano anche con `-race`, `-trimpath`, `-ldflags=-s` e senza ottimizzazioni.
 
 **Funzionano:**
 
@@ -827,7 +827,7 @@ func run[O any, T L](f func() (O, Err[T])) (O, error) {
 
 Succede anche con `v, err = f()` verso risultati con un nome. Con `v, err := f()` e poi `return v, err` funziona, quindi il framework fa così. Anche le forme normali dei comandi funzionano. Il rischio resta per chi scrive codice generico sopra `Err`.
 
-Per vederlo si lancia `go test -v` in `prototypes/orlando/checks/go-error-bug`: le righe con `ok=false` sono i casi sbagliati. Va ridotto a un esempio minimo e provato con altre versioni di Go e gotip. Poi va cercato tra le issue di Go e, se non c'è, segnalato. Il test va anche aggiunto alla CI. **Per scegliere la sintassi non serve aspettare la correzione.**
+Per vederlo si lancia `go test -v` in [`prototypes/v0.2/checks/go-error-bug`](prototypes/v0.2/checks/go-error-bug/): le righe con `ok=false` sono i casi sbagliati. Va ridotto a un esempio minimo e provato con altre versioni di Go e gotip. Poi va cercato tra le issue di Go e, se non c'è, segnalato. Il test va anche aggiunto alla CI. **Per scegliere la sintassi non serve aspettare la correzione.**
 
 ### 2. Cosa fanno `Init`, `Start` e `Config` su un ramo?
 
