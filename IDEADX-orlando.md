@@ -104,6 +104,22 @@ func (s *Service) Archive(c *app.Ctx[TodoID]) (Todo, error) {
 - Nel codice non servono prefissi: si scrive semplicemente `NewTodo`.
 - Se il file diventa troppo lungo, si può dividere per comando nello stesso package. Per esempio, `create.go` contiene **input, output, errori e codice** di `Create`. Non si divide mai per tipo, con un file per gli input e uno per gli errori. L'interfaccia resta in `todos.go`, perché in Go si scrive tutta in un punto.
 
+> **@akiidjk:** un package per dominio (`todos`, `users`), e dentro **un file per comando come default**, non solo quando il file diventa troppo lungo. Un solo `todos.go` con tutto rischia di diventare enorme.
+>
+> ```txt
+> todos/
+>   todos.go         interfaccia TodoCommands, Service, New, e quello che usano più comandi (Todo, TodoID, ErrTodoNotFound)
+>   create.go        input, output, errori e implementazione di Create
+>   archive.go       lo stesso per Archive
+>   create_test.go   i test accanto al comando
+>   db.go            le query, se non stanno in un pacchetto a parte
+> ```
+>
+> - Un file per comando, con tutto quello che serve a quel comando: per cambiarlo si apre un file solo.
+> - I comandi banali, come `Get` che è una riga senza tipi suoi, restano in `todos.go`.
+> - Mai un file per tipo, cioè uno per gli input e uno per gli errori.
+> - Quello che usano più comandi sta in `todos.go`. Quando un tipo smette di essere condiviso, si sposta nel file del suo comando.
+
 `main.go`:
 
 ```go
@@ -129,6 +145,16 @@ a.Run()
 - Se manca un `Bind`, l'app non parte e `Handler()` restituisce un errore. Non serve però per generare OpenAPI.
 - Le interfacce dei comandi si chiamano `TodoCommands`, `UserCommands` e così via, così si capisce cosa sono.
 - Il nome pubblico viene dall'interfaccia, senza `Commands`, e dal metodo: `TodoCommands.Create` diventa `todo.create`. Sulla CLI è `todoapp todo create`.
+
+> **@akiidjk:** le interfacce mi piacciono: sono più ordinate, e si vede subito cosa offre un package. Accetto anche le regole che ne derivano:
+>
+> - ogni metodo dell'interfaccia va aggiunto con `Add`;
+> - anche un comando piccolo ha un'interfaccia;
+> - le interfacce generiche si rifiutano;
+> - un'interfaccia incorporata dà comandi diversi;
+> - ogni interfaccia ha una sola implementazione per app.
+>
+> Per il nome pubblico preferisco `todo.create`, ricavato dall'interfaccia. Questo resta il default, e si può cambiare con un override, per esempio `.Name("...")`. L'override serve anche a tenere fermo il nome pubblico quando si rinomina un metodo.
 
 ### Chiamare un comando
 
@@ -213,6 +239,8 @@ var (
 - Un errore ha **status, codice e messaggio**. Il codice è per i client, il messaggio per le persone.
 - `NotFound(code, message)` è solo uno shortcut di `NewError(404, code, message)`. Lo stesso vale per `Invalid` (400), `Unauthenticated` (401), `Forbidden` (403), `Conflict` (409), `Limited` (429), `Unavailable` (503) e `Timeout` (504).
 
+> **@akiidjk:** lo status sta nel core, con `NewError(402, ...)`. Lo status HTTP è un'astrazione sul risultato del comando, non un dettaglio di `web`. Gli altri canali lo traducono a modo loro, per esempio in un exit code sulla CLI o in un errore del tool su MCP.
+
 Un errore con dei dati è una struct. `Unwrap` dice quale errore è, e i suoi campi vanno nella risposta:
 
 ```go
@@ -233,6 +261,8 @@ Qualunque sia la sintassi:
 - Chi registra un comando non deve conoscere i suoi errori.
 
 Go non può ricavare gli errori leggendo il codice di una funzione, quindi da qualche parte vanno scritti. Finché non si sceglie dove, questi obiettivi non sono ancora risolti con il normale `error` degli altri esempi.
+
+> **@akiidjk:** è la domanda più importante, e va approfondita. Mi piace anche la sintassi con `Err2`, ma resta il problema del compilatore (sezione 7).
 
 ### Come devono apparire in OpenAPI e TypeScript
 
@@ -293,6 +323,8 @@ type NoCredit struct {
 - I tag `code` e `message` cambiano codice e messaggio. Per un messaggio che dipende dai dati si scrive un normale metodo `Error()`.
 - Rinominare la struct cambia anche il codice. Per tenerlo uguale si usa `code:"..."`.
 
+> **@akiidjk:** il codice si ricava dal nome. Funziona però solo se un errore è un tipo, come in questa sintassi. Con `var ErrTodoNotFound = gowuwu.NotFound(...)`, il nome della variabile non si legge a runtime, quindi il codice va scritto a mano.
+
 **Un errore con dei dati segue le regole degli output:** i campi senza tag vanno nel body, gli altri negli header.
 
 ```go
@@ -304,6 +336,8 @@ type TooManyTodos struct {
 
 return Created{}, TooManyTodos{Max: 500, RetryAfter: 60}
 ```
+
+> **@akiidjk:** sì agli errori con header, come `Retry-After`.
 
 #### Dichiarare gli errori nella firma
 
@@ -346,6 +380,8 @@ func (s *Service) Archive(c *app.Ctx[TodoID]) (Todo, ArchiveErrors) {
 - Gli errori delle regole, come quello di `.SignedIn()`, e quelli di validazione si aggiungono da soli.
 
 Go non può controllare quali errori restituisce davvero il codice. Per questo **i canali mostrano solo gli errori dichiarati** e quelli del framework. Se un comando ne restituisce un altro, il client riceve un 500 generico e il log dice quale manca.
+
+> **@akiidjk:** confermo: un errore non dichiarato diventa un 500, e il log dice quale manca. Vale con qualunque sintassi.
 
 #### Pro e contro
 
@@ -396,7 +432,13 @@ type LoggedOut struct { // nessun campo senza tag: niente body, 204
 - Se l'output e il tipo incorporato hanno entrambi `Status`, nel body resta quello del tipo incorporato. Nel codice, `out.Status` è lo status HTTP e `out.Order.Status` è l'altro.
 - Se dimentichi `header:"Location"`, il campo finisce nel body. Si vede in OpenAPI, ma l'app parte.
 
+> **@akiidjk:** io renderei il body esplicito, con un campo `Body` come in `IDEADX.md`. Con «i campi senza tag sono il body», un tag dimenticato può portare nel body un valore che non si voleva mandare, per esempio un token. Con `Body` esplicito, `body:"*"` non serve più, e un campo senza tag fuori da `Body` potrebbe bloccare l'avvio.
+>
+> Uno status fuori dal tag: sempre 500, anche in sviluppo.
+
 **Un canale riceve solo il body.** Status, header e cookie li riceve solo se li chiede, come fa `web`. Così un canale nuovo non mostra per sbaglio il cookie del login.
+
+> **@akiidjk:** sì, è una regola generale per tutti i canali.
 
 ## 4. Un metodo per canale
 
@@ -425,6 +467,12 @@ $ todoapp todo delete 8 --yes
 - Se serve anche su MCP, si scrive anche `MCP(r *mcp.Request) error`, con `r.Confirm(...)`.
 - Se più comandi usano lo stesso input, il metodo vale per tutti. Per questo `Delete` ha un input suo.
 - **I controlli di sicurezza non devono stare solo qui**, perché gli altri canali e `Call` li salterebbero. Vale anche per la firma di un webhook.
+
+> **@akiidjk:**
+>
+> - La conferma va nel metodo `CLI()` dell'input, come qui, e non nella catena.
+> - D'accordo sui controlli di sicurezza: il metodo del canale prepara solo i dati, i controlli vanno in una regola o nel comando. L'esempio del webhook in `IDEADX.md`, che verifica la firma in `HTTP()`, va cambiato.
+> - Voglio anche i metodi sull'output: `HTTP(*web.Response)`, `CLI(*cli.Output)` e `MCP(*mcp.Result)`, con le tre regole di `IDEADX.md` (sezione 8).
 
 ## 5. Una sola `App`
 
@@ -455,6 +503,25 @@ type Ctx[In any] = gowuwu.AppCtx[App, In]
 ```
 
 HTTP è un'estensione come le altre. Per usarlo si aggiunge `web.Routes[App]`.
+
+> **@akiidjk:** `Branch` va bene, ma non è «un'altra `App` sotto questa». Per me un'applicazione riceve un input e restituisce un output. In gowuwu questo lo fa il comando, e un ramo non lo fa: non si avvia, non ha una configurazione sua e da solo non riceve niente. Qui invece la parola `App` copre quattro cose diverse:
+>
+> | Significato | Esempio | È un'applicazione? |
+> | --- | --- | --- |
+> | il programma, che ha la configurazione e avvia i canali | la radice, `gowuwu.NewApp[App](...)` | sì |
+> | un nodo dell'albero, dove si aggiungono comandi e regole | `a.Branch().Path("/admin")` | no |
+> | l'insieme dei metodi disponibili | `type App struct { ... }` | no, è un tipo |
+> | quello che serve a un'estensione | `health.App`, `auth.App` | no, è una dipendenza |
+>
+> Radice e ramo devono comunque essere lo stesso tipo. Lo impone Go: i metodi della catena restituiscono `*App`, quindi un ramo che vuole `.Path` e `.SignedIn` deve essere un `*App`. La confusione si toglie con i nomi:
+>
+> - **Il tipo da incorporare resta `gowuwu.Core[App]`**, come in questa proposta. Ogni riga della struct dice di chi sono i metodi: `Core` quelli del core, `web.Routes` quelli di `web`.
+> - **`App` resta solo il nome della struct dell'utente**, perché la radice è davvero la sua applicazione. `gowuwu.App` è l'app già pronta con solo il core, e non va in conflitto con `Core`.
+> - **`Branch()` restituisce un ramo della stessa app.** Ha gli stessi metodi perché in Go è lo stesso tipo, ma non è un'altra applicazione.
+> - **Le estensioni dichiarano le loro dipendenze con `Needs`**, non con `App` (sezione 6). Vale per `health` e per `auth`.
+> - **`Run`, `Handler` e `Config` su un ramo** compilano, perché il tipo è lo stesso, ma non hanno senso. Cosa succede è in `OPEN_QUESTIONS.md`.
+>
+> `Group` andrebbe bene quanto `Branch` (sezione 8, punto 10).
 
 ## 6. Estensioni
 
@@ -509,6 +576,11 @@ a.Use(Monitor(db))
 
 Un'estensione semplice usa solo quello che le serve. `Log`, per esempio, usa solo `Wrap`.
 
+> **@akiidjk:** facciamo convivere le due forme di regola:
+>
+> - `a.Wrap(func(c *gowuwu.Ctx[In], next), errori...)` per i casi comuni;
+> - `Each` + `cmd.Wrap` di `IDEADX.md` per le estensioni che devono guardare il comando prima di decidere.
+
 Anche la propria app si divide così, senza un altro concetto:
 
 ```go
@@ -538,6 +610,19 @@ func Check(a *App) {
 ```
 
 Chi la usa scrive `a.Use(health.Check)`. Se nella sua `App` manca `web.Routes`, l'estensione non viene eseguita e l'app non parte. L'errore dice cosa aggiungere. Così un'estensione non attiva HTTP di nascosto, e **chi non usa quelle che lo richiedono non ne ha bisogno**.
+
+> **@akiidjk:** va bene che un'estensione dichiari così le sue dipendenze, ma la struct non si chiama `App`, perché crea confusione con l'`App` dell'utente (sezione 5). Si chiama `Needs`:
+>
+> ```go
+> type Needs struct {
+> 	gowuwu.Core[Needs]
+> 	web.Routes[Needs] // serve HTTP
+> }
+>
+> func Check(a *Needs) { a.Handle("GET /health", handler) }
+> ```
+>
+> Per le dipendenze facoltative va bene la funzione separata (sezione 8, punto 3).
 
 ### Aggiungere anche dei metodi
 
@@ -635,6 +720,8 @@ a.Command(auth.SessionCommands.Me).Get("/session").CLI()  // HTTP e CLI
 
 Finché non li colleghi, questi comandi non sono esposti. Si possono però già chiamare dal codice, con le loro regole: `a.Call(ctx, auth.SessionCommands.Me, nil)`.
 
+> **@akiidjk:** sì, un'estensione può aggiungere comandi, e i canali li sceglie chi la usa.
+
 `Login`, `Token` e l'implementazione `session` si scrivono come in qualsiasi app. Il codice completo, con la sintassi alternativa degli errori, è in `prototypes/orlando/example/auth/auth.go`.
 
 ### Scrivere un canale
@@ -678,6 +765,14 @@ Con `topic.Topics[App]` in `App` si scrive `.Topic("todos.new")`.
 
 `web`, `cli`, `mcp` e `cron` sono fatti nello stesso modo, con `Setup` e le API pubbliche. Alcuni usano anche funzioni pubbliche per casi avanzati, come `cmd.Expose`, o `Here`, `At` ed `Endpoint` per `web.Handle`. Un'estensione normale non ne ha bisogno.
 
+> **@akiidjk:** al posto di `Link` preferisco `cmd.Expose`, come in `IDEADX.md`. Per il resto va bene la `Request` di questa proposta:
+>
+> - `Prepare` è più chiaro di `Hook`, il nome di `IDEADX.md` per la stessa cosa. È la funzione che il framework chiama con l'input già letto, prima di `InTransform`. Il canale la usa per chiamare il suo metodo sull'input, come `Topic(*Message)`.
+> - Servono anche le altre parti:
+>   - `Confirm`, per la conferma nel metodo `CLI()` (sezione 4);
+>   - `Header` e `Cookie`, per gli input delle regole;
+>   - `Details`, per i canali che chiedono l'output intero.
+
 ### Le regole hanno un input, come i comandi
 
 Una regola riceve lo stesso `Ctx[In]` di un comando. Usa **gli stessi tag, lo stesso `InTransform`, la stessa validazione e gli stessi metodi per canale**:
@@ -716,6 +811,8 @@ Una regola senza input usa `gowuwu.NoInput`, come un comando. Se usa i metodi de
 - **Se una regola e un comando hanno lo stesso campo, partono dallo stesso valore**, anche con `WithInput`. Una regola non può ricevere `OrgID: 1` mentre il comando riceve `OrgID: 2`. Se usano un tipo o una sorgente diversi, l'app non parte. `InTransform` può però cambiare uno dei due: non va usato sui campi che decidono i permessi.
 - **Ogni regola legge il suo input quando tocca a lei**, prima dell'input del comando. Senza login, un JSON sbagliato dà 401, non 400. Vale se `.SignedIn()` è la prima regola che può bloccare la chiamata.
 - Per questo `Token` non ha `validate:"required"`: senza token la risposta sarebbe 400, non 401.
+
+> **@akiidjk:** va bene tutto. In `IDEADX.md` c'erano `c.Meta` e `--meta`, ma erano solo header. Con gli input delle regole non servono più: un header è un campo con il tag `header`, e sulla CLI diventa un'opzione come le altre, per esempio `--authorization`.
 
 Anche un campo del path può servire solo alla regola:
 
@@ -814,15 +911,62 @@ Succede con `return f()` e con `v, err = f()` verso risultati con un nome. Funzi
 
 Per vederlo, da `prototypes/orlando/checks/go-error-bug` si lancia `go test -v`: le righe con `ok=false` sono i casi sbagliati. Prima di scegliere la sintassi alternativa, va provato anche sulle altre versioni di Go e segnalato al progetto Go, se non lo è già.
 
+> **@akiidjk:** il bug è un problema, perché potrebbe rallentarci. Proposta:
+>
+> 1. ridurlo a un esempio minimo, fuori da gowuwu;
+> 2. provarlo sulle altre versioni di Go e su gotip;
+> 3. cercarlo tra le issue di Go e, se non c'è, aprirne una;
+> 4. intanto il framework usa la forma che funziona, e il test di `checks/go-error-bug` gira in CI, così ci accorgiamo quando il comportamento cambia.
+>
+> Il rischio resta per chi scrive codice generico sopra `Err`. Per decidere tra le sintassi non serve aspettare la correzione.
+
 ## 8. Da decidere o provare
 
 1. **Come dichiarare gli errori di un comando** (sezione 2). La firma è solo una proposta.
 2. **Le firme si scrivono due volte**, nell'interfaccia e nell'implementazione. Anche un comando piccolo ha bisogno di un'interfaccia.
+
+   > **@akiidjk:** accettato, insieme alle interfacce (sezione 1).
+
 3. **Funzioni legate a un canale facoltativo:** un'estensione non può dire "se c'è HTTP, aggiungi anche questa rotta". Può offrirla in una funzione separata, come `health.Check`, che usa solo chi la vuole.
+
+   > **@akiidjk:** va bene così: la parte che richiede un canale sta in una funzione separata, con la sua `Needs`, e la usa solo chi la vuole.
 4. **Header di risposta nelle regole:** una regola non può aggiungerli. Potrebbe avere un output, come i comandi. Bisogna decidere cosa succede se regola e comando impostano lo stesso header.
+
+   > **@akiidjk:** secondo me la regola sta sopra il comando, quindi decide lei, come un middleware che scrive dopo `next`. Va provato nel prototipo, per capire quanto può confondere.
+
 5. **Canali incompleti:** MCP e cron sono solo una base, e gli stream non sono stati provati. Mancano `MCP(*mcp.Request)`, i metodi `HTTP()` e `CLI()` sull'output.
+
+   > **@akiidjk:** la lista mi sembra giusta. I metodi sull'output li voglio (sezione 4).
+
 6. **Spegnimento:** vanno decisi tutti i passaggi e come aprire e chiudere le risorse nei test.
+
+   > **@akiidjk:** il lifecycle va specificato come API pubblica, sia quello dell'app sia quello di una chiamata. Le domande sono in `OPEN_QUESTIONS.md`.
+
 7. **Interfacce:** quelle generiche (`Crud[T]`) vengono rifiutate. Se `Both` incorpora `Dotted`, `Both.Run` e `Dotted.Run` sono comandi diversi. Ogni interfaccia ha una sola implementazione per app.
+
+   > **@akiidjk:** accettato (sezione 1).
+
 8. **Nomi delle funzioni:** il framework riconosce `todos.TodoCommands.Create` dal nome che Go dà alla funzione, un formato che Go non garantisce. Se non lo riconosce, l'app non parte. Va provato a ogni nuova versione di Go.
 9. **`Location` ripete il path** scelto da chi registra. Si potrebbe ricavare da `todos.TodoCommands.Get`, ma è solo un'idea.
+
+   > **@akiidjk:** si potrebbe fare. L'output direbbe a quale comando punta, per esempio con un campo `Location gowuwu.Ref` riempito con `gowuwu.RefTo(todos.TodoCommands.Get, TodoID{ID: todo.ID})`, e `web` scriverebbe il path di quel comando. Cosa cambierebbe:
+   >
+   > - se chi registra sposta `Get`, `Location` cambia da solo;
+   > - un output dipenderebbe da un altro comando. Se `Get` non ha una rotta HTTP, bisogna decidere se l'app non parte o se l'header non viene mandato;
+   > - gli altri canali dovrebbero decidere cosa farne: sulla CLI potrebbe diventare `todoapp todo get 7`, su MCP il nome del tool con i suoi argomenti.
+   >
+   > Prima di sceglierlo va provato su un caso vero.
+
 10. **Nomi:** `Core`, `Bind`, `Command`, `Wrap` e `Link` si possono ancora cambiare. Vale anche per quelli della sintassi alternativa.
+
+    > **@akiidjk:**
+    >
+    > - `Core` resta, come tipo da incorporare (sezione 5). `App` è solo il nome della struct dell'utente, e `gowuwu.App` l'app già pronta.
+    > - `Setup` al posto di `Extend`.
+    > - `Branch` resta. Anche `Group` andrebbe bene.
+    > - `Expose` al posto di `Link`, perché è più chiaro.
+    > - `Prepare` al posto di `Hook` (sezione 6).
+    > - `Needs` per le dipendenze di un'estensione (sezione 6).
+    > - `Wrap`, `Bind` e `Command` restano.
+    >
+    > Attenzione: il metodo `Command` e il tipo `gowuwu.Command`, quello che riceve `Each` in `IDEADX.md`, è meglio che abbiano nomi diversi.
