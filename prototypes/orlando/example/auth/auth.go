@@ -15,9 +15,10 @@ type Config struct {
 	Login    func(ctx context.Context, name, password string) (token string, err error)
 }
 
-// Credentials is the input of the SignedIn rule.
+// Credentials is the input of the SignedIn rule. Each channel reads only its own tag. The tags
+// are only text, so this package needs no channel.
 type Credentials struct {
-	Token string `header:"Authorization"`
+	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization"`
 }
 
 type SignInFirst struct {
@@ -63,18 +64,18 @@ func (*Auth[S]) Setup(a *gowuwu.App) {
 	}
 }
 
-// App is this package's own app: the core and its own methods.
-type App struct {
-	gowuwu.Core[App]
-	Auth[App]
+// Needs has what these commands need: the core and the methods above.
+type Needs struct {
+	gowuwu.Core[Needs]
+	Auth[Needs]
 }
 
-type Ctx[In any] = gowuwu.AppCtx[App, In]
+type Ctx[In any] = gowuwu.AppCtx[Needs, In]
 
-func commands(a *App) {
-	a.Bind[SessionCommands](session{a.Config[Config]()})
-	a.Add(SessionCommands.SignIn)
-	a.Add(SessionCommands.Me).SignedIn()
+func commands(a *Needs) {
+	var s SessionCommands = session{a.Config[Config]()}
+	a.Add(s.SignIn)
+	a.Add(s.Me).SignedIn()
 }
 
 type SessionCommands interface {

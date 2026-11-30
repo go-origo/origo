@@ -1,10 +1,11 @@
 package gowuwu
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"slices"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 // Use adds an extension: a function that can do here everything that an app can do. It takes
@@ -23,58 +24,11 @@ func (a *Core[S]) Wrap[A AnyApp, I any](rule func(c *AppCtx[A, I], next Next) er
 	return a.Ext.Wrap(rule, errs...)
 }
 
-func (a *Core[S]) Link(channel, address string) *S { return a.Ext.Link(channel, address) }
-func (a *Core[S]) Config[T any]() T                { return a.Ext.Config[T]() }
-func (a *Core[S]) Set(v any) *S                    { return a.Ext.Set(v) }
-func (a *Core[S]) Find[T any]() (T, bool)          { return a.Ext.Find[T]() }
-func (a *Core[S]) All[T any]() []T                 { return a.Ext.All[T]() }
-func (a *Core[S]) Fail(text string) *S             { return a.Ext.Fail(text) }
-
-// Link is a command connected to a channel.
-type Link struct {
-	*Command
-	Channel, Address string
-}
-
-// Run runs the command for this channel. send gets the body, or each item of a stream.
-func (l *Link) Run(ctx context.Context, req Request, send func(body any) error) error {
-	req.Channel = l.Channel
-	if send == nil {
-		send = func(any) error { return nil }
-	}
-	return l.Command.Run(ctx, req, send)
-}
-
-// JSON is a request whose input is a JSON object.
-func (l *Link) JSON(data []byte) Request { return Request{Read: ReadJSON(data, l.Fields)} }
-
-// Link connects this command to a channel. Without an address, it is the command's name.
-func (e *Ext[S]) Link(channel, address string) *S {
-	n := e.open()
-	if n.cmd == nil {
-		n.fail("%s: %s must be called on a command, after Add", n.core.caller(), n.core.method())
-		return e.self
-	}
-	n.each = append(n.each, func(c *Command) error {
-		if address == "" {
-			c.Expose(channel, c.Name)
-		} else {
-			c.Expose(channel, address)
-		}
-		return nil
-	})
-	return e.self
-}
-
-// Links lists the commands below that are connected to a channel. It is empty before Build.
-func (a *Core[S]) Links(channel string) (links []*Link) {
-	for _, c := range a.Commands() {
-		if address, ok := c.Exposed(channel); ok {
-			links = append(links, &Link{c, channel, address})
-		}
-	}
-	return links
-}
+func (a *Core[S]) Config[T any]() T       { return a.Ext.Config[T]() }
+func (a *Core[S]) Set(v any) *S           { return a.Ext.Set(v) }
+func (a *Core[S]) Find[T any]() (T, bool) { return a.Ext.Find[T]() }
+func (a *Core[S]) All[T any]() []T        { return a.Ext.All[T]() }
+func (a *Core[S]) Fail(text string) *S    { return a.Ext.Fail(text) }
 
 // Config returns the T given to NewApp, or an empty one.
 func (e *Ext[S]) Config[T any]() T {
@@ -107,108 +61,112 @@ func hasChain(ext, app reflect.Type) bool {
 
 // ---- output ----------------------------------------------------------------
 
-type body struct {
-	typ    reflect.Type // nil without a body
-	index  []int        // the one field that is the whole body
-	fields [][]int      // or the fields that make it
-	all    bool         // or the output itself
+// result is the part of an output that every channel gets.
+type result struct {
+	typ   reflect.Type // nil without a result
+	index []int        // the field with result:"*". Empty if it is the whole output
 }
 
-func bodyPlan(t reflect.Type) (body, error) {
-	if t.Kind() != reflect.Struct || custom(t) && t.NumField() == 0 {
-		return body{typ: t, all: true}, nil
+// resultOf reads the tags of an output. Either no field has one, and the whole output is the
+// result, or they all do. Otherwise a forgotten tag could send a token to the client.
+func resultOf(t reflect.Type) (result, error) {
+	whole := result{typ: t}
+	if t.Kind() != reflect.Struct || custom(t) && clean(t) {
+		return whole, nil
 	}
-	var b body
-	var fields []reflect.StructField
-	detail := false
-	seen := map[string]bool{}
+	var r result
+	var untagged []string
+	tags := false
 	var walk func(t reflect.Type, at []int) error
-	walk = func(t reflect.Type, at []int) error {
-		for i := range t.NumField() {
-			f := t.Field(i)
+	walk = func(in reflect.Type, at []int) error {
+		for i := range in.NumField() {
+			f := in.Field(i)
 			idx := append(slices.Clone(at), i)
-			_, status := f.Tag.Lookup("status")
-			_, header := f.Tag.Lookup("header")
+			if err := channel.Check(f.Tag, channel.Output); err != nil {
+				return fmt.Errorf("%v.%s: %w", t, f.Name, err)
+			}
+			kind, _, tagged := channel.Tag(f.Tag, "http")
+			_, isResult := f.Tag.Lookup("result")
 			switch {
-			case status || header:
-				detail = true
-			case f.Tag.Get("body") == "*":
-				if b.index != nil {
-					return fmt.Errorf("%v has two body:\"*\" fields", t)
-				}
-				b.index, b.typ, detail = idx, f.Type, true
+			case tagged && isResult:
+				return fmt.Errorf("%v.%s has both result:\"*\" and http:%q: keep one", t, f.Name, f.Tag.Get("http"))
+			case (tagged || isResult) && !f.IsExported():
+				return fmt.Errorf("%v.%s has a tag, so it must be exported", t, f.Name)
+			case isResult && r.typ != nil:
+				return fmt.Errorf("%v has two result:\"*\" fields", t)
+			case isResult && replyTags(f.Type):
+				return fmt.Errorf("%v.%s is the whole result, so the tags inside %v would be ignored: move those fields to %v", t, f.Name, f.Type, t)
+			case isResult:
+				r, tags = result{f.Type, idx}, true
+			case kind == "status" && f.Type.Kind() != reflect.Int:
+				return fmt.Errorf("%v.%s must be an int", t, f.Name)
+			case tagged:
+				tags = true
 			case !f.IsExported() && !f.Anonymous || f.Tag.Get("json") == "-":
-			case f.Type.PkgPath() == "net/http" && f.Type.Name() == "Cookie":
-				return fmt.Errorf("%v.%s is a cookie: add header:\"Set-Cookie\"", t, f.Name)
-			case f.Anonymous && f.Type.Kind() == reflect.Struct && custom(f.Type):
-				return fmt.Errorf("%v.%s has its own JSON, so its fields can't be mixed: give it a name and body:\"*\"", t, f.Name)
-			case f.Anonymous && f.Type.Kind() == reflect.Struct:
+			case isCookie(f.Type):
+				return fmt.Errorf("%v.%s is a cookie: add http:\"header=Set-Cookie\"", t, f.Name)
+			case f.Anonymous && f.Type.Kind() == reflect.Struct && !clean(f.Type):
 				if err := walk(f.Type, idx); err != nil {
 					return err
 				}
 			default:
-				if seen[camel(f.Name)] {
-					return fmt.Errorf("%v has two body fields called %s", t, f.Name)
-				}
-				seen[camel(f.Name)] = true
-				f.Anonymous, f.Offset, f.Index = false, 0, nil
-				fields, b.fields = append(fields, f), append(b.fields, idx)
+				untagged = append(untagged, f.Name)
 			}
 		}
 		return nil
 	}
-	if custom(t) && clean(t) {
-		return body{typ: t, all: true}, nil
-	}
 	if err := walk(t, nil); err != nil {
-		return body{typ: t, all: true}, err
-	}
-	if custom(t) {
-		return body{typ: t, all: true}, fmt.Errorf("%v has its own JSON, so its tags would be ignored: move the body to a field with body:\"*\"", t)
+		return whole, err
 	}
 	switch {
-	case !detail:
-		return body{typ: t, all: true}, nil
-	case b.index != nil && len(fields) > 0:
-		return b, fmt.Errorf("%v has a body:\"*\" field, so %s can't be in the body too", t, fields[0].Name)
-	case b.index != nil:
-		return b, nil
-	case len(fields) == 0:
-		return body{}, nil
+	case !tags:
+		return whole, nil
+	case custom(t):
+		return whole, fmt.Errorf("%v has its own JSON, so its tags would be ignored: don't embed a type such as time.Time, give the field a name", t)
+	case len(untagged) > 0:
+		return whole, fmt.Errorf("%v.%s has no tag, but other fields do: add result:\"*\" if it is the result, or the tag of a channel", t, untagged[0])
 	}
-	// One embedded struct and nothing else: keep its own type, and its name in OpenAPI.
-	first := b.fields[0][0]
-	if t.Field(first).Anonymous && !slices.ContainsFunc(b.fields, func(i []int) bool { return i[0] != first }) && clean(t.Field(first).Type) {
-		return body{typ: t.Field(first).Type, index: []int{first}}, nil
-	}
-	b.typ = reflect.StructOf(fields)
-	return b, nil
+	return r, nil
 }
 
-// clean reports whether every field of t is part of the body.
+func isCookie(t reflect.Type) bool { return t.PkgPath() == "net/http" && t.Name() == "Cookie" }
+
+// clean reports whether no field of t has a tag that matters in an output.
 func clean(t reflect.Type) bool {
 	for f := range t.Fields() {
-		_, status := f.Tag.Lookup("status")
-		_, header := f.Tag.Lookup("header")
-		if status || header || f.Tag.Get("body") == "*" || f.Anonymous && f.Type.Kind() == reflect.Struct && !clean(f.Type) {
+		_, isResult := f.Tag.Lookup("result")
+		if isResult || channel.Tagged(f.Tag) || channel.Check(f.Tag, channel.Output) != nil || isCookie(f.Type) ||
+			f.Anonymous && f.Type.Kind() == reflect.Struct && !clean(f.Type) {
 			return false
 		}
 	}
 	return true
 }
 
-func (b body) of(out any) any {
+// replyTags reports whether t, or the items of a list of t, has tags for a reply.
+func replyTags(t reflect.Type) bool {
+	for t.Kind() == reflect.Pointer || t.Kind() == reflect.Slice || t.Kind() == reflect.Array || t.Kind() == reflect.Map {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct {
+		return false
+	}
+	for f := range t.Fields() {
+		kind, _, _ := channel.Tag(f.Tag, "http")
+		_, isResult := f.Tag.Lookup("result")
+		if isResult || kind == "header" || kind == "status" || f.Anonymous && replyTags(f.Type) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r result) of(out any) any {
 	switch {
-	case out == nil || b.typ == nil:
+	case out == nil || r.typ == nil:
 		return nil
-	case b.all:
+	case r.index == nil:
 		return out
-	case b.index != nil:
-		return reflect.ValueOf(out).FieldByIndex(b.index).Interface()
 	}
-	v := reflect.New(b.typ).Elem()
-	for i, at := range b.fields {
-		v.Field(i).Set(reflect.ValueOf(out).FieldByIndex(at))
-	}
-	return v.Interface()
+	return reflect.ValueOf(out).FieldByIndex(r.index).Interface()
 }

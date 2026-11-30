@@ -35,7 +35,7 @@ func Log(a *gowuwu.App) {
 	a.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
 		start := time.Now()
 		err := next(c)
-		slog.Info("call", "channel", c.Channel(), "took", time.Since(start), "err", err)
+		slog.Info("call", "command", c.CommandName(), "channel", c.Channel(), "took", time.Since(start), "err", err)
 		return err
 	})
 }

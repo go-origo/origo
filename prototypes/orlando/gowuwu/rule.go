@@ -6,51 +6,67 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 // Wrap runs a rule around every command here and below, on every channel and in every Call.
 // errs are the errors that it can return.
 //
-// A rule has an input, as a command does, with the same tags, InTransform and validation. Its
-// header and cookie fields come only from the channel, never from the command's own input, so
-// a message or a model can't set them. They stay empty if the channel doesn't have them. Its
-// other fields are added to the input of every command below.
+// A rule has an input, as a command does, with the same tags, InTransform and validation. A
+// field with a header, cookie or flag in any channel's tag never comes from the command's own
+// input, so a message or a model can't set it. Each channel reads only its own tag. Without
+// one, the field stays empty. The other fields are added to the input of every command below.
 func (e *Ext[S]) Wrap[A AnyApp, I any](rule func(c *AppCtx[A, I], next Next) error, errs ...Failure) *S {
 	n := e.open()
-	info := ruleInfo{at: n.core.caller(), in: reflect.TypeFor[I]()}
-	if info.in != nothingT {
+	r := newRule(n, rule, errs)
+	n.rules = append(n.rules, r)
+	n.each = append(n.each, func(c *Command) error { c.wrap(r.around(c)); return nil })
+	return e.self
+}
+
+// Wrap adds a rule to this command only. It is for an Each that chooses the commands, and the
+// rule is the same as for an app's Wrap. It runs where that Each is.
+func (c *Command) Wrap[A AnyApp, I any](rule func(c *AppCtx[A, I], next Next) error, errs ...Failure) {
+	c.open()
+	r := newRule(c.node, rule, errs)
+	c.addRule(r)
+	c.wrap(r.around(c))
+}
+
+func newRule[A AnyApp, I any](n *node, rule func(c *AppCtx[A, I], next Next) error, errs []Failure) ruleInfo {
+	r := ruleInfo{at: n.core.caller(), in: reflect.TypeFor[I]()}
+	if r.in != nothingT {
 		var err error
-		if info.fields, err = fieldsOf(info.in); err != nil {
-			n.fail("%s: %w", info.at, err)
+		if r.fields, err = fieldsOf(r.in); err != nil {
+			n.fail("%s: %w", r.at, err)
 		}
 	}
 	for _, err := range errs {
-		info.errs = append(info.errs, n.declare(err))
+		r.errs = append(r.errs, n.declare(err))
 	}
 	if app := reflect.TypeFor[A](); app != noAppT {
-		info.app = app
+		r.app = app
 	}
-	n.rules = append(n.rules, info)
-	n.each = append(n.each, func(c *Command) error {
-		c.wrap(func(call *Call, next Next) error {
+	r.around = func(c *Command) wrapper {
+		return func(call *Call, next Next) error {
 			x := &AppCtx[A, I]{call: call}
-			if info.fields != nil {
+			if r.fields != nil {
 				given, ok := call.Value(inputOf[I]{}).(I)
 				if ok {
 					x.In = given
 				}
-				if err := c.ruleInput(call, &x.In, info.fields, ok); err != nil {
+				if err := c.ruleInput(call, &x.In, r.fields, ok); err != nil {
 					return err
 				}
 			}
-			if info.app != nil {
+			if r.app != nil {
 				bindExt(reflect.ValueOf(&x.ext).Elem(), call)
 			}
 			return rule(x, next)
-		})
-		return nil
-	})
-	return e.self
+		}
+	}
+	return r
 }
 
 // ruleInput reads the input of a rule. A field that the command also has always gets the
@@ -58,7 +74,7 @@ func (e *Ext[S]) Wrap[A AnyApp, I any](rule func(c *AppCtx[A, I], next Next) err
 // uses another.
 func (c *Command) ruleInput(call *Call, input any, fields []Field, given bool) error {
 	shared := func(f Field) int {
-		if _, outside := f.outside(); outside {
+		if channel.IsOutside(f.Tag) {
 			return -1
 		}
 		return slices.IndexFunc(c.fields, func(x Field) bool { return x.Name == f.Name })
@@ -71,11 +87,20 @@ func (c *Command) ruleInput(call *Call, input any, fields []Field, given bool) e
 			}
 		}
 	}
-	return decode(call, input, fields, func(f Field) (Raw, bool, error) {
-		if given && shared(f) < 0 {
-			return Raw{}, false, nil
+	return decode(call, input, fields, func(name string) (channel.Raw, bool, error) {
+		f := fields[slices.IndexFunc(fields, func(f Field) bool { return f.Name == name })]
+		switch {
+		case given && shared(f) < 0:
+		case channel.IsOutside(f.Tag):
+			kind, from, ok := channel.Tag(f.Tag, call.outside.String())
+			if ok && call.req.Outside != nil {
+				v := call.req.Outside(kind, from)
+				return channel.Raw{Text: []string{v}}, v != "", nil
+			}
+		case call.req.Read != nil:
+			return call.req.Read(name)
 		}
-		return call.req.readRule(f)
+		return channel.Raw{}, false, nil
 	})
 }
 
@@ -93,42 +118,14 @@ type ruleInfo struct {
 	app    reflect.Type
 	fields []Field
 	errs   []*Error
+	around func(*Command) wrapper
 }
 
-// Outside is a header or a cookie that a rule reads.
+// Outside is a header, cookie or flag that a rule reads from one channel.
 type Outside struct {
-	From, Name string // From is "header" or "cookie"
+	Channel    Channel
+	Kind, Name string // such as "header" and "Authorization"
 	Required   bool
-}
-
-func (f Field) outside() (Outside, bool) {
-	for _, from := range []string{"header", "cookie"} {
-		if name, ok := f.Tag.Lookup(from); ok {
-			if name == "" {
-				name = f.Name
-			}
-			return Outside{from, name, f.Required}, true
-		}
-	}
-	return Outside{}, false
-}
-
-func (r Request) readRule(f Field) (Raw, bool, error) {
-	if o, ok := f.outside(); ok {
-		read := r.Header
-		if o.From == "cookie" {
-			read = r.Cookie
-		}
-		if read == nil {
-			return Raw{}, false, nil
-		}
-		v := read(o.Name)
-		return Raw{Text: []string{v}}, v != "", nil
-	}
-	if r.Read == nil {
-		return Raw{}, false, nil
-	}
-	return r.Read(f)
 }
 
 // addRule adds what a rule needs to what channels know about the command.
@@ -144,15 +141,9 @@ func (c *Command) addRule(r ruleInfo) {
 		}
 	}
 	for _, f := range r.fields {
-		if o, ok := f.outside(); ok {
-			if !f.Textual() {
-				c.node.fail("%s: %v.%s (%v) can't be read from a %s: use a simple type", r.at, r.in, f.Name, f.Type, o.From)
-			}
-			i := slices.IndexFunc(c.Outside, func(x Outside) bool { return x.From == o.From && strings.EqualFold(x.Name, o.Name) })
-			if i < 0 {
-				c.Outside = append(c.Outside, o)
-			} else {
-				c.Outside[i].Required = c.Outside[i].Required || o.Required
+		if channel.IsOutside(f.Tag) {
+			if err := c.addOutside(f); err != nil {
+				c.node.fail("%s: %v.%s %w", r.at, r.in, f.Name, err)
 			}
 			continue
 		}
@@ -168,12 +159,37 @@ func (c *Command) addRule(r ruleInfo) {
 	}
 }
 
-// source is the tag that says where a field comes from.
-func source(f Field) string {
-	for _, from := range []string{"path", "query", "header", "cookie", "body"} {
-		if name, ok := f.Tag.Lookup(from); ok {
-			return fmt.Sprintf("%s %q", from, name)
+func (c *Command) addOutside(f Field) error {
+	if !f.Textual() {
+		return fmt.Errorf("(%v) can't be read from a header, a cookie or a flag: use a simple type", f.Type)
+	}
+	for id, name := range channel.Names {
+		kind, value, ok := channel.Tag(f.Tag, name)
+		if !ok {
+			continue
+		}
+		if kind != "header" && kind != "cookie" && kind != "flag" {
+			return fmt.Errorf("has a header, a cookie or a flag, so it can't also have %s:%q", name, f.Tag.Get(name))
+		}
+		o := Outside{Channel(id), kind, value, f.Required}
+		i := slices.IndexFunc(c.Outside, func(x Outside) bool {
+			return x.Channel == o.Channel && x.Kind == kind && strings.EqualFold(x.Name, value)
+		})
+		if i < 0 {
+			c.Outside = append(c.Outside, o)
+		} else {
+			c.Outside[i].Required = c.Outside[i].Required || o.Required
 		}
 	}
-	return ""
+	return nil
+}
+
+// source is where the tags say that a field comes from.
+func source(f Field) (from string) {
+	for _, name := range channel.Names {
+		if _, _, ok := channel.Tag(f.Tag, name); ok {
+			from += fmt.Sprintf("%s:%q ", name, f.Tag.Get(name))
+		}
+	}
+	return from
 }

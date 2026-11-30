@@ -1,4 +1,4 @@
-// Package health is an extension that really needs HTTP, so its App says so.
+// Package health is an extension that really needs HTTP, so its Needs says so.
 package health
 
 import (
@@ -8,12 +8,12 @@ import (
 	"github.com/gowuwu/gowuwu/web"
 )
 
-type App struct {
-	gowuwu.Core[App]
-	web.Routes[App]
+type Needs struct {
+	gowuwu.Core[Needs]
+	web.Routes[Needs]
 }
 
-func Check(a *App) {
+func Check(a *Needs) {
 	a.Handle("GET /health", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	}))

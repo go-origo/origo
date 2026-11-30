@@ -26,12 +26,12 @@ func direct[I, O any](ctx context.Context, c *Command, in I) (out O, err error) 
 	return out, nil
 }
 
-// goCall is a call that starts in Go code. In a handler it gets the handler's metadata, so
-// the user and the language are the same, as they are when a Wrap sets them with With.
+// goCall is a call that starts in Go code. In a handler, its rules read the handler's headers
+// and cookies, so the user is the same.
 func (c *Command) goCall(ctx context.Context, in any) *Call {
 	s := &state{cmd: c, in: in}
 	if h, _ := ctx.Value(callKey{}).(*Call); h != nil && h.endpoint {
-		s.req.Header, s.req.Cookie = h.req.Header, h.req.Cookie
+		s.outside, s.req.Outside = h.outside, h.req.Outside
 	}
 	return &Call{ctx: ctx, state: s}
 }

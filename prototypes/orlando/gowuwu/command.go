@@ -10,6 +10,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 // Nothing is never created.
@@ -36,11 +38,11 @@ type Next = func(ctx context.Context) error
 // doesn't change how it runs.
 type Command struct {
 	Name, Doc string
-	Fields    []Field // of the command's input, and of its rules' inputs
-	Outside   []Outside
+	Fields    []Field   // of the command's input, and of its rules' inputs
+	Outside   []Outside // what its rules read from each channel, outside the input
 	Errors    []*Error
 	In, Out   reflect.Type // In is nil without input. Out is nil without output, or a stream's item
-	Output    reflect.Type // the whole output. Out is only its body
+	Output    reflect.Type // the whole output. Out is only its result
 	Stream    bool
 	At        string // file:line of Add
 
@@ -52,9 +54,9 @@ type Command struct {
 	fields []Field // the pipeline uses these three, not the public ones
 	out    reflect.Type
 	stream bool
-	on     map[string]string
-	only   string
-	body   body
+	only   Channel // of an Endpoint
+	nameIt func(*Command) string
+	result result
 }
 
 func (c *Command) String() string { return c.At + ": " + c.Name }
@@ -69,31 +71,7 @@ func (c *Command) open() {
 	}
 }
 
-// Wrap adds code around this command. Later wrappers are closer to the command.
-func (c *Command) Wrap(w func(c *Ctx[NoInput], next Next) error) {
-	c.wrap(func(call *Call, next Next) error { return w(&Ctx[NoInput]{call: call}, next) })
-}
-
 func (c *Command) wrap(w wrapper) { c.open(); c.wraps = append(c.wraps, w) }
-
-// Expose says where a channel offers this command. Run refuses every other channel, and two
-// commands can't share an address.
-func (c *Command) Expose(channel, address string) {
-	c.open()
-	if channel == "" { // it would look like a call from Go
-		c.node.fail("%v: Expose needs the name of the channel", c)
-	}
-	if old, ok := c.on[channel]; ok {
-		c.node.fail("%v: %s is connected to both %q and %q: keep one", c, channel, old, address)
-	}
-	c.on[channel] = address
-}
-
-// Exposed returns the address given to Expose.
-func (c *Command) Exposed(channel string) (address string, ok bool) {
-	address, ok = c.on[channel]
-	return address, ok && (c.only == "" || c.only == channel)
-}
 
 // ---- the context ----------------------------------------------------------
 
@@ -116,7 +94,9 @@ type try struct {
 
 type state struct {
 	cmd     *Command
-	req     Request
+	channel Channel
+	outside Channel // whose tags the rules read. After Call in a handler, the handler's
+	req     channel.Request
 	in      any
 	root    *store
 	mu      sync.Mutex
@@ -143,13 +123,20 @@ func (c *Call) Value(key any) any {
 	return c.context().Value(key)
 }
 
-// Channel is where this call came from, such as "http" or "cli". It is empty if it started
-// in Go code.
-func (c *Call) Channel() string {
+// Channel is where this call came from. It is zero if it started in Go code.
+func (c *Call) Channel() Channel {
+	if c == nil || c.state == nil {
+		return 0
+	}
+	return c.channel
+}
+
+// CommandName is the public name of the command that is running, such as todo.create.
+func (c *Call) CommandName() string {
 	if c == nil || c.state == nil {
 		return ""
 	}
-	return c.req.Channel
+	return c.cmd.Name
 }
 
 // Find is Command.Find for the command that is running.
@@ -197,9 +184,6 @@ var (
 	nothingT = reflect.TypeFor[*Nothing]()
 	noAppT   = reflect.TypeFor[NoApp]()
 	errorT   = reflect.TypeFor[error]()
-
-	// Only F, T.M-fm and (*T).M-fm are names the user wrote. A closure can be called wrap.func1,
-	// but also wrap.1 after inlining, so it is safer to list what is accepted.
 )
 
 func newCommand[A AnyApp, I, O any](n *node, fn func(*AppCtx[A, I]) (O, error)) *Command {
@@ -230,10 +214,10 @@ func newCommand[A AnyApp, I, O any](n *node, fn func(*AppCtx[A, I]) (O, error)) 
 	c.out, c.stream = c.Out, c.Stream
 	if c.Output = c.Out; c.Out != nil && !c.Stream {
 		var err error
-		if c.body, err = bodyPlan(c.Out); err != nil {
+		if c.result, err = resultOf(c.Out); err != nil {
 			n.fail("%s: %w", c.At, err)
 		}
-		c.Out = c.body.typ
+		c.Out = c.result.typ
 	}
 	c.newIn = func() any { return new(I) }
 	c.run = func(call *Call, in any) (any, error) {
@@ -248,7 +232,9 @@ func newCommand[A AnyApp, I, O any](n *node, fn func(*AppCtx[A, I]) (O, error)) 
 
 func (c *Command) resolve() {
 	n := c.node
-	c.on = map[string]string{}
+	if c.nameIt != nil && c.Name == "" {
+		c.Name = c.nameIt(c)
+	}
 	if c.app != nil {
 		for f := range c.app.Fields() {
 			if hasValues(f.Type) && !n.core.installed[mixinName(f.Type)] {
@@ -283,27 +269,20 @@ func (c *Command) extend() {
 
 // ---- running --------------------------------------------------------------
 
-// Request is what a channel gives to a command.
-type Request struct {
-	Channel string                   // the name given to Expose
-	Header  func(name string) string // what rules can read outside the input. Only trusted data
-	Cookie  func(name string) string
-	Read    func(f Field) (v Raw, ok bool, err error) // ok is false when the caller didn't send it
-	Prepare func(in any) error                        // after Read and before InTransform: for the channel's own input method
-	Confirm func() error                              // after validation, right before the command
-	Details func(out any) error                       // the whole output. Without it, a channel gets only the body
-}
-
-// Run executes the command and everything above it for a channel. send receives each item of
-// a stream, or the output once every wrapper has finished (nil without output). Errors are
-// public *Error.
-func (c *Command) Run(ctx context.Context, req Request, send func(out any) error) error {
-	call := &Call{ctx: ctx, state: &state{cmd: c, req: req, send: send}}
+// Run executes the command and everything above it for a channel. Only channels can use it.
+// send receives each item of a stream, or the result once every rule has finished (nil
+// without a result). Errors are public *Error.
+func (c *Command) Run(ctx context.Context, k channel.Key, req channel.Request, send func(out any) error) error {
+	if send == nil {
+		send = func(any) error { return nil }
+	}
+	on := Channel(k.ID())
+	call := &Call{ctx: ctx, state: &state{cmd: c, channel: on, outside: on, req: req, send: send}}
 	if err := c.canStart(ctx); err != nil {
 		return c.public(call, err)
 	}
-	if _, ok := c.Exposed(req.Channel); !ok {
-		return c.public(call, fmt.Errorf("the channel %q ran a command that is not connected to it", req.Channel))
+	if !c.Exposed(on) {
+		return c.public(call, fmt.Errorf("the channel %v ran a command that is not connected to it", on))
 	}
 	call.in = c.newIn()
 	if err := c.start(call); err != nil {
@@ -317,7 +296,7 @@ func (c *Command) Run(ctx context.Context, req Request, send func(out any) error
 			return c.public(call, err)
 		}
 	}
-	if err := deliver(send, c.body.of(call.Output)); err != nil {
+	if err := deliver(send, c.result.of(call.Output)); err != nil {
 		return c.public(call, err)
 	}
 	return nil

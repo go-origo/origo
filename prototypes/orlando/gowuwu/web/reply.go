@@ -9,20 +9,20 @@ import (
 	"strings"
 
 	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
-func tagged(t reflect.Type, at []int, f func(reflect.StructField, []int) error) error {
+// tagged visits the fields with an http tag. The core has already checked them.
+func tagged(t reflect.Type, at []int, f func(sf reflect.StructField, at []int, kind, value string) error) error {
 	if t == nil || t.Kind() != reflect.Struct {
 		return nil
 	}
 	for i := range t.NumField() {
 		sf, idx := t.Field(i), append(slices.Clone(at), i)
-		_, status := sf.Tag.Lookup("status")
-		_, header := sf.Tag.Lookup("header")
 		var err error
-		if status || header {
-			err = f(sf, idx)
-		} else if sf.Anonymous {
+		if kind, value, ok := channel.Tag(sf.Tag, "http"); ok {
+			err = f(sf, idx, kind, value)
+		} else if _, result := sf.Tag.Lookup("result"); sf.Anonymous && !result {
 			err = tagged(sf.Type, idx, f)
 		}
 		if err != nil {
@@ -32,51 +32,43 @@ func tagged(t reflect.Type, at []int, f func(reflect.StructField, []int) error) 
 	return nil
 }
 
-// planReply reads the status and header tags of the output.
-func (e *endpoint) planReply(cmd *gowuwu.Command) error {
-	if cmd.Stream {
-		e.statuses = []int{e.status}
-		return nil
-	}
-	err := tagged(cmd.Output, nil, func(f reflect.StructField, _ []int) error {
-		if h := f.Tag.Get("header"); h != "" {
-			e.headers = append(e.headers, h)
-			return nil
-		}
-		if f.Type.Kind() != reflect.Int {
-			return fmt.Errorf("%v.%s must be an int", cmd.Output, f.Name)
-		}
-		for s := range strings.SplitSeq(f.Tag.Get("status"), ",") {
-			n, err := strconv.Atoi(strings.TrimSpace(s))
-			if err != nil || n < 200 || n > 399 {
-				return fmt.Errorf("%v.%s: %q isn't a success status", cmd.Output, f.Name, s)
+// planReply reads the statuses and headers of the output.
+func (e *endpoint) planReply(cmd *gowuwu.Command) {
+	if !cmd.Stream {
+		_ = tagged(cmd.Output, nil, func(_ reflect.StructField, _ []int, kind, value string) error {
+			if kind == "header" {
+				e.headers = append(e.headers, value)
+				return nil
 			}
-			e.statuses = append(e.statuses, n)
-		}
-		return nil
-	})
+			for s := range strings.SplitSeq(value, ",") {
+				n, _ := strconv.Atoi(s)
+				e.statuses = append(e.statuses, n)
+			}
+			return nil
+		})
+	}
 	if e.statuses == nil {
-		e.statuses = []int{e.status}
+		e.statuses = []int{200}
+		if cmd.Out == nil {
+			e.statuses = []int{204}
+		}
 	}
 	e.status = e.statuses[0]
-	return err
 }
 
 func (e *endpoint) details(w http.ResponseWriter, out any) (int, error) {
 	status := e.status
 	v := reflect.ValueOf(out)
 	set := http.Header{}
-	err := tagged(v.Type(), nil, func(f reflect.StructField, at []int) error {
+	err := tagged(v.Type(), nil, func(f reflect.StructField, at []int, kind, name string) error {
 		x := v.FieldByIndex(at)
-		name := f.Tag.Get("header")
-		switch c := x.Interface().(type) {
-		case http.Cookie:
+		if c, ok := x.Interface().(http.Cookie); ok {
 			if c.Name != "" {
 				set.Add("Set-Cookie", c.String())
 			}
 			return nil
 		}
-		if name != "" {
+		if kind == "header" {
 			if s := fmt.Sprint(x.Interface()); s != "" {
 				set.Set(name, s)
 			} else if d := f.Tag.Get("default"); d != "" {
@@ -100,13 +92,11 @@ func (e *endpoint) details(w http.ResponseWriter, out any) (int, error) {
 	return status, err
 }
 
-// errorHeaders writes the fields of an error with a header tag.
+// errorHeaders writes the headers of an error.
 func errorHeaders(w http.ResponseWriter, data any) {
 	v := reflect.ValueOf(data)
-	_ = tagged(v.Type(), nil, func(f reflect.StructField, at []int) error {
-		if h := f.Tag.Get("header"); h != "" {
-			w.Header().Set(h, fmt.Sprint(v.FieldByIndex(at).Interface()))
-		}
+	_ = tagged(v.Type(), nil, func(_ reflect.StructField, at []int, _, name string) error {
+		w.Header().Set(name, fmt.Sprint(v.FieldByIndex(at).Interface()))
 		return nil
 	})
 }
@@ -126,10 +116,8 @@ func errorReplies(errs []*gowuwu.Error, s *gowuwu.Schemas, replies object) {
 		for _, e := range errs {
 			text = append(text, e.Message)
 			if e.Data != nil {
-				_ = tagged(reflect.TypeOf(e.Data), nil, func(f reflect.StructField, _ []int) error {
-					if h := f.Tag.Get("header"); h != "" {
-						headers[h] = object{"schema": s.Type(f.Type)}
-					}
+				_ = tagged(reflect.TypeOf(e.Data), nil, func(f reflect.StructField, _ []int, _, name string) error {
+					headers[name] = object{"schema": s.Type(f.Type)}
 					return nil
 				})
 			}

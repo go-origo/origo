@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 	"example.com/todoapp/ops"
 	"example.com/todoapp/reports"
 	"example.com/todoapp/todos"
-	"example.com/todoapp/topic"
 	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/cli"
 	"github.com/gowuwu/gowuwu/web"
@@ -30,7 +28,7 @@ import (
 func init() { slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil))) }
 
 func TestHTTP(t *testing.T) {
-	h, err := routes(&todos.Service{}).Handler()
+	h, err := routes(todos.New()).Handler()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +76,7 @@ func TestHTTP(t *testing.T) {
 }
 
 func TestCall(t *testing.T) {
-	a := routes(&todos.Service{})
+	a := routes(todos.New())
 	if err := a.Build(); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +110,7 @@ func (quick) Get(c *app.Ctx[todos.TodoID]) (todos.Todo, gowuwu.Err[todos.TodoNot
 }
 
 func TestDecorator(t *testing.T) {
-	a := routes(quick{&todos.Service{}})
+	a := routes(quick{todos.New()})
 	if err := a.Build(); err != nil {
 		t.Fatal(err)
 	}
@@ -152,34 +150,45 @@ func TestCLI(t *testing.T) {
 	t.Logf("create out=%s err=%v", strings.Join(strings.Fields(out), ""), err)
 }
 
-func TestTopic(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+func TestQueue(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	got := make(chan error, 3)
-	cfg := topic.Config{Subscribe: func(_ context.Context, name string, handle func([]byte) error) {
-		go func() { got <- handle([]byte(`{"title":"x"}`)); got <- handle([]byte(`{"title":1}`)); cancel() }()
-	}}
-	a := newApp(cfg, web.Config{Addr: "127.0.0.1:0"})
-	a.Bind[todos.TodoCommands](&todos.Service{})
-	a.Use(todoRoutes)
-	a.Add(todos.TodoCommands.Logout)
-	a.Add(todos.TodoCommands.Sweep)
+	var got []string
+	a := newApp(web.Config{Addr: "127.0.0.1:0"})
+	a.Use(addTodos(todos.New()))
+	a.Use(fromQueue(func(ctx context.Context, handle func(Message) error) error {
+		for _, m := range []Message{
+			{"ada", []byte(`{"title":"x"}`)},
+			{"", []byte(`{"title":"x"}`)},
+			{"", []byte(`{"title":"x","token":"ada","Authorization":"ada"}`)},
+			{"ada", []byte(`{}`)},
+			{"ada", []byte(`{"title":1}`)},
+		} {
+			got = append(got, fmt.Sprint(handle(m)))
+		}
+		cancel()
+		return nil
+	}))
 	if err := a.Exec(ctx); err != nil {
 		t.Error(err)
 	}
-	t.Log("topic, nobody signed in:", <-got, "|", <-got)
+	want := []string{"<nil>", "sign in first", "sign in first", "title is required", "cannot unmarshal"}
+	for i, w := range want {
+		if t.Log(got[i]); !strings.Contains(got[i], w) {
+			t.Errorf("message %d: want %q", i, w)
+		}
+	}
 }
 
-func TestSpecWithoutImplementation(t *testing.T) {
-	spec, err := routes(nil).Spec()
+func TestSpec(t *testing.T) {
+	spec, err := routes(todos.New()).Spec()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(t.TempDir(), "openapi.json"), spec, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := routes(nil).Exec(t.Context()); err == nil || !strings.Contains(err.Error(), "Bind") {
-		t.Error(err)
+	for _, want := range []string{`"already_archived"`, `"Retry-After"`, `"Location"`, `"maxLength":100`} {
+		if !strings.Contains(string(spec), want) {
+			t.Error("missing", want)
+		}
 	}
 }
 
@@ -200,43 +209,123 @@ type BadCommands interface {
 	One(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err4[Copied, NoStatus, BadCode, SameCode])
 	Two(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err2[todos.TodoNotFound, SameCode])
 	Three(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err[*SameCode])
-	Forgotten(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
+	Twice(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
 }
+
+type bad struct{ BadCommands } // only Build runs, so it needs no methods
 
 func newApp(configs ...any) *app.App {
 	return gowuwu.NewApp[app.App](append(configs, auth.Config{FindUser: findUser})...)
 }
 
 func TestBuildErrors(t *testing.T) {
-	show := func(name string, err error) {
-		if t.Logf("%s:\n%v", name, err); err == nil {
-			t.Error(name)
+	show := func(name string, err error, want string) {
+		t.Helper()
+		if t.Logf("%s:\n%v", name, err); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want %q", name, want)
 		}
 	}
+	var wrong BadCommands = bad{}
 	a := newApp()
-	a.Add(BadCommands.One)
-	a.Add(BadCommands.Two)
-	a.Add(BadCommands.Three)
-	show("bad errors", a.Build())
-	b := newApp()
-	b.Add(GoodCommands.Two)
-	show("forgotten command", b.Build())
-	show("no config", gowuwu.NewApp[app.App]().Build())
-	show("unknown config", newApp(struct{ X int }{}).Build())
-	show("extension needs web", gowuwu.New().Use(health.Check).Build())
+	a.Add(wrong.One)
+	a.Add(wrong.Two)
+	a.Add(wrong.Three)
+	show("bad errors", a.Build(), "use only a-z")
+	show("no config", gowuwu.NewApp[app.App]().Build(), "FindUser")
+	show("unknown config", newApp(struct{ X int }{}).Build(), "nothing uses the config")
+	show("extension needs web", gowuwu.New().Use(health.Check).Build(), "web.Routes")
 	c := newApp()
 	c.Command(auth.SessionCommands.Me).CLI()
-	show("command not added", c.Build())
-	_, err := routes(nil).Handler()
-	show("no Bind", err)
+	show("command not added", c.Build(), "use Add")
+
+	s := &todos.Service{}
+	d := newApp()
+	d.Add(s.Get)
+	show("a pointer, not the interface", d.Build(), "doesn't come from an interface")
+	q := quick{todos.New()}
+	e := newApp()
+	e.Add(q.Get)
+	show("a struct, not the interface", e.Build(), "doesn't come from an interface")
+	var crud CrudCommands[int] = ran{}
+	g := newApp()
+	g.Add(crud.Run)
+	show("a generic interface", g.Build(), "doesn't come from an interface")
+	f := newApp()
+	f.Add(wrong.Twice)
+	f.Add(wrong.Twice)
+	show("the same name twice", f.Build(), "are both called")
+
+	_, err := newApp().Branch().Handler()
+	show("Handler on a branch", err, "only on the whole app")
+	_, err = newApp().Branch().Spec()
+	show("Spec on a branch", err, "only on the whole app")
+	show("Exec on a branch", newApp().Branch().Exec(t.Context()), "only on the whole app")
 }
 
-type GoodCommands interface {
-	Two(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
-	Forgotten(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
+// missing records the errors of CheckAll.
+type missing []string
+
+func (m *missing) Helper()                           {}
+func (m *missing) Errorf(format string, args ...any) { *m = append(*m, fmt.Sprintf(format, args...)) }
+
+type BothCommands interface {
+	OneCommands
+	More(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors)
 }
+type both struct{ ran }
+
+func (both) More(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors) { return "more", nil }
+
+func TestCheckAll(t *testing.T) {
+	a := routes(todos.New())
+	gowuwu.CheckAll[todos.TodoCommands](t, a)
+	gowuwu.CheckAll[auth.SessionCommands](t, a)
+
+	var b BothCommands = both{}
+	a = newApp()
+	a.Add(b.Run)
+	for _, x := range []struct {
+		check func(*missing)
+		want  string
+	}{
+		{func(m *missing) { gowuwu.CheckAll[BothCommands](m, a) }, "BothCommands.More was never added"},
+		{func(m *missing) { gowuwu.CheckAll[OneCommands](m, a) }, "OneCommands.Run was never added"}, // another command
+		{func(m *missing) { gowuwu.CheckAll[todos.Service](m, a) }, "needs an interface"},
+	} {
+		var m missing
+		x.check(&m)
+		if t.Log(m); len(m) != 1 || !strings.Contains(m[0], x.want) {
+			t.Error("want", x.want)
+		}
+	}
+}
+
+// Two values of the same interface, in two branches.
+func TestTwoInstances(t *testing.T) {
+	a := newApp()
+	var first, second OneCommands = ran{}, other{}
+	one, two := a.Branch(), a.Branch()
+	one.Add(first.Run)
+	two.Add(second.Run).Name("other.run")
+	if err := a.Build(); err != nil {
+		t.Fatal(err)
+	}
+	x, err := one.Call(t.Context(), OneCommands.Run, nil)
+	y, err2 := two.Call(t.Context(), OneCommands.Run, nil)
+	_, err3 := a.Call(t.Context(), OneCommands.Run, nil)
+	if x != "ok" || y != "other" || err != nil || err2 != nil || err3 == nil {
+		t.Error(x, y, err, err2, err3)
+	}
+}
+
+type other struct{}
+
+func (other) Run(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors) { return "other", nil }
 
 type OneCommands interface {
+	Run(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors)
+}
+type CrudCommands[T any] interface {
 	Run(c *app.Ctx[gowuwu.NoInput]) (string, gowuwu.NoErrors)
 }
 type OtherCommands interface {
@@ -255,12 +344,12 @@ func TestScope(t *testing.T) {
 		}
 	}
 	a := newApp()
-	a.Bind[OneCommands](ran{})
-	a.Bind[OtherCommands](ran{})
+	var one OneCommands = ran{}
+	var other OtherCommands = ran{}
 	a.Use(mark("all"))
 	admin := a.Branch().Use(mark("admin"))
-	admin.Add(OneCommands.Run).Use(mark("command"))
-	a.Add(OtherCommands.Run)
+	admin.Add(one.Run).Use(mark("command"))
+	a.Add(other.Run)
 	if err := a.Build(); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +368,7 @@ func TestFullExtension(t *testing.T) {
 	monitor := ops.Monitor(func() func() { add("open"); return func() { add("close") } },
 		func() { add("work"); close(worked) }, func(name string) { add(name) })
 
-	h, err := routes(&todos.Service{}).Use(monitor).Use(health.Check).Handler()
+	h, err := routes(todos.New()).Use(monitor).Use(health.Check).Handler()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,10 +380,10 @@ func TestFullExtension(t *testing.T) {
 	log = nil
 
 	t.Setenv("PORT", "0")
-	a := newApp(topic.Config{Subscribe: func(context.Context, string, func([]byte) error) {}}, web.Config{Addr: "127.0.0.1:0"})
-	a.Bind[OneCommands](ran{})
+	a := newApp(web.Config{Addr: "127.0.0.1:0"})
+	var one OneCommands = ran{}
 	a.Use(monitor)
-	a.Add(OneCommands.Run).Get("/x")
+	a.Add(one.Run).Get("/x")
 	ctx, cancel := context.WithCancel(t.Context())
 	go func() { <-worked; cancel() }()
 	if err := a.Exec(ctx); err != nil {
@@ -309,17 +398,22 @@ func TestFullExtension(t *testing.T) {
 func TestCron(t *testing.T) {
 	runs := make(chan bool, 100)
 	a := newApp(web.Config{Addr: "127.0.0.1:0"})
-	a.Bind[OneCommands](ran{})
+	var one OneCommands = ran{}
 	a.Use(func(a *gowuwu.App) {
 		a.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
-			runs <- c.Channel() == "cron"
+			runs <- c.Channel() == gowuwu.Cron && c.CommandName() == "one.run"
 			return next(c)
 		})
 	})
-	a.Add(OneCommands.Run).Cron("@every 10ms")
+	a.Add(one.Run).Cron("@every 10ms")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	go func() { <-runs; <-runs; cancel() }()
+	go func() {
+		if !<-runs || !<-runs {
+			t.Error("the channel or the name is wrong")
+		}
+		cancel()
+	}()
 	if err := a.Exec(ctx); err != nil || ctx.Err() != context.Canceled {
 		t.Error(err, ctx.Err())
 	}
@@ -359,6 +453,9 @@ func TestWithoutHTTP(t *testing.T) {
 		if out != x.out || (err == nil) != (x.err == "") || err != nil && err.Error() != x.err || strings.Join(log, " ") != "open close" {
 			t.Error("want", x.out, x.err)
 		}
+	}
+	if out, log, err := run(true, "--help"); err != nil || log != nil || !strings.Contains(out, "sessionme[--authorization]") {
+		t.Error("help must not open anything:", out, log, err)
 	}
 	if out, _, err := run(false, "session", "me"); err == nil || out != "" {
 		t.Error("a command nobody connected can run:", out)

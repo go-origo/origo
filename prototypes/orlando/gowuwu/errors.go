@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 // Failure is an error made with Fail, or with one of its shortcuts.
@@ -210,7 +212,7 @@ func (n *node) declare(f Failure) *Error {
 	case !codeRule.MatchString(e.Code):
 		n.fail("%s: %v has the code %q: use only a-z, 0-9 and _", at, t, e.Code)
 	}
-	if _, err := bodyPlan(t); err != nil {
+	if _, err := errorBody(t); err != nil {
 		n.fail("%s: %w", at, err)
 	}
 	return e
@@ -225,16 +227,49 @@ func (c *Command) addError(e *Error) {
 	}
 }
 
-// Body is what goes in the reply with an error: the fields without tags.
+// Body is what goes in the reply with an error: the fields without the tag of a channel.
 func (e *Error) Body() any {
 	if e.Data == nil {
 		return nil
 	}
-	b, err := bodyPlan(reflect.TypeOf(e.Data))
-	if err != nil || b.typ == nil || len(members(b.typ)) == 0 {
+	body, err := errorBody(reflect.TypeOf(e.Data))
+	if err != nil || len(body) == 0 {
 		return nil
 	}
-	return b.of(e.Data)
+	fields := make([]reflect.StructField, len(body))
+	for i, m := range body {
+		fields[i] = m.StructField
+		fields[i].Anonymous, fields[i].Offset, fields[i].Index = false, 0, nil
+	}
+	v := reflect.New(reflect.StructOf(fields)).Elem()
+	for i, m := range body {
+		v.Field(i).Set(reflect.ValueOf(e.Data).FieldByIndex(m.index))
+	}
+	return v.Interface()
+}
+
+func errorBody(t reflect.Type) (body []member, err error) {
+	if custom(t) {
+		return nil, fmt.Errorf("%v has its own JSON, so its fields can't be in the reply: don't embed a type such as time.Time", t)
+	}
+	seen := map[string]bool{}
+	for _, m := range members(t) {
+		if err := channel.Check(m.Tag, channel.Error); err != nil {
+			return nil, fmt.Errorf("%v.%s: %w", t, m.Name, err)
+		}
+		if isCookie(m.Type) && !channel.Tagged(m.Tag) {
+			return nil, fmt.Errorf("%v.%s is a cookie: add http:\"header=Set-Cookie\"", t, m.Name)
+		}
+		if channel.Tagged(m.Tag) {
+			continue
+		}
+		if seen[m.name] {
+			return nil, fmt.Errorf("%v has two fields called %s", t, m.name)
+		}
+		seen[m.name] = true
+		body = append(body, m)
+	}
+	return body, nil
 }
 
 type readError struct{ error }

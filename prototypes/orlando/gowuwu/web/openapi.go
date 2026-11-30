@@ -16,7 +16,7 @@ type object = map[string]any
 
 // spec is the OpenAPI document. Schemas, descriptions and errors come from the core; the
 // routes, statuses and media types are HTTP's.
-func (s *server) spec(cmds []*gowuwu.Command) ([]byte, error) {
+func (s *server) spec() ([]byte, error) {
 	about := struct{ title, version string }{s.cfg.Title, s.cfg.Version}
 	if build, ok := debug.ReadBuildInfo(); ok {
 		if about.title == "" {
@@ -28,7 +28,7 @@ func (s *server) spec(cmds []*gowuwu.Command) ([]byte, error) {
 	}
 	schemas := gowuwu.NewSchemas("#/components/schemas/")
 	paths := object{}
-	for _, cmd := range cmds {
+	for _, cmd := range s.app.Commands() {
 		e := s.endpoints[cmd]
 		if e == nil || e.raw {
 			continue
@@ -63,19 +63,22 @@ func (e *endpoint) operation(cmd *gowuwu.Command, s *gowuwu.Schemas) object {
 			"required": p.Required || p.from == "path", "schema": s.Field(p.Field)})
 	}
 	for _, o := range cmd.Outside {
-		if strings.EqualFold(o.Name, "Authorization") && o.From == "header" {
+		if o.Channel != gowuwu.HTTP {
+			continue
+		}
+		if strings.EqualFold(o.Name, "Authorization") && o.Kind == "header" {
 			op["security"] = []object{{"authorization": []string{}}} // OpenAPI ignores it as a parameter
 		} else if !slices.ContainsFunc(params, func(p object) bool {
-			return p["in"] == o.From && strings.EqualFold(p["name"].(string), o.Name)
+			return p["in"] == o.Kind && strings.EqualFold(p["name"].(string), o.Name)
 		}) {
-			params = append(params, object{"name": o.Name, "in": o.From, "required": o.Required, "schema": object{"type": "string"}})
+			params = append(params, object{"name": o.Name, "in": o.Kind, "required": o.Required, "schema": object{"type": "string"}})
 		}
 	}
 	if params != nil {
 		op["parameters"] = params
 	}
 	errs := slices.Clone(cmd.Errors)
-	if len(cmd.Fields)+len(cmd.Outside) > 0 {
+	if len(cmd.Fields) > 0 || slices.ContainsFunc(cmd.Outside, func(o gowuwu.Outside) bool { return o.Channel == gowuwu.HTTP }) {
 		errs = append(errs, errBadInput)
 	}
 	if e.body != nil {

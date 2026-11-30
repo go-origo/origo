@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 const maxBody = 1 << 20
@@ -70,8 +71,7 @@ func (e *endpoint) handler(cmd *gowuwu.Command) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			x := &exchange{w: &reply{ResponseWriter: w}, r: r}
 			err := cmd.Run(context.WithValue(r.Context(), exchangeKey{}, x),
-				gowuwu.Request{Channel: "http", Header: r.Header.Get, Cookie: cookieOf(r)},
-				func(any) error { return nil })
+				channel.HTTP, channel.Request{Outside: outside(r)}, nil)
 			if err != nil && x.w.started { // too late for an error, so don't let it look complete
 				slog.Error("a rule failed after the handler had answered", "handler", cmd.Name, "error", err)
 				x.aborted = true
@@ -87,10 +87,10 @@ func (e *endpoint) handler(cmd *gowuwu.Command) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		in := input{e: e, w: w, r: r, query: r.URL.Query()}
 		stream := streamer{e: e, w: w, r: r}
-		req := gowuwu.Request{Channel: "http", Header: r.Header.Get, Cookie: cookieOf(r), Read: in.read}
+		req := channel.Request{Read: in.read, Outside: outside(r)}
 		status := e.status
 		req.Details = func(out any) (err error) { status, err = e.details(w, out); return err }
-		err := cmd.Run(r.Context(), req, func(out any) error {
+		err := cmd.Run(r.Context(), channel.HTTP, req, func(out any) error {
 			if cmd.Stream {
 				return stream.send(out)
 			}
@@ -123,13 +123,16 @@ func (e *endpoint) handler(cmd *gowuwu.Command) http.Handler {
 	})
 }
 
-func cookieOf(r *http.Request) func(string) string {
-	return func(name string) string {
-		c, err := r.Cookie(name)
-		if err != nil {
-			return ""
+// outside is what rules read from a request.
+func outside(r *http.Request) func(kind, name string) string {
+	return func(kind, name string) string {
+		if kind == "header" {
+			return r.Header.Get(name)
 		}
-		return c.Value
+		if c, err := r.Cookie(name); err == nil {
+			return c.Value
+		}
+		return ""
 	}
 }
 
@@ -139,38 +142,38 @@ type input struct {
 	w     http.ResponseWriter
 	r     *http.Request
 	query url.Values
-	body  func(gowuwu.Field) (gowuwu.Raw, bool, error)
+	body  func(field string) (channel.Raw, bool, error)
 	err   error
 }
 
-func (in *input) read(f gowuwu.Field) (gowuwu.Raw, bool, error) {
-	switch p := in.e.source[f.Name]; p.from {
+func (in *input) read(field string) (channel.Raw, bool, error) {
+	switch p := in.e.source[field]; p.from {
 	case "path":
-		return gowuwu.Raw{Text: []string{in.r.PathValue(p.name)}}, true, nil
+		return channel.Raw{Text: []string{in.r.PathValue(p.name)}}, true, nil
 	case "query":
 		v := in.query[p.name]
-		return gowuwu.Raw{Text: v}, v != nil, nil
+		return channel.Raw{Text: v}, v != nil, nil
 	case "header":
 		v := in.r.Header.Values(p.name)
-		return gowuwu.Raw{Text: v}, v != nil, nil
+		return channel.Raw{Text: v}, v != nil, nil
 	case "cookie":
 		ck, err := in.r.Cookie(p.name)
 		if err != nil {
-			return gowuwu.Raw{}, false, nil
+			return channel.Raw{}, false, nil
 		}
-		return gowuwu.Raw{Text: []string{ck.Value}}, true, nil
+		return channel.Raw{Text: []string{ck.Value}}, true, nil
 	}
 	if in.body == nil && in.err == nil {
 		in.body, in.err = readBody(in.w, in.r, in.e.body)
 	}
 	if in.err != nil {
-		return gowuwu.Raw{}, false, in.err
+		return channel.Raw{}, false, in.err
 	}
-	return in.body(f)
+	return in.body(field)
 }
 
 // readBody reads JSON or an HTML form.
-func readBody(w http.ResponseWriter, r *http.Request, fields []gowuwu.Field) (func(gowuwu.Field) (gowuwu.Raw, bool, error), error) {
+func readBody(w http.ResponseWriter, r *http.Request, fields []gowuwu.Field) (func(field string) (channel.Raw, bool, error), error) {
 	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
@@ -185,11 +188,17 @@ func readBody(w http.ResponseWriter, r *http.Request, fields []gowuwu.Field) (fu
 		if err != nil {
 			return nil, &gowuwu.Error{Status: 400, Code: "invalid_input", Message: "the form is not valid"}
 		}
-		return func(f gowuwu.Field) (gowuwu.Raw, bool, error) {
-			return gowuwu.Raw{Text: form[f.Name]}, form[f.Name] != nil && f.Textual(), nil
+		text := map[string][]string{}
+		for _, f := range fields {
+			if f.Textual() {
+				text[f.Name] = form[f.Name]
+			}
+		}
+		return func(field string) (channel.Raw, bool, error) {
+			return channel.Raw{Text: text[field]}, text[field] != nil, nil
 		}, nil
 	case kind == "application/json", kind == "" && r.Header.Get("Content-Type") == "", strings.HasSuffix(kind, "+json"):
-		return gowuwu.ReadJSON(data, fields), nil
+		return gowuwu.ReadJSON(channel.HTTP, data, fields), nil
 	}
 	return nil, errBodyKind
 }

@@ -1,6 +1,6 @@
-// Package cli connects commands to the command line: todos.update becomes
-// "todos update --id 1 --title Milk". Values without a flag fill the remaining fields in
-// order, so "todos update 1 Milk" is the same. It uses only gowuwu's public API.
+// Package cli connects commands to the command line: todo.update becomes
+// "todo update --id 1 --title Milk". Values without a flag fill the remaining fields in
+// order, so "todo update 1 Milk" is the same.
 package cli
 
 import (
@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 // Out is where output goes.
@@ -34,73 +35,90 @@ func (a *Args) Confirm(format string, args ...any) { a.question = fmt.Sprintf(fo
 type CommandLine[S any] struct{ gowuwu.Ext[S] }
 
 // CLI puts this command on the command line.
-func (c *CommandLine[S]) CLI() *S { return c.Link("cli", "") }
+func (c *CommandLine[S]) CLI() *S { return c.Connect(channel.CLI, connected{}) }
+
+type connected struct{}
 
 func (*CommandLine[S]) Setup(app *gowuwu.App) {
-	app.Ready(func() error {
-		for _, l := range app.Links("cli") {
-			seen := map[string]bool{"yes": true}
-			for _, f := range l.Fields {
-				seen[strings.ToLower(f.Name)] = true
+	var cmds []*gowuwu.Command
+	app.Plan(channel.CLI, func(cmd *gowuwu.Command) error {
+		cmds = append(cmds, cmd)
+		seen := map[string]bool{"yes": true}
+		for _, name := range flags(cmd) {
+			name = strings.ToLower(name)
+			if seen[name] {
+				return fmt.Errorf("the flag --%s would have two meanings: rename the field or add cli:\"flag=name\"", name)
 			}
-			for _, o := range l.Outside {
-				if name := strings.ToLower(o.Name); seen[name] {
-					return fmt.Errorf("%v: the flag --%s would have two meanings: rename the field", l.Command, name)
-				} else {
-					seen[name] = true
-				}
-			}
+			seen[name] = true
 		}
 		return nil
 	})
 	app.Main(func(ctx context.Context, args []string) (bool, error) {
-		return run(ctx, app.Links("cli"), args)
+		return run(ctx, cmds, args)
 	})
 }
 
-func run(ctx context.Context, links []*gowuwu.Link, args []string) (bool, error) {
-	if links == nil {
+// flagOf is the name of a field's flag.
+func flagOf(f gowuwu.Field) string {
+	if _, name, ok := channel.Tag(f.Tag, "cli"); ok {
+		return name
+	}
+	return f.Name
+}
+
+// flags lists the flags of the fields, then the ones that rules read.
+func flags(cmd *gowuwu.Command) (names []string) {
+	for _, f := range cmd.Fields {
+		names = append(names, flagOf(f))
+	}
+	for _, o := range cmd.Outside {
+		if o.Channel == gowuwu.CLI {
+			names = append(names, o.Name)
+		}
+	}
+	return names
+}
+
+func run(ctx context.Context, cmds []*gowuwu.Command, args []string) (bool, error) {
+	if cmds == nil {
 		return false, nil
 	}
-	byName := map[string]*gowuwu.Link{}
-	for _, l := range links {
-		byName[l.Address] = l
+	byName := map[string]*gowuwu.Command{}
+	for _, cmd := range cmds {
+		byName[cmd.Name] = cmd
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		help(links)
+		help(cmds)
 		return true, nil
 	}
 	for n := len(args); n > 0; n-- {
-		if l := byName[strings.Join(args[:n], ".")]; l != nil {
-			return true, call(ctx, l, args[n:])
+		if cmd := byName[strings.Join(args[:n], ".")]; cmd != nil {
+			return true, call(ctx, cmd, args[n:])
 		}
 	}
 	return false, nil // another extension may know it
 }
 
-func usage(cmd *gowuwu.Link) string {
+func usage(cmd *gowuwu.Command) string {
 	s := strings.ReplaceAll(cmd.Name, ".", " ")
-	for _, f := range cmd.Fields {
-		if f.Required {
-			s += " --" + f.Name + " ..."
+	for i, name := range flags(cmd) {
+		if i < len(cmd.Fields) && cmd.Fields[i].Required {
+			s += " --" + name + " ..."
 		} else {
-			s += " [--" + f.Name + "]"
+			s += " [--" + name + "]"
 		}
-	}
-	for _, o := range cmd.Outside {
-		s += " [--" + strings.ToLower(o.Name) + "]"
 	}
 	return s
 }
 
-func help(cmds []*gowuwu.Link) {
+func help(cmds []*gowuwu.Command) {
 	fmt.Fprintln(Out, "Commands:")
 	for _, cmd := range cmds {
 		fmt.Fprintf(Out, "  %-45s %s\n", usage(cmd), cmd.Doc)
 	}
 }
 
-func call(ctx context.Context, cmd *gowuwu.Link, args []string) error {
+func call(ctx context.Context, cmd *gowuwu.Command, args []string) error {
 	yes := slices.Contains(args, "--yes")
 	args = slices.DeleteFunc(args, func(a string) bool { return a == "--yes" })
 	a := &Args{}
@@ -113,7 +131,11 @@ func call(ctx context.Context, cmd *gowuwu.Link, args []string) error {
 	if err != nil {
 		return fmt.Errorf("%w\nusage: %s", err, usage(cmd))
 	}
-	return cmd.Run(ctx, gowuwu.Request{
+	text := map[string]bool{}
+	for _, f := range cmd.Fields {
+		text[f.Name] = f.Textual()
+	}
+	return cmd.Run(ctx, channel.CLI, channel.Request{
 		Prepare: func(in any) error {
 			if x, ok := in.(interface{ CLI(*Args) error }); ok {
 				return x.CLI(a)
@@ -131,14 +153,13 @@ func call(ctx context.Context, cmd *gowuwu.Link, args []string) error {
 			}
 			return nil
 		},
-		Header: func(name string) string { return outside["header "+strings.ToLower(name)] },
-		Cookie: func(name string) string { return outside["cookie "+strings.ToLower(name)] },
-		Read: func(f gowuwu.Field) (gowuwu.Raw, bool, error) {
-			v, ok := values[f.Name]
-			if ok && !f.Textual() {
-				return gowuwu.Raw{JSON: []byte(v[0])}, true, nil
+		Outside: func(_, name string) string { return outside[name] },
+		Read: func(field string) (channel.Raw, bool, error) {
+			v, ok := values[field]
+			if ok && !text[field] {
+				return channel.Raw{JSON: []byte(v[0])}, true, nil
 			}
-			return gowuwu.Raw{Text: v}, ok, nil
+			return channel.Raw{Text: v}, ok, nil
 		},
 	}, func(out any) error {
 		if out == nil {
@@ -148,25 +169,25 @@ func call(ctx context.Context, cmd *gowuwu.Link, args []string) error {
 	})
 }
 
-// readOutside takes the flags of the headers and cookies that rules read, such as
-// --authorization.
-func readOutside(cmd *gowuwu.Link, args []string, into map[string]string) (rest []string, err error) {
+// readOutside takes the flags that rules read, such as --authorization.
+func readOutside(cmd *gowuwu.Command, args []string, into map[string]string) (rest []string, err error) {
 next:
 	for len(args) > 0 {
 		arg := args[0]
 		args = args[1:]
 		name, value, has := strings.Cut(strings.TrimPrefix(arg, "--"), "=")
 		for _, o := range cmd.Outside {
-			if strings.HasPrefix(arg, "--") && name == strings.ToLower(o.Name) {
-				if !has {
-					if len(args) == 0 {
-						return nil, fmt.Errorf("--%s needs a value", name)
-					}
-					value, args = args[0], args[1:]
-				}
-				into[o.From+" "+name] = value
-				continue next
+			if o.Channel != gowuwu.CLI || !strings.HasPrefix(arg, "--") || name != o.Name {
+				continue
 			}
+			if !has {
+				if len(args) == 0 {
+					return nil, fmt.Errorf("--%s needs a value", name)
+				}
+				value, args = args[0], args[1:]
+			}
+			into[name] = value
+			continue next
 		}
 		rest = append(rest, arg)
 	}
@@ -185,12 +206,12 @@ func write(v any, indent bool) error {
 	return err
 }
 
-func parse(cmd *gowuwu.Link, args []string) (map[string][]string, error) {
+func parse(cmd *gowuwu.Command, args []string) (map[string][]string, error) {
 	values := map[string][]string{}
-	flags := map[string]gowuwu.Field{}
+	byFlag := map[string]gowuwu.Field{}
 	var plain []string
 	for _, f := range cmd.Fields {
-		flags[f.Name] = f
+		byFlag[flagOf(f)] = f
 	}
 	for len(args) > 0 {
 		arg := args[0]
@@ -201,7 +222,7 @@ func parse(cmd *gowuwu.Link, args []string) (map[string][]string, error) {
 			continue
 		}
 		name, value, has := strings.Cut(name, "=")
-		f, ok := flags[name]
+		f, ok := byFlag[name]
 		t := f.Type
 		if t != nil && t.Kind() == reflect.Pointer {
 			t = t.Elem()
@@ -217,7 +238,7 @@ func parse(cmd *gowuwu.Link, args []string) (map[string][]string, error) {
 		default:
 			value, args = args[0], args[1:]
 		}
-		values[name] = append(values[name], value)
+		values[f.Name] = append(values[f.Name], value)
 	}
 	for _, f := range cmd.Fields {
 		if values[f.Name] == nil && len(plain) > 0 {

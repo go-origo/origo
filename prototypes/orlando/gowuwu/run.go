@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -30,10 +31,14 @@ func (a *Core[S]) Exec(ctx context.Context, args ...string) error {
 		return err
 	}
 	k := a.node.core
-	if err := a.Bound(); err != nil {
-		return err
+	if a.node != k.root {
+		return errors.New("gowuwu: Run and Exec work only on the whole app, not on a branch or a command")
 	}
-	for _, f := range k.inits {
+	inits := k.inits
+	if len(args) > 0 && slices.Contains([]string{"help", "--help", "-h"}, args[0]) {
+		inits = nil // help must work without a database
+	}
+	for _, f := range inits {
 		stop, err := f(ctx)
 		if err != nil {
 			return err
@@ -61,7 +66,7 @@ func (a *Core[S]) Exec(ctx context.Context, args ...string) error {
 	}
 	var idle []string
 	for _, c := range k.cmds {
-		if len(c.on) == 0 {
+		if len(c.node.on) == 0 {
 			idle = append(idle, c.Name)
 		}
 	}

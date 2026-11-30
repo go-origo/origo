@@ -15,6 +15,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 // ---- errors ---------------------------------------------------------------
@@ -163,7 +165,7 @@ var strict = json.JoinOptions(json.MatchCaseInsensitiveNames(true), json.RejectU
 
 // ---- fields ----------------------------------------------------------------
 
-// Field is one input field. A channel decides where it comes from, and can use its own tags.
+// Field is one input field. Each channel decides where it comes from, and reads only its tag.
 type Field struct {
 	Name     string
 	Type     reflect.Type
@@ -181,6 +183,9 @@ func fieldsOf(t reflect.Type) (fields []Field, err error) {
 	fail := func(f string, a ...any) { errs = append(errs, fmt.Errorf(f, a...)) }
 	names := map[string]string{}
 	for _, m := range members(t) {
+		if err := channel.Check(m.Tag, channel.Input); err != nil {
+			fail("%v.%s: %w", t, m.Name, err)
+		}
 		f := Field{Name: m.name, Type: m.Type, Tag: m.Tag, index: m.index, rules: m.Tag.Get("validate")}
 		if other, dup := names[norm(f.Name)]; dup {
 			fail("%v.%s and %v.%s are both called %q: rename one", t, other, t, m.Name, f.Name)
@@ -223,27 +228,21 @@ func (f Field) Textual() bool { return textual(f.Type) }
 
 // ---- reading --------------------------------------------------------------
 
-// Raw is one value sent by the caller: plain text, repeated for a list, or JSON.
-type Raw struct {
-	Text []string
-	JSON []byte
-}
-
-// ReadJSON reads a JSON object as input. Only the given fields are accepted, so a
-// message can't set a field that its channel takes from somewhere else. A mistake in data is
-// reported when the input is read, so rules run first.
-func ReadJSON(data []byte, fields []Field) func(Field) (Raw, bool, error) {
+// ReadJSON reads a JSON object as input. Only channels can use it. Only the given fields are
+// accepted, so a message can't set a field that its channel takes from somewhere else. A
+// mistake in data is reported when the input is read, so rules run first.
+func ReadJSON(_ channel.Key, data []byte, fields []Field) func(field string) (channel.Raw, bool, error) {
 	known, err := readJSON(data, fields)
-	return func(f Field) (Raw, bool, error) {
+	return func(field string) (channel.Raw, bool, error) {
 		if err != nil {
-			return Raw{}, false, err
+			return channel.Raw{}, false, err
 		}
-		v, ok := known[f.Name]
+		v, ok := known[field]
 		return v, ok, nil
 	}
 }
 
-func readJSON(data []byte, fields []Field) (map[string]Raw, error) {
+func readJSON(data []byte, fields []Field) (map[string]channel.Raw, error) {
 	var all map[string]jsontext.Value
 	if len(bytes.TrimSpace(data)) > 0 {
 		if err := json.Unmarshal(data, &all); err != nil {
@@ -251,7 +250,7 @@ func readJSON(data []byte, fields []Field) (map[string]Raw, error) {
 		}
 	}
 	bad := badInput("the input is not valid")
-	known := map[string]Raw{}
+	known := map[string]channel.Raw{}
 	for key, v := range all {
 		i := slices.IndexFunc(fields, func(f Field) bool { return strings.EqualFold(f.Name, key) })
 		switch {
@@ -260,7 +259,7 @@ func readJSON(data []byte, fields []Field) (map[string]Raw, error) {
 		case known[fields[i].Name].JSON != nil:
 			bad.Fields = append(bad.Fields, FieldError{fields[i].Name, "is repeated"})
 		default:
-			known[fields[i].Name] = Raw{JSON: v}
+			known[fields[i].Name] = channel.Raw{JSON: v}
 		}
 	}
 	if bad.Fields != nil {
@@ -270,14 +269,14 @@ func readJSON(data []byte, fields []Field) (map[string]Raw, error) {
 }
 
 // decode reads, prepares and checks an input. Commands and rules both use it.
-func decode(call *Call, input any, fields []Field, read func(Field) (Raw, bool, error)) error {
+func decode(call *Call, input any, fields []Field, read func(field string) (channel.Raw, bool, error)) error {
 	bad := badInput("the input is not valid")
 	in := reflect.ValueOf(input).Elem()
 	for _, f := range fields {
 		if read == nil {
 			break
 		}
-		raw, ok, err := read(f)
+		raw, ok, err := read(f.Name)
 		if err != nil {
 			return &readError{err}
 		}
@@ -311,7 +310,7 @@ func decode(call *Call, input any, fields []Field, read func(Field) (Raw, bool, 
 	return nil
 }
 
-func set(v reflect.Value, raw Raw) error {
+func set(v reflect.Value, raw channel.Raw) error {
 	if raw.JSON != nil {
 		return json.Unmarshal(raw.JSON, v.Addr().Interface(), strict)
 	}
@@ -321,7 +320,7 @@ func set(v reflect.Value, raw Raw) error {
 	if v.Kind() == reflect.Slice {
 		v.Set(reflect.MakeSlice(v.Type(), len(raw.Text), len(raw.Text)))
 		for i, s := range raw.Text {
-			if err := set(v.Index(i), Raw{Text: []string{s}}); err != nil {
+			if err := set(v.Index(i), channel.Raw{Text: []string{s}}); err != nil {
 				return err
 			}
 		}

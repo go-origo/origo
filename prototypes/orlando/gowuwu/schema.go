@@ -19,10 +19,10 @@ type Schemas struct {
 // as "#/components/schemas/".
 func NewSchemas(ref string) *Schemas { return &Schemas{map[string]reflect.Type{}, ref} }
 
-// Schema is the JSON schema of the whole input.
-func (c *Command) Schema() map[string]any {
+// InputSchema is one JSON schema for these input fields.
+func InputSchema(fields []Field) map[string]any {
 	s := NewSchemas("#/$defs/")
-	o := s.Object(c.Fields)
+	o := s.Object(fields)
 	if defs := s.Named(); len(defs) > 0 {
 		o["$defs"] = defs
 	}

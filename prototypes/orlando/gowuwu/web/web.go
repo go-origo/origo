@@ -1,4 +1,4 @@
-// Package web connects commands to HTTP. It uses only gowuwu's public API.
+// Package web connects commands to HTTP.
 package web
 
 import (
@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 // Config is for gowuwu.NewApp. Every field is optional.
@@ -29,16 +30,20 @@ type Config struct {
 // Routes connects commands to HTTP. It exposes nothing until a command has a route.
 type Routes[S any] struct{ gowuwu.Ext[S] }
 
-func (r *Routes[S]) Get(path string) *S    { return r.SetCommand(route{"GET", path, false}) }
-func (r *Routes[S]) Post(path string) *S   { return r.SetCommand(route{"POST", path, false}) }
-func (r *Routes[S]) Put(path string) *S    { return r.SetCommand(route{"PUT", path, false}) }
-func (r *Routes[S]) Patch(path string) *S  { return r.SetCommand(route{"PATCH", path, false}) }
-func (r *Routes[S]) Delete(path string) *S { return r.SetCommand(route{"DELETE", path, false}) }
+func (r *Routes[S]) Get(path string) *S    { return r.connect("GET", path) }
+func (r *Routes[S]) Post(path string) *S   { return r.connect("POST", path) }
+func (r *Routes[S]) Put(path string) *S    { return r.connect("PUT", path) }
+func (r *Routes[S]) Patch(path string) *S  { return r.connect("PATCH", path) }
+func (r *Routes[S]) Delete(path string) *S { return r.connect("DELETE", path) }
+
+func (r *Routes[S]) connect(method, path string) *S {
+	return r.Connect(channel.HTTP, route{method, path, false})
+}
 
 // Path goes before every route below.
 func (r *Routes[S]) Path(path string) *S {
 	if r.IsCommand() {
-		return r.Fail("works on an App: write the whole path in Get, Post...")
+		return r.Fail("works on a branch: write the whole path in Get, Post...")
 	}
 	return r.Set(prefix(path))
 }
@@ -51,11 +56,11 @@ func (r *Routes[S]) Middleware(m ...func(http.Handler) http.Handler) *S {
 // Handle adds a plain net/http handler. Every rule above applies to it. It isn't a command,
 // so it can start commands, as a channel's endpoint does.
 func (r *Routes[S]) Handle(pattern string, h http.Handler) *S {
-	method, path, ok := strings.Cut(pattern, " ")
-	if !ok {
-		method, path = "", pattern
+	rt := route{path: pattern, raw: true}
+	if method, path, ok := strings.Cut(pattern, " "); ok {
+		rt.method, rt.path = method, path
 	}
-	cmd := r.Endpoint("http", func(ctx context.Context) error {
+	cmd := r.Endpoint(channel.HTTP, rt.pattern, func(ctx context.Context) error {
 		x := ctx.Value(exchangeKey{}).(*exchange)
 		defer func() { // the framework would log it as a failure
 			if p := recover(); p == http.ErrAbortHandler {
@@ -67,7 +72,7 @@ func (r *Routes[S]) Handle(pattern string, h http.Handler) *S {
 		h.ServeHTTP(x.w, x.r.WithContext(ctx))
 		return nil
 	})
-	return r.At(cmd.SetCommand(route{method, path, true}))
+	return r.At(cmd.SetCommand(rt))
 }
 
 type exchangeKey struct{}
@@ -105,35 +110,37 @@ func (w *reply) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // because each command it runs has its own rules. For your own handlers, use Handle.
 func (r *Routes[S]) Mount(pattern string, h http.Handler) *S {
 	if r.IsCommand() {
-		return r.Fail("works on an App")
+		return r.Fail("works on a branch or on the whole app")
 	}
 	s, _ := r.Find[*server]()
 	s.mounts = append(s.mounts, mount{r.Here(), pattern, h})
 	return r.At(r.Here())
 }
 
-// Handler builds the app and returns the routes below this place: an App or one
-// command. It opens no port.
+// Handler builds the app and returns its routes. It opens no port.
 func (r *Routes[S]) Handler() (http.Handler, error) {
-	here := r.Here()
-	if err := here.Build(); err != nil {
+	s, err := r.built("Handler")
+	if err != nil {
 		return nil, err
 	}
-	if err := here.Bound(); err != nil {
-		return nil, err
-	}
-	s, _ := r.Find[*server]()
-	return s.handler(here.Commands(), here.IsApp())
+	return s.handler()
 }
 
-// Spec returns the OpenAPI document of the routes below this place.
+// Spec returns the OpenAPI document.
 func (r *Routes[S]) Spec() ([]byte, error) {
-	here := r.Here()
-	if err := here.Build(); err != nil {
+	s, err := r.built("Spec")
+	if err != nil {
 		return nil, err
 	}
+	return s.spec()
+}
+
+func (r *Routes[S]) built(method string) (*server, error) {
+	if !r.IsApp() {
+		return nil, fmt.Errorf("gowuwu: %s works only on the whole app, not on a branch or a command", method)
+	}
 	s, _ := r.Find[*server]()
-	return s.spec(here.Commands())
+	return s, s.app.Build()
 }
 
 type (
@@ -149,6 +156,23 @@ type (
 		h       http.Handler
 	}
 )
+
+// full is the route with the paths of the branches above it. They can't change during Build.
+func (rt route) full(cmd *gowuwu.Command) route {
+	for _, p := range slices.Backward(cmd.All[prefix]()) {
+		rt.path = string(p) + rt.path
+	}
+	if rt.path == "" {
+		rt.path = "/"
+	}
+	return rt
+}
+
+// pattern names a handler, which has no name of its own.
+func (rt route) pattern(cmd *gowuwu.Command) string {
+	rt = rt.full(cmd)
+	return strings.TrimSpace(rt.method + " " + rt.path)
+}
 
 // ---- building --------------------------------------------------------------
 
@@ -184,12 +208,12 @@ func (*Routes[S]) Setup(app *gowuwu.App) {
 	}
 	s := &server{app: app, cfg: cfg, endpoints: map[*gowuwu.Command]*endpoint{}, inputs: map[string]from{}}
 	app.Set(s) // Handler and Spec find it from any place
-	app.Each(s.connect)
+	app.Plan(channel.HTTP, s.plan)
 	app.Ready(func() error {
 		if len(s.endpoints) == 0 && len(s.mounts) == 0 {
 			return nil
 		}
-		h, err := s.handler(app.Commands(), true)
+		h, err := s.handler()
 		if err == nil {
 			app.Start(func(ctx context.Context) error { return s.serve(ctx, h) })
 		}
@@ -197,40 +221,24 @@ func (*Routes[S]) Setup(app *gowuwu.App) {
 	})
 }
 
-func (s *server) connect(cmd *gowuwu.Command) error {
-	rt, ok := cmd.Find[route]()
-	if !ok {
-		return nil
+func (s *server) plan(cmd *gowuwu.Command) error {
+	rt, _ := cmd.Find[route]()
+	e := &endpoint{route: rt.full(cmd)}
+	if !strings.HasPrefix(e.path, "/") {
+		return fmt.Errorf("the path %q must start with /", e.path)
 	}
-	var path strings.Builder
-	for _, p := range cmd.All[prefix]() {
-		path.WriteString(string(p))
-	}
-	rt.path = path.String() + rt.path
-	if rt.path == "" {
-		rt.path = "/"
-	}
-	if !strings.HasPrefix(rt.path, "/") {
-		return fmt.Errorf("the path %q must start with /", rt.path)
-	}
-	e := &endpoint{route: rt}
-	name := strings.TrimSpace(rt.method + " " + rt.path)
-	cmd.Expose("http", name)
 	s.endpoints[cmd] = e
-	if rt.raw {
-		cmd.Name = name
+	if err := cmd.Place(channel.HTTP, rt.pattern(cmd)); err != nil {
+		return err
+	}
+	if e.raw {
 		if len(cmd.Fields) > 0 {
 			return fmt.Errorf("a rule needs the input %q, but a handler has no input: rules above it can only use headers and cookies", cmd.Fields[0].Name)
 		}
 		return nil
 	}
-	if e.status == 0 {
-		e.status = 200
-		if cmd.Out == nil {
-			e.status = 204
-		}
-	}
-	return errors.Join(e.planReply(cmd), e.plan(cmd), s.sameSources(cmd, e))
+	e.planReply(cmd)
+	return errors.Join(e.planInput(cmd), s.sameSources(cmd, e))
 }
 
 // sameSources stops an ID that comes from the path on one route from coming from the
@@ -253,8 +261,8 @@ var wildcard = regexp.MustCompile(`\{(\w+)(?:\.\.\.)?\}`)
 
 func norm(s string) string { return strings.ToLower(strings.NewReplacer("_", "", "-", "").Replace(s)) }
 
-// plan decides where every input field comes from.
-func (e *endpoint) plan(cmd *gowuwu.Command) error {
+// planInput decides where every input field comes from.
+func (e *endpoint) planInput(cmd *gowuwu.Command) error {
 	var errs []error
 	fail := func(f string, a ...any) { errs = append(errs, fmt.Errorf(f, a...)) }
 	e.source = map[string]param{}
@@ -262,15 +270,10 @@ func (e *endpoint) plan(cmd *gowuwu.Command) error {
 	for _, f := range cmd.Fields {
 		id := fmt.Sprintf("%v.%s", cmd.In, f.Name)
 		p := param{Field: f, name: f.Name}
-		for _, from := range []string{"path", "query", "header", "cookie", "body"} {
-			if tag, ok := f.Tag.Lookup(from); ok {
-				if p.from != "" {
-					fail("%s has both %s and %s tags: keep one", id, p.from, from)
-				}
-				p.from = from
-				if tag != "" {
-					p.name = tag
-				}
+		if kind, name, ok := channel.Tag(f.Tag, "http"); ok {
+			p.from = kind
+			if name != "" {
+				p.name = name
 			}
 		}
 		inPath := false
@@ -292,13 +295,10 @@ func (e *endpoint) plan(cmd *gowuwu.Command) error {
 			}
 		}
 		if p.from == "body" {
-			if p.name != f.Name {
-				fail("%s: use the json tag to rename a body field", id)
-			}
 			e.body = append(e.body, f)
 		} else {
 			if !f.Textual() {
-				fail("%s (%v) can't be read from the %s: use a simple type or add `body:\"\"`", id, f.Type, p.from)
+				fail("%s (%v) can't be read from the %s: use a simple type or add `http:\"body\"`", id, f.Type, p.from)
 			}
 			e.params = append(e.params, p)
 		}
@@ -318,7 +318,7 @@ func (e *endpoint) plan(cmd *gowuwu.Command) error {
 
 var position = regexp.MustCompile(` \(registered at [^)]*\)`)
 
-func (s *server) handler(cmds []*gowuwu.Command, whole bool) (_ http.Handler, err error) {
+func (s *server) handler() (_ http.Handler, err error) {
 	mux := http.NewServeMux()
 	add := func(pattern, at string, wraps []middleware, h http.Handler) {
 		defer func() {
@@ -332,9 +332,9 @@ func (s *server) handler(cmds []*gowuwu.Command, whole bool) (_ http.Handler, er
 		mux.Handle(pattern, h)
 	}
 	routes := false
-	for _, cmd := range cmds {
+	for _, cmd := range s.app.Commands() {
 		if e := s.endpoints[cmd]; e != nil {
-			pattern, _ := cmd.Exposed("http")
+			pattern := strings.TrimSpace(e.method + " " + e.path)
 			routes = routes || !e.raw
 			if !e.raw && strings.HasSuffix(pattern, "/") {
 				pattern += "{$}" // a command answers only its own path
@@ -343,9 +343,6 @@ func (s *server) handler(cmds []*gowuwu.Command, whole bool) (_ http.Handler, er
 		}
 	}
 	for _, m := range s.mounts {
-		if !whole {
-			break // a smaller Handler has only its commands
-		}
 		method, path, ok := strings.Cut(m.pattern, " ")
 		if !ok {
 			method, path = "", m.pattern
@@ -355,10 +352,10 @@ func (s *server) handler(cmds []*gowuwu.Command, whole bool) (_ http.Handler, er
 		}
 		add(strings.TrimSpace(method+" "+path), "Mount", m.at.All[middleware](), m.h)
 	}
-	if whole && routes && !s.cfg.NoOpenAPI {
+	if routes && !s.cfg.NoOpenAPI {
 		pre, _ := s.app.Find[prefix]()
 		add("GET "+string(pre)+s.cfg.OpenAPI, "OpenAPI", s.app.All[middleware](), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			b, err := s.spec(cmds)
+			b, err := s.spec()
 			if err != nil {
 				problem(w, nil, err)
 				return

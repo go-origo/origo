@@ -1,4 +1,5 @@
-// Package gowuwu runs commands. It knows no channel: HTTP, a CLI or cron are extensions.
+// Package gowuwu runs commands. It knows the names of its channels, but not how they work:
+// HTTP, CLI, MCP and cron are extensions.
 package gowuwu
 
 import (
@@ -11,10 +12,12 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
-// Core is embedded by every App type. The same type is used for the whole app, for each App
-// below it and for each command, so every method works on all of them.
+// Core is embedded by every App type. The same type is used for the whole app, for each
+// branch and for each command, so they all have the same methods.
 type Core[S any] struct{ Ext[S] }
 
 // App is ready to use, without methods from extensions. Extensions that only need the core use it.
@@ -36,7 +39,12 @@ type AppType[S any] interface {
 
 // NewApp creates an app from the user's App type and installs the extensions it embeds.
 func NewApp[S any, P AppType[S]](configs ...any) *S {
-	n := &node{core: &core{installed: map[string]bool{}, configs: map[reflect.Type]any{}}}
+	n := &node{core: &core{
+		installed: map[string]bool{},
+		configs:   map[reflect.Type]any{},
+		added:     map[string][]*Command{},
+		places:    map[string]*Command{},
+	}}
 	n.core.root = n
 	unused := map[reflect.Type]bool{}
 	for _, c := range configs {
@@ -201,15 +209,16 @@ func (e *Ext[S]) Find[T any]() (T, bool) { return find[T](e.made()) }
 // All returns every setting of type T that applies here, outermost first.
 func (e *Ext[S]) All[T any]() []T { return all[T](e.made()) }
 
-// Endpoint adds code that isn't a command, such as a net/http handler. Every rule above
-// applies to it, only this channel can run it, and it can start commands, which get its
-// metadata if Call starts them.
-func (e *Ext[S]) Endpoint(channel string, run func(ctx context.Context) error) *App {
+// Endpoint adds code that isn't a command, such as a net/http handler. Only channels can use
+// it. Every rule above applies to it, only this channel can run it, and it can start commands.
+// Their rules read the same headers and cookies if Call starts them. name runs before every Each.
+func (e *Ext[S]) Endpoint(k channel.Key, name func(*Command) string, run func(ctx context.Context) error) *App {
 	g := e.Here().addFn(func(c *Ctx[NoInput]) (NoOutput, error) {
 		return nil, run(&Call{ctx: c, state: c.state, try: c.try, endpoint: true})
 	})
 	if cmd := g.node.cmd; cmd != nil {
-		cmd.only = channel
+		cmd.only, cmd.nameIt = Channel(k.ID()), name
+		g.node.connect(k)
 	}
 	return g
 }
@@ -308,6 +317,7 @@ func checkMixin(app reflect.Type, f reflect.StructField) error {
 const (
 	open int32 = iota
 	building
+	planning  // the commands are final, and channels are planning them
 	finishing // the commands are final, and Ready hooks are running
 	built
 )
@@ -319,7 +329,10 @@ type core struct {
 	root      *node
 	nodes     []*node // one per command
 	errs      []error
-	installed map[string]bool // function name prefixes of the extensions in App
+	installed map[string]bool       // function name prefixes of the extensions in App
+	added     map[string][]*Command // by the key of their method
+	places    map[string]*Command   // by channel and address
+	plans     []plan
 	cmds      []*Command
 	ready     []scoped
 	starts    []scoped
@@ -348,6 +361,7 @@ type node struct {
 	settings []setting
 	each     []func(*Command) error
 	rules    []ruleInfo
+	on       map[Channel]bool // of this command
 	cmd      *Command
 }
 
@@ -374,7 +388,7 @@ func (n *node) fail(format string, args ...any) {
 
 func (n *node) parentIsCommand(what string) bool {
 	if p := n.parent; p != nil && p.cmd != nil {
-		n.fail("%s: %s the command added at %s: use an App instead", n.core.caller(), what, p.cmd.At)
+		n.fail("%s: %s the command added at %s: use a branch instead", n.core.caller(), what, p.cmd.At)
 		return true
 	}
 	return false
@@ -425,7 +439,6 @@ next:
 
 // ---- what users call ------------------------------------------------------
 
-// Add registers a command. Only Call can run it, until a channel is connected to it.
 func (a *Core[S]) addFn[A AnyApp, I, O any](cmd func(*AppCtx[A, I]) (O, error)) *S {
 	n := a.open().child()
 	if !n.parentIsCommand("a command was added to") {
@@ -435,14 +448,16 @@ func (a *Core[S]) addFn[A AnyApp, I, O any](cmd func(*AppCtx[A, I]) (O, error)) 
 	return spawn[S](n)
 }
 
-// Branch makes another App below this one. It follows every rule above it. What is set on it applies only there.
+// Branch makes a branch of the same app. It follows every rule above it. What is set on it
+// applies only there.
 func (a *Core[S]) Branch() *S {
 	n := a.open().child()
 	n.parentIsCommand("Branch was called on")
 	return spawn[S](n)
 }
 
-// Each runs f at Build for every command below, with its final settings.
+// Each runs f at Build for every command below. Channels plan their paths, parameters and
+// documents after every Each, so f can still change the name or add a rule with Wrap.
 func (a *Core[S]) Each(f func(*Command) error) *S {
 	n := a.open()
 	n.each = append(n.each, f)
@@ -543,7 +558,7 @@ func (k *core) usable() error {
 }
 
 func (k *core) check() error {
-	names, places := map[string]*Command{}, map[string]*Command{}
+	names := map[string]*Command{}
 	for _, n := range k.nodes {
 		n.cmd.resolve()
 	}
@@ -558,14 +573,24 @@ func (k *core) check() error {
 			n.fail("%v and %v are both called %q: add .Name(\"...\") to one", other, c, c.Name)
 		}
 		names[c.Name] = c
-		for channel, address := range c.on {
-			if c.only != "" && c.only != channel {
-				n.fail("%v can only run on %s, but it is also connected to %s", c, c.only, channel)
+		for ch := range n.on {
+			if c.only != 0 && c.only != ch {
+				n.fail("%v can only run on %v, but it is also connected to %v", c, c.only, ch)
 			}
-			if other := places[channel+" "+address]; other != nil {
-				n.fail("%v: %s %q is already used at %s", c, channel, address, other.At)
+		}
+	}
+	if len(k.errs) > 0 {
+		return errors.Join(k.errs...)
+	}
+	k.state.Store(planning)
+	for _, p := range k.plans {
+		for _, n := range k.nodes {
+			if !n.below(p.n) || !n.cmd.Exposed(p.on) {
+				continue
 			}
-			places[channel+" "+address] = c
+			if err := p.f(n.cmd); err != nil {
+				n.fail("%v: %w", n.cmd, err)
+			}
 		}
 	}
 	if len(k.errs) > 0 {
@@ -575,7 +600,6 @@ func (k *core) check() error {
 	for _, n := range k.nodes {
 		k.cmds = append(k.cmds, n.cmd)
 	}
-	k.errs = append(k.errs, k.contracts().missing()...)
 	for t := range k.unused {
 		k.errs = append(k.errs, fmt.Errorf("nothing uses the config %v: add its extension or remove it", t))
 	}

@@ -18,39 +18,7 @@ import (
 	"github.com/gowuwu/gowuwu/web"
 )
 
-// Rules have an input, as commands do. These tests use the real auth with channels that it
-// doesn't know.
-
-// ---- a channel whose messages have headers. It doesn't know auth.
-
-type Queues[S any] struct{ gowuwu.Ext[S] }
-
-func (q *Queues[S]) Queue() *S { return q.Link("queue", "") }
-
-func deliver(ctx context.Context, l *gowuwu.Link, headers map[string]string, data string) error {
-	req := l.JSON([]byte(data))
-	req.Header = func(name string) string { return headers[name] }
-	return l.Run(ctx, req, nil)
-}
-
-// ---- a channel without tokens, which knows who writes. It doesn't know auth either.
-
-type message struct{ From string }
-
-type messageKey struct{}
-
-func messageOf(ctx context.Context) (message, bool) {
-	m, ok := ctx.Value(messageKey{}).(message)
-	return m, ok
-}
-
-type Chats[S any] struct{ gowuwu.Ext[S] }
-
-func (c *Chats[S]) OnChat() *S { return c.Link("chat", "") }
-
-func receive(ctx context.Context, l *gowuwu.Link, m message, data string) error {
-	return l.Run(context.WithValue(ctx, messageKey{}, m), l.JSON([]byte(data)), nil)
-}
+// Rules have an input, as commands do. These tests use the real auth, which imports no channel.
 
 // ---- the app
 
@@ -59,8 +27,6 @@ type ruleApp struct {
 	web.Routes[ruleApp]
 	cli.CommandLine[ruleApp]
 	mcp.Tools[ruleApp]
-	Queues[ruleApp]
-	Chats[ruleApp]
 	auth.Auth[ruleApp]
 }
 
@@ -79,7 +45,7 @@ type Text struct {
 }
 
 type OrgName struct {
-	OrgID int `path:"orgID" validate:"required"`
+	OrgID int `http:"path=orgID" validate:"required"`
 	Name  string
 }
 
@@ -94,18 +60,10 @@ func (s sender) Members(c *ruleCtx[gowuwu.NoInput]) (string, gowuwu.NoErrors) { 
 
 func (s sender) Rename(c *ruleCtx[OrgName]) (string, gowuwu.NoErrors) { return c.In.Name, nil }
 
-// fromChat is written in the app, the only one that knows both the chat and auth.
-func fromChat(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
-	if m, ok := messageOf(c); ok {
-		return next(auth.WithUser(c, auth.User{Name: "chat-" + m.From}))
-	}
-	return next(c)
-}
-
 type NotAMember struct{ gowuwu.Forbidden[NotAMember] }
 
 type Org struct {
-	OrgID int `path:"orgID" validate:"required"`
+	OrgID int `http:"path=orgID" validate:"required"`
 }
 
 func member(c *ruleCtx[Org], next gowuwu.Next) error { // it uses its input and another extension
@@ -116,7 +74,7 @@ func member(c *ruleCtx[Org], next gowuwu.Next) error { // it uses its input and 
 }
 
 type Tenant struct {
-	Tenant string `header:"X-Tenant" validate:"required,max=5"`
+	Tenant string `http:"header=X-Tenant" cli:"flag=tenant-id" validate:"required,max=5"`
 }
 
 func (t *Tenant) InTransform(context.Context) error {
@@ -133,12 +91,11 @@ func (t *Tenant) CLI(a *cli.Args) error {
 
 func newRuleApp(log *[]string, tenants *[]string) *ruleApp {
 	a := gowuwu.NewApp[ruleApp](auth.Config{FindUser: findUser})
-	a.Bind[SendCommands](sender{log})
-	a.Wrap(fromChat)
-	a.Add(SendCommands.Send).Post("/send").SignedIn().CLI().MCP().Queue().OnChat()
+	var send SendCommands = sender{log}
+	a.Add(send.Send).Post("/send").SignedIn().CLI().MCP()
 	orgs := a.Branch().Path("/orgs/{orgID}").SignedIn().Wrap(member, NotAMember{})
-	orgs.Add(SendCommands.Members).Get("/members").CLI().MCP()
-	orgs.Add(SendCommands.Rename).Put("").Wrap(func(c *gowuwu.Ctx[Tenant], next gowuwu.Next) error {
+	orgs.Add(send.Members).Get("/members").CLI().MCP()
+	orgs.Add(send.Rename).Put("").Wrap(func(c *gowuwu.Ctx[Tenant], next gowuwu.Next) error {
 		*tenants = append(*tenants, c.In.Tenant)
 		return next(c)
 	}).CLI()
@@ -203,14 +160,7 @@ func TestRuleInput(t *testing.T) {
 		t.Error("the model sees the header", tools)
 	}
 
-	send := a.Links("queue")[0]
 	ctx := t.Context()
-	check("custom channel, message header", text(deliver(ctx, send, map[string]string{"Authorization": "bob"}, `{"text":"hi"}`)), "user bob")
-	check("custom channel, token in the message", text(deliver(ctx, send, nil, `{"text":"hi","token":"bob"}`)), "sign in first")
-	check("custom channel without headers", text(send.Run(ctx, send.JSON([]byte(`{"text":"hi"}`)), nil)), "sign in first")
-	chat := a.Links("chat")[0]
-	check("chat, the app's rule gives the user", text(receive(ctx, chat, message{"eve"}, `{"text":"hi"}`)), "user chat-eve")
-
 	call := func(ctx context.Context) error {
 		_, err := a.Call(ctx, SendCommands.Send, Text{Text: "hi", Token: "ada"})
 		return err
@@ -277,7 +227,8 @@ func TestRuleInputOnCLI(t *testing.T) {
 		{"send members --orgID 1 --authorization=ada", `"members"`, ""},
 		{"send members --orgID 2 --authorization ada", "not a member", ""},
 		{"send rename 1 x --authorization ada", `"x"`, "local"},
-		{"send rename 1 x --authorization ada --x-tenant ME", `"x"`, "me"},
+		{"send rename 1 x --authorization ada --x-tenant ME", "unknown flag --x-tenant\nusage: send rename --orgID ... [--name] [--authorization] [--tenant-id]", ""},
+		{"send rename 1 x --authorization ada --tenant-id ME", `"x"`, "me"},
 	} {
 		var log, tenants []string
 		var out bytes.Buffer
@@ -298,14 +249,33 @@ func TestRuleInputBuildErrors(t *testing.T) {
 		Text int
 	}
 	type otherSource struct {
-		Text string `query:"text"`
+		Text string `http:"query=text"`
 	}
 	type badHeader struct {
-		X struct{ Y int } `header:"X"`
+		X struct{ Y int } `http:"header=X"`
 	}
 	type sameFlag struct {
-		X string `header:"Text"`
+		X string `cli:"flag=Text"`
 	}
+	type mixed struct {
+		X string `http:"query=x" cli:"flag=x"`
+	}
+	type noChannel struct {
+		Token string `header:"Authorization"`
+	}
+	type typo struct {
+		Page int `http:"qurey=page"`
+	}
+	type noName struct {
+		Token string `mcp:"header"`
+	}
+	type twoThings struct {
+		Token string `http:"header=A,cookie=b"`
+	}
+	type status struct {
+		Status int `http:"status=201"`
+	}
+	var send SendCommands = sender{}
 	show := func(name string, add func(a *ruleApp), want string) {
 		t.Helper()
 		a := gowuwu.NewApp[ruleApp](auth.Config{FindUser: findUser})
@@ -315,24 +285,129 @@ func TestRuleInputBuildErrors(t *testing.T) {
 			t.Errorf("%s: want %q", name, want)
 		}
 	}
-	show("other type", func(a *ruleApp) {
-		a.Add(SendCommands.Send).Wrap(func(c *gowuwu.Ctx[otherType], next gowuwu.Next) error { return next(c) })
-	}, "another type or source")
-	show("other source", func(a *ruleApp) {
-		a.Add(SendCommands.Send).Wrap(func(c *gowuwu.Ctx[otherSource], next gowuwu.Next) error { return next(c) })
-	}, "another type or source")
-	show("bad header", func(a *ruleApp) {
-		a.Add(SendCommands.Send).Wrap(func(c *gowuwu.Ctx[badHeader], next gowuwu.Next) error { return next(c) })
-	}, "can't be read from a header")
-	show("same CLI flag", func(a *ruleApp) {
-		a.Add(SendCommands.Send).CLI().Wrap(func(c *gowuwu.Ctx[sameFlag], next gowuwu.Next) error { return next(c) })
-		a.Add(SendCommands.Members)
-		a.Add(SendCommands.Rename)
-	}, "two meanings")
+	show("other type", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[otherType]) }, "another type or source")
+	show("other source", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[otherSource]) }, "another type or source")
+	show("bad header", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[badHeader]) }, "can't be read from a header")
+	show("same CLI flag", func(a *ruleApp) { a.Add(send.Send).CLI().Wrap(empty[sameFlag]) }, "two meanings")
+	show("query and flag", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[mixed]) }, "can't also have")
+	show("no channel", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[noChannel]) }, `write http:"header=Authorization"`)
+	show("no name", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[noName]) }, "needs one name")
+	show("two things in a tag", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[twoThings]) }, "needs one name")
+	show("output tag in an input", func(a *ruleApp) { a.Add(send.Send).Wrap(empty[status]) }, "can't be in an input")
 	show("no path parameter", func(a *ruleApp) {
-		a.Add(SendCommands.Members).Get("/members").SignedIn().Wrap(member, NotAMember{})
+		a.Add(send.Members).Get("/members").SignedIn().Wrap(member, NotAMember{})
 	}, "must come from the path")
 	show("handler without input", func(a *ruleApp) {
 		a.Branch().Wrap(member, NotAMember{}).Handle("GET /x", http.NotFoundHandler())
 	}, "a handler has no input")
+
+	// The core checks the tags of every channel, even without that channel.
+	a := gowuwu.New()
+	a.Wrap(empty[typo])
+	if err := a.Build(); err == nil || !strings.Contains(err.Error(), `http has no "qurey"`) {
+		t.Error(err)
+	}
+}
+
+func empty[I any](c *gowuwu.Ctx[I], next gowuwu.Next) error { return next(c) }
+
+// Each channel reads only its own tag. A field with one tag of these never comes from the
+// command's input, not even on the other channels.
+func TestEachChannelReadsItsTag(t *testing.T) {
+	type secrets struct {
+		Session string `http:"cookie=session"`
+		Key     string `mcp:"header=X-Key"`
+		Token   string `cli:"flag=secret"` // the command's input has a Token too
+	}
+	var got secrets
+	var log []string
+	var send SendCommands = sender{&log}
+	a := gowuwu.NewApp[ruleApp](auth.Config{FindUser: findUser})
+	a.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error {
+		return next(auth.WithUser(c, auth.User{Name: "ada"}))
+	})
+	a.Wrap(func(c *gowuwu.Ctx[secrets], next gowuwu.Next) error { got = c.In; return next(c) })
+	a.Add(send.Send).Post("/send").CLI().MCP()
+	a.Mount("POST /mcp", a.MCPHandler())
+	h, err := a.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(path, body string) {
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Key", "k")
+		r.AddCookie(&http.Cookie{Name: "session", Value: "s"})
+		w := httptest.NewRecorder()
+		if h.ServeHTTP(w, r); w.Code != 200 || !strings.Contains(w.Body.String(), "ada: hi") {
+			t.Error(path, w.Code, w.Body)
+		}
+	}
+	check := func(name string, want secrets) {
+		t.Helper()
+		if t.Logf("%-5s %+v", name, got); got != want {
+			t.Errorf("%s: want %+v", name, want)
+		}
+		got = secrets{}
+	}
+	post("/send", `{"text":"hi","token":"forged"}`)
+	check("HTTP", secrets{Session: "s"})
+	post("/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"send_send","arguments":{"text":"hi","token":"forged"}}}`)
+	check("MCP", secrets{Key: "k"})
+	cli.Out = &bytes.Buffer{}
+	if err := a.Exec(t.Context(), "send", "send", "hi", "--token", "forged", "--secret", "x"); err != nil {
+		t.Error(err)
+	}
+	check("CLI", secrets{Token: "x"})
+	if _, err := a.Call(t.Context(), SendCommands.Send, Text{Text: "hi", Token: "forged"}); err != nil {
+		t.Error(err)
+	}
+	check("Call", secrets{})
+}
+
+type KeyCommands interface {
+	Show(c *ruleCtx[Key]) (string, gowuwu.NoErrors)
+}
+
+// In a command, each channel also reads its own tag. On the others it is a normal value.
+type Key struct {
+	ID string `http:"header=X-ID" cli:"flag=key" mcp:"header=X-MCP-ID"`
+}
+type keys struct{}
+
+func (keys) Show(c *ruleCtx[Key]) (string, gowuwu.NoErrors) { return "id " + c.In.ID, nil }
+
+func TestCommandTags(t *testing.T) {
+	var key KeyCommands = keys{}
+	a := gowuwu.NewApp[ruleApp](auth.Config{FindUser: findUser})
+	a.Add(key.Show).Get("/key").CLI().MCP()
+	a.Mount("POST /mcp", a.MCPHandler())
+	h, err := a.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, body string) string {
+		r, w := httptest.NewRequest(method, path, strings.NewReader(body)), httptest.NewRecorder()
+		r.Header.Set("X-ID", "web")
+		r.Header.Set("X-MCP-ID", "mcp")
+		h.ServeHTTP(w, r)
+		return w.Body.String()
+	}
+	if got := do("GET", "/key?id=no&iD=no", ""); !strings.Contains(got, "id web") {
+		t.Error(got)
+	}
+	if got := do("POST", "/mcp", `{"id":1,"method":"tools/call","params":{"name":"key_show"}}`); !strings.Contains(got, "id mcp") {
+		t.Error(got)
+	}
+	if got := do("POST", "/mcp", `{"id":1,"method":"tools/call","params":{"name":"key_show","arguments":{"id":"model"}}}`); !strings.Contains(got, "id mcp") {
+		t.Error(got)
+	}
+	if got := do("POST", "/mcp", `{"id":1,"method":"tools/list"}`); !strings.Contains(got, `"properties":{}`) {
+		t.Error("the model sees the header", got)
+	}
+	var out bytes.Buffer
+	cli.Out = &out
+	if err := a.Exec(t.Context(), "key", "show", "--key", "cli"); err != nil || !strings.Contains(out.String(), "id cli") {
+		t.Error(out.String(), err)
+	}
 }
