@@ -41,6 +41,12 @@ type (
 	asMap struct {
 		Users map[string][]*auth.User `json:"users"`
 	}
+	asOptionalJSON struct {
+		User auth.OptionalUser `json:"user"`
+	}
+	pointerExt struct {
+		User *auth.User `ext:"auth"`
+	}
 	twoTags struct {
 		User auth.User `ext:"auth" json:"user"`
 	}
@@ -142,6 +148,8 @@ func TestBuildErrors(t *testing.T) {
 		"user from JSON":   {func(a *app.App) { a.HTTP("POST /x").Command(echo[asJSON]) }, "only a resolver can give it"},
 		"user pointer":     {func(a *app.App) { a.HTTP("POST /x").Command(echo[asPointer]) }, "only a resolver can give it"},
 		"users in a map":   {func(a *app.App) { a.HTTP("POST /x").Command(echo[asMap]) }, "only a resolver can give it"},
+		"optional in JSON": {func(a *app.App) { a.HTTP("POST /x").Command(echo[asOptionalJSON]) }, "only a resolver can give it"},
+		"pointer ext":      {func(a *app.App) { a.HTTP("POST /x").Command(echo[pointerExt]) }, "of type *auth.User"},
 		"user in a rule":   {func(a *app.App) { a.With(rule[asJSON]).HTTP("POST /x").Command(ok) }, "only a resolver can give it"},
 		"ext and json":     {func(a *app.App) { a.HTTP("POST /x").Command(echo[twoTags]) }, "can't be beside json"},
 		"private ext":      {func(a *app.App) { a.HTTP("POST /x").Command(echo[hidden]) }, "must be exported"},
@@ -180,9 +188,15 @@ func TestBuildErrors(t *testing.T) {
 			a.HTTP("GET /y/{id}").Command(echo[todos.TodoID])
 		}, "conflicts"},
 		"path, no field":  {func(a *app.App) { a.HTTP("GET /{id}").Command(ok) }, "no input reads it"},
-		"missing channel": {func(a *app.App) { a.MCP("x").Command(ok) }, "doesn't have the channel MCP"},
-		"same resolver":   {func(a *app.App) { a.Resolver("auth", output[auth.User]); a.HTTP("GET /x").Command(ok) }, "only one can give"},
-		"rule twice":      {func(a *app.App) { a.Rule("positive", func(string, string) error { return nil }) }, "can't be added"},
+		"missing channel":        {func(a *app.App) { a.MCP("x").Command(ok) }, "doesn't have the channel MCP"},
+		"mw missing channel":     {func(a *app.App) { a.WithMCP(rule[gowuwu.NoInput]).HTTP("GET /x").Public().Command(ok) }, "doesn't have the channel MCP"},
+		"mw wrong command":       {func(a *app.App) { a.WithCLI(rule[gowuwu.NoInput]).HTTP("GET /x").Public().Command(ok) }, "WithCLI is on a command that isn't on CLI"},
+		"mw empty channel branch": {func(a *app.App) { a.WithCLI(rule[gowuwu.NoInput]).Branch().HTTP("GET /x").Public().Command(ok) }, "WithCLI is on a branch with no CLI commands"},
+		"missing auth":           {func(a *app.App) { a.HTTP("GET /x").Command(ok) }, "missing login check"},
+		"public with auth":       {func(a *app.App) { a.WithAuth().Public().HTTP("GET /x").Command(ok) }, "marked .Public(), but still requires login"},
+		"public with user":       {func(a *app.App) { a.Public().HTTP("POST /x").Command((&todos.Service{}).Create) }, "marked .Public(), but still requires login"},
+		"same resolver":          {func(a *app.App) { a.Resolver("auth", output[auth.User]); a.HTTP("GET /x").Command(ok) }, "only one can give"},
+		"rule twice":             {func(a *app.App) { a.Rule("positive", func(string, string) error { return nil }) }, "can't be added"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := app.New(auth.Config{FindUser: findUser}, web.New(web.Config{}), cli.New(cli.Config{}))
@@ -199,7 +213,7 @@ func TestBuildErrors(t *testing.T) {
 	}
 
 	a := app.New(auth.Config{FindUser: findUser}, web.New(web.Config{}), cli.New(cli.Config{}))
-	a.HTTP("POST /tree").Command(echo[tree]) // a type that contains itself
+	a.Public().HTTP("POST /tree").Command(echo[tree]) // a type that contains itself
 	a.HTTP("POST /embedded").Command(echo[embedded])
 	if err := a.Build(); err != nil {
 		t.Error(err)

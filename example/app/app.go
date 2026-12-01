@@ -10,7 +10,7 @@ import (
 
 type App struct {
 	gowuwu.Core[App]
-	auth.Auth[App] // .WithAuth(), .WithRole() and ext:"auth"
+	auth.Auth[App] // .WithAuth(), .WithRole(), .Public() and ext:"auth"
 	ops.Ops[App]   // .WithLog(), .WithLimit() and .WithOps()
 	money.Support[App]
 }

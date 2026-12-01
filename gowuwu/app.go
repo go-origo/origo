@@ -69,6 +69,7 @@ type shared struct {
 	resolvers map[resolverKey]*resolver
 	rules     map[string]customRule
 	types     map[reflect.Type]*Schema
+	onBuild   []func(*Info) error
 	openapi   []func(*openapi.Document)
 	skip      []string // methods of the extensions, for caller
 	errs      []error
@@ -83,6 +84,7 @@ type node struct {
 	at          string
 	middlewares []*middleware
 	address     map[string]string // by channel
+	meta        map[any]any
 	doc         Doc
 	chain       bool
 	closed      bool
@@ -233,16 +235,17 @@ func (e *Ext[S]) Doc(d Doc) *S {
 }
 
 type middleware struct {
-	in   reflect.Type
-	errs []Failure
-	run  func(context.Context, *call, Next) error
+	channel string // "" means all channels and Call
+	at      string
+	in      reflect.Type
+	errs    []Failure
+	run     func(context.Context, *call, Next) error
 }
 
-// With adds a middleware. It is like a command, but it also gets next.
-func (e *Ext[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Context, I, Next) Result[L]) *S {
 	var l L
 	x := e.open()
-	x.n.middlewares = append(x.n.middlewares, &middleware{reflect.TypeFor[I](), l.list(),
+	x.n.middlewares = append(x.n.middlewares, &middleware{ch, x.n.caller(), reflect.TypeFor[I](), l.list(),
 		func(ctx context.Context, c *call, next Next) error {
 			var in I
 			if err := c.fill(ctx, &in); err != nil {
@@ -251,6 +254,36 @@ func (e *Ext[S]) With[I any, L failures](m func(context.Context, I, Next) Result
 			err := m(ctx, in, next) // not "return m(...)": see the Go bug in IDEADX-0.3.md
 			return err
 		}})
+	return x.self
+}
+
+// With adds a middleware for every channel and Call. It is like a command, but it also gets next.
+func (e *Ext[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "", m)
+}
+
+// WithHTTP adds a middleware that runs, and adds inputs and errors, only on HTTP.
+func (e *Ext[S]) WithHTTP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "http", m)
+}
+
+// WithCLI adds a middleware that runs, and adds inputs and errors, only on the CLI.
+func (e *Ext[S]) WithCLI[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "cli", m)
+}
+
+// WithMCP adds a middleware that runs, and adds inputs and errors, only on MCP.
+func (e *Ext[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "mcp", m)
+}
+
+// Set attaches metadata to the chain, inherited by commands in a branch. Extensions use it with OnBuild.
+func (e *Ext[S]) Set(key, value any) *S {
+	x := e.open()
+	if x.n.meta == nil {
+		x.n.meta = map[any]any{}
+	}
+	x.n.meta[key] = value
 	return x.self
 }
 
@@ -346,6 +379,12 @@ func (e *Ext[S]) Rule[T any](name string, check func(v T, arg string) error) {
 	n.rules[name] = customRule{reflect.TypeFor[T](), func(v any, arg string) error { return check(v.(T), arg) }}
 }
 
+// OnBuild checks each command during Build. Returning an error stops Build.
+func (e *Ext[S]) OnBuild(f func(*Info) error) {
+	n := e.change()
+	n.onBuild = append(n.onBuild, f)
+}
+
 // OnOpenAPI changes the document once it is complete.
 func (e *Ext[S]) OnOpenAPI(f func(*openapi.Document)) {
 	n := e.change()
@@ -358,9 +397,19 @@ func (c *Core[S]) HTTP(pattern string) *S { return c.Ext.HTTP(pattern) }
 func (c *Core[S]) CLI(name string) *S     { return c.Ext.CLI(name) }
 func (c *Core[S]) MCP(name string) *S     { return c.Ext.MCP(name) }
 func (c *Core[S]) Doc(d Doc) *S           { return c.Ext.Doc(d) }
+func (c *Core[S]) Set(key, value any) *S  { return c.Ext.Set(key, value) }
 func (c *Core[S]) Branch() *S             { return c.Ext.Branch() }
 func (c *Core[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.With(m)
+}
+func (c *Core[S]) WithHTTP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithHTTP(m)
+}
+func (c *Core[S]) WithCLI[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithCLI(m)
+}
+func (c *Core[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithMCP(m)
 }
 func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
 	return c.Ext.Command(f)
@@ -372,6 +421,7 @@ func (c *Core[S]) Type[T any](schema Schema) { c.Ext.Type[T](schema) }
 func (c *Core[S]) Rule[T any](name string, check func(v T, arg string) error) {
 	c.Ext.Rule(name, check)
 }
+func (c *Core[S]) OnBuild(f func(*Info) error)             { c.Ext.OnBuild(f) }
 func (c *Core[S]) OnOpenAPI(f func(*openapi.Document)) { c.Ext.OnOpenAPI(f) }
 
 // ---- building
@@ -414,16 +464,38 @@ func (c *Core[S]) Channel(_ channel.Key, name string) (Channel, error) {
 	return nil, fmt.Errorf("gowuwu: the app has no channel %q", name)
 }
 
+func (s *shared) hasChannel(name string) bool {
+	return slices.ContainsFunc(s.channels, func(x Channel) bool { return x != nil && x.Name() == name })
+}
+
 func (s *shared) build() error {
 	errs := slices.Clone(s.errs)
 	for _, n := range s.nodes {
 		if !n.closed {
 			errs = append(errs, fmt.Errorf("%s: this chain isn't closed: add Command or Branch", n.at))
 		}
+		for _, m := range n.middlewares {
+			if m.channel != "" && !s.hasChannel(m.channel) {
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", m.at, strings.ToUpper(m.channel)))
+			}
+		}
 	}
 	for _, b := range s.branches {
 		if !slices.ContainsFunc(s.nodes, func(n *node) bool { return n.parent == b }) {
 			errs = append(errs, fmt.Errorf("%s: this branch has no commands", b.at))
+			continue
+		}
+		for _, m := range b.parent.middlewares {
+			if m.channel == "" || !s.hasChannel(m.channel) {
+				continue
+			}
+			used := slices.ContainsFunc(s.cmds, func(c *Info) bool {
+				return slices.Contains(c.n.above(), b) && c.Address(m.channel) != ""
+			})
+			if !used {
+				ch := strings.ToUpper(m.channel)
+				errs = append(errs, fmt.Errorf("%s: With%s is on a branch with no %s commands", m.at, ch, ch))
+			}
 		}
 	}
 	for k, r := range s.resolvers { // also the ones that nobody uses
@@ -433,6 +505,12 @@ func (s *shared) build() error {
 	}
 	places := map[string]string{}
 	for _, c := range s.cmds {
+		for _, m := range c.n.middlewares {
+			if m.channel != "" && s.hasChannel(m.channel) && c.Address(m.channel) == "" {
+				ch := strings.ToUpper(m.channel)
+				errs = append(errs, fmt.Errorf("%s: With%s is on a command that isn't on %s", m.at, ch, ch))
+			}
+		}
 		if err := c.plan(); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", c.At, err))
 		}
@@ -442,7 +520,7 @@ func (s *shared) build() error {
 				errs = append(errs, fmt.Errorf("%s: %s is already used at %s", c.At, place, places[place]))
 			}
 			places[place] = c.At
-			if !slices.ContainsFunc(s.channels, func(x Channel) bool { return x != nil && x.Name() == ch }) {
+			if !s.hasChannel(ch) {
 				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", c.At, strings.ToUpper(ch)))
 			}
 		}
@@ -459,6 +537,16 @@ func (s *shared) build() error {
 		}
 		if err := ch.Attach(channel.Key{}, b); err != nil {
 			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	for _, f := range s.onBuild {
+		for _, c := range s.cmds {
+			if err := f(c); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", c.At, err))
+			}
 		}
 	}
 	return errors.Join(errs...)

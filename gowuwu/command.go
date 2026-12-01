@@ -31,18 +31,52 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 	return c.run(ctx, &source{own: reflect.ValueOf(in)})
 }
 
+// View is what one channel sees of a command: its normal inputs, outside values, and errors.
+type View struct {
+	Fields  []Field   // the normal inputs of the command, its middleware and its resolvers
+	Outside []Outside // their headers, cookies and flags
+	Errors  []*Error
+	ext     []resolverKey
+}
+
+// UsesExt reports whether this view uses ext:"name" of type t.
+func (v View) UsesExt(name string, t reflect.Type) bool {
+	return slices.Contains(v.ext, resolverKey{name, t})
+}
+
 // Info is a command as channels see it.
 type Info struct {
 	At      string // file and line
 	Doc     Doc
 	In, Out reflect.Type
-	Fields  []Field   // the normal inputs of the command, its middleware and its resolvers
-	Outside []Outside // their headers, cookies and flags
-	Errors  []*Error
+	views   map[string]View // by channel; "" is the base view (shared by all channels and Call)
 	n       *node
 	s       *shared
 	failed  []Failure
 	run     func(context.Context, *source) (any, error)
+}
+
+// For returns the inputs and errors of the command on one channel ("" for Call / base).
+func (c *Info) For(ch string) View {
+	if v, ok := c.views[ch]; ok {
+		return v
+	}
+	return c.views[""]
+}
+
+// UsesExt reports whether the command uses ext:"name" of type t on every channel (and Call).
+func (c *Info) UsesExt(name string, t reflect.Type) bool {
+	return c.For("").UsesExt(name, t)
+}
+
+// Value returns metadata attached to the command or one of its branches with Set.
+func (c *Info) Value(key any) (any, bool) {
+	for n := c.n; n != nil; n = n.parent {
+		if v, ok := n.meta[key]; ok {
+			return v, true
+		}
+	}
+	return nil, false
 }
 
 // Outside is a value that comes from a header, a cookie or a flag.
@@ -85,6 +119,9 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		})
 		for x := n; x != nil; x = x.parent {
 			for _, m := range slices.Backward(x.middlewares) {
+				if m.channel != "" && m.channel != src.channel {
+					continue
+				}
 				inner := next
 				next = safe(func(ctx context.Context) error { return m.run(ctx, c, inner) })
 			}
@@ -230,25 +267,57 @@ func (c *call) fill(ctx context.Context, in any) error {
 
 // ---- checks
 
-// plan adds up the inputs and errors of everything that a command uses.
+// plan adds up the inputs and errors of everything that a command uses on one channel.
 type plan struct {
 	s       *shared
 	fields  []Field
 	outside []Outside
 	errs    []*Error
+	ext     []resolverKey
 }
 
 func (c *Info) plan() error {
+	c.views = map[string]View{}
+	base, err := c.planFor("")
+	c.views[""] = base
+	errs := []error{err, outputInfo(c.Out).err}
+	if err != nil {
+		return errors.Join(errs...)
+	}
+	for ch := range c.n.address {
+		if !c.hasChannelMiddleware(ch) {
+			c.views[ch] = base
+			continue
+		}
+		v, err := c.planFor(ch)
+		c.views[ch] = v
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (c *Info) hasChannelMiddleware(ch string) bool {
+	for n := c.n; n != nil; n = n.parent {
+		if slices.ContainsFunc(n.middlewares, func(m *middleware) bool { return m.channel == ch }) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Info) planFor(ch string) (View, error) {
 	p := &plan{s: c.s}
 	var errs []error
 	for _, n := range c.n.above() {
 		for _, m := range n.middlewares {
+			if m.channel != "" && m.channel != ch {
+				continue
+			}
 			errs = append(errs, p.input(m.in, nil, false), p.declare(m.errs))
 		}
 	}
-	errs = append(errs, p.input(c.In, nil, true), p.declare(c.failed), outputInfo(c.Out).err)
-	c.Fields, c.Outside, c.Errors = p.fields, p.outside, p.errs
-	return errors.Join(errs...)
+	errs = append(errs, p.input(c.In, nil, true), p.declare(c.failed))
+	return View{Fields: p.fields, Outside: p.outside, Errors: p.errs, ext: p.ext}, errors.Join(errs...)
 }
 
 // above lists the app first, and n last.
@@ -297,6 +366,9 @@ func (p *plan) input(t reflect.Type, path []resolverKey, own bool) error {
 		if f.isExt {
 			k := resolverKey{f.ext, f.Type}
 			if r := p.s.resolvers[k]; r != nil {
+				if !slices.Contains(p.ext, k) {
+					p.ext = append(p.ext, k)
+				}
 				errs = append(errs, p.resolver(k, r, path))
 			} else {
 				errs = append(errs, fmt.Errorf("%v: no extension gives ext:%q of type %v", t, f.ext, f.Type))

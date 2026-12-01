@@ -271,9 +271,10 @@ func (c *Info) public(ctx context.Context, err error) error {
 	}
 	if f, ok := errors.AsType[Failure](err); ok {
 		t := reflect.TypeOf(f)
-		i := slices.IndexFunc(c.Errors, func(d *Error) bool { return reflect.TypeOf(d.Data) == t })
+		declared := c.For(Current(ctx).Channel).Errors
+		i := slices.IndexFunc(declared, func(d *Error) bool { return reflect.TypeOf(d.Data) == t })
 		if i >= 0 {
-			e := *c.Errors[i]
+			e := *declared[i]
 			e.Message, e.Data = f.Error(), f
 			return &e
 		}

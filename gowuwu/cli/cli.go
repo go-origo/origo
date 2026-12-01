@@ -55,12 +55,13 @@ func (c *CommandLine) Attach(_ channel.Key, b *gowuwu.Built) error {
 		if cmd.words[0] == "help" {
 			return fmt.Errorf("%s: %q is reserved", info.At, "help")
 		}
-		for _, f := range info.Fields {
+		view := info.For("cli")
+		for _, f := range view.Fields {
 			if f.Normal("cli") {
 				cmd.flags = append(cmd.flags, flag{f, f.Name, false})
 			}
 		}
-		for _, o := range info.Outside {
+		for _, o := range view.Outside {
 			if o.Channel == "cli" {
 				cmd.flags = append(cmd.flags, flag{o.Field, o.Name, true})
 			}

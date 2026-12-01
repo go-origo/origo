@@ -160,7 +160,8 @@ func (e *endpoint) plan() error {
 		inPath[w[1]] = true
 	}
 	used := map[string]bool{}
-	for _, f := range e.cmd.Fields {
+	view := e.cmd.For("http")
+	for _, f := range view.Fields {
 		if !f.Normal("http") {
 			continue
 		}
@@ -198,7 +199,7 @@ func (e *endpoint) plan() error {
 			errs = append(errs, fmt.Errorf("%s has {%s}, but no input reads it", e.path, name))
 		}
 	}
-	for _, x := range e.cmd.Errors {
+	for _, x := range view.Errors {
 		for _, f := range x.Body() {
 			if slices.Contains(reserved, f.Name) {
 				errs = append(errs, fmt.Errorf("the error %s has a field %q, which is already in every error: rename it", x.Code, f.Name))
@@ -416,13 +417,14 @@ func (e *endpoint) operation(s *gowuwu.Schemas) *openapi.Operation {
 	for _, p := range e.params {
 		op.Parameters = append(op.Parameters, openapi.Parameter{Name: p.name, In: p.from, Required: p.Required || p.from == "path", Schema: s.Field(p.Field)})
 	}
-	for _, o := range e.cmd.Outside {
+	view := e.cmd.For("http")
+	for _, o := range view.Outside {
 		if o.Channel == "http" {
 			op.Parameters = append(op.Parameters, openapi.Parameter{Name: o.Name, In: o.Kind, Required: o.Field.Required, Schema: s.Field(o.Field)})
 		}
 	}
-	errs := slices.Clone(e.cmd.Errors)
-	if len(e.cmd.Fields)+len(e.cmd.Outside) > 0 {
+	errs := slices.Clone(view.Errors)
+	if len(view.Fields)+len(view.Outside) > 0 {
 		errs = append(errs, &gowuwu.Error{Category: gowuwu.CategoryInvalid, Code: "invalid_input", Message: "the input is not valid"})
 	}
 	if len(e.body) > 0 {

@@ -1,10 +1,11 @@
-// Package auth is an example of an external extension. It adds .WithAuth() and .WithRole(),
-// and the values ext:"auth" of type User and *User. It imports no channel.
+// Package auth is an example of an external extension. It adds .WithAuth(), .WithRole() and
+// .Public(), and the values ext:"auth" of type User and OptionalUser. It imports no channel.
 package auth
 
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/gowuwu/gowuwu"
@@ -15,6 +16,22 @@ type User struct {
 	Name string `json:"name"`
 	Role string `json:"role"`
 }
+
+// OptionalUser is for commands that work with or without a login. Unlike *User, it can't be
+// confused with User by a missing or extra *.
+type OptionalUser struct {
+	user User
+	ok   bool
+}
+
+// Some wraps a user as an OptionalUser, for example in unit tests.
+func Some(u User) OptionalUser { return OptionalUser{user: u, ok: true} }
+
+// User returns the signed-in user, if any.
+func (u OptionalUser) User() (User, bool) { return u.user, u.ok }
+
+// SignedIn reports whether a user is present.
+func (u OptionalUser) SignedIn() bool { return u.ok }
 
 type Config struct {
 	FindUser func(ctx context.Context, token string) (User, error)
@@ -41,6 +58,7 @@ func (a *Auth[S]) Setup(app *gowuwu.App) error {
 	}
 	app.Resolver("auth", a.findUser)
 	app.Resolver("auth", needUser)
+	app.OnBuild(checkAuth)
 	app.OnOpenAPI(describe)
 	return nil
 }
@@ -51,34 +69,36 @@ type credentials struct {
 	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization"`
 }
 
-// findUser gives *User. It is nil if nobody has signed in.
-func (a *Auth[S]) findUser(ctx context.Context, in credentials) (*User, gowuwu.NoErrors) {
+// findUser gives OptionalUser. Its zero value means nobody has signed in.
+func (a *Auth[S]) findUser(ctx context.Context, in credentials) (OptionalUser, gowuwu.NoErrors) {
 	if u, ok := ctx.Value(userKey{}).(User); ok {
-		return &u, nil
+		return Some(u), nil
 	}
 	if in.Token == "" {
-		return nil, nil
+		return OptionalUser{}, nil
 	}
 	u, err := a.cfg.FindUser(ctx, in.Token)
 	if err != nil {
-		return nil, err
+		return OptionalUser{}, err
 	}
-	return &u, nil
+	return Some(u), nil
 }
 
 type maybeSignedIn struct {
-	User *User `ext:"auth"`
+	User OptionalUser `ext:"auth"`
 }
 
 // needUser gives User. It uses the resolver above, so the user is searched only once.
 func needUser(_ context.Context, in maybeSignedIn) (User, gowuwu.Err[SignInFirst]) {
-	if in.User == nil {
+	u, ok := in.User.User()
+	if !ok {
 		return User{}, SignInFirst{}
 	}
-	return *in.User, nil
+	return u, nil
 }
 
 type userKey struct{}
+type publicKey struct{}
 
 // WithUser is for who has already verified the user, such as a bot, and for tests. Use it
 // before Call.
@@ -106,6 +126,24 @@ func (a *Auth[S]) WithRole(role string) *S {
 		}
 		return next(ctx)
 	})
+}
+
+// Public marks a command or branch as intentionally accessible without a login.
+func (a *Auth[S]) Public() *S { return a.Set(publicKey{}, true) }
+
+// checkAuth makes auth fail-closed: every command must require a login, accept OptionalUser,
+// or be explicitly marked .Public().
+func checkAuth(cmd *gowuwu.Info) error {
+	needsUser := cmd.UsesExt("auth", reflect.TypeFor[User]())
+	optional := cmd.UsesExt("auth", reflect.TypeFor[OptionalUser]())
+	_, isPublic := cmd.Value(publicKey{})
+	switch {
+	case isPublic && needsUser:
+		return errors.New("auth: marked .Public(), but still requires login")
+	case !isPublic && !needsUser && !optional:
+		return errors.New("auth: missing login check: use auth.User, auth.OptionalUser, .WithAuth(), or mark .Public()")
+	}
+	return nil
 }
 
 // ---- a command. Who uses it chooses the channels.

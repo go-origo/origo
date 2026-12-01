@@ -89,9 +89,9 @@ func (s *Service) Get(_ context.Context, in TodoID) (Todo, gowuwu.Err[TodoNotFou
 // ---- list, with an optional login
 
 type Search struct {
-	Query string     `json:"query" http:"query=q"`
-	Trace string     `json:"trace" http:"header=X-Trace" cli:"flag=trace-id"`
-	User  *auth.User `ext:"auth"`
+	Query string            `json:"query" http:"query=q"`
+	Trace string            `json:"trace" http:"header=X-Trace" cli:"flag=trace-id"`
+	User  auth.OptionalUser `ext:"auth"`
 }
 
 type Page struct {
@@ -104,8 +104,8 @@ func (s *Service) List(_ context.Context, in Search) (Page, gowuwu.NoErrors) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	page := Page{For: "everybody", Trace: in.Trace, Todos: []Todo{}}
-	if in.User != nil {
-		page.For = in.User.Name
+	if u, ok := in.User.User(); ok {
+		page.For = u.Name
 	}
 	for _, t := range s.todos {
 		if strings.Contains(t.Title, in.Query) {

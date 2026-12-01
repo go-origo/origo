@@ -225,12 +225,13 @@ func TestForgedUser(t *testing.T) {
 
 func TestResolverRunsOnce(t *testing.T) {
 	type both struct {
-		User  auth.User  `ext:"auth"`
-		Maybe *auth.User `ext:"auth"`
+		User  auth.User         `ext:"auth"`
+		Maybe auth.OptionalUser `ext:"auth"`
 	}
 	x := newApp(t)
 	x.HTTP("GET /both").WithAuth().WithRole("admin").Command(func(_ context.Context, in both) (string, gowuwu.NoErrors) {
-		return in.User.Name + " " + in.Maybe.Name, nil
+		u, _ := in.Maybe.User()
+		return in.User.Name + " " + u.Name, nil
 	})
 	x.HTTP("GET /retry").With(func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors {
 		if next(ctx) == nil {
@@ -238,7 +239,7 @@ func TestResolverRunsOnce(t *testing.T) {
 		}
 		return next(ctx)
 	}).Command(auth.Me)
-	x.HTTP("GET /public").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { return "ok", nil })
+	x.Public().HTTP("GET /public").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { return "ok", nil })
 	for _, c := range []struct {
 		path, token, want string
 		found             int64
@@ -285,9 +286,9 @@ func TestChainsAndBranches(t *testing.T) {
 	admin.HTTP("GET /after").Command(ok) // the role above is only for that command
 	users := admin.HTTP("/users").CLI("users").Branch()
 	users.HTTP("GET /all").CLI("all").MCP("all").Command(ok)
-	x.WithOps(1).HTTP("GET /ops-first").Command(ok)
-	x.HTTP("GET /ops-last").WithOps(1).Command(ok)
-	x.HTTP("GET /public").Command(ok)
+	x.Public().WithOps(1).HTTP("GET /ops-first").Command(ok)
+	x.Public().HTTP("GET /ops-last").WithOps(1).Command(ok)
+	x.Public().HTTP("GET /public").Command(ok)
 
 	has(t, x.http("GET", "/public", "", ""), "200")
 	has(t, x.http("GET", "/admin/http", "", ""), "401")
@@ -345,14 +346,15 @@ func TestSharedInput(t *testing.T) {
 
 func TestErrors(t *testing.T) {
 	x := newApp(t)
-	x.HTTP("GET /undeclared").CLI("undeclared").MCP("undeclared").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+	pub := x.Public().Branch()
+	pub.HTTP("GET /undeclared").CLI("undeclared").MCP("undeclared").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
 		return "hidden", todos.TodoNotFound{}
 	})
-	x.HTTP("GET /public").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+	pub.HTTP("GET /public").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
 		return "", &gowuwu.Error{Category: gowuwu.CategoryNotFound, Code: "mine", Message: "secret"}
 	})
 	seen := ""
-	x.With(func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors {
+	pub.With(func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors {
 		err := next(ctx)
 		seen = fmt.Sprint(err)
 		return err
@@ -378,9 +380,10 @@ func TestErrors(t *testing.T) {
 // The Go bug of IDEADX-0.3.md: the errors must be the same after the generic code.
 func TestErrorIdentity(t *testing.T) {
 	x := newApp(t)
+	pub := x.Public().Branch()
 	pass := func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors { return next(ctx) }
-	fails := x.With(pass).With(pass).HTTP("GET /x").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.NoErrors) { return 1, errLost })
-	typed := x.With(pass).HTTP("GET /y").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err[ops.TooManyCalls]) {
+	fails := pub.With(pass).With(pass).HTTP("GET /x").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.NoErrors) { return 1, errLost })
+	typed := pub.With(pass).HTTP("GET /y").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err[ops.TooManyCalls]) {
 		return 1, ops.TooManyCalls{Max: 3}
 	})
 	if err := x.Build(); err != nil {
@@ -398,11 +401,12 @@ func TestErrorIdentity(t *testing.T) {
 // Without middleware nothing else converts the error, so the command itself must do it well.
 func TestErrorIdentityWithoutMiddleware(t *testing.T) {
 	x := newApp(t)
-	plain := x.HTTP("GET /a").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.NoErrors) { return 1, errLost })
-	one := x.HTTP("GET /b").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err[todos.TodoNotFound]) {
+	pub := x.Public().Branch()
+	plain := pub.HTTP("GET /a").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.NoErrors) { return 1, errLost })
+	one := pub.HTTP("GET /b").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err[todos.TodoNotFound]) {
 		return 1, todos.TodoNotFound{}
 	})
-	data := x.HTTP("GET /c").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err2[todos.TodoNotFound, ops.TooManyCalls]) {
+	data := pub.HTTP("GET /c").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err2[todos.TodoNotFound, ops.TooManyCalls]) {
 		return 1, ops.TooManyCalls{Max: 3}
 	})
 	if err := x.Build(); err != nil {
@@ -511,4 +515,116 @@ func TestOpenAPI(t *testing.T) {
 	has(t, text(doc.Paths["/v1/admin/todos"]["delete"].Responses), `"204"`, `"wrong_role"`, `"sign_in_first"`)
 	has(t, string(b), `"amount":{"type":"string","example":"10.50"}`, `"securitySchemes":{"auth"`)
 	has(t, x.http("GET", "/openapi.json", "", ""), `"openapi":"3.1.0"`)
+}
+
+type (
+	badReason struct{ gowuwu.Invalid[badReason] }
+	mcpTag    struct{ Value string }
+	mcpMeta   struct {
+		Tag mcpTag `ext:"mcp_tag"`
+	}
+	cliDryRun struct {
+		DryRun bool `json:"dryRun"`
+	}
+	httpHeader struct {
+		Client string `http:"header=X-Client"`
+	}
+)
+
+// TestChannelMiddleware checks that WithMCP, WithHTTP and WithCLI only affect their own channel:
+// schema, validation, errors, resolvers and runtime execution stay isolated.
+func TestChannelMiddleware(t *testing.T) {
+	x := newApp(t)
+	var mcpResolved atomic.Int64
+	x.Resolver("mcp_tag", func(context.Context, gowuwu.NoInput) (mcpTag, gowuwu.NoErrors) {
+		mcpResolved.Add(1)
+		return mcpTag{"from-mcp"}, nil
+	})
+
+	var seenReasons []string
+	var seenClients []string
+	var seenDryRuns []bool
+	needsReason := func(ctx context.Context, in struct {
+		Reason string `json:"reason" validate:"required"`
+		mcpMeta
+	}, next gowuwu.Next) gowuwu.Err[badReason] {
+		if in.Reason == "bad" {
+			return badReason{}
+		}
+		seenReasons = append(seenReasons, in.Reason+":"+in.Tag.Value)
+		return next(ctx)
+	}
+	trackHTTP := func(ctx context.Context, in httpHeader, next gowuwu.Next) gowuwu.NoErrors {
+		seenClients = append(seenClients, in.Client)
+		return next(ctx)
+	}
+	trackCLI := func(ctx context.Context, in cliDryRun, next gowuwu.Next) gowuwu.NoErrors {
+		seenDryRuns = append(seenDryRuns, in.DryRun)
+		return next(ctx)
+	}
+
+	svc := &todos.Service{}
+	api := x.HTTP("/v1").
+		WithHTTP(trackHTTP).
+		WithCLI(trackCLI).
+		WithMCP(needsReason).
+		Branch()
+	create := api.HTTP("POST /todos").CLI("todo create").MCP("todo_create").Command(svc.Create)
+	api.HTTP("GET /health").Public().Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { return "ok", nil })
+
+	// HTTP: works without "reason" and rejects unknown field "reason"
+	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"FromHTTP"}`), "201", `"title":"FromHTTP"`)
+	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"Bad","reason":"x"}`), "400", "is not a known field")
+	has(t, x.http("GET", "/v1/health", "", ""), "200", `"ok"`)
+
+	// CLI: works without --reason, has --dryRun, rejects --reason
+	has(t, x.cli("todo", "create", "FromCLI", "--dryRun", "--authorization=ada"), `"title": "FromCLI"`)
+	has(t, x.cli("todo", "create", "Nope", "--reason=x", "--authorization=ada"), "unknown flag --reason")
+	help := x.cli("--help")
+	has(t, help, "--dryRun")
+	hasNot(t, help, "--reason")
+
+	// Call: skips all channel-only middleware (needs no reason, no dryRun, no X-Client)
+	if out, err := create.Call(auth.WithUser(context.Background(), auth.User{Name: "ada"}), todos.NewTodo{Title: "FromCall"}); err != nil || out.Title != "FromCall" {
+		t.Fatalf("Call failed: %+v, %v", out, err)
+	}
+
+	// Resolver used only by WithMCP must not have run for HTTP, CLI or Call
+	if n := mcpResolved.Load(); n != 0 {
+		t.Fatalf("mcp_tag resolver ran %d times outside MCP", n)
+	}
+
+	// MCP: requires "reason", runs mcp_tag resolver, surfaces badReason error
+	has(t, x.tool("todo_create", "ada", `{"title":"NoReason"}`), `"isError":true`, "reason is required")
+	has(t, x.tool("todo_create", "ada", `{"title":"BadReason","reason":"bad"}`), `"isError":true`, "bad reason")
+	has(t, x.tool("todo_create", "ada", `{"title":"FromMCP","reason":"audit"}`), `"isError":false`, `\"title\":\"FromMCP\"`)
+	if n := mcpResolved.Load(); n != 3 { // ran for the 3 MCP calls (resolver runs before validation)
+		t.Fatalf("mcp_tag resolver ran %d times, want 3", n)
+	}
+	if len(seenReasons) != 1 || seenReasons[0] != "audit:from-mcp" {
+		t.Errorf("seenReasons = %v", seenReasons)
+	}
+	if len(seenDryRuns) != 1 || !seenDryRuns[0] {
+		t.Errorf("seenDryRuns = %v", seenDryRuns)
+	}
+	if len(seenClients) != 3 { // 2 POST /v1/todos + 1 GET /v1/health
+		t.Errorf("seenClients = %v", seenClients)
+	}
+
+	// OpenAPI: has X-Client, does NOT have reason, dryRun, or bad_reason
+	spec, err := web.Spec(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	has(t, string(spec), `"X-Client"`)
+	hasNot(t, string(spec), `"reason"`, `"dryRun"`, `"bad_reason"`)
+
+	// MCP tools/list: has reason as required, does NOT have dryRun or X-Client
+	h, err := mcp.Handler(x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := serve(h, "POST", "/", "", `{"id":1,"method":"tools/list"}`).Body.String()
+	has(t, list, `"reason"`, `"required":["reason","title"]`)
+	hasNot(t, list, `"dryRun"`, `"X-Client"`)
 }

@@ -71,7 +71,7 @@ type tool struct {
 func (s *Server) Attach(_ channel.Key, b *gowuwu.Built) error {
 	for _, cmd := range b.Commands {
 		t := &tool{cmd: cmd, name: cmd.Address("mcp")}
-		for _, f := range cmd.Fields {
+		for _, f := range cmd.For("mcp").Fields {
 			if f.Normal("mcp") {
 				t.fields = append(t.fields, f)
 			}

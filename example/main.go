@@ -32,7 +32,7 @@ func routes(a *app.App, todo *todos.Service) Queue {
 		Doc(gowuwu.Doc{Summary: "Create a todo"}).
 		Command(todo.Create)
 	v1.HTTP("GET /todos").CLI("todo list").MCP("todo_list").Command(todo.List)
-	v1.HTTP("GET /todos/{id}").CLI("todo get").MCP("todo_get").Command(todo.Get)
+	v1.HTTP("GET /todos/{id}").CLI("todo get").MCP("todo_get").Public().Command(todo.Get)
 	v1.HTTP("POST /payments").CLI("pay").MCP("pay").Command(todos.Pay)
 	v1.HTTP("GET /me").CLI("whoami").MCP("me").Command(auth.Me)
 
