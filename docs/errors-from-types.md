@@ -139,7 +139,7 @@ Se domani si aggiunge `todos.archive` con input `TodoID`, il 404 compare da solo
 
 Servono solo tre cose che la reflection di Go vede davvero: la firma del comando, la struttura dei tipi e i metodi che un tipo implementa. Un prototipo con la sola stdlib gira e stampa l'output qui sotto.
 
-Un prototipo completo, con tutte e due le soluzioni, un server HTTP vero, lo spec OpenAPI e i test, sta in `prototypes/errtypes/` (`go test ./...`, `go run ./cmd/spec`).
+Un prototipo completo, con tutte e due le soluzioni, un server HTTP vero, lo spec OpenAPI e i test, sta in `prototypes/errtypes/` (branch `v0.1`) (`go test ./...`, `go run ./cmd/spec`).
 
 1. **Dal comando al tipo di input.** `reflect.TypeOf(todos.Get)` dà `func(*Ctx[TodoID]) (Todo, error)`. I generici a runtime sono già istanziati, quindi `Ctx[TodoID]` è un tipo concreto con un campo `In` di tipo `TodoID`: basta `FieldByName("In")`. Il framework cammina il `Ctx` intero, così trova anche i valori dati dalle estensioni.
 2. **Il tipo dice se ha errori.** In A: `reflect.PointerTo(t).Implements(errorer)`. Si controlla `*T` perché il suo insieme di metodi comprende anche quelli con receiver puntatore. In B: una ricerca nella mappa `map[reflect.Type][]error`.

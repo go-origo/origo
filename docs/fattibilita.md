@@ -9,7 +9,7 @@ Il design che si legge in `examples/bank` si può costruire in Go, e buona parte
 | Prototipo di Orlando, test verdi con `-race` | `prototype/` | `App` con le estensioni embedded, la catena, `c.Ext()`, gruppi, `Wrap`, binding implicito, i canali web, CLI, MCP e cron di base, stream |
 | Metodi generici (`cmd.Find[T]()`, `g.Config[T]()`) | provato a mano con go1.27.4 | compilano e girano con `go 1.27` nel `go.mod`. Con `go 1.26` il compilatore li rifiuta |
 | La catena tra estensioni diverse (`a.Post("/x").SignedIn()`) | stessa prova | due estensioni embedded che restituiscono `*App` si concatenano senza conflitti |
-| Errori dai tipi, varianti A e B | `prototypes/errtypes` | spec identico tra A e B, runtime che corrisponde allo spec in 17 passi HTTP, test che fallisce se si toglie una dichiarazione o se si cammina l'output |
+| Errori dai tipi, varianti A e B | `prototypes/errtypes` (branch `v0.1`) | spec identico tra A e B, runtime che corrisponde allo spec in 17 passi HTTP, test che fallisce se si toglie una dichiarazione o se si cammina l'output |
 | DX dell'HTTP tipato | `examples/bank` | il codice si scrive senza `.Status` né `.Errors` alla registrazione. Non compila: è solo la forma |
 
 ## Pezzo per pezzo

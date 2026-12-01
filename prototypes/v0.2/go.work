@@ -1,8 +1,0 @@
-go 1.27
-
-use (
-	./checks/go-error-bug
-	./example
-	./gowuwu
-	./playground
-)

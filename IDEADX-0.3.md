@@ -6,7 +6,7 @@ Un comando è una normale funzione Go con un input. **L'input contiene quello ch
 
 gowuwu prepara l'input, esegue middleware e comando, e restituisce il risultato o l'errore. Funziona allo stesso modo su tutti i canali e quando un comando viene chiamato dal codice. **Cosa debba gestire oltre a questo è la prima domanda aperta.**
 
-- **Questa è una bozza, da discutere insieme.** Il prototipo è in [`prototypes/v0.3/`](prototypes/v0.3/), e la sezione 9 dice cosa è stato provato.
+- **Questa è una bozza, da discutere insieme.** Il prototipo è nella radice di questo branch, e la sezione 9 dice cosa è stato provato.
 - **Le domande aperte sono tutte nella sezione 10.**
 - gowuwu è solo il core. `auth`, `money` e `ops` sono estensioni di esempio. Il framework non decide come si organizza il codice.
 
@@ -574,7 +574,7 @@ Può anche aggiungere un comando in `Setup`. In quel caso, però, il comando non
 
 ## 9. Il prototipo
 
-Il prototipo è in [`prototypes/v0.3/`](prototypes/v0.3/):
+Il prototipo è nella radice di questo branch:
 
 | Cartella | Contenuto |
 | --- | --- |
@@ -582,7 +582,7 @@ Il prototipo è in [`prototypes/v0.3/`](prototypes/v0.3/):
 | `example/` | un'app con `auth`, `money` e `ops`, e tutti i test |
 
 ```console
-$ cd prototypes/v0.3/example
+$ cd example
 $ go test ./...
 $ go run .
 $ go run . todo create Milk --authorization ada
@@ -760,7 +760,7 @@ func run[O any, L failures](f func() (O, Result[L])) (O, error) {
 }
 ```
 
-Con `out, err := f()` e poi `return out, err` funziona, quindi il framework fa così. Le normali forme dei comandi non hanno problemi. Il test è in [`prototypes/v0.2/checks/go-error-bug`](prototypes/v0.2/checks/go-error-bug/).
+Con `out, err := f()` e poi `return out, err` funziona, quindi il framework fa così. Le normali forme dei comandi non hanno problemi. Il test è in `checks/go-error-bug` (branch `v0.2`).
 
 Va ridotto a un esempio minimo, provato con altre versioni di Go e cercato tra le sue issue. Se non c'è, va segnalato. Il test va anche aggiunto alla CI.
 
