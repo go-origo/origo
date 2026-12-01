@@ -6,7 +6,7 @@ Ogni concetto di `IDEADX.md`, con un riassunto e il link alla sezione in cui com
 
 | Concetto | Cosa è | Dove |
 | --- | --- | --- |
-| Forma del comando | `func(c *Ctx[In]) (Out, error)`, un metodo di un'interfaccia. `c` è anche un `context.Context` | [Intro](IDEADX.md#gowuwu), [1. Esempio](IDEADX.md#1-un-esempio-completo) |
+| Forma del comando | `func(c *Ctx[In]) (Out, gowuwu.Err[...])`, un metodo di un'interfaccia. Senza errori suoi: `gowuwu.NoErrors`. `c` è anche un `context.Context` | [Intro](IDEADX.md#gowuwu), [1. Esempio](IDEADX.md#1-un-esempio-completo) |
 | Interfacce `...Commands` | `TodoCommands` elenca i comandi. Con un tipo che non è un'interfaccia `...Commands`, l'app non parte | [Aggiungere un comando](IDEADX.md#aggiungere-un-comando) |
 | `New` restituisce l'interfaccia | Se manca un metodo o una firma è sbagliata, non compila | [Aggiungere un comando](IDEADX.md#aggiungere-un-comando) |
 | Dipendenze nei campi | Le dipendenze sono i campi della struct che implementa l'interfaccia, come `Service{db}` | [1. Esempio](IDEADX.md#1-un-esempio-completo) |
@@ -66,7 +66,7 @@ Ogni concetto di `IDEADX.md`, con un riassunto e il link alla sezione in cui com
 | --- | --- | --- |
 | Errori nella firma | L'unico modo: `Err`…`Err8` o `NoErrors` nella firma del comando. Errori diversi tra interfaccia e implementazione non compilano | [4. Errori](IDEADX.md#4-errori) |
 | Errore come tipo | `struct{ gowuwu.NotFound[TodoNotFound] }`: status dallo shortcut, codice e messaggio dal nome. `code` e `message` li cambiano | [4. Errori](IDEADX.md#4-errori) |
-| Shortcut e `Fail` | `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout`. Per gli altri status `gowuwu.Fail` con `status:"402"` | [4. Errori](IDEADX.md#4-errori) |
+| Shortcut e `Fail` | `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout`. Per gli altri status `gowuwu.Fail` con `status:"402"`. Accanto a uno shortcut, `status` blocca l'avvio | [4. Errori](IDEADX.md#4-errori) |
 | Status nel core | Non riguarda solo HTTP: la CLI lo traduce in un exit code, MCP in un errore del tool | [4. Errori](IDEADX.md#4-errori) |
 | Errore con dei dati | Un tipo con dei campi. I campi `http:"header=..."` diventano header, come `Retry-After`, gli altri vanno nella risposta | [4. Errori](IDEADX.md#4-errori) |
 | Problem JSON | Su HTTP un errore è `application/problem+json` | [4. Errori](IDEADX.md#4-errori) |
@@ -120,7 +120,7 @@ Ogni concetto di `IDEADX.md`, con un riassunto e il link alla sezione in cui com
 | `auth` di esempio | `.SignedIn()`, `MustUser()`, `WithUser`, e i comandi `SessionCommands`. Non importa nessun canale | [Aggiungere metodi](IDEADX.md#aggiungere-metodi) |
 | Estensioni con comandi | L'estensione aggiunge comandi, chi la usa sceglie i canali con `Command` | [Aggiungere metodi](IDEADX.md#aggiungere-metodi) |
 | `MustUser` senza `.SignedIn()` | Il comando fallisce, e il framework non lo vede all'avvio: serve un test | [Aggiungere metodi](IDEADX.md#aggiungere-metodi) |
-| Ordine di avvio | `Setup`, `Each`, nomi, percorsi e OpenAPI, `Ready`, `Init` (non con `--help`), `Main` o `Start`, chiusura al contrario | [L'ordine di avvio](IDEADX.md#lordine-di-avvio) |
+| Ordine di avvio | `Setup`, `Each`, nomi, percorsi e OpenAPI, `Ready`, `Init` (non con l'aiuto della CLI), `Main` o `Start`, chiusura al contrario | [L'ordine di avvio](IDEADX.md#lordine-di-avvio) |
 | OpenAPI senza DB | `Build`, `Handler` e `Spec` non fanno girare `Init` e `Start` | [L'ordine di avvio](IDEADX.md#lordine-di-avvio) |
 
 ## Canali
@@ -140,8 +140,8 @@ Ogni concetto di `IDEADX.md`, con un riassunto e il link alla sezione in cui com
 
 | Concetto | Cosa è | Dove |
 | --- | --- | --- |
-| Prototipo | `prototypes/v0.2/`, con `go test ./...` da `gowuwu/` e da `example/` | [9. Il prototipo](IDEADX.md#9-il-prototipo) |
-| Cosa funziona | Comandi, tag, errori con la sintassi alternativa, regole, `Exposed`, estensioni, avvio, HTTP, CLI, MCP via HTTP, cron, coda, WebSocket, OpenAPI e TypeScript | [9. Il prototipo](IDEADX.md#9-il-prototipo) |
+| Prototipo | `prototypes/v0.2/`, con `go test ./...` da `gowuwu/`, da `example/` e da `playground/` | [9. Il prototipo](IDEADX.md#9-il-prototipo) |
+| Cosa funziona | Comandi, tag, errori nella firma, regole, `Exposed`, estensioni, avvio, HTTP, CLI, MCP via HTTP, cron, coda, WebSocket, OpenAPI e TypeScript | [9. Il prototipo](IDEADX.md#9-il-prototipo) |
 | Cosa non è provato | Stream, MCP via stdio, cron con orari in cinque parti, WebSocket con cookie o HTTP/2, `oneOf` in TypeScript | [9. Il prototipo](IDEADX.md#9-il-prototipo) |
 | Go 1.27.4 | I test passano anche con `-race`, `-trimpath`, `-ldflags=-s` e senza ottimizzazioni | [9. Il prototipo](IDEADX.md#9-il-prototipo) |
 

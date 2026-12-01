@@ -43,7 +43,7 @@ func (*CommandLine[S]) Setup(app *gowuwu.App) {
 	var cmds []*gowuwu.Command
 	app.Plan(channel.CLI, func(cmd *gowuwu.Command) error {
 		cmds = append(cmds, cmd)
-		seen := map[string]bool{"yes": true}
+		seen := map[string]bool{"yes": true, "help": true}
 		for _, name := range flags(cmd) {
 			name = strings.ToLower(name)
 			if seen[name] {
@@ -53,6 +53,7 @@ func (*CommandLine[S]) Setup(app *gowuwu.App) {
 		}
 		return nil
 	})
+	app.Help(channel.CLI, func(args []string) bool { return help(cmds, args) })
 	app.Main(func(ctx context.Context, args []string) (bool, error) {
 		return run(ctx, cmds, args)
 	})
@@ -83,20 +84,25 @@ func run(ctx context.Context, cmds []*gowuwu.Command, args []string) (bool, erro
 	if cmds == nil {
 		return false, nil
 	}
-	byName := map[string]*gowuwu.Command{}
-	for _, cmd := range cmds {
-		byName[cmd.Name] = cmd
-	}
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
-		help(cmds)
+	if len(args) == 0 {
+		list(cmds)
 		return true, nil
 	}
-	for n := len(args); n > 0; n-- {
-		if cmd := byName[strings.Join(args[:n], ".")]; cmd != nil {
-			return true, call(ctx, cmd, args[n:])
-		}
+	if cmd, rest := find(cmds, args); cmd != nil {
+		return true, call(ctx, cmd, rest)
 	}
 	return false, nil // another extension may know it
+}
+
+// find splits "todo create Milk" into the command todo.create and its arguments.
+func find(cmds []*gowuwu.Command, args []string) (cmd *gowuwu.Command, rest []string) {
+	for n := len(args); n > 0; n-- {
+		name := strings.Join(args[:n], ".")
+		if i := slices.IndexFunc(cmds, func(c *gowuwu.Command) bool { return c.Name == name }); i >= 0 {
+			return cmds[i], args[n:]
+		}
+	}
+	return nil, args
 }
 
 func usage(cmd *gowuwu.Command) string {
@@ -111,7 +117,31 @@ func usage(cmd *gowuwu.Command) string {
 	return s
 }
 
-func help(cmds []*gowuwu.Command) {
+// help answers --help and -h, for the whole app, for "todo" or for "todo create". As with
+// --yes, they can be anywhere: a value that looks the same needs --title=--help. It returns
+// false for what it doesn't know, which can belong to another extension.
+func help(cmds []*gowuwu.Command, args []string) bool {
+	at := slices.IndexFunc(args, func(a string) bool { return a == "--help" || a == "-h" })
+	switch {
+	case len(args) > 0 && args[0] == "help":
+	case at < 0:
+		return false
+	case at > 0:
+		if cmd, _ := find(cmds, args[:at]); cmd != nil {
+			cmds = []*gowuwu.Command{cmd}
+			break
+		}
+		group := strings.Join(args[:at], ".") + "."
+		cmds = slices.DeleteFunc(slices.Clone(cmds), func(c *gowuwu.Command) bool { return !strings.HasPrefix(c.Name, group) })
+	}
+	if len(cmds) == 0 {
+		return false
+	}
+	list(cmds)
+	return true
+}
+
+func list(cmds []*gowuwu.Command) {
 	fmt.Fprintln(Out, "Commands:")
 	for _, cmd := range cmds {
 		fmt.Fprintf(Out, "  %-45s %s\n", usage(cmd), cmd.Doc)

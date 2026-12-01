@@ -333,6 +333,7 @@ type core struct {
 	added     map[string][]*Command // by the key of their method
 	places    map[string]*Command   // by channel and address
 	plans     []plan
+	help      func(args []string) bool
 	cmds      []*Command
 	ready     []scoped
 	starts    []scoped

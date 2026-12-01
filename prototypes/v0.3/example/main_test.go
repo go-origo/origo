@@ -395,6 +395,37 @@ func TestErrorIdentity(t *testing.T) {
 	}
 }
 
+// Without middleware nothing else converts the error, so the command itself must do it well.
+func TestErrorIdentityWithoutMiddleware(t *testing.T) {
+	x := newApp(t)
+	plain := x.HTTP("GET /a").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.NoErrors) { return 1, errLost })
+	one := x.HTTP("GET /b").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err[todos.TodoNotFound]) {
+		return 1, todos.TodoNotFound{}
+	})
+	data := x.HTTP("GET /c").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err2[todos.TodoNotFound, ops.TooManyCalls]) {
+		return 1, ops.TooManyCalls{Max: 3}
+	})
+	if err := x.Build(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := plain.Call(ctx, gowuwu.NoInput{}); err != errLost || !errors.Is(err, errLost) {
+		t.Error("plain:", err)
+	}
+	_, err := one.Call(ctx, gowuwu.NoInput{})
+	_, as := errors.AsType[todos.TodoNotFound](err)
+	_, is := err.(todos.TodoNotFound)
+	if !as || !is || !errors.Is(err, todos.TodoNotFound{}) || err != (todos.TodoNotFound{}) {
+		t.Error("one error:", err, as, is)
+	}
+	_, err = data.Call(ctx, gowuwu.NoInput{})
+	if e, ok := errors.AsType[ops.TooManyCalls](err); !ok || e.Max != 3 {
+		t.Error("error with data:", e, ok)
+	}
+	has(t, x.http("GET", "/b", "", ""), "404", "todo_not_found")
+	has(t, x.http("GET", "/c", "", ""), "429", `"max":3`)
+}
+
 func TestCLIAndMCP(t *testing.T) {
 	x := newApp(t)
 	routes(x.App, &todos.Service{})

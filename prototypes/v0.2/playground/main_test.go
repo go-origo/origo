@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -155,6 +156,23 @@ func TestCall(t *testing.T) {
 	}
 }
 
+// Only a wrong token is a 401. If the users can't be read, it is a 500.
+func TestFindUserFails(t *testing.T) {
+	a := gowuwu.NewApp[app.App](auth.Config{FindUser: func(context.Context, string) (auth.User, error) {
+		return auth.User{}, errors.New("the database is down")
+	}})
+	a.Branch().SignedIn().Handle("GET /", html(nil))
+	h, err := a.Handler()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, w := httptest.NewRequest("GET", "/", nil), httptest.NewRecorder()
+	r.Header.Set("Authorization", "ada")
+	if h.ServeHTTP(w, r); w.Code != 500 || strings.Contains(w.Body.String(), "database") {
+		t.Error(w.Code, w.Body)
+	}
+}
+
 func TestCheckAll(t *testing.T) {
 	a, _ := testApp(t)
 	gowuwu.CheckAll[todos.TodoCommands](t, a)
@@ -187,6 +205,13 @@ func TestCLI(t *testing.T) {
 	}
 	if out, err := run("", "--help"); err != nil || !strings.Contains(out, "team todos --team") {
 		t.Error(out, err)
+	}
+	o.db = filepath.Join(t.TempDir(), "none.json")
+	if out, err := run("", "todo", "create", "--help"); err != nil || !strings.Contains(out, "todo create --title") || strings.Contains(out, "todo list") {
+		t.Error(out, err)
+	}
+	if _, err := os.Stat(o.db); !os.IsNotExist(err) {
+		t.Error("help ran Init")
 	}
 }
 

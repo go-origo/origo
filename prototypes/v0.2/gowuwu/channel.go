@@ -64,6 +64,12 @@ func (a *Core[S]) Plan(k channel.Key, f func(*Command) error) *S {
 	return a.self
 }
 
+// Help lets the CLI answer a request for help before Init. Nothing else runs if f returns true.
+func (a *Core[S]) Help(_ channel.Key, f func(args []string) bool) *S {
+	a.open().core.help = f
+	return a.self
+}
+
 type plan struct {
 	n  *node
 	on Channel

@@ -58,6 +58,7 @@ Ogni utente può avere al massimo 20 todo non archiviate. Alla ventunesima arriv
 ## CLI
 
 ```console
+$ go run . todo create --help                         # solo questo comando, senza Init
 $ go run . todo create "  Tea " --team core --authorization ada
 $ go run . todo list --q t --page 2
 $ go run . todo get 1

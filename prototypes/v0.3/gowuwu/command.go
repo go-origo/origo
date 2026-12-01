@@ -78,8 +78,10 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 			if err := c.fill(ctx, &in); err != nil {
 				return err
 			}
-			out, err = f(ctx, in)
-			return err
+			// Not "out, err = f(ctx, in)": see the Go bug in IDEADX-0.3.md
+			o, failed := f(ctx, in)
+			out = o
+			return failed
 		})
 		for x := n; x != nil; x = x.parent {
 			for _, m := range slices.Backward(x.middlewares) {

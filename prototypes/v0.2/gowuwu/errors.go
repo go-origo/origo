@@ -19,7 +19,8 @@ type Failure interface {
 }
 
 // Fail turns a struct into an error that clients can see. T is the struct itself, as in App.
-// The code and the message come from its name. Tags can replace them, and Error can too.
+// The code and the message come from its name. The tags code and message can replace them, and
+// Error can replace the message. Only Fail has the tag status: the shortcuts have their own.
 //
 //	type NoCredit struct {
 //		gowuwu.Fail[NoCredit] `status:"402"`
@@ -204,6 +205,13 @@ func (n *node) declare(f Failure) *Error {
 		return &Error{}
 	}
 	e := publicOf(f)
+	for x := range t.Fields() {
+		s, ok := x.Tag.Lookup("status")
+		shortcut, _, _ := strings.Cut(x.Type.Name(), "[")
+		if ok && x.Anonymous && x.Type.PkgPath() == pkgPath && shortcut != "Fail" {
+			n.fail("%s: %v already has the status of %s: remove status:%q, or use gowuwu.Fail", at, t, shortcut, s)
+		}
+	}
 	switch {
 	case e.kind != t:
 		n.fail("%s: %v embeds an error made for %v: write [%s]", at, t, e.kind, t.Name())

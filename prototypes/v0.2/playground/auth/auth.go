@@ -46,7 +46,7 @@ func (a *Auth[S]) SignedIn() *S {
 		}
 		u, err := c.Config[Config]().FindUser(c, c.In.Token)
 		if err != nil {
-			return SignInFirst{}
+			return err // SignInFirst for a wrong token. Anything else, such as a lost database, is a 500
 		}
 		return next(user.With(c, u))
 	}, SignInFirst{})

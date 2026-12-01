@@ -203,6 +203,13 @@ type (
 	SameCode struct {
 		gowuwu.Fail[SameCode] `status:"400" code:"todo_not_found"`
 	}
+	TwoStatuses struct {
+		gowuwu.NotFound[TwoStatuses] `status:"402"`
+	}
+	Renamed struct {
+		gowuwu.NotFound[Renamed] `code:"old_name" message:"an old name"`
+	}
+	HelpFlag struct{ Help string }
 )
 
 type BadCommands interface {
@@ -210,6 +217,9 @@ type BadCommands interface {
 	Two(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err2[todos.TodoNotFound, SameCode])
 	Three(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err[*SameCode])
 	Twice(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.NoErrors)
+	Status(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err[TwoStatuses])
+	Renamed(c *app.Ctx[gowuwu.NoInput]) (int, gowuwu.Err[Renamed])
+	Help(c *app.Ctx[HelpFlag]) (int, gowuwu.NoErrors)
 }
 
 type bad struct{ BadCommands } // only Build runs, so it needs no methods
@@ -231,6 +241,20 @@ func TestBuildErrors(t *testing.T) {
 	a.Add(wrong.Two)
 	a.Add(wrong.Three)
 	show("bad errors", a.Build(), "use only a-z")
+	st := newApp()
+	st.Add(wrong.Status)
+	show("a shortcut with a status", st.Build(), `remove status:"402"`)
+	inRule := newApp()
+	inRule.Wrap(func(c *gowuwu.Ctx[gowuwu.NoInput], next gowuwu.Next) error { return next(c) }, TwoStatuses{})
+	show("a shortcut with a status, in a rule", inRule.Build(), `remove status:"402"`)
+	ok := newApp()
+	ok.Add(wrong.Renamed).Get("/renamed")
+	if spec, err := ok.Spec(); err != nil || !strings.Contains(string(spec), `"old_name"`) {
+		t.Error("a shortcut can have a code and a message:", err)
+	}
+	hf := newApp()
+	hf.Add(wrong.Help).CLI()
+	show("a field called Help", hf.Build(), "--help would have two meanings")
 	show("no config", gowuwu.NewApp[app.App]().Build(), "FindUser")
 	show("unknown config", newApp(struct{ X int }{}).Build(), "nothing uses the config")
 	show("extension needs web", gowuwu.New().Use(health.Check).Build(), "web.Routes")
@@ -454,8 +478,29 @@ func TestWithoutHTTP(t *testing.T) {
 			t.Error("want", x.out, x.err)
 		}
 	}
-	if out, log, err := run(true, "--help"); err != nil || log != nil || !strings.Contains(out, "sessionme[--authorization]") {
-		t.Error("help must not open anything:", out, log, err)
+	// Help never opens anything and never runs a command, even with valid or wrong arguments.
+	for _, x := range []struct{ args, want, not string }{
+		{"--help", "sessionme[--authorization]", ""},
+		{"help", "sessionsignIn", ""},
+		{"session --help", "sessionme[--authorization]", ""},
+		{"session me --help", "sessionme[--authorization]", "signIn"},
+		{"session me -h", "sessionme[--authorization]", "signIn"},
+		{"session me --authorization ada --help", "sessionme[--authorization]", "{"},
+		{"session signIn ada right --help", "sessionsignIn--name...", "{"},
+		{"session signIn --wrong --help", "sessionsignIn--name...", "sessionme"},
+		{"session signIn --name --help", "sessionsignIn--name...", "sessionme"},
+	} {
+		out, log, err := run(true, strings.Fields(x.args)...)
+		if err != nil || log != nil || !strings.Contains(out, x.want) || x.not != "" && strings.Contains(out, x.not) {
+			t.Errorf("%s: out=%s log=%v err=%v", x.args, out, log, err)
+		}
+	}
+	if out, log, err := run(true, "session", "signIn", "--name=--help", "right"); err != nil || out != `{"token":"--help"}` || strings.Join(log, " ") != "open close" {
+		t.Error("--help after = is a normal value:", out, log, err)
+	}
+	// The CLI doesn't know this command, so Init runs, as for any other one.
+	if out, log, err := run(true, "migrate", "--help"); err == nil || out != "" || strings.Join(log, " ") != "open close" {
+		t.Error("an unknown command isn't help of the CLI:", out, log, err)
 	}
 	if out, _, err := run(false, "session", "me"); err == nil || out != "" {
 		t.Error("a command nobody connected can run:", out)

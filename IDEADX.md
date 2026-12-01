@@ -240,7 +240,7 @@ type Search struct {
 **Il core controlla i tag all'avvio, anche quelli dei canali che l'app non usa:**
 
 - `http:"qurey=page"` blocca l'avvio, perché `qurey` non esiste.
-- `header:"Location"` blocca l'avvio, perché manca il canale. L'errore dice di scrivere `http:"header=Location"`. Vale anche per `path`, `query`, `cookie`, `status`, `body` e `flag`. Solo accanto a `gowuwu.Fail` o a uno shortcut degli errori `status:"402"` è corretto, senza il prefisso del canale.
+- `header:"Location"` blocca l'avvio, perché manca il canale. L'errore dice di scrivere `http:"header=Location"`. Vale anche per `path`, `query`, `cookie`, `status`, `body` e `flag`. Fa eccezione `status:"402"` accanto a `gowuwu.Fail`, che non ha il prefisso del canale perché lo status sta nel core (sezione 4).
 - I tag delle altre librerie non cambiano niente per i canali, anche se contengono un `=`, come `jsonschema:"title=Todo"`.
 
 **Se però sbagli il nome del canale**, come in `htpp:"header=X-Token"`, sembra il tag di un'altra libreria:
@@ -320,6 +320,8 @@ Delete todo 7? [y/N] y
 $ todoapp todo delete 8 --yes
 ```
 
+`--yes` e `--help` sono riservate: un'opzione con uno di questi nomi blocca l'avvio. `--help` mostra l'aiuto di tutta l'app, di un gruppo (`todoapp todo --help`) o di un comando (`todoapp todo delete --help`), e non esegue niente. Vale anche `-h`. Per usare uno di questi testi come valore di un'opzione serve l'`=`, come in `--title=--help`.
+
 `Confirm` prepara la domanda, e la CLI la fa solo se l'input è valido. Se serve una conferma anche su MCP, si usa `r.Confirm(...)` in `MCP(r *mcp.Request) error`. Se più comandi usano lo stesso input, il metodo vale per tutti.
 
 | Canale | Input | Output |
@@ -369,11 +371,11 @@ type TodoCommands interface {
 
 - Un errore ha **status, codice e messaggio**. Il codice è per i client, il messaggio per le persone.
 - Tra `[]` si scrive il nome della struct stessa: codice e messaggio vengono da lì. `TodoNotFound` diventa `todo_not_found` e `"todo not found"`.
-- Gli shortcut sono `Invalid` (400), `Unauthenticated` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `Limited` (429), `Unavailable` (503) e `Timeout` (504). Per gli altri status si usa `gowuwu.Fail` con il tag `status`.
+- Gli shortcut sono `Invalid` (400), `Unauthenticated` (401), `Forbidden` (403), `NotFound` (404), `Conflict` (409), `Limited` (429), `Unavailable` (503) e `Timeout` (504). Per gli altri status si usa `gowuwu.Fail` con il tag `status`. Uno shortcut ha già il suo, quindi lì quel tag blocca l'avvio.
 - Accanto a `gowuwu.Fail` o a uno shortcut, `code` e `message` cambiano codice e messaggio. `code` serve anche a tenere lo stesso codice quando si rinomina la struct. Per un messaggio che dipende dai dati si scrive `Error()`.
 - **Lo status sta nel core**, perché non riguarda solo HTTP. Gli altri canali lo traducono a modo loro, per esempio in un exit code sulla CLI o in un errore del tool su MCP.
 
-**Un errore con dei dati** ha dei campi. Segue le regole degli output: i campi con `http:"header=..."` diventano header, gli altri vanno nella risposta:
+**Un errore con dei dati** ha dei campi. Quelli con `http:"header=..."` diventano header, gli altri vanno nella risposta. A differenza degli output, `result` non serve e gli altri campi restano senza tag:
 
 ```go
 type TooManyTodos struct {
@@ -390,7 +392,7 @@ type TooManyTodos struct {
 - Nel comando si può restituire qualsiasi `error`, anche avvolto con `%w`. Chi chiama usa `errors.Is(err, todos.TodoNotFound{})` o `errors.AsType[todos.TooManyTodos](err)`.
 - Una regola non ha una firma, quindi i suoi errori si scrivono dopo di lei: `a.Wrap(member, NotAMember{})` (sezione 6).
 - **Non compilano:** un semplice `error` nella firma passata ad `Add`, un tipo che non è un errore, errori diversi o in un altro ordine tra interfaccia e implementazione.
-- **Bloccano l'avvio:** un nome sbagliato tra `[]`, uno status mancante, un codice non valido, due errori di un comando con lo stesso codice.
+- **Bloccano l'avvio:** un nome sbagliato tra `[]`, uno status mancante, il tag `status` accanto a uno shortcut, un codice non valido, due errori di un comando con lo stesso codice.
 
 Su HTTP un errore è `application/problem+json`:
 
@@ -706,7 +708,7 @@ Senza un canale, questi comandi si possono comunque chiamare con `Call`.
 1. `NewApp` chiama i `Setup` delle estensioni in `App`. Poi il codice aggiunge comandi, regole e altre estensioni.
 2. Build esegue tutti gli `Each`.
 3. I canali calcolano nomi, percorsi, parametri e OpenAPI. Poi girano i `Ready`.
-4. Girano gli `Init`. Con `--help` non girano, così non serve un DB.
+4. Se gli argomenti chiedono l'aiuto della CLI, l'app lo mostra e si ferma. Altrimenti girano gli `Init`. Così l'aiuto non ha bisogno di un DB.
 5. Con degli argomenti, `Main` esegue il comando della CLI. Senza argomenti, se c'è almeno uno `Start`, partono tutti.
 6. Alla fine si chiudono le risorse, partendo dall'ultima aperta.
 
@@ -777,13 +779,13 @@ a.Start(func(ctx context.Context) error {
 
 - **Comandi:** `Add`, `Call`, `Command`, `CheckAll`, un'implementazione che cambia un solo comando e due valori della stessa interfaccia in due rami.
 - **Tag e output:** i tag validi, i blocchi all'avvio della sezione 3 e la lettura del tag giusto su ogni canale, nei comandi e nelle regole.
-- **Errori nella firma:** status, messaggio, dati, header, `errors.Is`, `errors.AsType`, errori del DB con `%w` ed errori non dichiarati.
+- **Errori nella firma:** status, messaggio, un codice scelto con il tag `code`, dati, header, `errors.Is`, `errors.AsType`, errori del DB con `%w` ed errori non dichiarati.
 - **Regole:** ordine, input, stessi valori del comando e 401 prima degli errori dell'input. I tentativi di falsificare il login da body, query, MCP, CLI, WebSocket e coda sono tutti bloccati.
 - **`Exposed` e `cmd.Wrap`:** stesso risultato con l'estensione prima o dopo i canali, anche con `Command` e `Handle`. Le regole aggiunte leggono path, query e header, e in OpenAPI ci sono solo sul comando scelto. Se `Each` cambia un nome, CLI, MCP e OpenAPI usano quello nuovo.
 - **Estensioni:** `auth`, `ops` e `health`. `auth` e `ops` funzionano anche in un'app con la sola CLI e non dipendono da nessun canale né da `net/http`.
-- **Avvio:** `Init` prima di `Start` e chiusura alla fine. `Init` non gira con `--help`. `Exec`, usata da `Run`, dà errore su un ramo, come `Handler` e `Spec`.
+- **Avvio:** `Init` prima di `Start` e chiusura alla fine. `Init` non gira con l'aiuto della CLI, nemmeno con `session me --help`. `Exec`, usata da `Run`, dà errore su un ramo, come `Handler` e `Spec`.
 - **HTTP:** status, header, cookie, lista, CSV, `Handle` e `Mount`.
-- **CLI:** conferma, opzioni con un altro nome e logout senza mostrare il cookie.
+- **CLI:** aiuto, conferma, opzioni con un altro nome e logout senza mostrare il cookie.
 - **MCP e cron:** chiamate MCP via HTTP, riuscite e con errori, e cron con `@every`.
 - **Canali fissi:** da un altro modulo, importare `internal/channel` o passare altri valori alle sue funzioni non compila.
 - **Coda:** `Start` e `Call`, con messaggi simulati.
@@ -794,7 +796,7 @@ a.Start(func(ctx context.Context) error {
 
 - stream, MCP via stdio e cron con orari in cinque parti, che il prototipo accetta ma non esegue;
 - WebSocket con il login tramite cookie, un browser, una libreria o HTTP/2;
-- il `oneOf` in TypeScript e un codice valido scelto con il tag `code` e un metodo `Error()` scritto a mano.
+- il `oneOf` in TypeScript e un metodo `Error()` scritto a mano.
 
 MCP è solo una base: per esempio, non ha ancora `initialize` né le sessioni. La validazione conosce solo `required`, `min`, `max` e `omitempty`. Le altre parti che mancano sono nella sezione 10.
 
@@ -812,7 +814,7 @@ func run[O any, T L](f func() (O, Err[T])) (O, error) {
 
 Succede anche con `v, err = f()` verso risultati con un nome. Con `v, err := f()` e poi `return v, err` funziona, quindi il framework fa così. Anche le forme normali dei comandi funzionano. Il rischio resta per chi scrive codice generico sopra `Err`.
 
-Per vederlo si lancia `go test -v` in [`prototypes/v0.2/checks/go-error-bug`](prototypes/v0.2/checks/go-error-bug/): le righe con `ok=false` sono i casi sbagliati. Va ridotto a un esempio minimo e provato con altre versioni di Go e gotip. Poi va cercato tra le issue di Go e, se non c'è, segnalato. Il test va anche aggiunto alla CI. **Per scegliere la sintassi non serve aspettare la correzione.**
+Per vederlo si lancia `go test -v` in [`prototypes/v0.2/checks/go-error-bug`](prototypes/v0.2/checks/go-error-bug/): le righe con `ok=false` sono i casi sbagliati. Va ridotto a un esempio minimo e provato con altre versioni di Go e gotip. Poi va cercato tra le issue di Go e, se non c'è, segnalato. Il test va anche aggiunto alla CI.
 
 ### 2. Cosa fanno `Init`, `Start` e `Config` su un ramo?
 
