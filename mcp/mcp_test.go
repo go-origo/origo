@@ -339,6 +339,15 @@ func TestJSONRPCErrors(t *testing.T) {
 		}
 		wantCode(t, w.Body.Bytes(), tc.code)
 	}
+	// invalid or unparseable IDs must return null rather than echoing invalid values
+	for _, body := range []string{
+		`{"0000000":"000","id":{ }`,
+		`{"jsonrpc":"2.0","id":{},"method":"ping"}`,
+	} {
+		if r := parse(t, post(h, body).Body.Bytes()); string(r.ID) != "null" || r.Error == nil {
+			t.Fatalf("%s: id = %s, err = %+v, want id=null and error", body, r.ID, r.Error)
+		}
+	}
 	// omitted jsonrpc is accepted; the id is echoed
 	if r := parse(t, post(h, `{"id":7,"method":"ping"}`).Body.Bytes()); string(r.ID) != "7" || r.Error != nil {
 		t.Fatalf("no jsonrpc: %+v", r)

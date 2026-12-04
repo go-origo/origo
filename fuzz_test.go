@@ -1,0 +1,110 @@
+package gowuwu
+
+import (
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
+)
+
+func FuzzChannelTagCheck(f *testing.F) {
+	for _, tag := range []string{
+		"",
+		`json:"value" http:"query=q" cli:"flag=value" mcp:"header=X-Value"`,
+		`http:"cookie=session"`,
+		`http:"status=201,202"`,
+		`http:"header=Set-Cookie" result:"*"`,
+		`http:"path=" json:"id"`,
+		`http:"bad=tag" http:"query=again"`,
+		`http:"unterminated`,
+	} {
+		f.Add(tag)
+	}
+	f.Fuzz(func(_ *testing.T, tag string) {
+		for _, use := range []channel.Use{channel.Input, channel.Output, channel.Error, channel.ErrorStatus} {
+			_ = channel.Check(reflect.StructTag(tag), use)
+		}
+	})
+}
+
+func FuzzReadJSON(f *testing.F) {
+	type item struct {
+		Count int `json:"count"`
+	}
+	type payload struct {
+		Name  string        `json:"name"`
+		Delay time.Duration `json:"delay"`
+		Items []*item       `json:"items"`
+	}
+	plan, err := New(App{}).n.compileInput(reflect.TypeFor[payload](), true)
+	if err != nil {
+		f.Fatal(err)
+	}
+	set := NewFieldSet(plan.fields)
+	for _, data := range []string{
+		"",
+		`{}`,
+		`{"name":"sync","delay":"250ms","items":[null,{"count":7}]}`,
+		`{"delay":123,"items":[{"extra":true}]}`,
+		`{"name":"first","name":"second"}`,
+		`{"unknown":true}`,
+		`{"name":`,
+		`null`,
+		`[]`,
+	} {
+		f.Add([]byte(data))
+	}
+	f.Fuzz(func(_ *testing.T, data []byte) {
+		read, err := ReadJSONSet(channel.Key{}, data, set)
+		if err != nil {
+			return
+		}
+		src := source{req: channel.Request{Read: read}}
+		var dst payload
+		_ = src.decode(reflect.ValueOf(&dst).Elem(), plan.channels["http"].sources)
+	})
+}
+
+func FuzzValidation(f *testing.F) {
+	type rules struct {
+		Required string        `json:"required" validate:"required"`
+		Optional string        `json:"optional" validate:"omitempty,len=3"`
+		Min      string        `json:"min" validate:"min=1"`
+		Max      string        `json:"max" validate:"max=500"`
+		Gt       float64       `json:"gt" validate:"gt=-1.5"`
+		Gte      int64         `json:"gte" validate:"gte=-100"`
+		Lt       float64       `json:"lt" validate:"lt=3.5"`
+		Lte      time.Duration `json:"lte" validate:"lte=1m"`
+		Choice   string        `json:"choice" validate:"oneof=green blue"`
+		Email    string        `json:"email" validate:"email"`
+		URL      string        `json:"url" validate:"url"`
+		UUID     string        `json:"uuid" validate:"uuid"`
+		Alpha    string        `json:"alpha" validate:"alpha"`
+		Alphanum string        `json:"alphanum" validate:"alphanum"`
+		Numeric  string        `json:"numeric" validate:"numeric"`
+		ASCII    string        `json:"ascii" validate:"ascii"`
+		Start    string        `json:"start" validate:"startswith=pre"`
+		End      string        `json:"end" validate:"endswith=fix"`
+		Contains string        `json:"contains" validate:"contains=mid"`
+	}
+	type payload struct {
+		Rules []*rules `json:"rules"`
+	}
+	plan, err := New(App{}).n.compileInput(reflect.TypeFor[payload](), true)
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, s := range []string{"", "π", "green", "123", "prefixmidfix", "ada@example.org", "https://example.org/a", "550e8400-E29B-41d4-A716-446655440000"} {
+		f.Add(s, 1.25, int64(-2), int64(time.Second))
+	}
+	f.Add("\xff", -4.25, int64(-1<<63), int64(1<<63-1))
+	f.Fuzz(func(_ *testing.T, s string, n float64, i, nanos int64) {
+		in := payload{Rules: []*rules{nil, {
+			Required: s, Optional: s, Min: s, Max: s, Gt: n, Gte: i, Lt: n,
+			Lte: time.Duration(nanos), Choice: s, Email: s, URL: s, UUID: s,
+			Alpha: s, Alphanum: s, Numeric: s, ASCII: s, Start: s, End: s, Contains: s,
+		}}}
+		_ = plan.channels[""].validate(reflect.ValueOf(in))
+	})
+}

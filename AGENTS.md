@@ -1,0 +1,90 @@
+# AGENTS.md
+
+Operational guide for AI coding agents and contributors working on `github.com/gowuwu/gowuwu`.
+For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
+
+## Project Architecture & Package Boundaries
+
+`gowuwu` is a zero-dependency Go 1.27 command execution framework that binds typed Go functions once and runs them consistently across HTTP (+ OpenAPI 3.1.0), CLI, MCP (stdio & Streamable HTTP), and direct typed `Call`.
+
+| Package | Path | Responsibility | Dependency Rules |
+| --- | --- | --- | --- |
+| `gowuwu` | `.` (`app.go`, `command.go`, `errors.go`, `input.go`, `validate.go`, `output.go`, `run.go`, `schema.go`) | Core DSL (`Core[S]`, `Ext[S]`, `New`), build-time reflection & plan compilation, execution pipeline, middleware, resolvers, 20-rule recursive validation, typed error categories, JSON Schema generation, and `Run`/`Exec` lifecycle | Imports only Go stdlib, `internal/channel`, and `openapi`. **Never** imports `web`, `cli`, or `mcp`. |
+| `internal/channel` | `internal/channel/channel.go` | Sealed `channel.Key` capability token, `Raw`/`Request` transport contracts, `HTTPMounter`/`HTTPReceiver` mounting hooks, struct tag validation (`Check`, `Tag`, `Tagged`, `IsOutside`), and shared `encoding/json/v2` helpers (`JSONOptions`, `MarshalJSON*`, `UnmarshalJSON`) | Stdlib only. Internal package prevents third-party packages from implementing `gowuwu.Channel`. |
+| `openapi` | `openapi/openapi.go` | OpenAPI 3.1.0 & JSON Schema 2020-12 data types (`Document`, `Operation`, `Schema`, `SecurityScheme`, etc.) | Stdlib only. Shared by `gowuwu`, `web`, and extensions (`OnOpenAPI`) without transport coupling. |
+| `web` | `web/web.go`, `web/openapi.go` | HTTP `net/http` transport (`web.New`, `web.Handler`, `web.Spec`), RFC 9457 `application/problem+json` error encoding, OpenAPI 3.1.0 document generation, graceful drain-then-cancel shutdown, and `HTTPReceiver` mounting | Imports `gowuwu`, `internal/channel`, `openapi`, and stdlib. |
+| `cli` | `cli/cli.go` | Command-line transport (`cli.New`), flag & positional argument parsing, `--` handling, built-in `help`/`--help`/`-h` rendering, indented JSON output | Imports `gowuwu`, `internal/channel`, and stdlib. |
+| `mcp` | `mcp/mcp.go` | Model Context Protocol (version `2025-03-26`) JSON-RPC 2.0 transport (`mcp.New`, `mcp.Handler`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, `Origin` validation, `Mcp-Session-Id` sessions, `HTTPMounter` integration) | Imports `gowuwu`, `internal/channel`, and stdlib. |
+| `examples/todoapp` | `examples/todoapp/` (`app`, `auth`, `money`, `ops`, `todos`, `main.go`) | Reference multi-channel application demonstrating extensions, fail-closed auth (`Set` + `OnBuild`), custom `Type`/`Rule`, `InTransform`, `Validate`, `time.Duration`, cookies, CSV export, nested `Call`, and `ExitCode` | Example consumer; demonstrates strict separation of domain commands from transport packages. |
+
+## Development Workflow & `just` Commands
+
+All standard developer tasks are defined in [`Justfile`](Justfile):
+
+| Command | Purpose |
+| --- | --- |
+| `just test` | Run `go test ./...` |
+| `just test-race` | Run `go test -race -count=1 ./...` |
+| `just test-cover` | Run race-enabled tests with atomic coverage and print per-function summary |
+| `just bench` | Run all benchmarks with `-benchmem` |
+| `just fuzz` | Discover and run short (`3s`) fuzz sweeps across all `Fuzz*` targets (`just fuzz 10s` for longer runs) |
+| `just fmt` / `just fmt-check` | Format Go files with `gofmt` or fail with a diff if unformatted |
+| `just vet` | Run `go vet ./...` |
+| `just lint` | Run `golangci-lint run ./...` using `.golangci.yml` (v2 schema) |
+| `just check` | Fast local gate: `fmt-check`, `vet`, `lint`, `test` |
+| `just build` | Verify `go build ./...` and `go build -o /dev/null ./examples/todoapp` |
+| `just ci` | Full local CI parity (`fmt-check`, `vet`, `lint`, `test`, `test-race`, `test-cover`, non-optimized `TestErrorIdentity`, `build`) |
+| `just release-check` | Validate `.golangci.yml` (`golangci-lint config verify`) and `.goreleaser.yml` (`goreleaser check`) |
+
+## Coding Conventions
+
+Follow the Go guidelines maintained for this repository (when present under `docs/go/`):
+- [Style Guide](docs/go/STYLE_GUIDE.md)
+- [Architecture Guide](docs/go/ARCHITECTURE.md)
+- [Patterns Guide](docs/go/PATTERNS.md)
+- [Linting Guide](docs/go/LINTING.md)
+
+Core engineering conventions enforced across the codebase:
+- **Target Go 1.27 stdlib**: Use modern Go features cleanly (`encoding/json/v2`, `encoding/json/jsontext`, `errors.AsType`, `reflect.TypeFor`, `Type.Fields()`, `slices`, `maps`, `iter.Seq2`, `strings.SplitSeq`, `crypto/rand.Text`, `context.WithoutCancel`).
+- **Clear error diagnostics**: Build-time failures record source `file:line` via `n.caller()` (skipping framework and extension frames) and aggregate with `errors.Join`.
+- **Sealed first-party contracts**: Transport-only hooks take `channel.Key` as their first parameter so external packages cannot forge or implement `Channel`.
+- **Fail-closed defaults**: Unbound exported input fields, unknown JSON object keys, undeclared failures, mixed tagged/untagged outputs, and conflicting shared fields must fail at `Build()` or return safe errors rather than silently leaking or accepting untrusted input.
+
+## Critical Rule: Go 1.27.4 `Result[L]` Error-Conversion Bug
+
+On Go 1.27.4, directly returning a generic function call whose return type is `Result[L]` from a function returning `error` can break interface identity (`==`, `errors.Is`, `errors.AsType`, and type assertions), particularly under certain compiler/optimization combinations:
+
+```go
+// WRONG — breaks error identity on Go 1.27.4:
+return f(ctx, in)
+
+// REQUIRED — assign to a local variable first:
+out, err := f(ctx, in)
+return out, err
+```
+
+Apply this pattern everywhere `Result[L]` is converted to `error` (commands, middleware, resolvers, and generic wrappers in `app.go` and `command.go`). Always verify changes touching error or execution paths with:
+
+```bash
+go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
+```
+
+## Performance & Zero-Dependency Rules
+
+1. **Zero external runtime dependencies**: `go.mod` must remain stdlib-only. Never pull in third-party validation, routing, CLI, OpenAPI, or MCP libraries.
+2. **Build-time reflection, hot-path execution**: Inspect struct tags, build `inputPlan`, compile validation rules (`compileFieldValidation`), precompute `FieldSet`, pre-build `web` OpenAPI bytes and `mcp` `tools/list` JSON once during `Build()`. Avoid repeated tag parsing, regex compilation, or schema building per request.
+3. **Shared JSON marshaling/unmarshaling**: Always use `channel.MarshalJSON`, `channel.MarshalJSONWrite`, `channel.MarshalJSONEncode`, and `channel.UnmarshalJSON` (backed by `channel.JSONOptions()`) so `time.Duration` consistently encodes/decodes as Go duration strings across core, HTTP, CLI, and MCP.
+4. **Minimize hot-path allocations**: Reuse pooled buffers (`sync.Pool` in `web`), inline fixed-size arrays (`slots [4]resolverSlot`, `stepActive [8]atomic.Bool` in `call`), single-index fast path (`fieldAt`), and lazy map initialization (`active *map[validationVisit]bool` in `validate.go`).
+
+## Testing Requirements
+
+- **Unit & integration tests**: Keep table-driven tests beside each package (`*_test.go`) and cross-transport parity tests in `transport_integration_test.go`.
+- **Race safety**: Run `just test-race` before committing; concurrent execution tests (including concurrent `Call`, resolver caching, and HTTP/MCP sessions) must be race-free.
+- **Error identity**: Run `go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...`.
+- **Fuzzing & benchmarks**: Run `just fuzz` when modifying parsers, tag checkers, validators, HTTP/CLI/MCP decoders, or JSON handling; run `just bench` to check allocation regressions on hot paths.
+
+## Collaboration Rules
+
+- **Respect package boundaries**: Never introduce circular imports or transport leakage into the root `gowuwu` package or domain command packages.
+- **No undocumented architectural drift**: Major design trade-offs belong in [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) and open questions in [`ROADMAP.md`](ROADMAP.md).
+- **Clean working tree**: Never leave temporary build binaries, untracked `coverage.out` files, or unformatted Go files in commits.

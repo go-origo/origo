@@ -202,11 +202,15 @@ func decode(body []byte) (request, *rpcError) {
 	var req request
 	if err := channel.UnmarshalJSON(body, &req); err != nil {
 		if jsontext.Value(body).IsValid() {
-			return req, errInvalidRequest
+			return request{}, errInvalidRequest
 		}
-		return req, errParse
+		return request{}, errParse
 	}
-	if (req.Version != "" && req.Version != "2.0") || req.Method == "" || !validID(req.ID) {
+	if !validID(req.ID) {
+		req.ID = nil
+		return req, errInvalidRequest
+	}
+	if (req.Version != "" && req.Version != "2.0") || req.Method == "" {
 		return req, errInvalidRequest
 	}
 	return req, nil
@@ -215,19 +219,25 @@ func decode(body []byte) (request, *rpcError) {
 // validID accepts what JSON-RPC allows: a string, a number or null (or no id at all).
 func validID(id jsontext.Value) bool {
 	id = bytes.TrimSpace(id)
-	return len(id) == 0 || id[0] == '"' || id[0] == '-' || id[0] >= '0' && id[0] <= '9' || string(id) == "null"
+	if len(id) == 0 {
+		return true
+	}
+	if !id.IsValid() {
+		return false
+	}
+	return id[0] == '"' || id[0] == '-' || id[0] >= '0' && id[0] <= '9' || string(id) == "null"
 }
 
 func isNotification(req request) bool { return len(bytes.TrimSpace(req.ID)) == 0 }
 
-// encode answers a request. The id is null when the request had none.
+// encode answers a request. The id is null when the request had none or was invalid.
 func encode(id jsontext.Value, result jsontext.Value, e *rpcError) []byte {
-	if len(bytes.TrimSpace(id)) == 0 {
+	if len(bytes.TrimSpace(id)) == 0 || !validID(id) {
 		id = jsontext.Value("null")
 	}
 	b, err := channel.MarshalJSON(response{Version: "2.0", ID: id, Result: result, Error: e})
 	if err != nil { // only a bad result can fail: say so instead of staying silent
-		b, _ = channel.MarshalJSON(response{Version: "2.0", ID: id, Error: &rpcError{-32603, "internal error"}})
+		b, _ = channel.MarshalJSON(response{Version: "2.0", ID: jsontext.Value("null"), Error: &rpcError{-32603, "internal error"}})
 	}
 	return b
 }
