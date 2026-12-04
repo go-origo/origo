@@ -35,21 +35,23 @@ func (c *cache[V]) get(t reflect.Type, read func(reflect.Type) V) V {
 //	http:"header=X", cli, mcp   only what these channels say, if there is no json
 //	ext:"auth"                  a resolver, never a client
 type Field struct {
-	Name     string // "" without json
-	Type     reflect.Type
-	Tag      reflect.StructTag
-	Required bool
-	ext      string
-	isExt    bool
-	rules    []rule
-	index    []int
+	Name      string // "" without json
+	Type      reflect.Type
+	Tag       reflect.StructTag
+	Required  bool
+	ext       string
+	isExt     bool
+	rules     []rule
+	index     []int
+	singleIdx int
 }
 
 type rule struct{ name, arg string }
 
 type inputType struct {
-	fields []Field
-	err    error
+	fields   []Field
+	embedded []reflect.Type
+	err      error
 }
 
 var inputTypes cache[*inputType]
@@ -85,16 +87,20 @@ func (in *inputType) read(top, t reflect.Type, at []int) {
 		ext, isExt := sf.Tag.Lookup("ext")
 		name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
 		tagged := channel.Tagged(sf.Tag)
-		f := Field{Name: name, Type: sf.Type, Tag: sf.Tag, ext: ext, isExt: isExt, index: index}
+		f := Field{Name: name, Type: sf.Type, Tag: sf.Tag, ext: ext, isExt: isExt, index: index, singleIdx: singleIndex(index)}
 		if err := channel.Check(sf.Tag, channel.Input); err != nil {
 			in.fail("%v.%s: %w", top, sf.Name, err)
 			continue
 		}
 		switch {
+		case sf.Anonymous && sf.Type.Kind() == reflect.Pointer:
+			in.fail("%v.%s: embedded pointer fields are not supported", top, sf.Name)
+			continue
 		case sf.Anonymous && !isExt && name == "" && !tagged:
 			if sf.Type.Kind() != reflect.Struct {
 				in.fail("%v.%s: only a struct can be embedded in an input", top, sf.Name)
 			} else {
+				in.embedded = append(in.embedded, sf.Type)
 				in.read(top, sf.Type, index)
 			}
 			continue
@@ -121,13 +127,8 @@ func (in *inputType) read(top, t reflect.Type, at []int) {
 			in.fail("%v.%s (%v) can't come from a header, a cookie or a flag: use a simple type", top, sf.Name, sf.Type)
 			continue
 		}
-		if rules := sf.Tag.Get("validate"); rules != "" {
-			for r := range strings.SplitSeq(rules, ",") {
-				key, arg, _ := strings.Cut(r, "=")
-				f.rules = append(f.rules, rule{key, arg})
-				f.Required = f.Required || key == "required"
-			}
-		}
+		f.rules = readRules(sf.Tag)
+		f.Required = slices.ContainsFunc(f.rules, func(r rule) bool { return r.name == "required" })
 		in.fields = append(in.fields, f)
 	}
 }
@@ -148,13 +149,24 @@ func (s *shared) nested(top, t reflect.Type, seen map[reflect.Type]bool) error {
 	case reflect.Pointer, reflect.Slice, reflect.Array:
 		return s.nested(top, t.Elem(), seen)
 	case reflect.Struct:
-		if reads(t) {
-			return nil
-		}
 	default:
 		return nil
 	}
+	custom := reads(t)
+	var customSeen map[reflect.Type]bool
+	if custom {
+		customSeen = map[reflect.Type]bool{t: true}
+	}
 	for f := range t.Fields() {
+		if f.Anonymous && f.Type.Kind() == reflect.Pointer {
+			return fmt.Errorf("%v.%s: embedded pointer fields are not supported", t, f.Name)
+		}
+		if custom {
+			if err := s.checkResolverTypes(top, f.Type, customSeen); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := channel.Check(f.Tag, channel.Input); err != nil {
 			return wrapField(t, f, err)
 		}
@@ -170,6 +182,30 @@ func (s *shared) nested(top, t reflect.Type, seen map[reflect.Type]bool) error {
 		}
 		if err := s.nested(top, f.Type, seen); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkResolverTypes walks the representation of types filled by custom decoders.
+func (s *shared) checkResolverTypes(top, t reflect.Type, seen map[reflect.Type]bool) error {
+	if seen[t] {
+		return nil
+	}
+	seen[t] = true
+	if err := s.onlyResolver(top, t); err != nil {
+		return err
+	}
+	switch t.Kind() {
+	case reflect.Map:
+		return errors.Join(s.checkResolverTypes(top, t.Key(), seen), s.checkResolverTypes(top, t.Elem(), seen))
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		return s.checkResolverTypes(top, t.Elem(), seen)
+	case reflect.Struct:
+		for f := range t.Fields() {
+			if err := s.checkResolverTypes(top, f.Type, seen); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -235,11 +271,18 @@ type source struct {
 	own     reflect.Value // only in Call
 }
 
+type inTransformer interface{ InTransform(context.Context) error }
+type inValidator interface{ Validate(context.Context) error }
+
 // inputPlan holds the input metadata and resolver bindings checked by Build.
-// The same plan drives view aggregation and runtime filling.
 type inputPlan struct {
-	fields    []Field
-	resolvers []inputResolver
+	typ            reflect.Type
+	fields         []Field
+	resolvers      []inputResolver
+	channels       map[string]inputChannel
+	hasInTransform bool
+	hasValidate    bool
+	isEmpty        bool
 }
 
 type inputResolver struct {
@@ -247,52 +290,146 @@ type inputResolver struct {
 	resolver *resolver
 }
 
+type inputChannel struct {
+	sources    []fieldSource
+	validation []fieldValidation
+	shown      map[string]string
+}
+
+type fieldSource struct {
+	field           *Field
+	outside, target string
+	shown, want     string
+	setText         textSetter
+}
+
 func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
 	info := inputInfo(t)
-	p := &inputPlan{fields: info.fields}
+	p := &inputPlan{
+		typ:            t,
+		fields:         info.fields,
+		channels:       make(map[string]inputChannel, 1+len(channel.Names)),
+		hasInTransform: reflect.PointerTo(t).Implements(reflect.TypeFor[inTransformer]()),
+		hasValidate:    reflect.PointerTo(t).Implements(reflect.TypeFor[inValidator]()),
+	}
 	errs := []error{info.err}
-	for _, f := range p.fields {
+	for _, embedded := range info.embedded {
+		errs = append(errs, s.onlyResolver(t, embedded))
+	}
+	var sources []fieldSource
+	var validation []fieldValidation
+	nested := map[reflect.Type]*valueValidation{}
+	for i := range p.fields {
+		f := &p.fields[i]
 		if f.isExt {
 			key := resolverKey{f.ext, f.Type}
 			if r := s.resolvers[key]; r != nil {
-				p.resolvers = append(p.resolvers, inputResolver{f, r})
+				p.resolvers = append(p.resolvers, inputResolver{*f, r})
 			} else {
 				errs = append(errs, fmt.Errorf("%v: no resolver gives ext:%q of type %v", t, f.ext, f.Type))
 			}
 			continue
 		}
-		errs = append(errs, s.nested(t, f.Type, map[reflect.Type]bool{}), s.checkRules(t, f))
+		errs = append(errs, s.nested(t, f.Type, map[reflect.Type]bool{}))
 		if !own && f.Name != "" && channel.IsOutside(f.Tag) {
 			errs = append(errs, fmt.Errorf("%v.%s: a middleware or resolver header, cookie or flag cannot also have json", t, f.Name))
 		}
+		sources = append(sources, fieldSource{field: f, want: "must be " + describe(f.Type), setText: compileText(f.Type, nil)})
+		v, err := s.compileFieldValidation(t, *f, nested)
+		errs = append(errs, err)
+		validation = append(validation, v)
 	}
+	for _, ch := range append([]string{""}, channel.Names...) {
+		p.channels[ch] = compileInputChannel(ch, sources, validation)
+	}
+	// A typed Call can carry private or JSON-ignored state even when there are no bound fields.
+	p.isEmpty = t.Kind() == reflect.Struct && t.NumField() == 0 && len(p.fields) == 0 &&
+		len(p.resolvers) == 0 && !p.hasInTransform && !p.hasValidate
 	return p, errors.Join(errs...)
+}
+
+func compileInputChannel(ch string, sources []fieldSource, validation []fieldValidation) inputChannel {
+	var out inputChannel
+	for i, src := range sources {
+		f := src.field
+		kind, name, _ := channel.Tag(f.Tag, ch)
+		src.shown = f.Name
+		if name != "" {
+			src.shown = name
+		}
+		switch {
+		case outsideKind(kind):
+			src.outside, src.target = kind, name
+		case f.Name != "":
+			src.target = f.Name
+		}
+		if src.target != "" {
+			out.sources = append(out.sources, src)
+		}
+		if v := validation[i]; (len(v.rules) != 0 || v.nested != nil) && (ch == "" || src.target != "") {
+			v.name = src.shown
+			out.validation = append(out.validation, v)
+		}
+		if f.Name != "" && src.shown != f.Name {
+			if out.shown == nil {
+				out.shown = map[string]string{}
+			}
+			out.shown[f.Name] = src.shown
+		}
+	}
+	return out
+}
+
+func singleIndex(index []int) int {
+	if len(index) == 1 {
+		return index[0]
+	}
+	return -1
+}
+
+func fieldAt(v reflect.Value, singleIdx int, index []int) reflect.Value {
+	if singleIdx >= 0 {
+		return v.Field(singleIdx)
+	}
+	return v.FieldByIndex(index)
 }
 
 // fill resolves dependencies before reading client fields. It restores them
 // after InTransform so trusted values survive both decoding and transformation.
 func (c *call) fill(ctx context.Context, in any, plan *inputPlan) error {
+	if plan.isEmpty {
+		return nil
+	}
 	v := reflect.ValueOf(in).Elem()
+	ch := plan.channels[c.src.channel]
 	for _, binding := range plan.resolvers {
 		if _, err := c.resolve(ctx, binding.resolver); err != nil {
 			return err
 		}
 	}
-	if err := c.src.decode(ctx, v, plan.fields); err != nil {
+	if c.src.own.IsValid() {
+		c.src.fromCall(ctx, v, c.copies[plan.typ])
+	} else if err := c.src.decode(v, ch.sources); err != nil {
 		return err
 	}
 	if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
 		return err
 	}
-	if transform, ok := in.(interface{ InTransform(context.Context) error }); ok {
-		if err := transform.InTransform(ctx); err != nil {
+	if plan.hasInTransform {
+		if err := in.(inTransformer).InTransform(ctx); err != nil {
 			return err
 		}
 		if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
 			return err
 		}
 	}
-	return plan.validate(c.s, c.src.channel, v)
+	if err := ch.validate(v); err != nil {
+		return err
+	}
+	if plan.hasValidate {
+		return ch.validateHook(ctx, in.(inValidator))
+	}
+	return nil
 }
 
 func (c *call) writeResolved(ctx context.Context, v reflect.Value, bindings []inputResolver) error {
@@ -301,7 +438,8 @@ func (c *call) writeResolved(ctx context.Context, v reflect.Value, bindings []in
 		if err != nil {
 			return err
 		}
-		v.FieldByIndex(binding.field.index).Set(value)
+		f := binding.field
+		fieldAt(v, f.singleIdx, f.index).Set(value)
 	}
 	return nil
 }
@@ -310,27 +448,19 @@ func outsideKind(kind string) bool {
 	return kind == "header" || kind == "cookie" || kind == "flag"
 }
 
-// decode reads every field except the ones with ext.
-func (src *source) decode(ctx context.Context, in reflect.Value, fields []Field) error {
-	if src.own.IsValid() {
-		return src.fromCall(ctx, in, fields)
-	}
+func (src *source) decode(in reflect.Value, fields []fieldSource) error {
 	var bad []FieldError
 	for _, f := range fields {
-		if f.isExt {
-			continue
-		}
 		var raw channel.Raw
 		var ok bool
 		var err error
-		kind, name, tagged := channel.Tag(f.Tag, src.channel)
 		switch {
-		case tagged && outsideKind(kind):
+		case f.outside != "":
 			if src.req.Outside != nil {
-				raw.Text, ok = src.req.Outside(kind, name)
+				raw.Text, ok = src.req.Outside(f.outside, f.target)
 			}
-		case f.Name != "" && src.req.Read != nil:
-			raw, ok, err = src.req.Read(f.Name)
+		case src.req.Read != nil:
+			raw, ok, err = src.req.Read(f.target)
 		}
 		if err != nil {
 			if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
@@ -338,19 +468,34 @@ func (src *source) decode(ctx context.Context, in reflect.Value, fields []Field)
 			}
 			return &readError{err}
 		}
-		if ok && set(in.FieldByIndex(f.index), raw) != nil {
-			bad = append(bad, FieldError{f.shown(src.channel), "must be " + describe(f.Type)})
+		if ok && f.set(fieldAt(in, f.field.singleIdx, f.field.index), raw) != nil {
+			bad = append(bad, FieldError{f.shown, f.want})
 		}
 	}
 	return ValidationErrors(bad...)
 }
 
-// fromCall copies the input of Call. A middleware or a resolver gets the one of WithInput,
-// but a field that the command has too always has the same value.
-func (src *source) fromCall(ctx context.Context, in reflect.Value, fields []Field) error {
+type fieldCopy struct{ dst, src *Field }
+
+func compileCopies(dst, src *inputPlan) []fieldCopy {
+	var copies []fieldCopy
+	for i := range dst.fields {
+		f := &dst.fields[i]
+		for j := range src.fields {
+			o := &src.fields[j]
+			if f.Name != "" && f.Name == o.Name && f.Type == o.Type {
+				copies = append(copies, fieldCopy{f, o})
+			}
+		}
+	}
+	return copies
+}
+
+// fromCall applies WithInput first, then copies the fields shared with the command.
+func (src *source) fromCall(ctx context.Context, in reflect.Value, copies []fieldCopy) {
 	if in.Type() == src.own.Type() {
 		in.Set(src.own)
-		return nil
+		return
 	}
 	given, _ := ctx.Value(givenKey{}).(*givenInput)
 	for g := given; g != nil; g = g.parent {
@@ -359,14 +504,9 @@ func (src *source) fromCall(ctx context.Context, in reflect.Value, fields []Fiel
 			break
 		}
 	}
-	for _, f := range fields {
-		for _, o := range inputInfo(src.own.Type()).fields {
-			if f.Name != "" && f.Name == o.Name {
-				in.FieldByIndex(f.index).Set(src.own.FieldByIndex(o.index))
-			}
-		}
+	for _, pair := range copies {
+		fieldAt(in, pair.dst.singleIdx, pair.dst.index).Set(fieldAt(src.own, pair.src.singleIdx, pair.src.index))
 	}
-	return nil
 }
 
 type givenKey struct{}
@@ -382,67 +522,98 @@ func WithInput[I any](ctx context.Context, in I) context.Context {
 	return context.WithValue(ctx, givenKey{}, &givenInput{value: reflect.ValueOf(&in).Elem(), parent: parent})
 }
 
-// shown is the name that the client knows, such as a header's.
-func (f Field) shown(ch string) string {
-	if _, name, ok := channel.Tag(f.Tag, ch); ok && name != "" {
-		return name
-	}
-	return f.Name
-}
-
-func set(v reflect.Value, raw channel.Raw) error {
+func (f fieldSource) set(v reflect.Value, raw channel.Raw) error {
 	if raw.JSON != nil {
 		return channel.UnmarshalJSON(raw.JSON, v.Addr().Interface(), json.RejectUnknownMembers(true))
 	}
 	if len(raw.Text) == 0 {
 		return errors.New("no value")
 	}
-	if u, ok := v.Addr().Interface().(encoding.TextUnmarshaler); ok {
-		return u.UnmarshalText([]byte(raw.Text[0]))
+	if f.setText == nil {
+		return errors.New("cannot be read from text")
 	}
-	s := raw.Text[0]
-	var err error
+	return f.setText(v, raw.Text)
+}
+
+type textSetter func(reflect.Value, []string) error
+
+func compileText(t reflect.Type, path []reflect.Type) textSetter {
 	switch {
-	case v.Kind() == reflect.Slice:
-		v.Set(reflect.MakeSlice(v.Type(), len(raw.Text), len(raw.Text)))
-		for i, s := range raw.Text {
-			err = errors.Join(err, set(v.Index(i), channel.Raw{Text: []string{s}}))
+	case slices.Contains(path, t):
+		return nil
+	case reflect.PointerTo(t).Implements(textUnmarshalerT):
+		return func(v reflect.Value, text []string) error {
+			return v.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text[0]))
 		}
-	case v.Kind() == reflect.Pointer:
-		v.Set(reflect.New(v.Type().Elem()))
-		err = set(v.Elem(), raw)
-	case v.Type() == durationT:
-		var d time.Duration
-		d, err = time.ParseDuration(s)
-		v.SetInt(int64(d))
-	case v.Kind() == reflect.String:
-		v.SetString(s)
-	case v.Kind() == reflect.Bool:
-		var b bool
-		b, err = strconv.ParseBool(s)
-		v.SetBool(b)
-	case v.CanInt():
-		var n int64
-		n, err = strconv.ParseInt(s, 10, v.Type().Bits())
-		v.SetInt(n)
-	case v.CanUint():
-		var n uint64
-		n, err = strconv.ParseUint(s, 10, v.Type().Bits())
-		v.SetUint(n)
-	case v.CanFloat():
-		var n float64
-		n, err = strconv.ParseFloat(s, v.Type().Bits())
-		v.SetFloat(n)
-	default:
-		return fmt.Errorf("%v cannot be read from text", v.Type())
+	case t == durationT:
+		return func(v reflect.Value, text []string) error {
+			d, err := time.ParseDuration(text[0])
+			v.SetInt(int64(d))
+			return err
+		}
 	}
-	return err
+	switch k := t.Kind(); {
+	case k == reflect.Pointer || k == reflect.Slice:
+		elem := compileText(t.Elem(), append(path, t))
+		if elem == nil {
+			return nil
+		}
+		if k == reflect.Pointer {
+			return func(v reflect.Value, text []string) error {
+				v.Set(reflect.New(t.Elem()))
+				return elem(v.Elem(), text)
+			}
+		}
+		return func(v reflect.Value, text []string) error {
+			v.Set(reflect.MakeSlice(t, len(text), len(text)))
+			for i := range text {
+				if err := elem(v.Index(i), text[i:i+1]); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	case k == reflect.String:
+		return func(v reflect.Value, text []string) error {
+			v.SetString(text[0])
+			return nil
+		}
+	case k == reflect.Bool:
+		return func(v reflect.Value, text []string) error {
+			b, err := strconv.ParseBool(text[0])
+			v.SetBool(b)
+			return err
+		}
+	case k >= reflect.Int && k <= reflect.Int64:
+		bits := t.Bits()
+		return func(v reflect.Value, text []string) error {
+			n, err := strconv.ParseInt(text[0], 10, bits)
+			v.SetInt(n)
+			return err
+		}
+	case k >= reflect.Uint && k <= reflect.Uintptr:
+		bits := t.Bits()
+		return func(v reflect.Value, text []string) error {
+			n, err := strconv.ParseUint(text[0], 10, bits)
+			v.SetUint(n)
+			return err
+		}
+	case k == reflect.Float32 || k == reflect.Float64:
+		bits := t.Bits()
+		return func(v reflect.Value, text []string) error {
+			n, err := strconv.ParseFloat(text[0], bits)
+			v.SetFloat(n)
+			return err
+		}
+	}
+	return nil
 }
 
 func describe(t reflect.Type) string {
+	t = indirectType(t)
 	switch k := t.Kind(); {
-	case k == reflect.Pointer:
-		return describe(t.Elem())
+	case t == durationT:
+		return "a duration such as 1m30s"
 	case reads(t):
 		return "a valid value"
 	case k == reflect.Bool:
@@ -460,7 +631,30 @@ func describe(t reflect.Type) string {
 }
 
 // ReadJSON reads a JSON object with only these fields. Channels use it.
-func ReadJSON(_ channel.Key, data []byte, fields []Field) (func(field string) (channel.Raw, bool, error), error) {
+func ReadJSON(key channel.Key, data []byte, fields []Field) (func(field string) (channel.Raw, bool, error), error) {
+	return ReadJSONSet(key, data, NewFieldSet(fields))
+}
+
+// FieldSet stores the canonical names accepted in a JSON body.
+type FieldSet struct{ names map[string]struct{} }
+
+// NewFieldSet indexes the given fields for reuse across requests.
+func NewFieldSet(fields []Field) *FieldSet {
+	set := &FieldSet{names: make(map[string]struct{}, len(fields))}
+	for _, f := range fields {
+		if f.Name != "" {
+			set.names[f.Name] = struct{}{}
+		}
+	}
+	return set
+}
+
+// ReadJSONSet reads a JSON object and checks its keys against a precompiled field set.
+func ReadJSONSet(_ channel.Key, data []byte, set *FieldSet) (func(field string) (channel.Raw, bool, error), error) {
+	var known map[string]struct{}
+	if set != nil {
+		known = set.names
+	}
 	var all map[string]jsontext.Value
 	if data = bytes.TrimSpace(data); len(data) > 0 {
 		if data[0] != '{' || channel.UnmarshalJSON(data, &all) != nil {
@@ -469,7 +663,7 @@ func ReadJSON(_ channel.Key, data []byte, fields []Field) (func(field string) (c
 	}
 	var bad []FieldError
 	for key := range all {
-		if !slices.ContainsFunc(fields, func(f Field) bool { return f.Name == key }) {
+		if _, ok := known[key]; !ok {
 			bad = append(bad, FieldError{key, "is not a known field"})
 		}
 	}

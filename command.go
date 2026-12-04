@@ -22,6 +22,9 @@ type Command[I, O any] struct {
 	run  func(context.Context, source, View) (O, error)
 }
 
+// Info returns the registered command's metadata.
+func (c *Command[I, O]) Info() *Info { return c.info }
+
 // Call runs the command after a successful Build. It preserves the original
 // error and replaces ext fields with their resolved values.
 func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
@@ -43,6 +46,7 @@ type View struct {
 	errMap  map[reflect.Type]*Error
 	mws     []*middleware
 	nexts   []Next
+	copies  map[reflect.Type][]fieldCopy
 }
 
 // UsesExt reports whether a resolver is used by this view.
@@ -156,14 +160,14 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		ctx = context.WithValue(ctx, currentKey{}, Running{src.channel, info})
 		if len(v.mws) == 0 && len(info.s.resolverList) == 0 {
 			defer recoverCall(&err)
-			out, err = execute(ctx, &call{s: info.s, src: src})
+			out, err = execute(ctx, &call{src: src, copies: v.copies})
 			if err != nil {
 				var zero O
 				out = zero
 			}
 			return out, err
 		}
-		c := &call{s: info.s, src: src, mws: v.mws, nexts: v.nexts}
+		c := &call{src: src, copies: v.copies, mws: v.mws, nexts: v.nexts}
 		if n := len(info.s.resolverList) - len(c.slots); n > 0 {
 			c.extraSlots = make([]resolverSlot, n)
 		}
@@ -280,8 +284,8 @@ type resolverSlot struct {
 }
 
 type call struct {
-	s            *shared
 	src          source
+	copies       map[reflect.Type][]fieldCopy
 	slots        [4]resolverSlot
 	extraSlots   []resolverSlot
 	mws          []*middleware
@@ -386,6 +390,8 @@ type plan struct {
 	view     View
 	visiting []*resolver
 	seen     map[*resolver]bool
+	command  *inputPlan
+	owners   map[string]*inputPlan
 }
 
 func (c *Info) plan() error {
@@ -398,7 +404,11 @@ func (c *Info) plan() error {
 		if _, exposed := c.n.address[ch]; ch != "" && !exposed {
 			continue
 		}
-		p := &plan{s: c.s}
+		p := &plan{
+			s: c.s, command: c.input,
+			view:   View{copies: map[reflect.Type][]fieldCopy{}},
+			owners: map[string]*inputPlan{},
+		}
 		for _, n := range c.n.above() {
 			for _, m := range n.middlewares {
 				if m.channel != "" && m.channel != ch {
@@ -475,6 +485,11 @@ func (p *plan) resolver(r *resolver) error {
 
 func (p *plan) input(in *inputPlan) error {
 	var errs []error
+	if p.command != nil && in.typ != p.command.typ {
+		if _, ok := p.view.copies[in.typ]; !ok {
+			p.view.copies[in.typ] = compileCopies(in, p.command)
+		}
+	}
 	for _, r := range in.resolvers {
 		errs = append(errs, p.resolver(r.resolver))
 	}
@@ -501,6 +516,13 @@ func (p *plan) input(in *inputPlan) error {
 		if f.Name == "" {
 			continue
 		}
+		if p.owners != nil {
+			if owner := p.owners[f.Name]; owner == nil {
+				p.owners[f.Name] = in
+			} else if owner.typ != in.typ && (owner.hasInTransform || in.hasInTransform) {
+				errs = append(errs, fmt.Errorf("%v and %v share JSON field %q with InTransform; use a resolver instead of sharing the field", owner.typ, in.typ, f.Name))
+			}
+		}
 		i := slices.IndexFunc(p.view.Fields, func(x Field) bool { return strings.EqualFold(x.Name, f.Name) })
 		if i < 0 {
 			p.view.Fields = append(p.view.Fields, f)
@@ -525,7 +547,7 @@ func pathParam(segment string) (string, bool) {
 	if !strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}") {
 		return "", false
 	}
-	name := segment[1 : len(segment)-1]
+	name := strings.TrimSuffix(segment[1:len(segment)-1], "...")
 	if name == "" {
 		return "", false
 	}

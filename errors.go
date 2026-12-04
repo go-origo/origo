@@ -287,6 +287,10 @@ func readErrorType(t reflect.Type) *errorType {
 	}
 	bodyNames := map[string]bool{}
 	for f := range t.Fields() {
+		if f.Anonymous && f.Type.Kind() == reflect.Pointer {
+			e.err = errors.Join(e.err, fmt.Errorf("%v.%s: embedded pointer fields are not supported", t, f.Name))
+			continue
+		}
 		if f.Anonymous && isCategoryType(f.Type) {
 			e.categoryFields++
 			e.tag = f.Tag

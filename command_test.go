@@ -346,7 +346,7 @@ func TestSchemasAndCustomRule(t *testing.T) {
 	s := cli.built.Schemas("#/components/schemas/")
 	obj := s.Object(view.Fields)
 	named := s.Named()
-	if obj.Properties["node"].Ref != "#/components/schemas/node" || len(named) != 1 || named["node"].Properties["delay"].Format != "duration" {
+	if obj.Properties["node"].Ref != "#/components/schemas/node" || len(named) != 1 || named["node"].Properties["delay"].Example != "1m30s" {
 		t.Fatalf("unexpected object or named schema: %#v, %#v", obj, named)
 	}
 	if min := obj.Properties["title"].MinLength; min == nil || *min != 2 || !slices.Equal(obj.Required, []string{"title"}) {

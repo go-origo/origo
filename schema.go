@@ -3,6 +3,8 @@ package gowuwu
 import (
 	"encoding"
 	"encoding/json/v2"
+	"maps"
+	"math"
 	"path"
 	"reflect"
 	"slices"
@@ -27,9 +29,9 @@ func (s *Schemas) Named() map[string]*Schema {
 	out := map[string]*Schema{}
 	for done := -1; done != len(out); { // writing one can add others
 		done = len(out)
-		for name, t := range s.names {
+		for _, name := range slices.Sorted(maps.Keys(s.names)) {
 			if out[name] == nil {
-				out[name] = s.object(t)
+				out[name] = s.object(s.names[name], nil)
 			}
 		}
 	}
@@ -45,34 +47,98 @@ func (s *Schemas) Object(fields []Field) *Schema {
 			o.Required = append(o.Required, f.Name)
 		}
 	}
+	slices.Sort(o.Required)
 	return o
 }
 
-// Field is one field, with min and max.
+// Field describes a field and its validation constraints.
 func (s *Schemas) Field(f Field) *Schema {
-	o := *s.Type(f.Type)
+	return s.field(f, nil)
+}
+
+func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
+	o := *s.describe(f.Type, pathTypes)
+	base := indirectType(f.Type)
 	for _, r := range f.rules {
-		limit, err := strconv.ParseFloat(r.arg, 64)
-		if err != nil || r.name != "min" && r.name != "max" {
+		c, err := compileRule(r, f.Type, s.s.rules)
+		if err != nil {
 			continue
 		}
-		n := int(limit)
-		switch kind, low := sized(f.Type), r.name == "min"; {
-		case kind == "length" && low:
-			o.MinLength = &n
-		case kind == "length":
-			o.MaxLength = &n
-		case kind == "items" && low:
-			o.MinItems = &n
-		case kind == "items":
-			o.MaxItems = &n
-		case low:
-			o.Minimum = &limit
-		default:
-			o.Maximum = &limit
+		switch r.name {
+		case "min", "max", "len", "gt", "gte", "lt", "lte":
+			switch {
+			case base == durationT:
+				o.Description = strings.TrimSpace(o.Description + " Value " + c.message + ".")
+			case sized(base) == "length":
+				schemaLength(&o.MinLength, &o.MaxLength, c)
+			case sized(base) == "items":
+				schemaLength(&o.MinItems, &o.MaxItems, c)
+			default:
+				switch r.name {
+				case "min", "gte":
+					raise(&o.Minimum, c.number)
+				case "max", "lte":
+					lower(&o.Maximum, c.number)
+				case "gt":
+					raise(&o.ExclusiveMinimum, c.number)
+				case "lt":
+					lower(&o.ExclusiveMaximum, c.number)
+				}
+			}
+		case "oneof":
+			o.Enum = slices.Clone(c.options)
+		case "email":
+			o.Format = "email"
+		case "url":
+			o.Format = "uri"
+		case "uuid":
+			o.Format = "uuid"
 		}
 	}
+	if len(o.Enum) > 0 {
+		o.Enum = slices.Clone(o.Enum)
+		slices.Sort(o.Enum)
+		o.Enum = slices.Compact(o.Enum)
+	}
 	return &o
+}
+
+func schemaLength(minimum, maximum **int, r compiledRule) {
+	switch r.name {
+	case "min", "gte":
+		raise(minimum, r.length)
+	case "max", "lte":
+		lower(maximum, r.length)
+	case "len":
+		raise(minimum, r.length)
+		lower(maximum, r.length)
+	case "gt":
+		if r.length == math.MaxInt {
+			raise(minimum, r.length)
+			lower(maximum, 0)
+		} else {
+			raise(minimum, r.length+1)
+		}
+	case "lt":
+		if r.length == 0 {
+			raise(minimum, 1)
+			lower(maximum, 0)
+		} else {
+			lower(maximum, r.length-1)
+		}
+	}
+}
+
+func raise[T int | float64](bound **T, limit T) {
+	if *bound == nil || **bound < limit {
+		*bound = &limit
+	}
+}
+
+func lower[T int | float64](bound **T, limit T) {
+	if *bound == nil || **bound > limit {
+		*bound = &limit
+	}
 }
 
 var jsonWriters = []reflect.Type{reflect.TypeFor[json.Marshaler](), reflect.TypeFor[json.MarshalerTo]()}
@@ -92,7 +158,11 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	ptr := reflect.PointerTo(t)
 	switch k := t.Kind(); {
 	case t == durationT:
-		return &Schema{Type: "string", Format: "duration"}
+		return &Schema{
+			Type:    "string",
+			Pattern: `^-?([0-9]+(\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$`,
+			Example: "1m30s",
+		}
 	case t == timeT:
 		return &Schema{Type: "string", Format: "date-time"}
 	case k == reflect.Pointer:
@@ -118,7 +188,7 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	case k != reflect.Struct:
 		return &Schema{}
 	case t.Name() == "":
-		return s.object(t)
+		return s.object(t, append(pathTypes, t))
 	}
 	name := strings.NewReplacer("[", "_", "]", "", "/", "_", "*", "", ",", "_").Replace(t.Name())
 	if other := s.names[name]; other != nil && other != t {
@@ -132,8 +202,9 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	return &Schema{Ref: s.ref + name}
 }
 
-func (s *Schemas) object(t reflect.Type) *Schema {
+func (s *Schemas) object(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	o := &Schema{Type: "object", Properties: map[string]*Schema{}}
+	required := map[string]bool{}
 	var walk func(t reflect.Type)
 	walk = func(t reflect.Type) {
 		for f := range t.Fields() {
@@ -147,13 +218,18 @@ func (s *Schemas) object(t reflect.Type) *Schema {
 			case name == "":
 				name = f.Name
 			}
-			o.Properties[name] = s.Type(f.Type)
+			rules := readRules(f.Tag)
+			o.Properties[name] = s.field(Field{Name: name, Type: f.Type, rules: rules}, pathTypes)
 			opts := strings.Split(options, ",")
-			if !slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero") {
-				o.Required = append(o.Required, name)
-			}
+			required[name] = slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) ||
+				!slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero")
 		}
 	}
 	walk(t)
+	for _, name := range slices.Sorted(maps.Keys(required)) {
+		if required[name] {
+			o.Required = append(o.Required, name)
+		}
+	}
 	return o
 }
