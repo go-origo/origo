@@ -205,8 +205,10 @@ Development tasks are driven via [`Justfile`](Justfile):
 
 ```bash
 just check          # gofmt check, go vet, golangci-lint, go test
-just ci             # full local CI parity including -race, coverage, and non-optimized error identity test
+just ci             # full local CI parity including -race, coverage (+ coverage.html), and non-optimized error identity test
 just bench          # measures command dispatch, input decoding, validation, and HTTP/CLI/MCP throughput & allocations
+just stress         # HTTP & mounted MCP saturation stress test with oha
+just load           # constant-QPS HTTP & mounted MCP load test with latency correction (oha)
 just fuzz           # short fuzz sweeps across all Fuzz* targets
 just release-check  # verifies .golangci.yml and .goreleaser.yml
 ```

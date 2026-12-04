@@ -27,6 +27,80 @@ test-cover:
 bench:
     go test -run='^$' -bench=. -benchmem ./...
 
+[doc("Run HTTP/MCP stress tests against bench/stress using oha (max throughput).")]
+[group("Testing")]
+stress duration="5s" concurrency="50":
+    @just _oha-suite "{{ duration }}" "{{ concurrency }}" ""
+
+[doc("Run constant-rate HTTP/MCP load tests with coordinated-omission correction using oha.")]
+[group("Testing")]
+load qps="5000" duration="10s" concurrency="50":
+    @just _oha-suite "{{ duration }}" "{{ concurrency }}" "{{ qps }}"
+
+[private]
+_oha-suite duration concurrency qps:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v oha >/dev/null 2>&1; then
+        echo "oha not found in PATH. Install oha first (e.g. cargo install oha or distro package)." >&2
+        exit 1
+    fi
+    tmpdir=$(mktemp -d)
+    server_pid=""
+    cleanup() {
+        if [ -n "$server_pid" ] && kill -0 "$server_pid" 2>/dev/null; then
+            kill -TERM "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+        fi
+        rm -rf "$tmpdir"
+    }
+    trap cleanup EXIT
+
+    go build -o "$tmpdir/stress" ./bench/stress
+    "$tmpdir/stress" -addr=127.0.0.1:0 -quiet >"$tmpdir/addr" 2>"$tmpdir/server.log" &
+    server_pid=$!
+
+    addr=""
+    for _ in $(seq 1 100); do
+        if [ -s "$tmpdir/addr" ]; then
+            addr=$(head -n1 "$tmpdir/addr")
+            break
+        fi
+        if ! kill -0 "$server_pid" 2>/dev/null; then
+            cat "$tmpdir/server.log" >&2
+            exit 1
+        fi
+        sleep 0.05
+    done
+    if [ -z "$addr" ]; then
+        echo "stress server did not become ready in time" >&2
+        cat "$tmpdir/server.log" >&2
+        exit 1
+    fi
+
+    oha_flags=(--no-tui -z "{{ duration }}" -w -c "{{ concurrency }}" --stats-success-breakdown)
+    if [ -n "{{ qps }}" ]; then
+        oha_flags+=(-q "{{ qps }}" --latency-correction)
+    fi
+
+    echo "==> GET /jobs/{id}?limit=10 (http://${addr})"
+    oha "${oha_flags[@]}" "http://${addr}/jobs/42?limit=10"
+
+    echo "==> POST /jobs (JSON bind + validation)"
+    oha "${oha_flags[@]}" -m POST -T application/json \
+        -d '{"name":"alpha","delay":"25ms","priority":3}' \
+        "http://${addr}/jobs"
+
+    if [ -z "{{ qps }}" ]; then
+        echo "==> GET /errors/{id} (RFC 9457 problem+json)"
+        oha "${oha_flags[@]}" "http://${addr}/errors/42"
+    fi
+
+    echo "==> POST /mcp (mounted Streamable HTTP tools/call)"
+    oha "${oha_flags[@]}" -m POST -T application/json \
+        -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"job_create","arguments":{"name":"alpha","delay":"25ms","priority":3}}}' \
+        "http://${addr}/mcp"
+
 [doc("Run short fuzz sweeps across every package that defines Fuzz* targets.")]
 [group("Testing")]
 fuzz fuzztime="3s":
