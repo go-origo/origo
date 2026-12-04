@@ -1,8 +1,8 @@
 # Contributing to gowuwu
 
-Thank you for contributing to `gowuwu`! This guide covers local setup, workflow commands, coding standards, testing expectations, and pull request conventions.
+Here is the local setup, task runner commands, coding rules, and PR checklist for `gowuwu`.
 
-Participation in this project is governed by our [Code of Conduct](CODE_OF_CONDUCT.md).
+Participation in this project follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Prerequisites
 
@@ -23,19 +23,19 @@ just ci
 
 Common [`Justfile`](Justfile) recipes:
 
-- `just fmt` — format Go files with `gofmt -w .`
-- `just fmt-check` — verify formatting without modifying files
-- `just vet` — run `go vet ./...`
-- `just lint` — run `golangci-lint run ./...`
-- `just test` — run `go test ./...`
-- `just test-race` — run `go test -race -count=1 ./...`
-- `just test-cover` — run race-enabled coverage report (`coverage.out`)
-- `just bench` — run benchmarks with allocation reporting (`-benchmem`)
-- `just fuzz` — run short (`3s`) fuzz sweeps across all discovered `Fuzz*` targets (`just fuzz 15s` to extend)
-- `just build` — verify all packages and `examples/todoapp` build cleanly
-- `just check` — fast local check (`fmt-check`, `vet`, `lint`, `test`)
-- `just ci` — full local CI suite
-- `just release-check` — validate `.golangci.yml` and `.goreleaser.yml`
+- `just fmt`: format Go files with `gofmt -w .`
+- `just fmt-check`: check formatting without modifying files
+- `just vet`: run `go vet ./...`
+- `just lint`: run `golangci-lint run ./...`
+- `just test`: run `go test ./...`
+- `just test-race`: run `go test -race -count=1 ./...`
+- `just test-cover`: run race-enabled coverage report (`coverage.out`)
+- `just bench`: run benchmarks with allocation reporting (`-benchmem`)
+- `just fuzz`: run short (`3s`) fuzz sweeps across all discovered `Fuzz*` targets (`just fuzz 15s` to extend)
+- `just build`: compile all packages and `examples/todoapp` without errors
+- `just check`: fast local check (`fmt-check`, `vet`, `lint`, `test`)
+- `just ci`: full local CI suite
+- `just release-check`: check `.golangci.yml` and `.goreleaser.yml`
 
 ## Coding Conventions
 
@@ -47,7 +47,7 @@ Common [`Justfile`](Justfile) recipes:
 - **Precompile during `Build()`**: Avoid runtime reflection, regex compilation, or struct-tag parsing on per-request hot paths.
 - **Use shared JSON helpers**: Call `channel.MarshalJSON*` / `channel.UnmarshalJSON` so `time.Duration` and `encoding/json/v2` behavior stay uniform across channels.
 - **Preserve Go 1.27 `Result[L]` error identity**: Always assign generic calls returning `Result[L]` to a local variable before returning as `error` (see [AGENTS.md](AGENTS.md) and [ADR-008](docs/ARCHITECTURE_DECISIONS.md#adr-008-go-127-resultl-interface-conversion-workaround)).
-- **Document exported symbols**: Every exported type, function, method, and constant should have concise, idiomatic GoDoc.
+- **Document exported symbols, skip obvious noise**: Put concise, idiomatic GoDoc on every package and exported symbol. Outside GoDoc, comment only non-obvious *why* invariants, and avoid decorative banners or comments that restate *what* the code does.
 
 See also [AGENTS.md](AGENTS.md) and the Go standards under `docs/go/` when present.
 
@@ -66,13 +66,13 @@ See also [AGENTS.md](AGENTS.md) and the Go standards under `docs/go/` when prese
 
 We use [Conventional Commits](https://www.conventionalcommits.org/) (consumed by [`.goreleaser.yml`](.goreleaser.yml) to generate release changelogs):
 
-- `feat(scope): ...` — new user-facing capability
-- `fix(scope): ...` — bug fix
-- `perf(scope): ...` — performance or allocation improvement
-- `docs(scope): ...` — documentation changes
-- `test(scope): ...` — tests, fuzz targets, or benchmarks
-- `refactor(scope): ...` — code restructuring without behavior change
-- `chore(scope): ...` — tooling, CI, or maintenance
+- `feat(scope): ...`: new user-facing capability
+- `fix(scope): ...`: bug fix
+- `perf(scope): ...`: performance or allocation improvement
+- `docs(scope): ...`: documentation changes
+- `test(scope): ...`: tests, fuzz targets, or benchmarks
+- `refactor(scope): ...`: code restructuring without behavior change
+- `chore(scope): ...`: tooling, CI, or maintenance
 
 ## Pull Request Checklist
 

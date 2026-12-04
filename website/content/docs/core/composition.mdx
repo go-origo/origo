@@ -22,7 +22,7 @@ Every chain starts from the app or a branch and **must close** with either `.Com
 - **Frozen after `Build()`**: Attempting to add commands, middleware, resolvers, or hooks after `Build()` panics with the caller site.
 
 <Callout type="warn">
-  Channel-scoped middleware (<code>.WithHTTP</code>, <code>.WithCLI</code>, <code>.WithMCP</code>) must cover at least one command exposed on that channel; otherwise <code>Build()</code> fails instead of silently running dead middleware.
+  Channel-scoped middleware (<code>.WithHTTP</code>, <code>.WithCLI</code>, <code>.WithMCP</code>) must match at least one command exposed on that channel, or <code>Build()</code> fails.
 </Callout>
 
 ## Middleware Scoping
@@ -34,7 +34,7 @@ Every chain starts from the app or a branch and **must close** with either `.Com
 | `.WithCLI(mw)` | CLI executions only | `cli` view & help/flags only |
 | `.WithMCP(mw)` | MCP tool calls only | `mcp` view & tool `inputSchema` only |
 
-Inside middleware, call `next(ctx)` cleanly at most once per step (sequential retries after failures are allowed; concurrent `next(ctx)` calls fail fail-closed):
+Inside middleware, call `next(ctx)` at most once per step. Sequential retries after failures are allowed, while concurrent `next(ctx)` calls fail closed:
 
 ```go
 app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
@@ -57,10 +57,10 @@ create := v1.HTTP("POST /todos").Command(todo.Create)
 out, err := create.Call(ctx, NewTodo{Title: "Write docs"})
 ```
 
-- Original Go error values returned by commands, middleware, or resolvers are **preserved verbatim** on `Call` (unlike transport invocations, which sanitize undeclared failures to `core.Internal`).
-- To pass middleware or resolver inputs programmatically, attach them with `core.WithInput(ctx, mwInput)`. Outer `WithInput` values are cleared once consumed so nested `create.Call(...)` invocations inside another command stay isolated.
+- Original Go error values returned by commands, middleware, or resolvers stay intact on `Call`. Transport calls convert undeclared failures to `core.Internal`.
+- To pass middleware or resolver inputs programmatically, attach them with `core.WithInput(ctx, mwInput)`. Outer `WithInput` values clear once consumed so nested `create.Call(...)` calls inside another command stay isolated.
 
 ## Process Lifecycle: `Run()` vs `Exec()`
 
-- `app.Run() error` listens for `SIGINT` and `SIGTERM` via `signal.NotifyContext`, resets handling cleanly with `context.AfterFunc(ctx, stop)`, delegates `os.Args[1:]` to `Exec`, and returns `nil` if termination came solely from cancellation. It **never calls `os.Exit`**, allowing `defer` cleanups in `main` to finish.
-- `app.Exec(ctx, args...) error` runs `Build()`, checks `Help` / CLI / MCP subcommands when arguments are present, or starts `web.Serve` when `args` is empty.
+- `app.Run() error` listens for `SIGINT` and `SIGTERM` via `signal.NotifyContext`, resets signal handling with `context.AfterFunc(ctx, stop)`, hands `os.Args[1:]` to `Exec`, and returns `nil` when cancellation alone stopped execution. It **never calls `os.Exit`**, allowing `defer` cleanups in `main` to finish.
+- `app.Exec(ctx, args...) error` runs `Build()`, checks `Help`, CLI, and MCP subcommands when arguments are present, or starts `web.Serve` when `args` is empty.

@@ -13,7 +13,6 @@ import (
 	"github.com/gowuwu/gowuwu/openapi"
 )
 
-// document builds the OpenAPI 3.1.0 document and returns it as JSON.
 func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) {
 	schemas := b.Schemas("#/components/schemas/")
 	doc := &openapi.Document{
@@ -105,7 +104,6 @@ func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
 		if out.Result == nil || !isContentType(f) {
 			continue
 		}
-		// Raw bytes or text, written as they are, with the type that the output names.
 		contentType, fallback := f.Tag.Get("default"), ""
 		switch out.Result {
 		case reflect.TypeFor[[]byte]():
@@ -124,7 +122,6 @@ func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
 	return r
 }
 
-// headerSchema describes how a header value is written: text, except for plain scalars.
 func headerSchema(s *core.Schemas, t reflect.Type) *openapi.Schema {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -141,7 +138,6 @@ func headerSchema(s *core.Schemas, t reflect.Type) *openapi.Schema {
 	return s.Type(t)
 }
 
-// errors adds one reply for each status, with the exact codes.
 func (e *endpoint) errors(op *openapi.Operation, s *core.Schemas, errs []*core.Error) {
 	byStatus := map[int][]*core.Error{}
 	for _, x := range errs {

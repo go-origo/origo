@@ -108,8 +108,6 @@ func (Timeout[T]) failure() (Category, reflect.Type) { return CategoryTimeout, r
 
 func textOf[T any]() string { return errorInfo(reflect.TypeFor[T]()).message }
 
-// ---- signatures
-
 // Result is the same as error, but its type says which errors a function returns.
 type Result[L failures] interface{ error }
 
@@ -172,8 +170,6 @@ func (list8[A, B, C, D, E, F, G, H]) list() []Failure {
 	return append(list7[A, B, C, D, E, F, G]{}.list(), zero[H]())
 }
 
-// ---- what channels see
-
 // Error is what a channel can show.
 type Error struct {
 	Category Category
@@ -182,7 +178,7 @@ type Error struct {
 	Fields   []FieldError      // for an input that isn't valid
 	Tag      reflect.StructTag // beside the embedded category, such as http:"status=402"
 	Data     Failure           // the error itself, or nil
-	builtin  bool              // made by gowuwu, so it needs no signature
+	builtin  bool
 	typ      *errorType
 }
 
@@ -262,14 +258,13 @@ type errorType struct {
 	code, message  string
 	tag            reflect.StructTag
 	categoryFields int
-	body           []Field // with a json name
-	headers        []Field // with the tag of a channel
+	body           []Field
+	headers        []Field
 	err            error
 }
 
 var errorTypes cache[*errorType]
 
-// errorInfo reads a type once.
 func errorInfo(t reflect.Type) *errorType { return errorTypes.get(t, readErrorType) }
 
 var (
@@ -369,7 +364,6 @@ func wrapField(t reflect.Type, f reflect.StructField, err error) error {
 	return fmt.Errorf("%v.%s: %w", t, f.Name, err)
 }
 
-// words turns TodoNotFound into todo, not and found.
 func words(name string) (out []string) {
 	r := []rune(name)
 	start := 0
@@ -382,7 +376,6 @@ func words(name string) (out []string) {
 	return out
 }
 
-// declare checks an error of a signature.
 func declare(f Failure) (*Error, error) {
 	t := reflect.TypeOf(f)
 	if t == nil || t.Kind() != reflect.Struct {
@@ -434,7 +427,6 @@ func (c *Info) public(ctx context.Context, err error) (result error) {
 	return Internal
 }
 
-// readError is an error of the channel itself, such as a body that is too large.
 type readError struct{ error }
 
 // Body lists the fields that belong in the public payload.

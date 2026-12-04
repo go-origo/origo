@@ -63,7 +63,7 @@ type session struct {
 type Server struct {
 	cfg   Config
 	tools map[string]*tool
-	list  jsontext.Value // the tools/list result, built once by Attach
+	list  jsontext.Value
 
 	mu          sync.Mutex
 	sessions    map[string]*list.Element
@@ -219,7 +219,6 @@ var (
 	errNotInitialized  = &rpcError{-32002, "server not initialized"}
 )
 
-// decode parses one JSON-RPC request. The error is what to answer with.
 func decode(body []byte) (request, *rpcError) {
 	var req request
 	if err := channel.UnmarshalJSON(body, &req); err != nil {
@@ -238,7 +237,6 @@ func decode(body []byte) (request, *rpcError) {
 	return req, nil
 }
 
-// validID accepts what JSON-RPC allows: a string, a number or null (or no id at all).
 func validID(id jsontext.Value) bool {
 	id = bytes.TrimSpace(id)
 	if len(id) == 0 {
@@ -252,7 +250,6 @@ func validID(id jsontext.Value) bool {
 
 func isNotification(req request) bool { return len(bytes.TrimSpace(req.ID)) == 0 }
 
-// encode answers a request. The id is null when the request had none or was invalid.
 func encode(id jsontext.Value, result jsontext.Value, e *rpcError) []byte {
 	if len(bytes.TrimSpace(id)) == 0 || !validID(id) {
 		id = jsontext.Value("null")
@@ -272,8 +269,6 @@ func marshalResult(v any) jsontext.Value {
 	return b
 }
 
-// reply answers a request that decode accepted. It returns nil for a notification.
-// initialized is true when the request was a successful initialize.
 func (s *Server) reply(ctx context.Context, req request, header func(string) []string, ready bool) (resp []byte, initialized bool) {
 	if isNotification(req) {
 		return nil, false
@@ -364,8 +359,6 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	}
 	return text(string(b), false), nil
 }
-
-// ---- HTTP
 
 func (s *Server) httpHandler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
 
@@ -515,8 +508,6 @@ func writeJSON(w http.ResponseWriter, b []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(b)
 }
-
-// ---- stdio
 
 type stdioLine struct {
 	data     []byte

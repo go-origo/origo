@@ -173,7 +173,6 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// 1. HTTP: cookie + 201 + time.Duration + isolated from MCP's required "reason".
 			req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{"name":"sync","delay":"250ms"}`))
 			req.Header.Set("Authorization", "ada")
 			req.Header.Set("X-Client", "web-suite")
@@ -189,14 +188,12 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				t.Fatalf("unexpected cookies: %+v", cookies)
 			}
 
-			// 2. HTTP raw CSV export (CLI/MCP receive only the string result).
 			rec = httptest.NewRecorder()
 			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/export", nil))
 			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/csv" || rec.Body.String() != "id,name\n1,demo\n" {
 				t.Fatalf("HTTP export = %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 			}
 
-			// 3. Mounted MCP on the exact same web.Handler at /mcp (both POST initialize & tools/call).
 			initReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
 			rec = httptest.NewRecorder()
 			h.ServeHTTP(rec, initReq)
@@ -205,7 +202,6 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 			}
 			sid := rec.Header().Get("Mcp-Session-Id")
 
-			// Missing MCP reason must fail MCP call while unauthenticated requests fail auth first.
 			mcpNoAuth := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","unknown":1}}}`))
 			mcpNoAuth.Header.Set("Mcp-Session-Id", sid)
 			rec = httptest.NewRecorder()
@@ -223,7 +219,6 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				t.Fatalf("mounted MCP call failed: %d %s", rec.Code, rec.Body)
 			}
 
-			// 4. CLI on the same App (no MCP reason, no HTTP X-Client; supports --dryRun and duration flag).
 			cliOut.Reset()
 			err = app.Exec(context.Background(), "app", "job", "create", "nightly", "--delay=100ms", "--dryRun", "--token=cli-user")
 			if err != nil {
@@ -233,7 +228,6 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				t.Fatalf("unexpected CLI output: %s", cliOut.String())
 			}
 
-			// 5. CLI exit code mapping across categories.
 			for _, tc := range []struct {
 				args []string
 				code int
@@ -248,7 +242,6 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				}
 			}
 
-			// 6. Programmatic Command.Call shares core engine & validation, skips channel-only middleware.
 			before := authCalls.Load()
 			ctx := context.WithValue(context.Background(), authCtxKey{}, callerUser{Name: "queue-worker"})
 			out, err := create.Call(ctx, jobIn{Name: "batch", Delay: 50 * time.Millisecond})
@@ -259,7 +252,6 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				t.Fatalf("expected 1 resolver call for Command.Call, got delta %d", authCalls.Load()-before)
 			}
 
-			// 7. OpenAPI spec omits MCP-only reason & CLI-only dryRun while keeping HTTP params & 201 cookie.
 			spec, err := web.Spec(app)
 			if err != nil {
 				t.Fatal(err)
@@ -304,7 +296,6 @@ func TestIntegrationServeAndGracefulShutdown(t *testing.T) {
 		t.Fatalf("live HTTP export = (%d, %q, %v)", resp.StatusCode, body, err)
 	}
 
-	// Verify mounted MCP responds over live TCP socket as well.
 	mcpResp, err := http.Post("http://"+addr+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	if err != nil {
 		t.Fatal(err)

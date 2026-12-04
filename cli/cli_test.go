@@ -182,7 +182,6 @@ func TestEndOfFlags(t *testing.T) {
 			t.Errorf("%q: title = %q, want %q", tc.args, got.Title, tc.want)
 		}
 	}
-	// the title is supplied by the flag, so "--" values fill the next field
 	got := create(t, "--title", "Milk", "--", "--tag")
 	if got.Title != "Milk" || !slices.Equal(got.Tags, []string{"--tag"}) {
 		t.Errorf("got %+v", got)
@@ -198,7 +197,6 @@ func TestLongestPrefix(t *testing.T) {
 	if err != nil || !strings.Contains(out, `"list all"`) || !strings.Contains(out, `"y"`) {
 		t.Fatalf("out = %q, err = %v", out, err)
 	}
-	// not a longer command: "all" is a value of "todo list"
 	out, err = exec(t, "todo", "list", "other")
 	if err != nil || !strings.Contains(out, `"other"`) || !strings.Contains(out, `"list"`) {
 		t.Fatalf("out = %q, err = %v", out, err)
@@ -279,22 +277,18 @@ func TestHelpAligned(t *testing.T) {
 }
 
 func TestHelpIsNotTriggered(t *testing.T) {
-	// --help is the value of --title
 	if got := create(t, "--title", "--help"); got.Title != "--help" {
 		t.Errorf("title = %q", got.Title)
 	}
 	if got := create(t, "--title", "-h"); got.Title != "-h" {
 		t.Errorf("title = %q", got.Title)
 	}
-	// --help after "--" is a value
 	if got := create(t, "--", "--help"); got.Title != "--help" {
 		t.Errorf("title = %q", got.Title)
 	}
-	// --title=--help is a single token
 	if got := create(t, "--title=--help"); got.Title != "--help" {
 		t.Errorf("title = %q", got.Title)
 	}
-	// the output of help would contain "Commands:"
 	out, err := exec(t, "todo", "create", "--title", "--help")
 	if err != nil || strings.Contains(out, "Commands:") {
 		t.Errorf("out = %q, err = %v", out, err)

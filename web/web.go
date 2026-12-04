@@ -57,7 +57,7 @@ type Server struct {
 	mux      *http.ServeMux
 	handler  http.Handler
 	spec     []byte
-	paths    map[string]string // path -> where it was registered
+	paths    map[string]string
 	inFlight atomic.Int64
 }
 
@@ -283,31 +283,28 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	return nil
 }
 
-// ---- one route
-
 type endpoint struct {
 	cmd          *core.Info
 	view         core.View
 	out          *core.Output
 	method, path string
-	params       []param          // path and query
-	source       map[string]param // by field name; the body isn't here
+	params       []param
+	source       map[string]param
 	body         []core.Field
 	bodySet      *core.FieldSet
 	maxBody      int64
 	status       int
-	errStatus    map[string]int // HTTP status of each declared error, by code
-	contentType  bool           // the output sets Content-Type itself
+	errStatus    map[string]int
+	contentType  bool
 
 	hasPath, hasQuery, hasBody, hasOutside bool
 }
 
 type param struct {
 	core.Field
-	from, name string // name is how the client writes it
+	from, name string
 }
 
-// newEndpoint decides where every normal field comes from, once.
 func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	view, ok := cmd.For("http")
 	if !ok {
@@ -376,7 +373,6 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	return e, errors.Join(errs...)
 }
 
-// request is what one HTTP request gives to the command, read only when asked.
 type request struct {
 	e        *endpoint
 	w        http.ResponseWriter
@@ -458,8 +454,6 @@ func (q *request) readBody() (func(string) (channel.Raw, bool, error), error) {
 	return core.ReadJSONSet(channel.Key{}, data, q.e.bodySet)
 }
 
-// ---- responses
-
 var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 func getBuffer() *bytes.Buffer {
@@ -491,7 +485,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any) error {
 	if info.Result != nil {
 		result := info.Of(out)
 		var raw bool
-		if e.contentType { // the output names its own type: bytes and text go out as they are
+		if e.contentType {
 			switch x := result.(type) {
 			case []byte:
 				buf.Write(x)
@@ -522,7 +516,6 @@ var (
 	textT     = reflect.TypeFor[encoding.TextMarshaler]()
 )
 
-// writeHeader writes one tagged field. A zero value is replaced by def, a nil one is skipped.
 func writeHeader(w http.ResponseWriter, name string, v reflect.Value, def string) {
 	switch x := v.Interface().(type) {
 	case http.Cookie:
@@ -604,9 +597,6 @@ func textOf(x any) (string, bool) {
 	return "", false
 }
 
-// ---- errors
-
-// statuses is the only place with the HTTP status of a category.
 var statuses = map[core.Category]int{
 	core.CategoryInvalid:         http.StatusBadRequest,
 	core.CategoryUnauthenticated: http.StatusUnauthorized,
@@ -631,7 +621,6 @@ func statusOf(e *core.Error) int {
 	return http.StatusInternalServerError
 }
 
-// httpError exists only on HTTP, for what the channel itself rejects.
 type httpError struct {
 	status        int
 	code, message string
@@ -639,7 +628,6 @@ type httpError struct {
 
 func (e *httpError) Error() string { return e.message }
 
-// writeError replies with application/problem+json (RFC 9457).
 func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
 	var pub *core.Error
@@ -685,7 +673,6 @@ func writeProblemField(enc *jsontext.Encoder, name string, value jsontext.Token)
 	return enc.WriteToken(value)
 }
 
-// encodeProblem writes the object; pub adds its field errors and, with data, its own fields.
 func encodeProblem(buf *bytes.Buffer, status int, code, detail string, pub *core.Error, data bool) error {
 	enc := encPool.Get().(*jsontext.Encoder)
 	enc.Reset(buf)

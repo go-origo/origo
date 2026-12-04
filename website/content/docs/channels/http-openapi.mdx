@@ -3,7 +3,7 @@ title: HTTP & OpenAPI 3.1.0 (web)
 description: Serve typed commands over net/http with RFC 9457 errors, OpenAPI 3.1.0 generation, custom outputs, and graceful shutdown.
 ---
 
-The `web` package (`github.com/gowuwu/gowuwu/web`) compiles each command's HTTP view into a high-performance `net/http` handler and generates a deterministic OpenAPI 3.1.0 specification.
+The `web` package (`github.com/gowuwu/gowuwu/web`) compiles each command's HTTP view into a `net/http` handler and generates a fixed-order OpenAPI 3.1.0 specification.
 
 ## Configuration & Server Lifecycle
 
@@ -17,11 +17,11 @@ srv := web.New(web.Config{
 	ReadTimeout:       30 * time.Second, // default 30s
 	IdleTimeout:       60 * time.Second, // default 60s
 	ShutdownTimeout:   10 * time.Second, // default 10s
-	OpenAPIPath:       "/openapi.json",  // "-" disables route; web.Spec(app) still works
+	OpenAPIPath:       "/openapi.json",  // "-" disables the route, while web.Spec(app) still works
 })
 ```
 
-- `web.Handler(app)` builds the app and returns the `http.Handler` without opening a socket (ideal for tests or mounting on an outer router).
+- `web.Handler(app)` builds the app and returns the `http.Handler` without opening a socket (handy for tests or mounting inside an outer router).
 - `web.Spec(app)` returns the prebuilt, deterministically ordered OpenAPI 3.1.0 JSON bytes.
 - `Config.Middleware` wraps the entire mux (`Middleware[0]` outermost) for CORS, logging, or security headers.
 - `Config.OnReady(addr)` fires once the listener binds.
@@ -30,7 +30,7 @@ srv := web.New(web.Config{
 
 On `SIGINT` or `SIGTERM`:
 
-1. `web.Serve` stops accepting new connections and waits up to `ShutdownTimeout` using `http.Server.Shutdown` while in-flight requests finish normally (their request context is **not** canceled yet).
+1. `web.Serve` stops accepting new connections and waits up to `ShutdownTimeout` using `http.Server.Shutdown` while in-flight requests keep an active context and drain normally.
 2. If handlers remain after `ShutdownTimeout`, `web` cancels their `BaseContext` (and calls `Close()` on timeout), then waits briefly (`min(ShutdownTimeout/2, 2s)`) for tracked `inFlight` requests to unwind before returning `web.ErrShutdownTimeout`.
 
 ## Path Params, Queries, Headers, Cookies & Bodies

@@ -41,7 +41,6 @@ func readRules(tag reflect.StructTag) []rule {
 	return rules
 }
 
-// customRule is made by Rule.
 type customRule struct {
 	t     reflect.Type
 	check func(v any, arg string) error
@@ -85,7 +84,7 @@ func compileRule(r rule, t reflect.Type, rules map[string]customRule) (compiledR
 		case kind == "length" || kind == "items":
 			out.length, err = strconv.Atoi(r.arg)
 			if err != nil && (r.name == "min" || r.name == "max") {
-				// Phase 1 accepted whole-valued float literals for these two rules.
+				// Accept whole-valued float literals (e.g. "3.0") for min/max compatibility.
 				if n, parseErr := strconv.ParseFloat(r.arg, 64); parseErr == nil &&
 					n >= 0 && n < float64(math.MaxInt) && math.Trunc(n) == n {
 					out.length, err = int(n), nil

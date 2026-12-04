@@ -58,19 +58,16 @@ func TestSessionTTLExpirationAndSlidingRefresh(t *testing.T) {
 		t.Fatalf("ping at +3m = %d, want 200", w.Code)
 	}
 
-	// 6m after creation, only 3m since last activity -> still valid.
 	*now = now.Add(3 * time.Minute)
 	if w := doSessionRequest(h, http.MethodPost, s1, pingBody); w.Code != http.StatusOK {
 		t.Fatalf("ping at +6m (3m idle) = %d, want 200", w.Code)
 	}
 
-	// 5m after last activity -> expired.
 	*now = now.Add(5 * time.Minute)
 	if w := doSessionRequest(h, http.MethodPost, s1, pingBody); w.Code != http.StatusNotFound {
 		t.Fatalf("ping after TTL = %d, want 404", w.Code)
 	}
 
-	// DELETE of an expired session must also report 404 and purge it.
 	s2 := doSessionRequest(h, http.MethodPost, "", initBody).Header().Get(sessionHeader)
 	*now = now.Add(5 * time.Minute)
 	if w := doSessionRequest(h, http.MethodDelete, s2, ""); w.Code != http.StatusNotFound {
@@ -99,7 +96,6 @@ func TestSessionLRUEvictionAtCap(t *testing.T) {
 		t.Fatalf("ping s1 = %d", w.Code)
 	}
 
-	// Creating s4 evicts s2 instead of returning 503.
 	s4 := init()
 	if w := doSessionRequest(h, http.MethodPost, s2, pingBody); w.Code != http.StatusNotFound {
 		t.Fatalf("evicted s2 status = %d, want 404", w.Code)

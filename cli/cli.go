@@ -49,7 +49,7 @@ type command struct {
 type flag struct {
 	core.Field
 	name    string
-	outside bool // only from its own flag, never by position
+	outside bool
 	isBool  bool
 	isSlice bool
 }
@@ -182,15 +182,12 @@ func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 
 func isHelp(a string) bool { return a == "--help" || a == "-h" }
 
-// withPrefix returns the commands whose words start with prefix.
 func (c *CommandLine) withPrefix(prefix []string) []*command {
 	return slices.DeleteFunc(slices.Clone(c.cmds), func(x *command) bool {
 		return len(x.words) < len(prefix) || !slices.Equal(x.words[:len(prefix)], prefix)
 	})
 }
 
-// helpAt returns the index of a help flag in args, or -1. A help flag is not
-// after "--", and is not the value of a flag before it.
 func (cmd *command) helpAt(args []string) int {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -205,7 +202,7 @@ func (cmd *command) helpAt(args []string) int {
 			continue
 		}
 		if f := cmd.lookup(name); f != nil && !f.isBool {
-			i++ // the next argument is its value
+			i++
 		}
 	}
 	return -1
@@ -233,7 +230,6 @@ func (cmd *command) usage() string {
 	return s.String()
 }
 
-// find takes the longest name, and returns the other arguments.
 func (c *CommandLine) find(args []string) (found *command, rest []string) {
 	for _, cmd := range c.cmds {
 		n := len(cmd.words)
@@ -287,9 +283,8 @@ func (cmd *command) invalid(format string, a ...any) error {
 	return core.ChannelError(channel.Key{}, core.CategoryInvalid, "invalid_args", msg)
 }
 
-// parse splits args into flags and plain values, then maps them to input fields.
 func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside map[string][]string, err error) {
-	values := map[string][]string{} // by flag
+	values := map[string][]string{}
 	var plain []string
 	for len(args) > 0 {
 		arg := args[0]

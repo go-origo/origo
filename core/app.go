@@ -66,7 +66,7 @@ func (*Core[S]) Setup(*App) error { return nil }
 type shared struct {
 	channels     []Channel
 	channelNames map[string]Channel
-	nodes        []*node // chains
+	nodes        []*node
 	branches     []*node
 	cmds         []*Info
 	resolvers    map[resolverKey]*resolver
@@ -75,7 +75,7 @@ type shared struct {
 	types        map[reflect.Type]*Schema
 	onBuild      []func(*Info) error
 	openapi      []func(*openapi.Document)
-	skip         []string // methods of the extensions, for caller
+	skip         []string // extension method prefixes excluded from caller()
 	errs         []error
 	buildOnce    sync.Once
 	frozen       atomic.Bool
@@ -84,13 +84,12 @@ type shared struct {
 	buildErr     error
 }
 
-// node is the app, a branch or a chain. A chain becomes a command, or what is above a branch.
 type node struct {
 	*shared
 	parent      *node
 	at          string
 	middlewares []*middleware
-	address     map[string]string // by channel
+	address     map[string]string
 	meta        map[any]any
 	doc         Doc
 	chain       bool
@@ -223,7 +222,6 @@ func (n *node) fail(format string, args ...any) {
 	n.errs = append(n.errs, fmt.Errorf("%s: %w", n.caller(), fmt.Errorf(format, args...)))
 }
 
-// caller is the user's line: the first one outside the framework and the extensions.
 func (s *shared) caller() string {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
@@ -247,7 +245,6 @@ func (s *shared) isInsideFrame(fn string) bool {
 	return slices.ContainsFunc(s.skip, func(p string) bool { return strings.HasPrefix(fn, p) })
 }
 
-// change stops everything after Build.
 func (e *Ext[S]) change() *node {
 	if e.n == nil {
 		panic("gowuwu: this app was not made by New")
@@ -258,8 +255,6 @@ func (e *Ext[S]) change() *node {
 	return e.n
 }
 
-// open goes on with a chain, or starts one if this is the app or a branch. A chain never
-// changes the place where it started.
 func (e *Ext[S]) open() *Ext[S] {
 	n := e.change()
 	if n.chain {
@@ -275,8 +270,6 @@ func (e *Ext[S]) open() *Ext[S] {
 	x.self = spawn(*e.self, c)
 	return x
 }
-
-// ---- the chain
 
 func (e *Ext[S]) connect(ch, address string) *S {
 	x := e.open()
@@ -435,8 +428,6 @@ var (
 	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_"}
 )
 
-// ---- what else an extension, or the user, can add
-
 type resolverKey struct {
 	ext string
 	t   reflect.Type
@@ -593,8 +584,6 @@ func (c *Core[S]) OnBuild(f func(*Info) error) { c.Ext.OnBuild(f) }
 
 // OnOpenAPI registers an OpenAPI document hook.
 func (c *Core[S]) OnOpenAPI(f func(*openapi.Document)) { c.Ext.OnOpenAPI(f) }
-
-// ---- building
 
 // Built is what a channel gets from Build: the commands connected to it.
 type Built struct {

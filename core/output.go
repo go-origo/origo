@@ -17,8 +17,8 @@ type Output struct {
 	Result   reflect.Type // nil without a result
 	Headers  []Field      // Name is the header
 	Statuses []int
-	status   []int // its index
-	index    []int // of the result. nil if it is the whole output
+	status   []int
+	index    []int
 	err      error
 }
 
@@ -175,7 +175,6 @@ func implementsHeaderText(t reflect.Type) bool {
 		t.Implements(reflect.TypeFor[encoding.TextMarshaler]()) || ptr.Implements(reflect.TypeFor[encoding.TextMarshaler]())
 }
 
-// replyTags reports whether t has tags of a reply. deep looks everywhere inside it too.
 func replyTags(t reflect.Type, deep bool, seen map[reflect.Type]bool) bool {
 	if seen[t] {
 		return false

@@ -140,7 +140,6 @@ func callReq(name, args string) string {
 	return `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"` + name + `","arguments":` + args + `}}`
 }
 
-// stdio runs Main over the lines and returns the lines it wrote.
 func stdio(t *testing.T, cfg mcp.Config, lines ...string) []string {
 	t.Helper()
 	var out bytes.Buffer
@@ -178,7 +177,6 @@ func TestInitializeAndPing(t *testing.T) {
 	if r := parse(t, w.Body.Bytes()); string(r.Result) != "{}" || string(r.ID) != `"x"` {
 		t.Fatalf("ping = %s", w.Body)
 	}
-	// defaults
 	w = post(httpServer(t, mcp.Config{}), initReq)
 	if !strings.Contains(w.Body.String(), `"name":"gowuwu"`) || !strings.Contains(w.Body.String(), `"version":"0.4.0"`) {
 		t.Fatalf("defaults: %s", w.Body)
@@ -304,7 +302,6 @@ func TestHeadersOnHTTPAreIgnoredOnStdio(t *testing.T) {
 	if !strings.Contains(out.Content[0].Text, `"token":"secret"`) {
 		t.Fatalf("http header = %+v", out)
 	}
-	// a header can't be given as an argument
 	out = callTool(t, post(h, callReq("echo", `{"name":"bob","Token":"forged"}`)).Body.Bytes())
 	if !out.IsError {
 		t.Fatalf("forged argument = %+v", out)
@@ -348,7 +345,6 @@ func TestJSONRPCErrors(t *testing.T) {
 			t.Fatalf("%s: id = %s, err = %+v, want id=null and error", body, r.ID, r.Error)
 		}
 	}
-	// omitted jsonrpc is accepted; the id is echoed
 	if r := parse(t, post(h, `{"id":7,"method":"ping"}`).Body.Bytes()); string(r.ID) != "7" || r.Error != nil {
 		t.Fatalf("no jsonrpc: %+v", r)
 	}
@@ -417,7 +413,6 @@ func TestRequireInitialize(t *testing.T) {
 			t.Fatalf("after initialize: %s", line)
 		}
 	}
-	// ping is allowed before initialize
 	out = stdio(t, mcp.Config{RequireInitialize: true}, `{"id":1,"method":"ping"}`)
 	if parse(t, []byte(out[0])).Error != nil {
 		t.Fatalf("ping = %q", out)
@@ -538,7 +533,6 @@ func (b *syncBuf) len() int {
 	return b.buf.Len()
 }
 
-// signalReader reports when its Read returns, so the test can see the reading goroutine end.
 type signalReader struct {
 	r    io.Reader
 	done chan struct{}
@@ -587,7 +581,6 @@ func TestStdioShutdownOnCancel(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("Main did not return after cancel while In was blocked")
 	}
-	// once In is closed the reader goroutine ends too
 	_ = pw.Close()
 	select {
 	case <-in.done:
@@ -642,7 +635,6 @@ func TestResolverRunsBeforeArguments(t *testing.T) {
 			t.Fatalf("args %s: got %+v, want auth denied", args, out)
 		}
 	}
-	// Once authenticated, unknown arguments are rejected cleanly.
 	out := callTool(t, post(h, callReq("secure_echo", `{"name":"bob","evil":1}`), "Authorization", "ada").Body.Bytes())
 	if !out.IsError || !strings.Contains(out.Content[0].Text, "evil") {
 		t.Fatalf("authenticated unknown arg = %+v", out)

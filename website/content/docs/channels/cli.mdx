@@ -20,11 +20,11 @@ For an address like `.CLI("todo create")`:
 - **`--` separator**: Everything after `--` is treated strictly as positional argument values, even if starting with `--`.
 - **Outside flags** (`http:"header=..."`, `cli:"flag=..."` when marked outside, or non-JSON fields): Accepted only via their explicit `--flag` name, never positionally.
 - **Case-insensitive conflict guard**: Duplicate flag names (case-insensitive) or user flags named `--help` / `-h` fail `Build()`.
-- **Reserved commands**: Top-level `"help"` is always reserved; top-level `"mcp"` is reserved whenever the `mcp` channel is attached.
+- **Reserved commands**: Top-level `"help"` is always reserved. Top-level `"mcp"` is reserved whenever the `mcp` channel is attached.
 
 ## Help Output & Exit Codes
 
-Built-in help responds to `help`, `--help`, `-h`, `todo --help`, and `todo create --help` cleanly without running commands or requiring network connections.
+Built-in help responds to `help`, `--help`, `-h`, `todo --help`, and `todo create --help` without running commands or opening network connections.
 
 Map returned errors to process exit statuses with `core.ExitCode(err)`:
 

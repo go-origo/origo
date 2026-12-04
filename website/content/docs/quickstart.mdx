@@ -64,7 +64,7 @@ description: Install gowuwu and build a single command graph exposed over HTTP, 
     }
 
     func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err[NameTaken]) {
-    	// pure Go business logic
+    	// plain Go business logic
     }
     ```
   </Step>
@@ -103,7 +103,7 @@ description: Install gowuwu and build a single command graph exposed over HTTP, 
 
 ## Running the Reference `todoapp`
 
-The complete multi-channel example lives in [`examples/todoapp`](https://github.com/gowuwu/gowuwu/tree/main/examples/todoapp):
+See [`examples/todoapp`](https://github.com/gowuwu/gowuwu/tree/main/examples/todoapp) for the full multi-channel example:
 
 <Tabs items={['HTTP + OpenAPI', 'CLI', 'MCP (stdio)']}>
   <Tab value="HTTP + OpenAPI">

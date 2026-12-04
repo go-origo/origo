@@ -23,8 +23,8 @@ This guide merges the core practices from Effective Go, Uber's Go Style Guide, a
 - Avoid abbreviations unless common (`HTTP`, `ID`); keep consistent capitalization (`userID`).
 
 ## Comments & Documentation
-- Write package, type, function, and method comments as full sentences; start with the name being described.
-- Favor explaining why over what; keep comments in sync with code.
+- Write package, exported type, exported function, and exported method GoDoc comments as full sentences starting with the name being described.
+- Outside GoDoc, write comments only for non-obvious *why* invariants (subtle compiler workarounds, concurrency ordering, security/fail-closed rationales). Never add or keep decorative section banners (`// ----`), doc-style comments on obvious unexported helpers, or inline narration of *what* the code does; keep remaining comments in sync with code.
 - For Godoc examples, include small compilable snippets showing typical use.
 
 ## Declarations & Initialization

@@ -49,6 +49,7 @@ Core engineering conventions enforced across the codebase:
 - **Clear error diagnostics**: Build-time failures record source `file:line` via `n.caller()` (skipping framework and extension frames) and aggregate with `errors.Join`.
 - **Sealed first-party contracts**: Transport-only hooks take `channel.Key` as their first parameter so external packages cannot forge or implement `Channel`.
 - **Fail-closed defaults**: Unbound exported input fields, unknown JSON object keys, undeclared failures, mixed tagged/untagged outputs, and conflicting shared fields must fail at `Build()` or return safe errors rather than silently leaking or accepting untrusted input.
+- **Minimal comments + GoDoc**: Require idiomatic GoDoc on packages and exported symbols; elsewhere keep only non-obvious *why* comments (invariants, compiler workarounds, concurrency or fail-closed rationales) and omit decorative banners (`// ----`) or comments restating *what* the code does.
 
 ## Critical Rule: Go 1.27.4 `Result[L]` Error-Conversion Bug
 

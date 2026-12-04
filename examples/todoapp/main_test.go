@@ -139,7 +139,6 @@ func TestHTTP(t *testing.T) {
 	has(t, x.http("POST", "/v1/payments", "ada", `{"amount":"0.00"}`), "400", "more than 0.00")
 	has(t, x.http("POST", "/v1/payments", "ada", `{"amount":"x"}`), "400", "valid value")
 
-	// CSV raw export, cookies, duration + cross-field Validate, nested Call, and mounted /mcp
 	exp := x.response("GET", "/v1/todos/export", "", "")
 	has(t, fmt.Sprint(exp.Code, exp.Header().Get("Content-Type"), exp.Body.String()), "200", "text/csv", "1,Milk,ada")
 

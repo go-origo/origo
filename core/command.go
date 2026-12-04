@@ -392,7 +392,6 @@ func (c *call) step(ctx context.Context, index int) (err error) {
 	return c.mws[index].run(frame, c, c.nexts[index])
 }
 
-// plan aggregates the inputs, middleware and declared errors for one view.
 type plan struct {
 	s        *shared
 	view     View

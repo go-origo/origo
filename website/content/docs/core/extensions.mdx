@@ -29,13 +29,13 @@ Resolvers inject server-trusted values derived from request inputs, outside head
 
 - **Per-call memoization**: Even if multiple middlewares and the command depend on the same `ext:"auth"` field, the resolver runs at most once per call.
 - **Cycle rejection**: Circular resolver dependencies are detected and rejected during `Build()`.
-- **Non-forgeable**: Client inputs cannot supply `ext` fields; nested non-`ext` structs cannot contain types registered solely as resolvers.
+- **Non-forgeable**: Client inputs cannot supply `ext` fields. Nested non-`ext` structs also cannot embed types registered only as resolvers.
 
 ## Fail-Closed Policies via `Set` + `OnBuild`
 
-Using `Set(key, value)` (inherited along branches) together with `OnBuild(func(*core.Info) error)`, extensions enforce security policies across every command before the server ever binds a port.
+Combining `Set(key, value)` (inherited along branches) with `OnBuild(func(*core.Info) error)` lets extensions check security policies on every command before the server binds a port.
 
-For instance, [`examples/todoapp/auth`](https://github.com/gowuwu/gowuwu/blob/main/examples/todoapp/auth/auth.go) rejects any command at `Build()` unless it uses `.WithAuth()`, accepts `auth.User` / `auth.OptionalUser`, or explicitly opts out with `.Public()`.
+For instance, [`examples/todoapp/auth`](https://github.com/gowuwu/gowuwu/blob/main/examples/todoapp/auth/auth.go) rejects any command at `Build()` unless it calls `.WithAuth()`, takes `auth.User` or `auth.OptionalUser`, or opts out with `.Public()`.
 
 ## Custom Types, Rules & OpenAPI Hooks
 

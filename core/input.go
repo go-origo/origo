@@ -18,7 +18,6 @@ import (
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
-// cache keeps what is read from a type. Build fills it, so calls only use it.
 type cache[V any] struct{ m sync.Map }
 
 func (c *cache[V]) get(t reflect.Type, read func(reflect.Type) V) V {
@@ -187,7 +186,6 @@ func (s *shared) nested(top, t reflect.Type, seen map[reflect.Type]bool) error {
 	return nil
 }
 
-// checkResolverTypes walks the representation of types filled by custom decoders.
 func (s *shared) checkResolverTypes(top, t reflect.Type, seen map[reflect.Type]bool) error {
 	if seen[t] {
 		return nil
@@ -227,7 +225,6 @@ var (
 	durationT        = reflect.TypeFor[time.Duration]()
 )
 
-// reads reports whether t reads its own JSON or text.
 func reads(t reflect.Type) bool {
 	for _, i := range jsonReaders {
 		if t.Implements(i) || reflect.PointerTo(t).Implements(i) {
@@ -262,19 +259,15 @@ func textType(t reflect.Type, path []reflect.Type, element bool) bool {
 	return t.Kind() == reflect.String || t.Kind() >= reflect.Bool && t.Kind() <= reflect.Float64
 }
 
-// ---- reading
-
-// source is where a call reads from: a channel, or the input given to Call.
 type source struct {
 	channel string
 	req     channel.Request
-	own     reflect.Value // only in Call
+	own     reflect.Value
 }
 
 type inTransformer interface{ InTransform(context.Context) error }
 type inValidator interface{ Validate(context.Context) error }
 
-// inputPlan holds the input metadata and resolver bindings checked by Build.
 type inputPlan struct {
 	typ            reflect.Type
 	fields         []Field
@@ -491,7 +484,6 @@ func compileCopies(dst, src *inputPlan) []fieldCopy {
 	return copies
 }
 
-// fromCall applies WithInput first, then copies the fields shared with the command.
 func (src *source) fromCall(ctx context.Context, in reflect.Value, copies []fieldCopy) {
 	if in.Type() == src.own.Type() {
 		in.Set(src.own)

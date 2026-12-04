@@ -5,7 +5,7 @@ import { docsRoute } from '@/lib/shared';
 ---
 
 <Layout
-  title="gowuwu — Write Go commands once, serve everywhere"
+  title="gowuwu: Write Go commands once, serve everywhere"
   description="Zero-dependency Go 1.27 command execution framework for HTTP (+ OpenAPI 3.1.0), CLI, MCP, and typed in-process Call."
 >
   <Home client:load pathname={Astro.url.pathname} params={Astro.params}>
@@ -21,9 +21,9 @@ import { docsRoute } from '@/lib/shared';
           </span>
         </h1>
         <p class="mt-6 text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
-          <code>gowuwu</code> compiles input binding, resolvers, middleware chains, 20-rule recursive
-          validation, JSON Schemas, and typed error translation once at <code>Build()</code> time —
-          keeping domain logic completely decoupled from transports.
+          Write plain Go commands. <code>gowuwu</code> compiles input binding, resolvers, middleware
+          stacks, 20-rule recursive validation, JSON Schemas, and typed errors once during{' '}
+          <code>Build()</code>, keeping your domain code separate from every transport.
         </p>
 
         <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
@@ -65,21 +65,22 @@ import { docsRoute } from '@/lib/shared';
         <div class="rounded-xl border border-fd-border bg-fd-card p-5">
           <h2 class="font-semibold">Fail-Closed by Construction</h2>
           <p class="mt-1.5 text-sm text-fd-muted-foreground">
-            Untrusted callers cannot forge <code>ext:"..."</code> fields, unknown JSON keys are
-            rejected, and extensions enforce global invariants via <code>Set</code> + <code>OnBuild</code>.
+            Untrusted callers cannot forge <code>ext:"..."</code> fields, unknown JSON keys fail
+            decoding, and extensions enforce startup rules via <code>Set</code> and{' '}
+            <code>OnBuild</code>.
           </p>
         </div>
         <div class="rounded-xl border border-fd-border bg-fd-card p-5">
           <h2 class="font-semibold">Build-Time Compilation</h2>
           <p class="mt-1.5 text-sm text-fd-muted-foreground">
             Struct tags, dependency cycles, validation trees, OpenAPI 3.1.0 docs, and MCP tool
-            schemas are compiled once in <code>Build()</code> with exact <code>file:line</code> errors.
+            schemas build once in <code>Build()</code> with exact <code>file:line</code> errors.
           </p>
         </div>
         <div class="rounded-xl border border-fd-border bg-fd-card p-5">
           <h2 class="font-semibold">Zero Dependencies</h2>
           <p class="mt-1.5 text-sm text-fd-muted-foreground">
-            Built exclusively on the Go 1.27 standard library (<code>encoding/json/v2</code>,{' '}
+            Uses only the Go 1.27 standard library (<code>encoding/json/v2</code>,{' '}
             <code>net/http</code>, <code>errors.AsType</code>, <code>reflect.TypeFor</code>).
           </p>
         </div>

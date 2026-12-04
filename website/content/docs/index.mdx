@@ -3,15 +3,15 @@ title: Introduction
 description: Define typed Go commands once and run them across HTTP (+ OpenAPI 3.1.0), CLI, MCP, and in-process Go Call.
 ---
 
-**gowuwu** is a zero-dependency Go 1.27 command execution framework (`package core` at `github.com/gowuwu/gowuwu/core`).
+**gowuwu** is a dependency-free Go 1.27 command framework (`package core` at `github.com/gowuwu/gowuwu/core`).
 
-Instead of duplicating validation, authentication, error translation, and schema wiring across HTTP handlers, CLI subcommands, and MCP tools, you write each command as an ordinary Go function:
+Write each command once as a plain Go function:
 
 ```go
 func(context.Context, Input) (Output, core.Result[...])
 ```
 
-`gowuwu` compiles input plans, dependency resolvers, middleware chains, 20-rule recursive validation, JSON Schemas, and typed failure mappings once at `Build()` time, then runs every call through one unified pipeline.
+Call `Build()` once. It inspects struct tags and compiles input plans, dependency resolvers, middleware stacks, 20-rule recursive validation, JSON Schemas, and typed failure mappings into one execution pipeline shared across every channel.
 
 ## Architecture & Packages
 
@@ -32,10 +32,10 @@ func(context.Context, Input) (Output, core.Result[...])
 
 ## Design Pillars
 
-- **Single Execution Pipeline**: Resolvers, `InTransform`, validation, `Validate()`, and typed failures run consistently across HTTP, CLI, MCP, and programmatic `Command.Call`.
-- **Fail-Closed Defaults**: Clients can never pass `ext:"..."` values, unknown JSON keys are rejected on JSON-accepting endpoints/tools, undeclared errors become safe `500` internal errors, and `Set` + `OnBuild` enforce build-time invariants.
-- **Orchestrator, Not Container**: `gowuwu` orchestrates commands and transports while application resources (databases, mailers, queues) remain ordinary Go structs passed to your services.
-- **Build-Time Reflection, Fast Hot Paths**: Tag parsing, validation trees, OpenAPI specs, and MCP tool schemas are precompiled once during `Build()`.
+- **Single Execution Pipeline**: Resolvers, `InTransform`, validation, `Validate()`, and typed failures behave identically over HTTP, CLI, MCP, and programmatic `Command.Call`.
+- **Fail-Closed Defaults**: Clients can never pass `ext:"..."` values. JSON-accepting endpoints and tools reject unknown keys, undeclared errors turn into safe `500` internal errors, and `Set` + `OnBuild` enforce build-time rules.
+- **Commands and Transports Only**: `gowuwu` runs commands and channels while databases, mailers, and queues stay plain Go structs passed to your services.
+- **Build-Time Compilation, Fast Hot Paths**: Tag parsing, validation trees, OpenAPI specs, and MCP tool schemas build once during `Build()`.
 
 ## Where to Start
 

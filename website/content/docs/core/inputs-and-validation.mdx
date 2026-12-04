@@ -5,46 +5,46 @@ description: Strict field binding, InTransform guards, 20 built-in recursive val
 
 ## Strict Input Field Rules
 
-Every exported field of an input struct (commands, middleware, and resolvers) must explicitly declare where it comes from:
+Every exported field on an input struct (commands, middleware, and resolvers) must declare where its value comes from:
 
-- `json:"name"` — JSON payload / MCP argument / CLI flag (`omitempty` optional)
-- `http:"path|query|body|header=...|cookie=..."` — HTTP-specific source (`omitempty` rules apply to optional text fields)
-- `cli:"flag=..."` — custom CLI flag name
-- `mcp:"header=..."` — HTTP header on Streamable HTTP MCP requests
-- `ext:"resolverName"` — server-side resolver value (never accepted from clients)
-- `json:"-"` — internal field computed by `InTransform` / methods (never exposed to clients)
+- `json:"name"`: JSON payload, MCP argument, or CLI flag (`omitempty` optional)
+- `http:"path|query|body|header=...|cookie=..."`: HTTP-specific source (`omitempty` rules apply to optional text fields)
+- `cli:"flag=..."`: custom CLI flag name
+- `mcp:"header=..."`: HTTP header on Streamable HTTP MCP requests
+- `ext:"resolverName"`: server-side resolver value (never accepted from clients)
+- `json:"-"`: internal field computed by `InTransform` or methods (never exposed to clients)
 
-Missing tags, malformed tags (even for unattached channels), duplicate case-insensitive names, or placing `ext:"..."` inside nested structs are rejected during `Build()`.
+Missing tags, malformed tags (even for unattached channels), duplicate case-insensitive names, or placing `ext:"..."` inside nested structs fail `Build()`.
 
 ## Execution Order Per Call
 
-For every invocation (`Call`, HTTP, CLI, MCP), `core` executes input preparation strictly in this order:
+For every invocation (`Call`, HTTP, CLI, MCP), `core` prepares inputs in this fixed order:
 
 1. **Resolve `ext` fields**: Execute needed resolvers (memoized once per call).
-2. **Decode client fields**: Parse JSON (`UnmarshalJSONStrict` with unknown JSON members rejected) or textual sources (`path`, `query`, `header`, `cookie`, CLI flags/args).
-3. **Re-apply `ext` fields**: Guarantees client payloads can never overwrite resolver fields.
-4. **Run `InTransform(context.Context) error`** (if implemented on `*I`).
-5. **Re-apply `ext` fields**: Ensures `InTransform` cannot tamper with resolved `ext` values.
-6. **Run compiled tag rules**: Execute the 20 built-in and custom validation rules recursively.
-7. **Run `Validate(context.Context) error`** (if implemented on `*I`). Field errors are automatically mapped to channel-visible parameter/flag names.
+2. **Decode client fields**: Parse JSON (`UnmarshalJSONStrict` rejects unknown JSON members) or textual sources (`path`, `query`, `header`, `cookie`, CLI flags/args).
+3. **Re-apply `ext` fields**: Client payloads can never overwrite resolved values.
+4. **Run `InTransform(context.Context) error`** (when implemented on `*I`).
+5. **Re-apply `ext` fields**: Keeps `InTransform` from tampering with resolved `ext` values.
+6. **Run compiled tag rules**: Run the 20 built-in and custom validation rules recursively.
+7. **Run `Validate(context.Context) error`** (when implemented on `*I`). Field errors map straight to channel-visible parameter or flag names.
 
 <Callout type="warn">
   <strong>Shared-Field + <code>InTransform</code> Guard:</strong> Middleware and commands can share a{' '}
-  <code>json</code> field name when they use the exact same canonical name, Go type, and channel tags.
-  However, if two different input structs share a field and either implements <code>InTransform</code>,{' '}
-  <code>Build()</code> rejects it to prevent validation/authorization TOCTOU bugs. Use a{' '}
+  <code>json</code> field name when both use the same canonical name, Go type, and channel tags.
+  If two different input structs share a field and either implements <code>InTransform</code>,{' '}
+  <code>Build()</code> rejects it to block validation or authorization TOCTOU bugs. Use a{' '}
   <code>Resolver</code> instead.
 </Callout>
 
 ## Built-in Validation Rules (20)
 
-All built-in rules compile during `Build()` and traverse nested structs, pointers, slices, and arrays with pointer/slice cycle detection:
+All built-in rules compile during `Build()` and traverse nested structs, pointers, slices, and arrays with pointer and slice cycle protection:
 
 | Category | Rules | Notes |
 | --- | --- | --- |
-| Presence | `required`, `omitempty` | `required` rejects zero values; `omitempty` short-circuits remaining rules when zero |
+| Presence | `required`, `omitempty` | `required` rejects zero values, and `omitempty` short-circuits remaining rules on zero values |
 | Bounds & Length | `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte` | Works on numeric types, UTF-8 string rune counts, slice/array lengths, and `time.Duration` literals (e.g. `min=1s`, `lte=5m`) |
-| Strings & Formats | `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains` | `oneof` populates OpenAPI/MCP `enum`; `email`, `url`, `uuid` populate JSON Schema `format` |
+| Strings & Formats | `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains` | `oneof` sets OpenAPI/MCP `enum`, and `email`, `url`, and `uuid` set JSON Schema `format` |
 
 ## Cross-Field Validation (`Validate`)
 

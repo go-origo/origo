@@ -1,18 +1,18 @@
 # gowuwu
 
-**Define typed Go commands once and run them across HTTP (+ OpenAPI 3.1.0), CLI, MCP, and direct Go `Call`.**
+**Write typed Go commands once and run them over HTTP (+ OpenAPI 3.1.0), CLI, MCP, and direct Go `Call`.**
 
-`gowuwu` is a zero-dependency Go 1.27 command execution framework (`package core` at `github.com/gowuwu/gowuwu/core`). A command is an ordinary Go function taking `(context.Context, Input)` and returning `(Output, core.Result[...])`. `gowuwu` compiles input binding, resolver injection, middleware chains, validation, schema generation, and typed error translation once at `Build()` time, then runs every call through one consistent pipeline.
+`gowuwu` (`github.com/gowuwu/gowuwu/core`) builds Go commands with zero external dependencies. Each command is a Go function taking `(context.Context, Input)` and returning `(Output, core.Result[...])`. Call `Build()` once. It inspects struct tags and compiles input binding, resolver injection, middleware stacks, validation, JSON Schemas, and typed error translation into one execution pipeline shared across HTTP, CLI, MCP, and `Call`.
 
 ## Why gowuwu?
 
-Applications routinely expose the same domain operations over multiple interfaces: REST endpoints with OpenAPI documentation, an operator CLI, an MCP server for AI tools, and background workers invoking functions in-process. `gowuwu` eliminates transport duplication while keeping domain commands decoupled from HTTP, CLI, and MCP:
+Services end up wiring the same domain logic four ways: REST routes with OpenAPI docs, an operator CLI, an MCP server for AI tools, and background workers running in-process. Write your domain commands once. Keep them in plain Go packages, separate from `web`, `cli`, and `mcp`.
 
-- **Single execution pipeline**: Middleware, resolvers, `InTransform`, validation, and typed failures behave identically on HTTP, CLI, MCP, and typed Go `Call`.
-- **Zero external runtime dependencies**: Built purely on the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`, `iter`, `slices`, `maps`).
-- **Build-time reflection & compiled plans**: Struct tags, resolver graphs, validation trees, HTTP routes, OpenAPI 3.1.0 specs, and MCP tool schemas are validated and precompiled once during `Build()`.
-- **Fail-closed by design**: Untrusted clients can never supply `ext:"..."` fields, unknown JSON keys are rejected on JSON-accepting endpoints and tools (commands without JSON body fields or `NoInput` tools skip body decoding), undeclared errors become safe `500` internal errors, mixed tagged/untagged outputs fail `Build()`, and extensions can enforce global build invariants via `Set` + `OnBuild`.
-- **Orchestrator, not container**: `gowuwu` owns commands and channels, while application resources (databases, queues, mailers) stay ordinary Go code passed into your services.
+- **One execution pipeline**: Middleware, resolvers, `InTransform`, validation, and typed failures behave identically on HTTP, CLI, MCP, and typed Go `Call`.
+- **Zero external runtime dependencies**: Built on the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`, `iter`, `slices`, `maps`).
+- **Compiled once at `Build()`**: Struct tags, resolver graphs, validation trees, HTTP routes, OpenAPI 3.1.0 specs, and MCP tool schemas are checked and prebuilt when `Build()` runs.
+- **Fail-closed defaults**: Clients can never supply `ext:"..."` fields. JSON-accepting endpoints and tools reject unknown keys, while commands without JSON body fields and `NoInput` tools skip body decoding. Undeclared errors turn into safe `500` responses, mixed tagged and untagged outputs fail `Build()`, and extensions enforce global build rules with `Set` and `OnBuild`.
+- **Commands and transports only**: `gowuwu` owns commands and channels. Application resources (databases, queues, mailers) stay regular Go fields passed into your services.
 
 ## Installation
 
@@ -24,7 +24,7 @@ go get github.com/gowuwu/gowuwu
 
 ## Quick Start & Complete Example
 
-A complete runnable multi-channel application lives in [`examples/todoapp`](examples/todoapp/main.go).
+See [`examples/todoapp`](examples/todoapp/main.go) for a working multi-channel example.
 
 ### 1. Compose your `App` with extensions
 
@@ -87,7 +87,7 @@ type NameTaken struct {
 func (e NameTaken) Error() string { return fmt.Sprintf("%q is taken", e.Name) }
 
 func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken]) {
-	// ordinary Go domain logic — directly unit-testable without gowuwu
+	// Plain Go domain logic, directly unit-testable without gowuwu.
 }
 ```
 
@@ -141,36 +141,36 @@ go run ./examples/todoapp mcp
 
 ### Composition, Chains & Branches
 
-- **`Core[S]` and `Ext[S]`**: Embed `core.Core[App]` in your app struct and `core.Ext[S]` in extensions. Exported extension methods returning `*S` become chainable fluent methods on `App`.
-- **Immutable chains**: Every chain starts from the app or a branch and closes with `.Command(fn)` or `.Branch()`. Unclosed chains, reused chains, empty branches, duplicate addresses, and mutations after `Build()` are caught with source `file:line` locations.
+- **`Core[S]` and `Ext[S]`**: Embed `core.Core[App]` in your app struct and `core.Ext[S]` in extensions. Exported extension methods returning `*S` become chainable methods on `App`.
+- **Immutable chains**: Every chain starts from the app or a branch and closes with `.Command(fn)` or `.Branch()`. Unclosed chains, reused chains, empty branches, duplicate addresses, and mutations after `Build()` fail with source `file:line` locations.
 - **Channel addressing**: `.HTTP("POST /todos")`, `.CLI("todo create")`, `.MCP("todo_create")` (and prefixes before `.Branch()` like `.HTTP("/v1")`, `.CLI("admin")`, `.MCP("admin")`).
-- **Typed in-process invocation**: `cmd := app.HTTP(...).Command(fn)` returns `*core.Command[I, O]`. `cmd.Call(ctx, in)` runs middleware, resolvers, `InTransform`, and validation, preserving original Go error identity. Use `core.WithInput(ctx, mwInput)` to supply middleware/resolver inputs to `Call`.
+- **Typed in-process invocation**: `cmd := app.HTTP(...).Command(fn)` returns `*core.Command[I, O]`. `cmd.Call(ctx, in)` runs middleware, resolvers, `InTransform`, and validation while keeping original Go error identity intact. Pass middleware or resolver inputs to `Call` via `core.WithInput(ctx, mwInput)`.
 
 ### Middleware, Metadata & Extensions
 
 - **Cross-channel and per-channel middleware**:
   - `.With(mw)` runs on every channel and `Call`.
-  - `.WithHTTP(mw)`, `.WithCLI(mw)`, and `.WithMCP(mw)` run — and contribute inputs/errors — only on their respective channel. Build fails if a channel-scoped middleware covers no commands on that channel.
+  - `.WithHTTP(mw)`, `.WithCLI(mw)`, and `.WithMCP(mw)` run only on their matching channel, contributing inputs and errors only to that channel. `Build()` fails if a channel-scoped middleware covers zero commands on that channel.
 - **Extension hooks & primitives**:
   - `Setup(*core.App) error` (optional method on extensions, called once inside `core.New`).
-  - `Resolver(name, fn)` registers typed `ext:"name"` providers; resolvers can depend on other resolvers, run at most once per call (cached per call), and reject cycles at `Build()`.
+  - `Resolver(name, fn)` registers typed `ext:"name"` providers. Resolvers can depend on other resolvers, run at most once per call via per-call caching, and reject dependency cycles at `Build()`.
   - `Type[T](schema)` describes custom `encoding.TextUnmarshaler` / `json.Unmarshaler` types for OpenAPI and MCP schemas.
   - `Rule[T](name, check)` registers typed custom validation rules.
   - `Set(key, value)` attaches inherited branch/command metadata readable via `Info.Value(key)`.
-  - `OnBuild(func(*Info) error)` validates every command at `Build()` time (for example, `examples/todoapp/auth` enforces fail-closed authentication unless `.Public()`, `auth.User`, `auth.OptionalUser`, or `.WithAuth()` is used).
+  - `OnBuild(func(*Info) error)` checks every command at `Build()` time (for example, `examples/todoapp/auth` enforces fail-closed authentication unless `.Public()`, `auth.User`, `auth.OptionalUser`, or `.WithAuth()` is used).
   - `OnOpenAPI(func(*openapi.Document))` customizes the generated OpenAPI 3.1.0 document (for example, wiring `securitySchemes`).
   - `Chain(func(*core.App))` lets extensions compose multiple chain operations in one helper method.
 
 ### Input Binding, `InTransform`, Validation & `time.Duration`
 
-- **Explicit field sources**: Every exported input field must declare `json:"..."`, a channel tag (`http:"path|query|body|header=...|cookie=..."`, `cli:"flag=..."`, `mcp:"header=..."`), `ext:"..."`, or `json:"-"`. Unbound fields and mistyped tags (even for unattached channels) fail `Build()`.
-- **Execution order per input**: Resolvers (`ext`) → client field decoding → re-write `ext` values → `InTransform(context.Context) error` → re-write `ext` values again → tag validation → `Validate(context.Context) error`.
-- **Shared-field guard**: When middleware and a command share a `json` field name, both must agree on type and channel tags, and sharing a field with `InTransform` fails `Build()` (use a resolver instead).
+- **Explicit field sources**: Every exported input field needs `json:"..."`, a channel tag (`http:"path|query|body|header=...|cookie=..."`, `cli:"flag=..."`, `mcp:"header=..."`), `ext:"..."`, or `json:"-"`. Unbound fields and mistyped tags fail `Build()`, even on unattached channels.
+- **Execution order per input**: Resolvers (`ext`) -> client field decoding -> re-write `ext` values -> `InTransform(context.Context) error` -> re-write `ext` values again -> tag validation -> `Validate(context.Context) error`.
+- **Shared-field guard**: When middleware and a command share a `json` field name, both must agree on type and channel tags. Sharing a field with `InTransform` fails `Build()` (use a resolver instead).
 - **20 built-in validation rules** (compiled at `Build()`, recursive across nested structs, slices, arrays, and pointers with cycle protection):
   - Presence: `required`, `omitempty`
   - Comparisons & bounds (numbers, string rune length, slice/array length, `time.Duration`): `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte`
   - Strings: `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains`
-- **Cross-field validation**: Implement `Validate(context.Context) error` returning `core.FieldError` or `core.ValidationErrors(...)`; field names are automatically mapped to channel-visible parameter/flag names.
+- **Cross-field validation**: Implement `Validate(context.Context) error` returning `core.FieldError` or `core.ValidationErrors(...)`. Reported field names map straight to channel-visible parameter or flag names.
 - **`time.Duration` support**: Encoded and decoded as Go duration strings (e.g., `"1m30s"`) across HTTP, CLI, and MCP via shared `encoding/json/v2` options, validated with Go duration bounds (`validate:"min=1s"`), and documented with a duration regex pattern in OpenAPI/MCP schemas.
 
 ### Typed Errors & Categories
@@ -194,14 +194,14 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
 
 ### Channels & Lifecycle
 
-- **HTTP & OpenAPI 3.1.0 (`web`)**: `web.New(web.Config{...})`, `web.Handler(app)`, `web.Spec(app)`. Serves RFC 9457 `application/problem+json` errors, deterministic OpenAPI 3.1.0 JSON at `OpenAPIPath` (default `"/openapi.json"`), raw `string`/`[]byte` payloads when `Content-Type` is tagged on output structs, cookies (`http:"cookie=..."`, `http:"header=Set-Cookie"`), `net/http` middleware wrapping, `OnReady(addr)` callback, and drain-then-cancel shutdown (`ShutdownTimeout`, returning `web.ErrShutdownTimeout` if handlers outlive grace + cancel wait).
-- **CLI (`cli`)**: `cli.New(cli.Config{Out})`. Supports named flags (`--title Milk`, `--title=Milk`, boolean flags), positional fallback for non-outside fields, `--` end-of-flags separator, built-in `help` / `--help` / `-h` for root, prefixes, and commands, and indented JSON output.
-- **MCP (`mcp`)**: `mcp.New(mcp.Config{...})`, `mcp.Handler(app)`. Implements MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) over both stdio (`<app> mcp`) and Streamable HTTP (`POST` + `DELETE`). HTTP enforces `Origin` validation (localhost/loopback + `AllowedOrigins`), manages `Mcp-Session-Id` sessions, optionally enforces `RequireInitialize`, and mounts directly onto `web` when `Config.Path` is set.
-- **Application runner**: `app.Run() error` handles `SIGINT`/`SIGTERM`, dispatches CLI/MCP subcommands or starts the server when invoked with no arguments, and returns errors cleanly so `defer` statements in `main` always execute (pair with `os.Exit(core.ExitCode(err))`).
+- **HTTP & OpenAPI 3.1.0 (`web`)**: `web.New(web.Config{...})`, `web.Handler(app)`, `web.Spec(app)`. Serves RFC 9457 `application/problem+json` errors, fixed-order OpenAPI 3.1.0 JSON at `OpenAPIPath` (default `"/openapi.json"`), raw `string`/`[]byte` payloads when `Content-Type` is tagged on output structs, cookies (`http:"cookie=..."`, `http:"header=Set-Cookie"`), `net/http` middleware wrapping, `OnReady(addr)` callback, and drain-then-cancel shutdown (`ShutdownTimeout`, returning `web.ErrShutdownTimeout` if handlers stay open past grace plus cancel wait).
+- **CLI (`cli`)**: `cli.New(cli.Config{Out})`. Supports named flags (`--title Milk`, `--title=Milk`, boolean flags), positional fallback for non-outside fields, `--` end-of-flags separator, built-in `help` / `--help` / `-h` for root, prefixes, and commands, plus indented JSON output.
+- **MCP (`mcp`)**: `mcp.New(mcp.Config{...})`, `mcp.Handler(app)`. Implements MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) over stdio (`<app> mcp`) and Streamable HTTP (`POST` + `DELETE`). HTTP checks `Origin` against localhost/loopback plus `AllowedOrigins`, tracks `Mcp-Session-Id` sessions, optionally requires `RequireInitialize`, and mounts onto `web` when `Config.Path` is set.
+- **Application runner**: `app.Run() error` catches `SIGINT` and `SIGTERM`, dispatches CLI or MCP subcommands, starts the server when no arguments are passed, and returns errors to `main` so `defer` statements still run (pair with `os.Exit(core.ExitCode(err))`).
 
 ## Verification & Benchmarks
 
-Development tasks are driven via [`Justfile`](Justfile):
+Development tasks run via [`Justfile`](Justfile):
 
 ```bash
 just check          # gofmt check, go vet, golangci-lint, go test
@@ -215,11 +215,11 @@ just release-check  # verifies .golangci.yml and .goreleaser.yml
 
 ## Documentation
 
-- [Architecture Decisions (`docs/ARCHITECTURE_DECISIONS.md`)](docs/ARCHITECTURE_DECISIONS.md) — Rationale and trade-offs for all v0.4 design decisions
-- [Roadmap (`ROADMAP.md`)](ROADMAP.md) — Delivered v0.4 scope, deferred features, and open questions
-- [Contributing Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md) — Local workflow, conventions, testing, and PR checklist
-- [Agent Guide (`AGENTS.md`)](AGENTS.md) & [Claude Notes (`CLAUDE.md`)](CLAUDE.md) — Package boundaries, Go 1.27 invariants, and automation rules
-- [Original Design Draft (`IDEADX.md`)](IDEADX.md) — Historical v0.3 design exploration (Italian)
+- [Architecture Decisions (`docs/ARCHITECTURE_DECISIONS.md`)](docs/ARCHITECTURE_DECISIONS.md): rationale and trade-offs for v0.4 design decisions
+- [Roadmap (`ROADMAP.md`)](ROADMAP.md): shipped v0.4 scope, deferred items, and open questions
+- [Contributing Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md): local workflow, conventions, testing, and PR checklist
+- [Agent Guide (`AGENTS.md`)](AGENTS.md) & [Claude Notes (`CLAUDE.md`)](CLAUDE.md): package boundaries, Go 1.27 invariants, and automation rules
+- [Original Design Draft (`IDEADX.md`)](IDEADX.md): historical v0.3 design notes (Italian)
 - [Code of Conduct (`CODE_OF_CONDUCT.md`)](CODE_OF_CONDUCT.md) & [License (`LICENSE`)](LICENSE)
 
 ## Branch Map

@@ -20,8 +20,6 @@ import (
 
 type API struct{ core.Core[API] }
 
-// ---- commands
-
 type itemIn struct {
 	ID      string        `json:"id"`
 	Limit   int           `json:"limit" http:"query=limit"`
@@ -133,8 +131,6 @@ type pathY struct {
 
 func ok(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil }
 
-// ---- helpers
-
 func build(t *testing.T, cfg Config, setup func(*API), extra ...core.Channel) (*API, *Server) {
 	t.Helper()
 	srv := New(cfg)
@@ -208,8 +204,6 @@ func fullApp(t *testing.T, cfg Config) *API {
 	})
 	return app
 }
-
-// ---- binding
 
 func TestBinding(t *testing.T) {
 	h := handler(t, fullApp(t, Config{}))
@@ -308,8 +302,6 @@ func TestEndpointFlags(t *testing.T) {
 	}
 }
 
-// ---- responses
-
 func TestRawResponses(t *testing.T) {
 	h := handler(t, fullApp(t, Config{}))
 	rec := do(h, "GET", "/raw/bytes", "")
@@ -371,8 +363,6 @@ func TestErrors(t *testing.T) {
 	}
 }
 
-// ---- middleware, routes
-
 func TestMiddlewareOrder(t *testing.T) {
 	var mu sync.Mutex
 	var order []string
@@ -424,8 +414,6 @@ func TestRouteConflict(t *testing.T) {
 		t.Fatalf("Build() = %v, want a conflict at the command's line", err)
 	}
 }
-
-// ---- OpenAPI
 
 func specOf(t *testing.T, app *API) map[string]any {
 	t.Helper()
@@ -507,7 +495,6 @@ func TestOpenAPI(t *testing.T) {
 		t.Errorf("Set-Cookie schema = %v", cookieHeaders)
 	}
 
-	// Same status, errors with and without data: oneOf.
 	oneOf := at(t, spec, "paths", "/gone", "get", "responses", "404", "content", "application/problem+json", "schema", "oneOf")
 	if len(oneOf.([]any)) != 2 {
 		t.Errorf("oneOf = %v", oneOf)
@@ -515,7 +502,6 @@ func TestOpenAPI(t *testing.T) {
 	at(t, spec, "paths", "/fail", "get", "responses", "429", "headers", "Retry-After")
 	at(t, spec, "paths", "/fail", "get", "responses", "402")
 
-	// OnOpenAPI ran: private by default, public override kept as an empty list.
 	if sec := at(t, spec, "paths", "/items/{id}", "post", "security").([]any); len(sec) != 1 {
 		t.Errorf("security = %v", sec)
 	}
@@ -553,7 +539,7 @@ func TestOpenAPIPaths(t *testing.T) {
 			if got := rec.Code == 200; got != tc.served {
 				t.Errorf("GET %s: status %d, served = %v, want %v", tc.route, rec.Code, got, tc.served)
 			}
-			if _, err := Spec(app); err != nil { // Spec works whatever the route does
+			if _, err := Spec(app); err != nil {
 				t.Error(err)
 			}
 		})
@@ -565,8 +551,6 @@ func TestOpenAPIPaths(t *testing.T) {
 		t.Errorf("Build() = %v, want a clash with /ping", err)
 	}
 }
-
-// ---- Mount
 
 type mockMount struct {
 	path string
@@ -614,7 +598,6 @@ func TestMountRejections(t *testing.T) {
 			}
 		})
 	}
-	// Duplicate mounts and empty ones.
 	srv := New(Config{})
 	app := core.New(API{}, srv)
 	app.HTTP("GET /ping").Command(ok)
@@ -626,8 +609,6 @@ func TestMountRejections(t *testing.T) {
 		t.Errorf("Mount() = %v, want a duplicate", err)
 	}
 }
-
-// ---- Serve
 
 type served struct {
 	srv    *Server
@@ -730,7 +711,7 @@ func TestServeShutdownTimeout(t *testing.T) {
 	s := serve(t, Config{ShutdownTimeout: 100 * time.Millisecond}, func(app *API) {
 		app.HTTP("GET /stuck").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 			close(started)
-			<-release // ignores ctx
+			<-release
 			return "", nil
 		})
 	})
@@ -779,7 +760,7 @@ func TestExecServes(t *testing.T) {
 func TestBufferPool(t *testing.T) {
 	b := getBuffer()
 	b.Grow(128 << 10)
-	putBuffer(b) // too big: dropped, not reused
+	putBuffer(b)
 	if again := getBuffer(); again.Cap() > 64<<10 {
 		t.Errorf("a big buffer came back from the pool")
 	}
