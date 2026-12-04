@@ -15,11 +15,12 @@ test:
 test-race:
     go test -race -count=1 ./...
 
-[doc("Run tests with race detection and atomic coverage reporting.")]
+[doc("Run tests with race detection and atomic coverage reporting (text + coverage.html).")]
 [group("Testing")]
 test-cover:
     go test -race -coverprofile=coverage.out -covermode=atomic ./...
     go tool cover -func=coverage.out
+    go tool cover -html=coverage.out -o coverage.html
 
 [doc("Run all benchmarks with memory allocation stats.")]
 [group("Testing")]
