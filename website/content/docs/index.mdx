@@ -1,0 +1,55 @@
+---
+title: Introduction
+description: Define typed Go commands once and run them across HTTP (+ OpenAPI 3.1.0), CLI, MCP, and in-process Go Call.
+---
+
+**gowuwu** is a zero-dependency Go 1.27 command execution framework (`package core` at `github.com/gowuwu/gowuwu/core`).
+
+Instead of duplicating validation, authentication, error translation, and schema wiring across HTTP handlers, CLI subcommands, and MCP tools, you write each command as an ordinary Go function:
+
+```go
+func(context.Context, Input) (Output, core.Result[...])
+```
+
+`gowuwu` compiles input plans, dependency resolvers, middleware chains, 20-rule recursive validation, JSON Schemas, and typed failure mappings once at `Build()` time, then runs every call through one unified pipeline.
+
+## Architecture & Packages
+
+| Package | Import Path | Responsibility |
+| --- | --- | --- |
+| `core` | `github.com/gowuwu/gowuwu/core` | Composition DSL (`Core[S]`, `Ext[S]`, `New`), build-time plan compilation, resolvers, middleware, 20-rule validation, typed errors, JSON Schemas, `Run`/`Exec` |
+| `web` | `github.com/gowuwu/gowuwu/web` | HTTP transport over `net/http`, OpenAPI 3.1.0 generation (`web.Spec`), RFC 9457 `application/problem+json` errors, drain-then-cancel shutdown |
+| `cli` | `github.com/gowuwu/gowuwu/cli` | CLI transport with `--flag`, positional args, `--`, built-in `help`/`--help`/`-h`, indented JSON output, `core.ExitCode` |
+| `mcp` | `github.com/gowuwu/gowuwu/mcp` | MCP `2025-03-26` JSON-RPC 2.0 over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE` with Origin check and TTL/LRU sessions) |
+| `openapi` | `github.com/gowuwu/gowuwu/openapi` | Shared OpenAPI 3.1.0 and JSON Schema 2020-12 structs |
+| `internal/channel` | *(sealed internal)* | `channel.Key` capability token preventing third-party packages from forging `core.Channel`, plus shared `encoding/json/v2` helpers |
+
+<Callout type="info">
+  <strong>Zero external dependencies:</strong> <code>go list -m all</code> contains only{' '}
+  <code>github.com/gowuwu/gowuwu</code>. Package <code>core</code> never imports <code>web</code>,{' '}
+  <code>cli</code>, or <code>mcp</code>.
+</Callout>
+
+## Design Pillars
+
+- **Single Execution Pipeline**: Resolvers, `InTransform`, validation, `Validate()`, and typed failures run consistently across HTTP, CLI, MCP, and programmatic `Command.Call`.
+- **Fail-Closed Defaults**: Clients can never pass `ext:"..."` values, unknown JSON keys are rejected on JSON-accepting endpoints/tools, undeclared errors become safe `500` internal errors, and `Set` + `OnBuild` enforce build-time invariants.
+- **Orchestrator, Not Container**: `gowuwu` orchestrates commands and transports while application resources (databases, mailers, queues) remain ordinary Go structs passed to your services.
+- **Build-Time Reflection, Fast Hot Paths**: Tag parsing, validation trees, OpenAPI specs, and MCP tool schemas are precompiled once during `Build()`.
+
+## Where to Start
+
+<Cards>
+  <Card title="Quick Start" href="/docs/quickstart">
+    Build and run a multi-channel HTTP, CLI, and MCP service in minutes.
+  </Card>
+  <Card title="Composition & Chains" href="/docs/core/composition">
+    Learn Core[S], branches, per-channel middleware, Call, and lifecycle methods.
+  </Card>
+  <Card title="HTTP & OpenAPI 3.1.0" href="/docs/channels/http-openapi">
+    Serve REST routes, RFC 9457 errors, cookies, and OpenAPI specs with web.
+  </Card>
+  <Card title="MCP Transport" href="/docs/channels/mcp">
+    Expose tools over stdio and Streamable HTTP with TTL/LRU sessions.
+  </Card>
+</Cards>

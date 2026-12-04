@@ -1,0 +1,126 @@
+---
+title: Quick Start
+description: Install gowuwu and build a single command graph exposed over HTTP, CLI, MCP, and direct Go Call.
+---
+
+<Steps>
+  <Step>
+    ### Install gowuwu (Go 1.27+)
+
+    ```bash
+    go get github.com/gowuwu/gowuwu
+    ```
+  </Step>
+
+  <Step>
+    ### Declare Your App Struct
+
+    Embed `core.Core[App]` (and any custom extensions embedding `core.Ext[S]`):
+
+    ```go
+    package app
+
+    import (
+    	"github.com/gowuwu/gowuwu/core"
+    	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
+    )
+
+    type App struct {
+    	core.Core[App]
+    	auth.Auth[App] // adds .WithAuth(), .WithRole(), .Public(), ext:"auth"
+    }
+
+    func New(authCfg auth.Config, channels ...core.Channel) *App {
+    	return core.New(App{Auth: auth.New[App](authCfg)}, channels...)
+    }
+    ```
+  </Step>
+
+  <Step>
+    ### Write Transport-Agnostic Commands
+
+    Domain structs declare sources with `json`, `ext`, or channel tags, and errors in the return type:
+
+    ```go
+    type NewTodo struct {
+    	Title string    `json:"title" validate:"required,max=100"`
+    	User  auth.User `ext:"auth"` // populated by resolver, never from client input
+    }
+
+    func (in *NewTodo) InTransform(context.Context) error {
+    	in.Title = strings.TrimSpace(in.Title)
+    	return nil
+    }
+
+    type Created struct {
+    	Status   int    `http:"status=201"`
+    	Location string `http:"header=Location"`
+    	Todo     `result:"*"`
+    }
+
+    type NameTaken struct {
+    	core.Conflict[NameTaken] `code:"title_taken"`
+    	Name                     string `json:"name"`
+    }
+
+    func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err[NameTaken]) {
+    	// pure Go business logic
+    }
+    ```
+  </Step>
+
+  <Step>
+    ### Attach Channels and Run
+
+    ```go
+    func main() {
+    	a := app.New(
+    		auth.Config{FindUser: findUser},
+    		web.New(web.Config{Addr: ":8080", Title: "Todos", Version: "0.4.0"}),
+    		cli.New(cli.Config{}),
+    		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "0.4.0"}),
+    	)
+
+    	todo := &todos.Service{}
+    	v1 := a.HTTP("/v1").Branch()
+
+    	create := v1.HTTP("POST /todos").CLI("todo create").MCP("todo_create").
+    		Doc(core.Doc{Summary: "Create a todo"}).
+    		Command(todo.Create)
+
+    	// In-process call without going through any transport:
+    	// out, err := create.Call(auth.WithUser(ctx, user), todos.NewTodo{Title: "Milk"})
+    	_ = create
+
+    	if err := a.Run(); err != nil {
+    		fmt.Fprintln(os.Stderr, "error:", err)
+    		os.Exit(core.ExitCode(err))
+    	}
+    }
+    ```
+  </Step>
+</Steps>
+
+## Running the Reference `todoapp`
+
+The complete multi-channel example lives in [`examples/todoapp`](https://github.com/gowuwu/gowuwu/tree/main/examples/todoapp):
+
+<Tabs items={['HTTP + OpenAPI', 'CLI', 'MCP (stdio)']}>
+  <Tab value="HTTP + OpenAPI">
+    ```bash
+    # Starts HTTP server on :8080, OpenAPI 3.1 at /openapi.json, and MCP HTTP at /mcp
+    go run ./examples/todoapp
+    ```
+  </Tab>
+  <Tab value="CLI">
+    ```bash
+    go run ./examples/todoapp --help
+    go run ./examples/todoapp todo create Milk --authorization ada
+    ```
+  </Tab>
+  <Tab value="MCP (stdio)">
+    ```bash
+    go run ./examples/todoapp mcp
+    ```
+  </Tab>
+</Tabs>

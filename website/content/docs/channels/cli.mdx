@@ -1,0 +1,42 @@
+---
+title: Command Line (cli)
+description: Expose commands with named flags, positional fallback, -- handling, built-in help, indented JSON output, and deterministic exit codes.
+---
+
+The `cli` package (`github.com/gowuwu/gowuwu/cli`) turns `.CLI(...)` addresses into subcommands parsed directly from `os.Args[1:]`.
+
+```go
+cli.New(cli.Config{
+	Out: os.Stdout, // default: os.Stdout
+})
+```
+
+## Parsing Rules & Flag Priority
+
+For an address like `.CLI("todo create")`:
+
+- **Named flags**: `--title Milk`, `--title=Milk`, boolean `--dry-run`, repeatable slice flags (`--tags a --tags b`), and Go durations (`--wait 1m30s`).
+- **Positional fallback**: Arguments without `--` fill non-outside normal fields in order. **Command-own struct fields always precede middleware-only fields** so adding a logging or environment flag in middleware never shifts a command's positional parameters.
+- **`--` separator**: Everything after `--` is treated strictly as positional argument values, even if starting with `--`.
+- **Outside flags** (`http:"header=..."`, `cli:"flag=..."` when marked outside, or non-JSON fields): Accepted only via their explicit `--flag` name, never positionally.
+- **Case-insensitive conflict guard**: Duplicate flag names (case-insensitive) or user flags named `--help` / `-h` fail `Build()`.
+- **Reserved commands**: Top-level `"help"` is always reserved; top-level `"mcp"` is reserved whenever the `mcp` channel is attached.
+
+## Help Output & Exit Codes
+
+Built-in help responds to `help`, `--help`, `-h`, `todo --help`, and `todo create --help` cleanly without running commands or requiring network connections.
+
+Map returned errors to process exit statuses with `core.ExitCode(err)`:
+
+| `err` Category | Exit Code |
+| --- | ---: |
+| `nil` | `0` |
+| `CategoryInternal` / other | `1` |
+| `CategoryInvalid` | `2` |
+| `CategoryUnauthenticated` | `3` |
+| `CategoryForbidden` | `4` |
+| `CategoryNotFound` | `5` |
+| `CategoryConflict` | `6` |
+| `CategoryLimited` | `7` |
+| `CategoryUnavailable` | `8` |
+| `CategoryTimeout` | `9` |

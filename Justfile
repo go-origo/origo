@@ -167,3 +167,18 @@ ci: fmt-check vet lint test test-race test-cover build
 release-check:
     golangci-lint config verify
     goreleaser check
+
+[doc("Start the Fumadocs + Astro local dev server for website/.")]
+[group("Docs")]
+docs-dev:
+    cd website && bun run dev
+
+[doc("Build the static Fumadocs + Astro documentation site into website/dist/.")]
+[group("Docs")]
+docs-build:
+    cd website && bun run build
+
+[doc("Preview the built static website/dist/ locally.")]
+[group("Docs")]
+docs-preview:
+    cd website && bun run preview

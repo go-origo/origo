@@ -1,0 +1,89 @@
+---
+import Layout from '@/layouts/Layout.astro';
+import { Home } from '@/components/home';
+import { docsRoute } from '@/lib/shared';
+---
+
+<Layout
+  title="gowuwu — Write Go commands once, serve everywhere"
+  description="Zero-dependency Go 1.27 command execution framework for HTTP (+ OpenAPI 3.1.0), CLI, MCP, and typed in-process Call."
+>
+  <Home client:load pathname={Astro.url.pathname} params={Astro.params}>
+    <main class="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-6 py-16">
+      <div class="mx-auto max-w-3xl text-center">
+        <span class="inline-flex items-center rounded-full border border-fd-border bg-fd-secondary px-3 py-1 text-xs font-medium text-fd-secondary-foreground">
+          v0.4 · Zero external runtime dependencies · Go 1.27+
+        </span>
+        <h1 class="mt-6 text-4xl font-bold tracking-tight sm:text-5xl">
+          Define typed Go commands once.
+          <span class="block text-fd-muted-foreground mt-2 text-2xl sm:text-3xl font-semibold">
+            Run them over HTTP, OpenAPI 3.1, CLI, MCP, and direct Call.
+          </span>
+        </h1>
+        <p class="mt-6 text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
+          <code>gowuwu</code> compiles input binding, resolvers, middleware chains, 20-rule recursive
+          validation, JSON Schemas, and typed error translation once at <code>Build()</code> time —
+          keeping domain logic completely decoupled from transports.
+        </p>
+
+        <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <a
+            class="rounded-full bg-fd-primary px-5 py-2.5 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
+            href={docsRoute}
+          >
+            Read the Docs
+          </a>
+          <a
+            class="rounded-full border border-fd-border bg-fd-background px-5 py-2.5 text-sm font-medium text-fd-foreground transition-colors hover:bg-fd-accent"
+            href={`${docsRoute}/quickstart`}
+          >
+            Quick Start
+          </a>
+          <a
+            class="rounded-full border border-fd-border bg-fd-background px-5 py-2.5 text-sm font-medium text-fd-muted-foreground transition-colors hover:text-fd-foreground"
+            href="https://pkg.go.dev/github.com/gowuwu/gowuwu/core"
+            target="_blank"
+            rel="noreferrer"
+          >
+            GoDoc (pkg.go.dev)
+          </a>
+        </div>
+
+        <div class="mt-8 inline-block rounded-lg border border-fd-border bg-fd-card px-4 py-2.5 font-mono text-sm text-fd-card-foreground">
+          go get github.com/gowuwu/gowuwu
+        </div>
+      </div>
+
+      <section class="mt-16 grid gap-4 sm:grid-cols-2">
+        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
+          <h2 class="font-semibold">Single Execution Pipeline</h2>
+          <p class="mt-1.5 text-sm text-fd-muted-foreground">
+            Resolvers, <code>InTransform</code>, recursive validation, <code>Validate()</code>, and
+            typed failures behave identically across HTTP, CLI, MCP, and in-process <code>Call</code>.
+          </p>
+        </div>
+        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
+          <h2 class="font-semibold">Fail-Closed by Construction</h2>
+          <p class="mt-1.5 text-sm text-fd-muted-foreground">
+            Untrusted callers cannot forge <code>ext:"..."</code> fields, unknown JSON keys are
+            rejected, and extensions enforce global invariants via <code>Set</code> + <code>OnBuild</code>.
+          </p>
+        </div>
+        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
+          <h2 class="font-semibold">Build-Time Compilation</h2>
+          <p class="mt-1.5 text-sm text-fd-muted-foreground">
+            Struct tags, dependency cycles, validation trees, OpenAPI 3.1.0 docs, and MCP tool
+            schemas are compiled once in <code>Build()</code> with exact <code>file:line</code> errors.
+          </p>
+        </div>
+        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
+          <h2 class="font-semibold">Zero Dependencies</h2>
+          <p class="mt-1.5 text-sm text-fd-muted-foreground">
+            Built exclusively on the Go 1.27 standard library (<code>encoding/json/v2</code>,{' '}
+            <code>net/http</code>, <code>errors.AsType</code>, <code>reflect.TypeFor</code>).
+          </p>
+        </div>
+      </section>
+    </main>
+  </Home>
+</Layout>

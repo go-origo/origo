@@ -1,0 +1,40 @@
+---
+title: Model Context Protocol (mcp)
+description: Expose commands as MCP 2025-03-26 JSON-RPC 2.0 tools over stdio and Streamable HTTP with Origin checks and TTL/LRU sessions.
+---
+
+The `mcp` package (`github.com/gowuwu/gowuwu/mcp`) implements **MCP `2025-03-26`** JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) across both stdio (`<app> mcp`) and Streamable HTTP.
+
+```go
+mcp.New(mcp.Config{
+	Path:              "/mcp",           // mounts onto web's mux during Build(); "" skips mounting
+	Name:              "my-service",     // reported in initialize serverInfo
+	Version:           "0.4.0",
+	AllowedOrigins:    []string{"https://app.example.com"},
+	RequireInitialize: true,             // requires Mcp-Session-Id after initialize
+	SessionTTL:        30 * time.Minute, // idle expiration for HTTP sessions
+})
+```
+
+## Two Transports, One Tool Graph
+
+<Tabs items={['Stdio (<app> mcp)', 'Streamable HTTP']}>
+  <Tab value="Stdio (<app> mcp)">
+    - Invoked when running `<app> mcp` via `app.Run()` or `app.Exec(ctx, "mcp")`.
+    - Reads newline-delimited JSON-RPC single objects up to `1 MiB` (`maxBody`).
+    - Lines exceeding `1 MiB` emit JSON-RPC `-32600` (`"request too large"`, `id: null`) and continue serving subsequent requests rather than terminating the process.
+    - Respects `ctx` cancellation cleanly without leaking reader goroutines once stdin closes.
+  </Tab>
+  <Tab value="Streamable HTTP">
+    - Handles `POST` (JSON-RPC single-object requests) and `DELETE` (close session).
+    - Validates `Origin` against loopback hosts (`localhost`, `127.0.0.1`, `::1`) plus `Config.AllowedOrigins` to protect against DNS rebinding.
+    - Tracks `Mcp-Session-Id` sessions with **sliding `SessionTTL` expiration** (default `30m`) and an **LRU cap** (`65536`), returning `404` for expired/unknown sessions instead of locking out new clients.
+    - Mounts automatically onto `web.Server` during two-phase `Build()` when `Config.Path` is non-empty (or standalone via `mcp.Handler(app)`).
+  </Tab>
+</Tabs>
+
+## Security & Execution Semantics
+
+- **Resolvers run before argument parsing**: Per-call middleware and `ext` resolvers (such as auth checks) execute lazily before `ReadJSONSet`, so unauthenticated calls fail with the declared auth failure instead of revealing schema validation details.
+- **Outside headers isolated per transport**: `mcp:"header=..."` inputs read HTTP request headers on Streamable HTTP and are ignored/unavailable on stdio without allowing JSON tool arguments to spoof them.
+- **Current scope note**: MCP v0.4 processes single-object JSON-RPC requests; JSON-RPC batch arrays and SSE streaming responses are deferred past v0.4.

@@ -1,0 +1,72 @@
+---
+title: Inputs & Validation
+description: Strict field binding, InTransform guards, 20 built-in recursive validation rules, Validate hooks, and time.Duration support.
+---
+
+## Strict Input Field Rules
+
+Every exported field of an input struct (commands, middleware, and resolvers) must explicitly declare where it comes from:
+
+- `json:"name"` — JSON payload / MCP argument / CLI flag (`omitempty` optional)
+- `http:"path|query|body|header=...|cookie=..."` — HTTP-specific source (`omitempty` rules apply to optional text fields)
+- `cli:"flag=..."` — custom CLI flag name
+- `mcp:"header=..."` — HTTP header on Streamable HTTP MCP requests
+- `ext:"resolverName"` — server-side resolver value (never accepted from clients)
+- `json:"-"` — internal field computed by `InTransform` / methods (never exposed to clients)
+
+Missing tags, malformed tags (even for unattached channels), duplicate case-insensitive names, or placing `ext:"..."` inside nested structs are rejected during `Build()`.
+
+## Execution Order Per Call
+
+For every invocation (`Call`, HTTP, CLI, MCP), `core` executes input preparation strictly in this order:
+
+1. **Resolve `ext` fields**: Execute needed resolvers (memoized once per call).
+2. **Decode client fields**: Parse JSON (`UnmarshalJSONStrict` with unknown JSON members rejected) or textual sources (`path`, `query`, `header`, `cookie`, CLI flags/args).
+3. **Re-apply `ext` fields**: Guarantees client payloads can never overwrite resolver fields.
+4. **Run `InTransform(context.Context) error`** (if implemented on `*I`).
+5. **Re-apply `ext` fields**: Ensures `InTransform` cannot tamper with resolved `ext` values.
+6. **Run compiled tag rules**: Execute the 20 built-in and custom validation rules recursively.
+7. **Run `Validate(context.Context) error`** (if implemented on `*I`). Field errors are automatically mapped to channel-visible parameter/flag names.
+
+<Callout type="warn">
+  <strong>Shared-Field + <code>InTransform</code> Guard:</strong> Middleware and commands can share a{' '}
+  <code>json</code> field name when they use the exact same canonical name, Go type, and channel tags.
+  However, if two different input structs share a field and either implements <code>InTransform</code>,{' '}
+  <code>Build()</code> rejects it to prevent validation/authorization TOCTOU bugs. Use a{' '}
+  <code>Resolver</code> instead.
+</Callout>
+
+## Built-in Validation Rules (20)
+
+All built-in rules compile during `Build()` and traverse nested structs, pointers, slices, and arrays with pointer/slice cycle detection:
+
+| Category | Rules | Notes |
+| --- | --- | --- |
+| Presence | `required`, `omitempty` | `required` rejects zero values; `omitempty` short-circuits remaining rules when zero |
+| Bounds & Length | `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte` | Works on numeric types, UTF-8 string rune counts, slice/array lengths, and `time.Duration` literals (e.g. `min=1s`, `lte=5m`) |
+| Strings & Formats | `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains` | `oneof` populates OpenAPI/MCP `enum`; `email`, `url`, `uuid` populate JSON Schema `format` |
+
+## Cross-Field Validation (`Validate`)
+
+Implement `Validate(context.Context) error` to validate relationships across fields:
+
+```go
+func (in *WindowInput) Validate(context.Context) error {
+	if in.End <= in.Start {
+		return core.ValidationErrors(core.FieldError{
+			Field:   "end",
+			Message: "must be after start",
+		})
+	}
+	return nil
+}
+```
+
+## First-Class `time.Duration`
+
+Across HTTP, CLI, MCP, JSON Schema, and `Call`, `time.Duration` uses Go duration strings such as `"500ms"` or `"1m30s"`:
+
+- JSON marshaling/unmarshaling uses shared `encoding/json/v2` helpers in `internal/channel`.
+- Validation rules accept duration literals (`validate:"gte=10ms,lte=1m"`).
+- Generated schemas emit `type: "string"`, a Go duration `pattern`, and `example: "1m30s"`.
+- Using `time.Duration` directly as HTTP header `Retry-After` is rejected at `Build()` (RFC 9110 requires integer delta-seconds).

@@ -1,0 +1,44 @@
+---
+title: Extensions, Resolvers & Hooks
+description: Build reusable extensions with Ext[S], per-call memoized Resolvers, custom Type/Rule schemas, Set + OnBuild invariants, and OnOpenAPI.
+---
+
+## Creating an Extension
+
+Embed `core.Ext[S]` in your extension struct so methods returning `*S` become chainable DSL methods on any user `App`:
+
+```go
+type Auth[S any] struct {
+	core.Ext[S]
+	findUser func(context.Context, string) (User, error)
+}
+
+func (a *Auth[S]) Setup(app *core.App) error {
+	app.Resolver("auth", a.resolve)
+	app.OnBuild(a.checkCommand)
+	app.OnOpenAPI(addBearerSecurity)
+	return nil
+}
+
+func (a *Auth[S]) Public() *S { return a.Set(publicKey{}, true) }
+```
+
+## Resolvers (`ext:"name"`)
+
+Resolvers inject server-trusted values derived from request inputs, outside headers/cookies/flags, or other resolvers:
+
+- **Per-call memoization**: Even if multiple middlewares and the command depend on the same `ext:"auth"` field, the resolver runs at most once per call.
+- **Cycle rejection**: Circular resolver dependencies are detected and rejected during `Build()`.
+- **Non-forgeable**: Client inputs cannot supply `ext` fields; nested non-`ext` structs cannot contain types registered solely as resolvers.
+
+## Fail-Closed Policies via `Set` + `OnBuild`
+
+Using `Set(key, value)` (inherited along branches) together with `OnBuild(func(*core.Info) error)`, extensions enforce security policies across every command before the server ever binds a port.
+
+For instance, [`examples/todoapp/auth`](https://github.com/gowuwu/gowuwu/blob/main/examples/todoapp/auth/auth.go) rejects any command at `Build()` unless it uses `.WithAuth()`, accepts `auth.User` / `auth.OptionalUser`, or explicitly opts out with `.Public()`.
+
+## Custom Types, Rules & OpenAPI Hooks
+
+- **`Type[T](openapi.Schema)`**: Registers the JSON Schema for custom `encoding.TextUnmarshaler` or `json.Unmarshaler` types (e.g. `money.Money` or overriding `time.Duration`). Returned schemas are deep-cloned on access so callers cannot mutate shared registrations.
+- **`Rule[T](name, check)`**: Registers custom validation rules reusable in `validate:"..."` tags.
+- **`OnOpenAPI(func(*openapi.Document))`**: Customizes the OpenAPI 3.1.0 document (adding `SecuritySchemes`, security requirements, servers, or tags).

@@ -1,0 +1,55 @@
+---
+title: HTTP & OpenAPI 3.1.0 (web)
+description: Serve typed commands over net/http with RFC 9457 errors, OpenAPI 3.1.0 generation, custom outputs, and graceful shutdown.
+---
+
+The `web` package (`github.com/gowuwu/gowuwu/web`) compiles each command's HTTP view into a high-performance `net/http` handler and generates a deterministic OpenAPI 3.1.0 specification.
+
+## Configuration & Server Lifecycle
+
+```go
+srv := web.New(web.Config{
+	Addr:              ":8080",
+	Title:             "My API",
+	Version:           "0.4.0",
+	MaxBodyBytes:      1 << 20,          // default 1 MiB
+	ReadHeaderTimeout: 5 * time.Second,  // default 5s
+	ReadTimeout:       30 * time.Second, // default 30s
+	IdleTimeout:       60 * time.Second, // default 60s
+	ShutdownTimeout:   10 * time.Second, // default 10s
+	OpenAPIPath:       "/openapi.json",  // "-" disables route; web.Spec(app) still works
+})
+```
+
+- `web.Handler(app)` builds the app and returns the `http.Handler` without opening a socket (ideal for tests or mounting on an outer router).
+- `web.Spec(app)` returns the prebuilt, deterministically ordered OpenAPI 3.1.0 JSON bytes.
+- `Config.Middleware` wraps the entire mux (`Middleware[0]` outermost) for CORS, logging, or security headers.
+- `Config.OnReady(addr)` fires once the listener binds.
+
+### Drain-then-Cancel Graceful Shutdown
+
+On `SIGINT` or `SIGTERM`:
+
+1. `web.Serve` stops accepting new connections and waits up to `ShutdownTimeout` using `http.Server.Shutdown` while in-flight requests finish normally (their request context is **not** canceled yet).
+2. If handlers remain after `ShutdownTimeout`, `web` cancels their `BaseContext` (and calls `Close()` on timeout), then waits briefly (`min(ShutdownTimeout/2, 2s)`) for tracked `inFlight` requests to unwind before returning `web.ErrShutdownTimeout`.
+
+## Path Params, Queries, Headers, Cookies & Bodies
+
+- **Path parameters**: Match `GET /items/{id}`, Unicode names (`GET /libros/{título}`), and catch-alls (`GET /files/{rest...}`). In OpenAPI 3.1.0, `{rest...}` is emitted as `{rest}`.
+- **Query / Path / Header / Cookie**: `http:"query=limit"`, `http:"path=id"`, `http:"header=Authorization"`, `http:"cookie=todo_sid"`.
+- **JSON bodies**: Commands with body fields require `Content-Type: application/json`, enforce `MaxBodyBytes`, and reject unknown keys.
+- **Custom outputs**: Tag output fields with `http:"status=201"` or `http:"status=200,201"`, `http:"header=Location"`, `http:"header=Set-Cookie"` (`*http.Cookie`), `http:"header=Content-Type" default:"text/csv"`, and `result:"*"`. Mixed tagged and untagged output fields fail `Build()`.
+
+## RFC 9457 Problem Details (`application/problem+json`)
+
+Errors serialize via pooled `bytes.Buffer` and `*jsontext.Encoder` instances into RFC 9457 responses:
+
+```json
+{
+  "title": "Unprocessable Content",
+  "status": 400,
+  "code": "invalid_input",
+  "detail": "the input is not valid",
+  "errors": [{ "field": "title", "message": "is required" }]
+}
+```

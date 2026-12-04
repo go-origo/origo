@@ -1,0 +1,66 @@
+---
+title: Composition, Chains & Lifecycle
+description: How Core[S], branches, per-channel middleware, Command.Call, and Run/Exec work in gowuwu.
+---
+
+## `Core[S]` and Fluent Chains
+
+Your application type embeds `core.Core[App]` anonymously (and any extension structs embedding `core.Ext[App]`):
+
+```go
+type App struct {
+	core.Core[App]
+}
+
+app := core.New(App{}, web.New(...), cli.New(...), mcp.New(...))
+```
+
+Every chain starts from the app or a branch and **must close** with either `.Command(fn)` or `.Branch()`:
+
+- **Immutable chain nodes**: Methods like `.HTTP(...)`, `.CLI(...)`, `.MCP(...)`, `.With(...)`, `.WithHTTP(...)`, `.WithCLI(...)`, `.WithMCP(...)`, `.Doc(...)`, and `.Set(...)` return a derived node.
+- **Closed by `Branch()` or `Command(fn)`**: Reusing a chain node twice or leaving a chain/branch unclosed fails `Build()` with exact source `file:line` diagnostics.
+- **Frozen after `Build()`**: Attempting to add commands, middleware, resolvers, or hooks after `Build()` panics with the caller site.
+
+<Callout type="warn">
+  Channel-scoped middleware (<code>.WithHTTP</code>, <code>.WithCLI</code>, <code>.WithMCP</code>) must cover at least one command exposed on that channel; otherwise <code>Build()</code> fails instead of silently running dead middleware.
+</Callout>
+
+## Middleware Scoping
+
+| Method | Runs on | Contributes Fields & Errors to |
+| --- | --- | --- |
+| `.With(mw)` | All exposed channels and `Call` | Every view including `Call` |
+| `.WithHTTP(mw)` | HTTP requests only | `http` view & OpenAPI only |
+| `.WithCLI(mw)` | CLI executions only | `cli` view & help/flags only |
+| `.WithMCP(mw)` | MCP tool calls only | `mcp` view & tool `inputSchema` only |
+
+Inside middleware, call `next(ctx)` cleanly at most once per step (sequential retries after failures are allowed; concurrent `next(ctx)` calls fail fail-closed):
+
+```go
+app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	// before command
+	err := next(ctx)
+	return err
+})
+```
+
+To inspect which channel and command are running inside middleware or resolvers, call `info, ok := core.Current(ctx)`.
+
+## Typed Programmatic Invocation (`Command.Call`)
+
+`.Command(fn)` returns `*core.Command[I, O]`:
+
+```go
+create := v1.HTTP("POST /todos").Command(todo.Create)
+
+// Invokes all non-channel middleware, resolvers, InTransform, validation, and Validate().
+out, err := create.Call(ctx, NewTodo{Title: "Write docs"})
+```
+
+- Original Go error values returned by commands, middleware, or resolvers are **preserved verbatim** on `Call` (unlike transport invocations, which sanitize undeclared failures to `core.Internal`).
+- To pass middleware or resolver inputs programmatically, attach them with `core.WithInput(ctx, mwInput)`. Outer `WithInput` values are cleared once consumed so nested `create.Call(...)` invocations inside another command stay isolated.
+
+## Process Lifecycle: `Run()` vs `Exec()`
+
+- `app.Run() error` listens for `SIGINT` and `SIGTERM` via `signal.NotifyContext`, resets handling cleanly with `context.AfterFunc(ctx, stop)`, delegates `os.Args[1:]` to `Exec`, and returns `nil` if termination came solely from cancellation. It **never calls `os.Exit`**, allowing `defer` cleanups in `main` to finish.
+- `app.Exec(ctx, args...) error` runs `Build()`, checks `Help` / CLI / MCP subcommands when arguments are present, or starts `web.Serve` when `args` is empty.

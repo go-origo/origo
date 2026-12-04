@@ -1,0 +1,67 @@
+---
+title: Testing, Fuzzing & Benchmarks
+description: Verify error identity, race safety, coverage reports, fuzz targets, Go microbenchmarks, and oha load tests using Justfile recipes.
+---
+
+Development quality gates and load tests are automated through [`Justfile`](https://github.com/gowuwu/gowuwu/blob/main/Justfile).
+
+## Daily Verification Commands
+
+```bash
+just check          # gofmt check, go vet, golangci-lint (v2), go test
+just ci             # full CI suite: check + -race + coverage.html + build + TestErrorIdentity
+just release-check  # validates .golangci.yml and .goreleaser.yml
+```
+
+### Error Identity Verification (`Go 1.27 Result[L]`)
+
+Whenever editing `core/app.go`, `core/command.go`, `core/errors.go`, or generic wrappers, always run the non-optimized identity check:
+
+```bash
+go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
+```
+
+### Interactive HTML Coverage
+
+`just test-cover` runs race-enabled atomic coverage across the module and writes both per-function CLI percentages and an interactive browser report at `coverage.html` (gitignored):
+
+```bash
+just test-cover
+xdg-open coverage.html
+```
+
+## Fuzz Testing
+
+Discover and fuzz all 6 targets (`FuzzChannelTagCheck`, `FuzzReadJSON`, `FuzzValidation`, `FuzzCLIParse`, `FuzzMCPAnswer`, `FuzzHTTPRequest`):
+
+```bash
+just fuzz       # 3s per target
+just fuzz 15s   # custom duration per target
+```
+
+## Microbenchmarks & `oha` Stress/Load Testing
+
+<Tabs items={['Go Microbenchmarks', 'oha Stress (Max Throughput)', 'oha Load (Constant QPS)']}>
+  <Tab value="Go Microbenchmarks">
+    Measures in-process pipeline dispatch, validation, JSON decoding/encoding, and HTTP/MCP handlers with allocation counts:
+
+    ```bash
+    just bench
+    ```
+  </Tab>
+  <Tab value="oha Stress (Max Throughput)">
+    Builds `./bench/stress`, starts a quiet ephemeral server on `127.0.0.1:0`, and saturates `GET /jobs/{id}`, `POST /jobs`, `GET /errors/{id}`, and `POST /mcp` using `oha`:
+
+    ```bash
+    just stress         # 5s per endpoint, 50 concurrent connections
+    just stress 10s 100 # 10s per endpoint, 100 concurrent connections
+    ```
+  </Tab>
+  <Tab value="oha Load (Constant QPS)">
+    Runs constant-arrival-rate load testing with `--latency-correction` to avoid coordinated omission:
+
+    ```bash
+    just load 5000 10s 50 # 5000 QPS, 10s duration, 50 connections
+    ```
+  </Tab>
+</Tabs>
