@@ -11,7 +11,7 @@ Applications routinely expose the same domain operations over multiple interface
 - **Single execution pipeline**: Middleware, resolvers, `InTransform`, validation, and typed failures behave identically on HTTP, CLI, MCP, and typed Go `Call`.
 - **Zero external runtime dependencies**: Built purely on the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`, `iter`, `slices`, `maps`).
 - **Build-time reflection & compiled plans**: Struct tags, resolver graphs, validation trees, HTTP routes, OpenAPI 3.1.0 specs, and MCP tool schemas are validated and precompiled once during `Build()`.
-- **Fail-closed by design**: Untrusted clients can never supply `ext:"..."` fields, unknown JSON keys are rejected, undeclared errors become safe `500` internal errors, mixed tagged/untagged outputs fail `Build()`, and extensions can enforce global build invariants via `Set` + `OnBuild`.
+- **Fail-closed by design**: Untrusted clients can never supply `ext:"..."` fields, unknown JSON keys are rejected on JSON-accepting endpoints and tools (commands without JSON body fields or `NoInput` tools skip body decoding), undeclared errors become safe `500` internal errors, mixed tagged/untagged outputs fail `Build()`, and extensions can enforce global build invariants via `Set` + `OnBuild`.
 - **Orchestrator, not container**: `gowuwu` owns commands and channels, while application resources (databases, queues, mailers) stay ordinary Go code passed into your services.
 
 ## Installation

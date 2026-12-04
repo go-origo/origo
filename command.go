@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"unicode"
 
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
@@ -47,6 +46,7 @@ type View struct {
 	mws     []*middleware
 	nexts   []Next
 	copies  map[reflect.Type][]fieldCopy
+	running any
 }
 
 // UsesExt reports whether a resolver is used by this view.
@@ -157,7 +157,11 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return out, failed
 	}
 	cmd.run = func(ctx context.Context, src source, v View) (out O, err error) {
-		ctx = context.WithValue(ctx, currentKey{}, Running{src.channel, info})
+		running := v.running
+		if running == nil {
+			running = Running{src.channel, info}
+		}
+		ctx = context.WithValue(ctx, currentKey{}, running)
 		if len(v.mws) == 0 && len(info.s.resolverList) == 0 {
 			defer recoverCall(&err)
 			out, err = execute(ctx, &call{src: src, copies: v.copies})
@@ -215,7 +219,11 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	}
 	out, err := c.run(ctx, source{channel: ch, req: req}, v)
 	if err != nil {
-		ctx = context.WithValue(ctx, currentKey{}, Running{ch, c})
+		running := v.running
+		if running == nil {
+			running = Running{ch, c}
+		}
+		ctx = context.WithValue(ctx, currentKey{}, running)
 		return nil, c.public(ctx, err)
 	}
 	return out, nil
@@ -406,7 +414,7 @@ func (c *Info) plan() error {
 		}
 		p := &plan{
 			s: c.s, command: c.input,
-			view:   View{copies: map[reflect.Type][]fieldCopy{}},
+			view:   View{copies: map[reflect.Type][]fieldCopy{}, running: Running{ch, c}},
 			owners: map[string]*inputPlan{},
 		}
 		for _, n := range c.n.above() {
@@ -543,22 +551,6 @@ func (p *plan) input(in *inputPlan) error {
 	return errors.Join(errs...)
 }
 
-func pathParam(segment string) (string, bool) {
-	if !strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}") {
-		return "", false
-	}
-	name := strings.TrimSuffix(segment[1:len(segment)-1], "...")
-	if name == "" {
-		return "", false
-	}
-	for i, r := range name {
-		if r != '_' && !unicode.IsLetter(r) && (i == 0 || !unicode.IsDigit(r)) {
-			return "", false
-		}
-	}
-	return name, true
-}
-
 func (c *Info) checkHTTP(v View) error {
 	var errs []error
 	params := map[string]bool{}
@@ -566,7 +558,7 @@ func (c *Info) checkHTTP(v View) error {
 		if !strings.ContainsAny(segment, "{}") {
 			continue
 		}
-		name, ok := pathParam(segment)
+		name, _, ok := channel.PathParam(segment)
 		if !ok {
 			errs = append(errs, fmt.Errorf("invalid HTTP path placeholder %q", segment))
 			continue

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -37,10 +36,19 @@ func (s *Server) document(b *gowuwu.Built, endpoints []*endpoint) ([]byte, error
 	return channel.MarshalJSON(doc, json.Deterministic(true))
 }
 
-var catchAll = regexp.MustCompile(`\{(\w+)\.\.\.\}`)
-
 // specPath writes {rest...} as {rest}, which is what OpenAPI knows.
-func specPath(path string) string { return catchAll.ReplaceAllString(path, "{$1}") }
+func specPath(path string) string {
+	if !strings.Contains(path, "...") {
+		return path
+	}
+	segs := strings.Split(path, "/")
+	for i, seg := range segs {
+		if name, wildcard, ok := channel.PathParam(seg); ok && wildcard {
+			segs[i] = "{" + name + "}"
+		}
+	}
+	return strings.Join(segs, "/")
+}
 
 func (e *endpoint) operation(s *gowuwu.Schemas) *openapi.Operation {
 	op := &openapi.Operation{

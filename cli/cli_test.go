@@ -13,6 +13,7 @@ import (
 	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/cli"
 	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/gowuwu/gowuwu/mcp"
 )
 
 // stubChannel lets a command exist without a CLI address.
@@ -412,5 +413,68 @@ func TestCommandWithoutCLISkipped(t *testing.T) {
 func TestName(t *testing.T) {
 	if got := cli.New(cli.Config{}).Name(); got != "cli" {
 		t.Fatalf("Name = %q", got)
+	}
+}
+
+func TestMCPCommandReservedOnlyWhenMCPAttached(t *testing.T) {
+	t.Run("rejected with mcp channel", func(t *testing.T) {
+		app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), mcp.New(mcp.Config{}))
+		app.CLI("mcp status").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
+			return gowuwu.NoOutput{}, nil
+		})
+		err := app.Build()
+		if err == nil || !strings.Contains(err.Error(), `"mcp" is reserved when the MCP channel is attached`) {
+			t.Fatalf("err = %v, want mcp reservation error", err)
+		}
+	})
+
+	t.Run("allowed without mcp channel", func(t *testing.T) {
+		buf := &bytes.Buffer{}
+		app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: buf}))
+		app.CLI("mcp status").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+			return "ok", nil
+		})
+		if err := app.Exec(t.Context(), "mcp", "status"); err != nil {
+			t.Fatalf("Exec = %v", err)
+		}
+		if !strings.Contains(buf.String(), `"ok"`) {
+			t.Fatalf("out = %q", buf.String())
+		}
+	})
+}
+
+func TestPositionalArgumentsPreferCommandFieldsOverMiddleware(t *testing.T) {
+	type mwIn struct {
+		Env    string `json:"env"`
+		Second string `json:"second"`
+	}
+	type cmdIn struct {
+		First  string `json:"first"`
+		Second string `json:"second"`
+		Third  string `json:"third"`
+	}
+	var gotEnv, gotMwSecond string
+	var gotCmd cmdIn
+	buf := &bytes.Buffer{}
+	app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: buf}))
+	app.With(func(ctx context.Context, in mwIn, next gowuwu.Next) gowuwu.NoErrors {
+		gotEnv, gotMwSecond = in.Env, in.Second
+		err := next(ctx)
+		return err
+	}).CLI("run").Command(func(_ context.Context, in cmdIn) (cmdIn, gowuwu.NoErrors) {
+		gotCmd = in
+		return in, nil
+	})
+	if err := app.Exec(t.Context(), "run", "one", "two", "three"); err != nil {
+		t.Fatalf("Exec positional = %v", err)
+	}
+	if gotCmd != (cmdIn{"one", "two", "three"}) || gotMwSecond != "two" || gotEnv != "" {
+		t.Fatalf("positional got cmd=%+v mw=(%q,%q)", gotCmd, gotEnv, gotMwSecond)
+	}
+	if err := app.Exec(t.Context(), "run", "--env", "prod", "uno", "dos", "tres"); err != nil {
+		t.Fatalf("Exec with flag = %v", err)
+	}
+	if gotCmd != (cmdIn{"uno", "dos", "tres"}) || gotMwSecond != "dos" || gotEnv != "prod" {
+		t.Fatalf("flag+positional got cmd=%+v mw=(%q,%q)", gotCmd, gotEnv, gotMwSecond)
 	}
 }

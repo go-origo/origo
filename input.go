@@ -524,7 +524,7 @@ func WithInput[I any](ctx context.Context, in I) context.Context {
 
 func (f fieldSource) set(v reflect.Value, raw channel.Raw) error {
 	if raw.JSON != nil {
-		return channel.UnmarshalJSON(raw.JSON, v.Addr().Interface(), json.RejectUnknownMembers(true))
+		return channel.UnmarshalJSONStrict(raw.JSON, v.Addr().Interface())
 	}
 	if len(raw.Text) == 0 {
 		return errors.New("no value")

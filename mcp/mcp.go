@@ -9,6 +9,7 @@ package mcp
 import (
 	"bufio"
 	"bytes"
+	"container/list"
 	"context"
 	"crypto/rand"
 	"encoding/json/jsontext"
@@ -22,17 +23,18 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
 const (
-	protocolVersion = "2025-03-26"
-	sessionHeader   = "Mcp-Session-Id"
-	maxBody         = 1 << 20
-	// Sessions never expire; only DELETE or the cap ends them.
-	maxSessions = 1 << 16
+	protocolVersion    = "2025-03-26"
+	sessionHeader      = "Mcp-Session-Id"
+	maxBody            = 1 << 20
+	defaultSessionTTL  = 30 * time.Minute
+	defaultMaxSessions = 1 << 16
 )
 
 // Config configures the MCP channel.
@@ -48,6 +50,13 @@ type Config struct {
 	AllowedOrigins []string
 	// RequireInitialize rejects tools/list and tools/call until initialize has completed.
 	RequireInitialize bool
+	// SessionTTL sets idle session expiration for HTTP sessions (default: 30m).
+	SessionTTL time.Duration
+}
+
+type session struct {
+	id       string
+	lastUsed time.Time
 }
 
 // Server is the channel. Pass it to gowuwu.New.
@@ -56,8 +65,11 @@ type Server struct {
 	tools map[string]*tool
 	list  jsontext.Value // the tools/list result, built once by Attach
 
-	mu       sync.RWMutex
-	sessions map[string]struct{}
+	mu          sync.Mutex
+	sessions    map[string]*list.Element
+	order       *list.List // front = most recently used, back = least recently used
+	maxSessions int
+	now         func() time.Time
 }
 
 // New returns an MCP channel.
@@ -74,7 +86,16 @@ func New(cfg Config) *Server {
 	if cfg.Version == "" {
 		cfg.Version = "0.4.0"
 	}
-	return &Server{cfg: cfg, sessions: map[string]struct{}{}}
+	if cfg.SessionTTL <= 0 {
+		cfg.SessionTTL = defaultSessionTTL
+	}
+	return &Server{
+		cfg:         cfg,
+		sessions:    map[string]*list.Element{},
+		order:       list.New(),
+		maxSessions: defaultMaxSessions,
+		now:         time.Now,
+	}
 }
 
 // Name is the name of the channel.
@@ -142,11 +163,11 @@ func (s *Server) Attach(_ channel.Key, b *gowuwu.Built) error {
 		infos = append(infos, toolInfo{Name: t.name, Description: desc, InputSchema: t.schema})
 	}
 	slices.SortFunc(infos, func(a, b toolInfo) int { return strings.Compare(a.Name, b.Name) })
-	list, err := channel.MarshalJSON(toolList{Tools: infos}, json.Deterministic(true))
+	encoded, err := channel.MarshalJSON(toolList{Tools: infos}, json.Deterministic(true))
 	if err != nil {
 		return fmt.Errorf("mcp: tools/list: %w", err)
 	}
-	s.list = list
+	s.list = encoded
 	return nil
 }
 
@@ -190,11 +211,12 @@ type (
 )
 
 var (
-	errParse          = &rpcError{-32700, "invalid JSON"}
-	errInvalidRequest = &rpcError{-32600, "invalid Request"}
-	errUnknownMethod  = &rpcError{-32601, "unknown method"}
-	errInvalidParams  = &rpcError{-32602, "invalid params"}
-	errNotInitialized = &rpcError{-32002, "server not initialized"}
+	errParse           = &rpcError{-32700, "invalid JSON"}
+	errInvalidRequest  = &rpcError{-32600, "invalid Request"}
+	errRequestTooLarge = &rpcError{-32600, "request too large"}
+	errUnknownMethod   = &rpcError{-32601, "unknown method"}
+	errInvalidParams   = &rpcError{-32602, "invalid params"}
+	errNotInitialized  = &rpcError{-32002, "server not initialized"}
 )
 
 // decode parses one JSON-RPC request. The error is what to answer with.
@@ -270,11 +292,11 @@ func (s *Server) reply(ctx context.Context, req request, header func(string) []s
 			return encode(req.ID, nil, errNotInitialized), false
 		}
 		if req.Method == "tools/list" {
-			list := s.list
-			if list == nil {
-				list = jsontext.Value(`{"tools":[]}`)
+			toolsList := s.list
+			if toolsList == nil {
+				toolsList = jsontext.Value(`{"tools":[]}`)
 			}
-			return encode(req.ID, list, nil), false
+			return encode(req.ID, toolsList, nil), false
 		}
 		res, rerr := s.call(ctx, req.Params, header)
 		if rerr != nil {
@@ -382,11 +404,37 @@ func (s *Server) originAllowed(origin string) bool {
 	})
 }
 
+func (s *Server) evictExpiredLocked(now time.Time) {
+	for elem := s.order.Back(); elem != nil; {
+		prev := elem.Prev()
+		sess := elem.Value.(*session)
+		if now.Sub(sess.lastUsed) < s.cfg.SessionTTL {
+			break
+		}
+		delete(s.sessions, sess.id)
+		s.order.Remove(elem)
+		elem = prev
+	}
+}
+
 func (s *Server) hasSession(id string) bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	_, ok := s.sessions[id]
-	return ok
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	elem, ok := s.sessions[id]
+	if !ok {
+		return false
+	}
+	sess := elem.Value.(*session)
+	if now.Sub(sess.lastUsed) >= s.cfg.SessionTTL {
+		delete(s.sessions, id)
+		s.order.Remove(elem)
+		s.evictExpiredLocked(now)
+		return false
+	}
+	sess.lastUsed = now
+	s.order.MoveToFront(elem)
+	return true
 }
 
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
@@ -416,13 +464,18 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	resp, initialized := s.reply(r.Context(), req, r.Header.Values, sid != "")
 	if initialized {
 		id := rand.Text()
+		now := s.now()
 		s.mu.Lock()
-		if len(s.sessions) >= maxSessions {
-			s.mu.Unlock()
-			http.Error(w, "too many sessions", http.StatusServiceUnavailable)
-			return
+		s.evictExpiredLocked(now)
+		for s.order.Len() >= s.maxSessions {
+			tail := s.order.Back()
+			if tail == nil {
+				break
+			}
+			delete(s.sessions, tail.Value.(*session).id)
+			s.order.Remove(tail)
 		}
-		s.sessions[id] = struct{}{}
+		s.sessions[id] = s.order.PushFront(&session{id: id, lastUsed: now})
 		s.mu.Unlock()
 		w.Header().Set(sessionHeader, id)
 	}
@@ -439,9 +492,17 @@ func (s *Server) closeSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, sessionHeader+" is missing", http.StatusBadRequest)
 		return
 	}
+	now := s.now()
 	s.mu.Lock()
-	_, ok := s.sessions[sid]
-	delete(s.sessions, sid)
+	elem, ok := s.sessions[sid]
+	if ok {
+		sess := elem.Value.(*session)
+		delete(s.sessions, sid)
+		s.order.Remove(elem)
+		if now.Sub(sess.lastUsed) >= s.cfg.SessionTTL {
+			ok = false
+		}
+	}
 	s.mu.Unlock()
 	if !ok {
 		http.Error(w, "unknown session", http.StatusNotFound)
@@ -457,6 +518,40 @@ func writeJSON(w http.ResponseWriter, b []byte) {
 
 // ---- stdio
 
+type stdioLine struct {
+	data     []byte
+	tooLarge bool
+}
+
+func readLineLimited(r *bufio.Reader, limit int) ([]byte, bool, error) {
+	var buf []byte
+	var tooLarge bool
+	for {
+		frag, err := r.ReadSlice('\n')
+		linePart := frag
+		if err == nil {
+			linePart = bytes.TrimSuffix(linePart, []byte{'\n'})
+		}
+		if !tooLarge {
+			if len(buf)+len(linePart) > limit {
+				tooLarge = true
+				buf = nil
+			} else if len(linePart) > 0 {
+				buf = append(buf, linePart...)
+			}
+		}
+		if err == nil {
+			return buf, tooLarge, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			if errors.Is(err, io.EOF) && (len(buf) > 0 || tooLarge) {
+				return buf, tooLarge, nil
+			}
+			return nil, tooLarge, err
+		}
+	}
+}
+
 // Main answers on stdin for "app mcp".
 func (s *Server) Main(_ channel.Key, ctx context.Context, args []string) (bool, error) {
 	if !slices.Equal(args, []string{"mcp"}) {
@@ -464,23 +559,37 @@ func (s *Server) Main(_ channel.Key, ctx context.Context, args []string) (bool, 
 	}
 	// A blocked Read can't be interrupted, so it has its own goroutine and Main stops waiting
 	// for it when ctx ends; that goroutine ends only when In returns (closed or EOF).
-	lines, end := make(chan []byte), make(chan error, 1)
+	lines, end := make(chan stdioLine), make(chan error, 1)
 	go func() {
-		scan := bufio.NewScanner(s.cfg.In)
-		scan.Buffer(nil, maxBody)
-		for scan.Scan() {
+		r := bufio.NewReaderSize(s.cfg.In, 64<<10)
+		for {
+			line, tooLarge, err := readLineLimited(r, maxBody)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					err = nil
+				}
+				end <- err
+				return
+			}
 			select {
-			case lines <- slices.Clone(scan.Bytes()):
+			case lines <- stdioLine{data: line, tooLarge: tooLarge}:
 			case <-ctx.Done():
 				return
 			}
 		}
-		end <- scan.Err()
 	}()
 	ready := false
 	for {
 		select {
-		case line := <-lines:
+		case item := <-lines:
+			if item.tooLarge {
+				resp := encode(nil, nil, errRequestTooLarge)
+				if _, err := s.cfg.Out.Write(append(resp, '\n')); err != nil {
+					return true, err
+				}
+				continue
+			}
+			line := item.data
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}

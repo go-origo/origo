@@ -65,7 +65,7 @@ Commands run over HTTP, CLI, MCP, and in-process `Call`. Hardcoding HTTP status 
 ### Decision
 
 - Channels are passed variadically to `gowuwu.New(app, web.New(...), cli.New(...), mcp.New(...))`.
-- The `gowuwu.Channel` interface requires `Attach(channel.Key, *Built) error`, where `channel.Key` lives in `internal/channel`. Because Go enforces `internal/` import visibility at compile time, **only first-party packages inside `github.com/gowuwu/gowuwu` can implement `Channel`** or call channel-only methods (`Info.Run`, `Core.Channel`, `ReadJSON`, `ChannelError`, `HTTPMounter`, `HTTPReceiver`).
+- The `gowuwu.Channel` interface requires `Attach(channel.Key, *Built) error`, where `channel.Key` lives in `internal/channel`. Because Go enforces `internal/` package import visibility at compile time, external packages cannot import `internal/channel` or name `channel.Key` in Go source code to implement `Channel` or invoke channel-only methods (`Info.Run`, `Core.Channel`, `ReadJSON`, `ChannelError`, `HTTPMounter`, `HTTPReceiver`).
 - Core validates channel struct tags (`http`, `cli`, `mcp`) via `channel.Check` even when a channel is not passed to `New`, preventing silent typos across shared domain structs.
 - Cross-channel HTTP mounting (specifically `mcp.Config.Path` mounting onto `web`) uses a two-phase `Build()`: first every channel's `Attach` runs, then `HTTPReceiver.Mount` mounts all `HTTPMounter` handlers onto `web`'s mux.
 
@@ -215,6 +215,7 @@ All of the above are **intentionally deferred** out of v0.4:
 | **Cron / background schedulers** | Crosses toward "padrone del teatro" lifecycle ownership (ADR-001) and duplicates mature OS/orchestrator schedulers. | Invoke CLI commands via cron/systemd/Kubernetes CronJob, or pass `cmd.Call` into an in-process worker. |
 | **Middleware response headers** | Middleware intentionally does not observe or mutate command outputs, keeping the pipeline simple and channel-agnostic. | Use `web.Config.Middleware` for HTTP-wide headers (CORS, security headers, request IDs) or output struct tags for command-specific headers. |
 | **Channel-specific input/output methods** | Adds per-channel coupling inside domain types before real-world patterns are proven. | Keep domain types transport-neutral; use output `Content-Type` tags for raw HTTP text/bytes (e.g., CSV export). |
+| **Raw `net/http.Handler` chains on `App`** | Breaks transport-neutral signatures and OpenAPI/CLI/MCP parity on the core builder. | Wrap `web.Handler(app)` or mount custom handlers alongside it on an outer `http.ServeMux`, or use `web.Config.Middleware`. |
 
 ### Rationale & Alternatives
 

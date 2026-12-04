@@ -39,6 +39,8 @@ type Config struct {
 	Description       string        // of the OpenAPI document
 	MaxBodyBytes      int64         // default 1 MiB
 	ReadHeaderTimeout time.Duration // default 5s
+	ReadTimeout       time.Duration // default 30s
+	IdleTimeout       time.Duration // default 60s
 	ShutdownTimeout   time.Duration // default 10s
 	OpenAPIPath       string        // default "/openapi.json"; "-" registers no route
 	DisableOpenAPI    bool          // registers no OpenAPI route; Spec still works
@@ -69,6 +71,12 @@ func New(cfg Config) *Server {
 	}
 	if cfg.ReadHeaderTimeout <= 0 {
 		cfg.ReadHeaderTimeout = 5 * time.Second
+	}
+	if cfg.ReadTimeout <= 0 {
+		cfg.ReadTimeout = 30 * time.Second
+	}
+	if cfg.IdleTimeout <= 0 {
+		cfg.IdleTimeout = 60 * time.Second
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		cfg.ShutdownTimeout = 10 * time.Second
@@ -243,6 +251,8 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	srv := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
+		ReadTimeout:       s.cfg.ReadTimeout,
+		IdleTimeout:       s.cfg.IdleTimeout,
 		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 	}
 	failed := make(chan error, 1)
@@ -297,8 +307,6 @@ type param struct {
 	from, name string // name is how the client writes it
 }
 
-var wildcard = regexp.MustCompile(`\{(\w+)(?:\.\.\.)?\}`)
-
 // newEndpoint decides where every normal field comes from, once.
 func newEndpoint(cmd *gowuwu.Info, maxBody int64) (*endpoint, error) {
 	view, ok := cmd.For("http")
@@ -311,8 +319,10 @@ func newEndpoint(cmd *gowuwu.Info, maxBody int64) (*endpoint, error) {
 		source: map[string]param{}, errStatus: map[string]int{},
 	}
 	inPath := map[string]bool{}
-	for _, w := range wildcard.FindAllStringSubmatch(e.path, -1) {
-		inPath[w[1]] = true
+	for seg := range strings.SplitSeq(e.path, "/") {
+		if name, _, ok := channel.PathParam(seg); ok {
+			inPath[name] = true
+		}
 	}
 	var errs []error
 	for _, f := range view.Fields {
@@ -638,7 +648,10 @@ func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 	} else if p, ok := errors.AsType[*gowuwu.Error](err); ok && p != nil {
 		pub, code, detail = p, p.Code, p.Message
 		var known bool
-		if status, known = e.errStatus[code]; !known {
+		if p.Data != nil {
+			status, known = e.errStatus[code]
+		}
+		if !known {
 			status = statusOf(p)
 		}
 	}
@@ -663,24 +676,51 @@ func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+var encPool = sync.Pool{New: func() any { return jsontext.NewEncoder(io.Discard) }}
+
+func writeProblemField(enc *jsontext.Encoder, name string, value jsontext.Token) error {
+	if err := enc.WriteToken(jsontext.String(name)); err != nil {
+		return err
+	}
+	return enc.WriteToken(value)
+}
+
 // encodeProblem writes the object; pub adds its field errors and, with data, its own fields.
 func encodeProblem(buf *bytes.Buffer, status int, code, detail string, pub *gowuwu.Error, data bool) error {
-	enc := jsontext.NewEncoder(buf)
-	var errs []error
-	put := func(name string, value jsontext.Token) {
-		errs = append(errs, enc.WriteToken(jsontext.String(name)), enc.WriteToken(value))
+	enc := encPool.Get().(*jsontext.Encoder)
+	enc.Reset(buf)
+	defer func() {
+		enc.Reset(io.Discard)
+		encPool.Put(enc)
+	}()
+
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		return err
 	}
-	errs = append(errs, enc.WriteToken(jsontext.BeginObject))
-	put("title", jsontext.String(http.StatusText(status)))
-	put("status", jsontext.Int(int64(status)))
-	put("code", jsontext.String(code))
-	put("detail", jsontext.String(detail))
+	if err := writeProblemField(enc, "title", jsontext.String(http.StatusText(status))); err != nil {
+		return err
+	}
+	if err := writeProblemField(enc, "status", jsontext.Int(int64(status))); err != nil {
+		return err
+	}
+	if err := writeProblemField(enc, "code", jsontext.String(code)); err != nil {
+		return err
+	}
+	if err := writeProblemField(enc, "detail", jsontext.String(detail)); err != nil {
+		return err
+	}
 	if pub != nil && len(pub.Fields) > 0 {
-		errs = append(errs, enc.WriteToken(jsontext.String("errors")), channel.MarshalJSONEncode(enc, pub.Fields))
+		if err := enc.WriteToken(jsontext.String("errors")); err != nil {
+			return err
+		}
+		if err := channel.MarshalJSONEncode(enc, pub.Fields); err != nil {
+			return err
+		}
 	}
 	if pub != nil && data {
-		errs = append(errs, pub.WriteBody(enc))
+		if err := pub.WriteBody(enc); err != nil {
+			return err
+		}
 	}
-	errs = append(errs, enc.WriteToken(jsontext.EndObject))
-	return errors.Join(errs...)
+	return enc.WriteToken(jsontext.EndObject)
 }

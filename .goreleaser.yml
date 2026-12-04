@@ -10,10 +10,6 @@ source:
   name_template: "{{ .ProjectName }}-{{ .Version }}-src"
   format: tar.gz
 
-archives:
-  - formats:
-      - tar.gz
-
 checksum:
   name_template: "checksums.txt"
 

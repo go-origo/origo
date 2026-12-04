@@ -148,12 +148,43 @@ func (s *Schemas) Type(t reflect.Type) *Schema {
 	return s.describe(t, nil)
 }
 
+func cloneSchema(s *Schema) *Schema {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.Examples = slices.Clone(s.Examples)
+	cp.Enum = slices.Clone(s.Enum)
+	cp.Required = slices.Clone(s.Required)
+	cp.Items = cloneSchema(s.Items)
+	cp.AdditionalProperties = cloneSchema(s.AdditionalProperties)
+	if s.Properties != nil {
+		cp.Properties = make(map[string]*Schema, len(s.Properties))
+		for k, v := range s.Properties {
+			cp.Properties[k] = cloneSchema(v)
+		}
+	}
+	if s.Defs != nil {
+		cp.Defs = make(map[string]*Schema, len(s.Defs))
+		for k, v := range s.Defs {
+			cp.Defs[k] = cloneSchema(v)
+		}
+	}
+	if s.OneOf != nil {
+		cp.OneOf = make([]*Schema, len(s.OneOf))
+		for i, v := range s.OneOf {
+			cp.OneOf[i] = cloneSchema(v)
+		}
+	}
+	return &cp
+}
+
 func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	if slices.Contains(pathTypes, t) {
 		return &Schema{}
 	}
 	if known := s.s.types[t]; known != nil {
-		return known
+		return cloneSchema(known)
 	}
 	ptr := reflect.PointerTo(t)
 	switch k := t.Kind(); {

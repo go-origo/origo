@@ -4,6 +4,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"fmt"
@@ -66,6 +67,7 @@ func newFlag(f gowuwu.Field, name string, outside bool) flag {
 
 // Attach plans every command. The core calls it once, at the end of Build.
 func (c *CommandLine) Attach(_ channel.Key, b *gowuwu.Built) error {
+	hasMCP := b.HasChannel(channel.Key{}, "mcp")
 	var cmds []*command
 	for _, info := range b.Commands {
 		view, ok := info.For("cli")
@@ -76,12 +78,28 @@ func (c *CommandLine) Attach(_ channel.Key, b *gowuwu.Built) error {
 		if words[0] == "help" {
 			return fmt.Errorf("%s: %q is reserved", info.At, "help")
 		}
+		if words[0] == "mcp" && hasMCP {
+			return fmt.Errorf("%s: %q is reserved when the MCP channel is attached", info.At, "mcp")
+		}
+		own := map[string]int{}
+		collectOwnFields(info.In, own)
 		cmd := &command{Info: info, words: words}
+		var ownFlags, mwFlags []flag
 		for _, f := range view.Fields {
-			if f.Normal("cli") {
-				cmd.flags = append(cmd.flags, newFlag(f, f.Name, false))
+			if !f.Normal("cli") {
+				continue
+			}
+			fl := newFlag(f, f.Name, false)
+			if _, isOwn := own[f.Name]; isOwn {
+				ownFlags = append(ownFlags, fl)
+			} else {
+				mwFlags = append(mwFlags, fl)
 			}
 		}
+		slices.SortStableFunc(ownFlags, func(a, b flag) int {
+			return cmp.Compare(own[a.Name], own[b.Name])
+		})
+		cmd.flags = slices.Concat(ownFlags, mwFlags)
 		for _, o := range view.Outside {
 			if o.Channel == "cli" {
 				cmd.flags = append(cmd.flags, newFlag(o.Field, o.Name, true))
@@ -99,6 +117,27 @@ func (c *CommandLine) Attach(_ channel.Key, b *gowuwu.Built) error {
 	}
 	c.cmds = cmds
 	return nil
+}
+
+func collectOwnFields(t reflect.Type, order map[string]int) {
+	if t == nil || t.Kind() != reflect.Struct {
+		return
+	}
+	for sf := range t.Fields() {
+		name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+		if !sf.IsExported() && !sf.Anonymous {
+			continue
+		}
+		if sf.Anonymous && sf.Type.Kind() == reflect.Struct && name == "" {
+			collectOwnFields(sf.Type, order)
+			continue
+		}
+		if name != "" && name != "-" {
+			if _, exists := order[name]; !exists {
+				order[name] = len(order)
+			}
+		}
+	}
 }
 
 // Help answers "help", "--help" and "-h" for the app, for "todo" or for "todo create".

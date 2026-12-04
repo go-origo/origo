@@ -333,8 +333,19 @@ func readErrorType(t reflect.Type) *errorType {
 	}
 	if !codeRule.MatchString(e.code) {
 		e.err = errors.Join(e.err, fmt.Errorf("%v has the code %q: use only a-z, 0-9 and _", t, e.code))
+	} else if isReservedErrorCode(e.code) {
+		e.err = errors.Join(e.err, fmt.Errorf("%v uses reserved built-in error code %q", t, e.code))
 	}
 	return e
+}
+
+func isReservedErrorCode(code string) bool {
+	switch code {
+	case "invalid_input", "internal", "invalid_args", "unknown_command", "invalid_body", "body_too_large", "unsupported_body":
+		return true
+	default:
+		return false
+	}
 }
 
 func isCategoryType(t reflect.Type) bool {

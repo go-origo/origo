@@ -784,3 +784,76 @@ func TestBufferPool(t *testing.T) {
 		t.Errorf("a big buffer came back from the pool")
 	}
 }
+
+func TestUnicodePathParameters(t *testing.T) {
+	type bookIn struct {
+		Título string `json:"título"`
+	}
+	type fileIn struct {
+		Ruta string `json:"ruta"`
+	}
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /libros/{título}").Command(func(_ context.Context, in bookIn) (bookIn, gowuwu.NoErrors) {
+			return in, nil
+		})
+		app.HTTP("GET /archivos/{ruta...}").Command(func(_ context.Context, in fileIn) (fileIn, gowuwu.NoErrors) {
+			return in, nil
+		})
+	})
+	h := handler(t, app)
+	rec := do(h, http.MethodGet, "/libros/quijote", "")
+	wantStatus(t, rec, http.StatusOK)
+	if got := decode(t, rec)["título"]; got != "quijote" {
+		t.Fatalf("título = %v, want quijote", got)
+	}
+	rec = do(h, http.MethodGet, "/archivos/a/b/c.txt", "")
+	wantStatus(t, rec, http.StatusOK)
+	if got := decode(t, rec)["ruta"]; got != "a/b/c.txt" {
+		t.Fatalf("ruta = %v, want a/b/c.txt", got)
+	}
+	specBytes, err := Spec(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc openapi.Document
+	if err := json.Unmarshal(specBytes, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path string
+		name string
+	}{
+		{"/libros/{título}", "título"},
+		{"/archivos/{ruta}", "ruta"},
+	} {
+		op := doc.Paths[tc.path]["get"]
+		if op == nil || len(op.Parameters) != 1 || op.Parameters[0].Name != tc.name || op.Parameters[0].In != "path" {
+			t.Fatalf("openapi path %s = %#v", tc.path, op)
+		}
+	}
+}
+
+func TestConfigTimeouts(t *testing.T) {
+	def := New(Config{})
+	if def.cfg.ReadTimeout != 30*time.Second || def.cfg.IdleTimeout != 60*time.Second {
+		t.Fatalf("defaults = ReadTimeout:%v IdleTimeout:%v", def.cfg.ReadTimeout, def.cfg.IdleTimeout)
+	}
+	custom := New(Config{ReadTimeout: 12 * time.Second, IdleTimeout: 25 * time.Second})
+	if custom.cfg.ReadTimeout != 12*time.Second || custom.cfg.IdleTimeout != 25*time.Second {
+		t.Fatalf("custom = ReadTimeout:%v IdleTimeout:%v", custom.cfg.ReadTimeout, custom.cfg.IdleTimeout)
+	}
+}
+
+func TestBuiltinErrorIgnoresCustomErrStatus(t *testing.T) {
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /check").Command(gone)
+	})
+	e, err := newEndpoint(app.Commands()[0], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.errStatus["invalid_input"] = http.StatusTeapot
+	rec := httptest.NewRecorder()
+	e.writeError(rec, gowuwu.ValidationErrors(gowuwu.FieldError{Field: "x", Message: "bad"}))
+	wantStatus(t, rec, http.StatusBadRequest)
+}

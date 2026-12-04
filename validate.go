@@ -328,22 +328,49 @@ func (s *shared) compileStructValidation(t reflect.Type, at []int, seen map[refl
 	return fields, nil
 }
 
+type pathSeg struct {
+	field string
+	index int // >= 0 formats as [index]; < 0 formats field (with leading dot when non-root)
+}
+
+func formatPath(path []pathSeg) string {
+	if len(path) == 1 && path[0].index < 0 {
+		return path[0].field
+	}
+	var b strings.Builder
+	for i, seg := range path {
+		if seg.index >= 0 {
+			b.WriteByte('[')
+			b.WriteString(strconv.Itoa(seg.index))
+			b.WriteByte(']')
+			continue
+		}
+		if i > 0 {
+			b.WriteByte('.')
+		}
+		b.WriteString(seg.field)
+	}
+	return b.String()
+}
+
 func (p inputChannel) validate(v reflect.Value) error {
 	var bad []FieldError
 	var active map[validationVisit]bool
+	var pathBuf [8]pathSeg
 	for _, f := range p.validation {
-		f.check(v, f.name, &bad, &active)
+		pathBuf[0] = pathSeg{field: f.name, index: -1}
+		f.check(v, pathBuf[:1], &bad, &active)
 	}
 	return ValidationErrors(bad...)
 }
 
-func (f fieldValidation) check(v reflect.Value, name string, bad *[]FieldError, active *map[validationVisit]bool) {
+func (f fieldValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldError, active *map[validationVisit]bool) {
 	v = fieldAt(v, f.singleIdx, f.index)
 	for _, r := range f.rules {
 		switch r.name {
 		case "required":
 			if v.IsZero() {
-				*bad = append(*bad, FieldError{name, "is required"})
+				*bad = append(*bad, FieldError{formatPath(path), "is required"})
 				return
 			}
 		case "omitempty":
@@ -363,17 +390,17 @@ func (f fieldValidation) check(v reflect.Value, name string, bad *[]FieldError, 
 			}
 			if r.custom != nil {
 				if err := r.custom(value.Interface(), r.arg); err != nil {
-					*bad = append(*bad, FieldError{name, err.Error()})
+					*bad = append(*bad, FieldError{formatPath(path), err.Error()})
 					return
 				}
 			} else if !r.matches(value) {
-				*bad = append(*bad, FieldError{name, r.message})
+				*bad = append(*bad, FieldError{formatPath(path), r.message})
 				return
 			}
 		}
 	}
 	if f.nested != nil {
-		f.nested.check(v, name, bad, active)
+		f.nested.check(v, path, bad, active)
 	}
 }
 
@@ -383,7 +410,7 @@ type validationVisit struct {
 	len  int
 }
 
-func (p *valueValidation) check(v reflect.Value, name string, bad *[]FieldError, active *map[validationVisit]bool) {
+func (p *valueValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldError, active *map[validationVisit]bool) {
 	switch v.Kind() {
 	case reflect.Pointer, reflect.Slice:
 		if v.IsNil() {
@@ -400,24 +427,24 @@ func (p *valueValidation) check(v reflect.Value, name string, bad *[]FieldError,
 			*active = map[validationVisit]bool{}
 		}
 		(*active)[visit] = true
-		p.checkChildren(v, name, bad, active)
+		p.checkChildren(v, path, bad, active)
 		delete(*active, visit)
 	default:
-		p.checkChildren(v, name, bad, active)
+		p.checkChildren(v, path, bad, active)
 	}
 }
 
-func (p *valueValidation) checkChildren(v reflect.Value, name string, bad *[]FieldError, active *map[validationVisit]bool) {
+func (p *valueValidation) checkChildren(v reflect.Value, path []pathSeg, bad *[]FieldError, active *map[validationVisit]bool) {
 	switch v.Kind() {
 	case reflect.Pointer:
-		p.elem.check(v.Elem(), name, bad, active)
+		p.elem.check(v.Elem(), path, bad, active)
 	case reflect.Slice, reflect.Array:
 		for i := range v.Len() {
-			p.elem.check(v.Index(i), name+"["+strconv.Itoa(i)+"]", bad, active)
+			p.elem.check(v.Index(i), append(path, pathSeg{index: i}), bad, active)
 		}
 	case reflect.Struct:
 		for _, f := range p.fields {
-			f.check(v, name+"."+f.name, bad, active)
+			f.check(v, append(path, pathSeg{field: f.name, index: -1}), bad, active)
 		}
 	}
 }

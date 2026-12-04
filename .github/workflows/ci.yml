@@ -43,6 +43,9 @@ jobs:
         with:
           version: v2.15.0
 
+      - name: Verify golangci-lint config
+        run: golangci-lint config verify
+
       - name: Run tests
         run: go test -v ./...
 

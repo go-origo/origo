@@ -28,7 +28,7 @@ For the rationale behind v0.4 architectural choices, see [`docs/ARCHITECTURE_DEC
 ### First-Party Transports
 - **HTTP & OpenAPI (`web`)**: `net/http` routing, RFC 9457 `application/problem+json` errors, deterministic OpenAPI 3.1.0 spec (`web.Spec`, `OpenAPIPath`), custom status/header/cookie outputs, raw `string`/`[]byte` responses when `Content-Type` is set, `net/http` middleware wrapping, `OnReady`, drain-then-cancel graceful shutdown (`ErrShutdownTimeout`), and `HTTPReceiver` mounting
 - **CLI (`cli`)**: named flags, positional arguments, `--` separator, built-in `help`/`--help`/`-h` (root, prefix, and command), and indented JSON output
-- **MCP (`mcp`)**: MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, `Origin` validation, `Mcp-Session-Id` sessions, `RequireInitialize`, `Config.Path` mounting on `web`)
+- **MCP (`mcp`)**: MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, `Origin` validation, TTL/LRU `Mcp-Session-Id` sessions, `RequireInitialize`, `Config.Path` mounting on `web`)
 
 ### Example, Tooling & DX
 - Complete multi-channel reference app in [`examples/todoapp`](examples/todoapp/main.go) (`auth`, `money`, `ops`, `todos`)
@@ -49,7 +49,7 @@ These features were deliberately kept out of v0.4 to keep the core small, predic
 ## Open Architectural Questions
 
 1. **Lazy startup for `--help` / single-command CLI invocations**: Under the *Direttore d'orchestra* model ([ADR-001](docs/ARCHITECTURE_DECISIONS.md#adr-001-direttore-dorchestra-scope)), `gowuwu` does not own database or mailer lifecycles. If `main` eagerly connects to a database before calling `app.Run()`, even `app --help` triggers that connection. Documenting idiomatic lazy initialization patterns (or lightweight lifecycle helpers outside core) remains open for evaluation.
-2. **Typed channels on `App` vs `gowuwu.New(...)`**: Today channels are passed to `gowuwu.New(app, channels...)` ([ADR-003](docs/ARCHITECTURE_DECISIONS.md#adr-003-channel-registration-via-new--sealed-channel)). Revisit only if Go's type system or real-world usage makes compile-time channel gating worth the added boilerplate and loss of runtime channel flexibility.
+2. **Typed channels on `App` vs `gowuwu.New(...)`**: Today channels are passed to `gowuwu.New(app, channels...)` ([ADR-003](docs/ARCHITECTURE_DECISIONS.md#adr-003-channel-registration-via-new--sealed-channel-interface)). Revisit only if Go's type system or real-world usage makes compile-time channel gating worth the added boilerplate and loss of runtime channel flexibility.
 3. **Detecting unregistered command functions**: Forgetting to call `.Command(svc.Method)` leaves a method unexposed without a compile-time error. Explore whether optional static analysis (`go/analysis`) or convention-based build tests are the best fit.
 4. **Upstream Go 1.27 `Result[L]` issue tracking**: Reduce the `Result[L]` generic error-conversion bug ([ADR-008](docs/ARCHITECTURE_DECISIONS.md#adr-008-go-127-resultl-interface-conversion-workaround)) to a minimal standalone reproducer, test across Go releases, and track an upstream Go issue once verified.
-5. **MCP protocol evolution**: Evaluate adding SSE streaming responses, resources/prompts, session TTL/eviction policies, and structured tool output schemas as the MCP specification matures.
+5. **MCP protocol evolution**: Evaluate adding SSE streaming responses, JSON-RPC request batches (currently single-object JSON-RPC requests only), resources/prompts, and structured tool output schemas as the MCP specification matures.

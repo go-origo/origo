@@ -153,3 +153,47 @@ func TestErrorDeclarations(t *testing.T) {
 		requireError(t, err, want)
 	}
 }
+
+type (
+	resInvalidInput struct {
+		Invalid[resInvalidInput] `code:"invalid_input"`
+	}
+	resInternal struct {
+		Invalid[resInternal] `code:"internal"`
+	}
+	resInvalidArgs struct {
+		Invalid[resInvalidArgs] `code:"invalid_args"`
+	}
+	resUnknownCommand struct {
+		Invalid[resUnknownCommand] `code:"unknown_command"`
+	}
+	resInvalidBody struct {
+		Invalid[resInvalidBody] `code:"invalid_body"`
+	}
+	resBodyTooLarge struct {
+		Invalid[resBodyTooLarge] `code:"body_too_large"`
+	}
+	resUnsupportedBody struct {
+		Invalid[resUnsupportedBody] `code:"unsupported_body"`
+	}
+)
+
+func assertReservedCodeRejected[F Failure](t *testing.T, code string) {
+	t.Helper()
+	app := New(App{}, &testChannel{name: "http"})
+	app.HTTP("GET /test").Command(func(context.Context, NoInput) (NoOutput, Err[F]) {
+		return NoOutput{}, nil
+	})
+	err := app.Build()
+	requireError(t, err, fmt.Sprintf("uses reserved built-in error code %q", code))
+}
+
+func TestReservedErrorCodesRejected(t *testing.T) {
+	assertReservedCodeRejected[resInvalidInput](t, "invalid_input")
+	assertReservedCodeRejected[resInternal](t, "internal")
+	assertReservedCodeRejected[resInvalidArgs](t, "invalid_args")
+	assertReservedCodeRejected[resUnknownCommand](t, "unknown_command")
+	assertReservedCodeRejected[resInvalidBody](t, "invalid_body")
+	assertReservedCodeRejected[resBodyTooLarge](t, "body_too_large")
+	assertReservedCodeRejected[resUnsupportedBody](t, "unsupported_body")
+}

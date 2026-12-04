@@ -609,6 +609,11 @@ func (b *Built) EditOpenAPI(doc *openapi.Document) {
 	}
 }
 
+// HasChannel reports whether the named channel is attached to this app.
+func (b *Built) HasChannel(_ channel.Key, name string) bool {
+	return b.s.channelNames[name] != nil
+}
+
 // Build validates the app and attaches its channels once. Build hooks and
 // channel attachment must use the metadata supplied to them during Build.
 func (c *Core[S]) Build() error {

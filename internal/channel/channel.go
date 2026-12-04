@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Key is an unforgeable capability token required by methods that only
@@ -196,6 +197,28 @@ var jsonOpts = json.JoinOptions(
 	})),
 )
 
+var jsonStrictOpts = json.JoinOptions(jsonOpts, json.RejectUnknownMembers(true))
+
+// PathParam parses a single HTTP route segment like `{id}` or `{rest...}` into
+// its parameter name and catch-all flag. It supports Unicode letters and digits
+// after the leading letter or underscore, matching Go identifier rules.
+func PathParam(segment string) (name string, wildcard bool, ok bool) {
+	if !strings.HasPrefix(segment, "{") || !strings.HasSuffix(segment, "}") {
+		return "", false, false
+	}
+	raw := segment[1 : len(segment)-1]
+	name, wildcard = strings.CutSuffix(raw, "...")
+	if name == "" {
+		return "", false, false
+	}
+	for i, r := range name {
+		if r != '_' && !unicode.IsLetter(r) && (i == 0 || !unicode.IsDigit(r)) {
+			return "", false, false
+		}
+	}
+	return name, wildcard, true
+}
+
 // JSONOptions returns the shared encoding/json/v2 options used across core and
 // all channels (notably adding Go duration string support for time.Duration).
 func JSONOptions() json.Options {
@@ -239,4 +262,9 @@ func UnmarshalJSON(data []byte, dst any, opts ...json.Options) error {
 		return json.Unmarshal(data, dst, jsonOpts)
 	}
 	return json.Unmarshal(data, dst, withJSONOpts(opts)...)
+}
+
+// UnmarshalJSONStrict decodes data into dst with shared JSONOptions while rejecting unknown JSON members.
+func UnmarshalJSONStrict(data []byte, dst any) error {
+	return json.Unmarshal(data, dst, jsonStrictOpts)
 }

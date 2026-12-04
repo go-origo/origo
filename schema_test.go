@@ -142,3 +142,46 @@ func TestSchemaRecursiveTypesAndStableOutput(t *testing.T) {
 		previous = current
 	}
 }
+
+type testCustomWidget struct {
+	K string `json:"k"`
+}
+
+func (*testCustomWidget) UnmarshalText([]byte) error { return nil }
+
+func TestRegisteredTypeSchemaNotMutatedDirectly(t *testing.T) {
+	cli := &testChannel{name: "cli"}
+	app := New(App{}, cli)
+	app.Type[testCustomWidget](Schema{
+		Type:        "object",
+		Description: "Original",
+		Enum:        []string{"b", "a"},
+		Properties: map[string]*Schema{
+			"k": {Type: "string", Description: "Inner"},
+		},
+	})
+	app.CLI("ping").Command(emptyCommand)
+	requireBuild(t, app)
+
+	schemas := cli.built.Schemas("#/$defs/")
+	wt := reflect.TypeFor[testCustomWidget]()
+	first := schemas.Type(wt)
+	first.Description = "Mutated"
+	first.Enum[0] = "z"
+	first.Properties["k"].Description = "Corrupted"
+	first.Required = append(first.Required, "k")
+
+	second := schemas.Type(wt)
+	if second.Description != "Original" {
+		t.Fatalf("Description mutated: %q", second.Description)
+	}
+	if !slices.Equal(second.Enum, []string{"b", "a"}) {
+		t.Fatalf("Enum mutated: %q", second.Enum)
+	}
+	if second.Properties["k"].Description != "Inner" {
+		t.Fatalf("nested Property mutated: %q", second.Properties["k"].Description)
+	}
+	if len(second.Required) != 0 {
+		t.Fatalf("Required mutated: %q", second.Required)
+	}
+}

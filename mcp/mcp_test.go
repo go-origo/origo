@@ -652,3 +652,33 @@ func TestResolverRunsBeforeArguments(t *testing.T) {
 		t.Fatalf("authenticated success = %+v", out)
 	}
 }
+
+func TestStdioOversizedLineRecovers(t *testing.T) {
+	oversized := `{"jsonrpc":"2.0","id":1,"method":"` + strings.Repeat("x", (1<<20)+64) + `"}`
+	ping := `{"jsonrpc":"2.0","id":2,"method":"ping"}`
+	out := stdio(t, mcp.Config{}, oversized, ping)
+	if len(out) != 2 {
+		t.Fatalf("output lines = %d (%q), want 2", len(out), out)
+	}
+	r1 := parse(t, []byte(out[0]))
+	if string(r1.ID) != "null" || r1.Error == nil || r1.Error.Code != -32600 || r1.Error.Message != "request too large" {
+		t.Fatalf("oversized response = %+v (id=%s)", r1, r1.ID)
+	}
+	r2 := parse(t, []byte(out[1]))
+	if string(r2.ID) != "2" || r2.Error != nil {
+		t.Fatalf("subsequent ping response = %+v (id=%s)", r2, r2.ID)
+	}
+}
+
+func TestSessionTTLConfig(t *testing.T) {
+	h := httpServer(t, mcp.Config{SessionTTL: 25 * time.Millisecond})
+	w := post(h, initReq)
+	sid := w.Header().Get("Mcp-Session-Id")
+	if w.Code != http.StatusOK || sid == "" {
+		t.Fatalf("initialize = %d %q", w.Code, sid)
+	}
+	time.Sleep(45 * time.Millisecond)
+	if w := post(h, `{"jsonrpc":"2.0","id":2,"method":"ping"}`, "Mcp-Session-Id", sid); w.Code != http.StatusNotFound {
+		t.Fatalf("after TTL = %d, want 404", w.Code)
+	}
+}
