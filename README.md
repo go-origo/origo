@@ -2,7 +2,7 @@
 
 **Define typed Go commands once and run them across HTTP (+ OpenAPI 3.1.0), CLI, MCP, and direct Go `Call`.**
 
-`gowuwu` is a zero-dependency Go 1.27 command execution framework. A command is an ordinary Go function taking `(context.Context, Input)` and returning `(Output, gowuwu.Result[...])`. `gowuwu` compiles input binding, resolver injection, middleware chains, validation, schema generation, and typed error translation once at `Build()` time, then runs every call through one consistent pipeline.
+`gowuwu` is a zero-dependency Go 1.27 command execution framework (`package core` at `github.com/gowuwu/gowuwu/core`). A command is an ordinary Go function taking `(context.Context, Input)` and returning `(Output, core.Result[...])`. `gowuwu` compiles input binding, resolver injection, middleware chains, validation, schema generation, and typed error translation once at `Build()` time, then runs every call through one consistent pipeline.
 
 ## Why gowuwu?
 
@@ -32,21 +32,21 @@ A complete runnable multi-channel application lives in [`examples/todoapp`](exam
 package app
 
 import (
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
 	"github.com/gowuwu/gowuwu/examples/todoapp/money"
 	"github.com/gowuwu/gowuwu/examples/todoapp/ops"
 )
 
 type App struct {
-	gowuwu.Core[App]
-	auth.Auth[App]    // adds .WithAuth(), .WithRole(), .Public(), ext:"auth", OnBuild, OnOpenAPI
-	ops.Ops[App]      // adds .WithLog(), .WithLimit(), .WithOps()
+	core.Core[App]
+	auth.Auth[App]     // adds .WithAuth(), .WithRole(), .Public(), ext:"auth", OnBuild, OnOpenAPI
+	ops.Ops[App]       // adds .WithLog(), .WithLimit(), .WithOps()
 	money.Support[App] // registers custom Money Type + "positive" Rule
 }
 
-func New(authCfg auth.Config, channels ...gowuwu.Channel) *App {
-	return gowuwu.New(App{Auth: auth.New[App](authCfg)}, channels...)
+func New(authCfg auth.Config, channels ...core.Channel) *App {
+	return core.New(App{Auth: auth.New[App](authCfg)}, channels...)
 }
 ```
 
@@ -76,17 +76,17 @@ type Created struct {
 }
 
 type NoCredit struct {
-	gowuwu.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
+	core.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
 }
 
 type NameTaken struct {
-	gowuwu.Conflict[NameTaken] `code:"title_taken"`
-	Name                       string `json:"name"`
+	core.Conflict[NameTaken] `code:"title_taken"`
+	Name                     string `json:"name"`
 }
 
 func (e NameTaken) Error() string { return fmt.Sprintf("%q is taken", e.Name) }
 
-func (s *Service) Create(_ context.Context, in NewTodo) (Created, gowuwu.Err2[NoCredit, NameTaken]) {
+func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken]) {
 	// ordinary Go domain logic — directly unit-testable without gowuwu
 }
 ```
@@ -106,7 +106,7 @@ func main() {
 	v1 := a.HTTP("/v1").WithLog().Branch()
 
 	create := v1.HTTP("POST /todos").CLI("todo create").MCP("todo_create").
-		Doc(gowuwu.Doc{Summary: "Create a todo"}).
+		Doc(core.Doc{Summary: "Create a todo"}).
 		Command(todo.Create)
 
 	admin := v1.HTTP("/admin").CLI("admin").MCP("admin").WithRole("admin").Branch()
@@ -118,7 +118,7 @@ func main() {
 
 	if err := a.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(gowuwu.ExitCode(err))
+		os.Exit(core.ExitCode(err))
 	}
 }
 ```
@@ -141,10 +141,10 @@ go run ./examples/todoapp mcp
 
 ### Composition, Chains & Branches
 
-- **`Core[S]` and `Ext[S]`**: Embed `gowuwu.Core[App]` in your app struct and `gowuwu.Ext[S]` in extensions. Exported extension methods returning `*S` become chainable fluent methods on `App`.
+- **`Core[S]` and `Ext[S]`**: Embed `core.Core[App]` in your app struct and `core.Ext[S]` in extensions. Exported extension methods returning `*S` become chainable fluent methods on `App`.
 - **Immutable chains**: Every chain starts from the app or a branch and closes with `.Command(fn)` or `.Branch()`. Unclosed chains, reused chains, empty branches, duplicate addresses, and mutations after `Build()` are caught with source `file:line` locations.
 - **Channel addressing**: `.HTTP("POST /todos")`, `.CLI("todo create")`, `.MCP("todo_create")` (and prefixes before `.Branch()` like `.HTTP("/v1")`, `.CLI("admin")`, `.MCP("admin")`).
-- **Typed in-process invocation**: `cmd := app.HTTP(...).Command(fn)` returns `*gowuwu.Command[I, O]`. `cmd.Call(ctx, in)` runs middleware, resolvers, `InTransform`, and validation, preserving original Go error identity. Use `gowuwu.WithInput(ctx, mwInput)` to supply middleware/resolver inputs to `Call`.
+- **Typed in-process invocation**: `cmd := app.HTTP(...).Command(fn)` returns `*core.Command[I, O]`. `cmd.Call(ctx, in)` runs middleware, resolvers, `InTransform`, and validation, preserving original Go error identity. Use `core.WithInput(ctx, mwInput)` to supply middleware/resolver inputs to `Call`.
 
 ### Middleware, Metadata & Extensions
 
@@ -152,14 +152,14 @@ go run ./examples/todoapp mcp
   - `.With(mw)` runs on every channel and `Call`.
   - `.WithHTTP(mw)`, `.WithCLI(mw)`, and `.WithMCP(mw)` run — and contribute inputs/errors — only on their respective channel. Build fails if a channel-scoped middleware covers no commands on that channel.
 - **Extension hooks & primitives**:
-  - `Setup(*gowuwu.App) error` (optional method on extensions, called once inside `gowuwu.New`).
+  - `Setup(*core.App) error` (optional method on extensions, called once inside `core.New`).
   - `Resolver(name, fn)` registers typed `ext:"name"` providers; resolvers can depend on other resolvers, run at most once per call (cached per call), and reject cycles at `Build()`.
   - `Type[T](schema)` describes custom `encoding.TextUnmarshaler` / `json.Unmarshaler` types for OpenAPI and MCP schemas.
   - `Rule[T](name, check)` registers typed custom validation rules.
   - `Set(key, value)` attaches inherited branch/command metadata readable via `Info.Value(key)`.
   - `OnBuild(func(*Info) error)` validates every command at `Build()` time (for example, `examples/todoapp/auth` enforces fail-closed authentication unless `.Public()`, `auth.User`, `auth.OptionalUser`, or `.WithAuth()` is used).
   - `OnOpenAPI(func(*openapi.Document))` customizes the generated OpenAPI 3.1.0 document (for example, wiring `securitySchemes`).
-  - `Chain(func(*gowuwu.App))` lets extensions compose multiple chain operations in one helper method.
+  - `Chain(func(*core.App))` lets extensions compose multiple chain operations in one helper method.
 
 ### Input Binding, `InTransform`, Validation & `time.Duration`
 
@@ -170,14 +170,14 @@ go run ./examples/todoapp mcp
   - Presence: `required`, `omitempty`
   - Comparisons & bounds (numbers, string rune length, slice/array length, `time.Duration`): `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte`
   - Strings: `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains`
-- **Cross-field validation**: Implement `Validate(context.Context) error` returning `gowuwu.FieldError` or `gowuwu.ValidationErrors(...)`; field names are automatically mapped to channel-visible parameter/flag names.
+- **Cross-field validation**: Implement `Validate(context.Context) error` returning `core.FieldError` or `core.ValidationErrors(...)`; field names are automatically mapped to channel-visible parameter/flag names.
 - **`time.Duration` support**: Encoded and decoded as Go duration strings (e.g., `"1m30s"`) across HTTP, CLI, and MCP via shared `encoding/json/v2` options, validated with Go duration bounds (`validate:"min=1s"`), and documented with a duration regex pattern in OpenAPI/MCP schemas.
 
 ### Typed Errors & Categories
 
 Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout`) and are declared in command, middleware, and resolver signatures using `NoErrors` or `Err`..`Err8`:
 
-| Category | Default HTTP Status | `gowuwu.ExitCode` |
+| Category | Default HTTP Status | `core.ExitCode` |
 | --- | --- | --- |
 | `CategoryInvalid` | `400` | `2` |
 | `CategoryUnauthenticated` | `401` | `3` |
@@ -197,7 +197,7 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
 - **HTTP & OpenAPI 3.1.0 (`web`)**: `web.New(web.Config{...})`, `web.Handler(app)`, `web.Spec(app)`. Serves RFC 9457 `application/problem+json` errors, deterministic OpenAPI 3.1.0 JSON at `OpenAPIPath` (default `"/openapi.json"`), raw `string`/`[]byte` payloads when `Content-Type` is tagged on output structs, cookies (`http:"cookie=..."`, `http:"header=Set-Cookie"`), `net/http` middleware wrapping, `OnReady(addr)` callback, and drain-then-cancel shutdown (`ShutdownTimeout`, returning `web.ErrShutdownTimeout` if handlers outlive grace + cancel wait).
 - **CLI (`cli`)**: `cli.New(cli.Config{Out})`. Supports named flags (`--title Milk`, `--title=Milk`, boolean flags), positional fallback for non-outside fields, `--` end-of-flags separator, built-in `help` / `--help` / `-h` for root, prefixes, and commands, and indented JSON output.
 - **MCP (`mcp`)**: `mcp.New(mcp.Config{...})`, `mcp.Handler(app)`. Implements MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) over both stdio (`<app> mcp`) and Streamable HTTP (`POST` + `DELETE`). HTTP enforces `Origin` validation (localhost/loopback + `AllowedOrigins`), manages `Mcp-Session-Id` sessions, optionally enforces `RequireInitialize`, and mounts directly onto `web` when `Config.Path` is set.
-- **Application runner**: `app.Run() error` handles `SIGINT`/`SIGTERM`, dispatches CLI/MCP subcommands or starts the server when invoked with no arguments, and returns errors cleanly so `defer` statements in `main` always execute (pair with `os.Exit(gowuwu.ExitCode(err))`).
+- **Application runner**: `app.Run() error` handles `SIGINT`/`SIGTERM`, dispatches CLI/MCP subcommands or starts the server when invoked with no arguments, and returns errors cleanly so `defer` statements in `main` always execute (pair with `os.Exit(core.ExitCode(err))`).
 
 ## Verification & Benchmarks
 
@@ -227,7 +227,7 @@ One branch per major design/implementation milestone (`main` tracks the latest r
 | Branch | Contents |
 | --- | --- |
 | `main` | Tracks the latest stable version (`v0.4`) |
-| `v0.4` | Production v0.4 implementation: zero-dep core, 20-rule recursive validation, HTTP/OpenAPI 3.1.0, CLI, MCP stdio & Streamable HTTP, `examples/todoapp`, tooling & docs |
+| `v0.4` | Production v0.4 implementation: zero-dep `core` package (`core/`), 20-rule recursive validation, HTTP/OpenAPI 3.1.0, CLI, MCP stdio & Streamable HTTP, `examples/todoapp`, tooling & docs |
 | `v0.3.1` | v0.3 prototype plus per-channel middleware, `auth.OptionalUser`, and fail-closed auth check |
 | `v0.3` | v0.3 design in `IDEADX-0.3.md` and prototype in `gowuwu/` and `example/` |
 | `v0.2` | v0.2 design in `IDEADX.md` and `CONCEPTS.md`, prototype in `gowuwu/`, `example/`, `playground/`, `checks/` |

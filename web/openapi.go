@@ -8,13 +8,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 	"github.com/gowuwu/gowuwu/openapi"
 )
 
 // document builds the OpenAPI 3.1.0 document and returns it as JSON.
-func (s *Server) document(b *gowuwu.Built, endpoints []*endpoint) ([]byte, error) {
+func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) {
 	schemas := b.Schemas("#/components/schemas/")
 	doc := &openapi.Document{
 		OpenAPI: "3.1.0",
@@ -50,7 +50,7 @@ func specPath(path string) string {
 	return strings.Join(segs, "/")
 }
 
-func (e *endpoint) operation(s *gowuwu.Schemas) *openapi.Operation {
+func (e *endpoint) operation(s *core.Schemas) *openapi.Operation {
 	op := &openapi.Operation{
 		Summary: e.cmd.Doc.Summary, Description: e.cmd.Doc.Description,
 		Responses: map[string]*openapi.Response{},
@@ -65,17 +65,17 @@ func (e *endpoint) operation(s *gowuwu.Schemas) *openapi.Operation {
 	}
 	errs := slices.Clone(e.view.Errors)
 	if len(e.view.Fields)+len(e.view.Outside) > 0 {
-		errs = append(errs, &gowuwu.Error{Category: gowuwu.CategoryInvalid, Code: "invalid_input", Message: "the input is not valid"})
+		errs = append(errs, &core.Error{Category: core.CategoryInvalid, Code: "invalid_input", Message: "the input is not valid"})
 	}
 	if e.hasBody {
-		required := slices.ContainsFunc(e.body, func(f gowuwu.Field) bool { return f.Required })
+		required := slices.ContainsFunc(e.body, func(f core.Field) bool { return f.Required })
 		op.RequestBody = &openapi.Body{Required: required, Content: map[string]openapi.Media{"application/json": {Schema: s.Object(e.body)}}}
 		for _, x := range []struct {
 			status        int
 			code, message string
 		}{{413, "body_too_large", "the body is too large"}, {415, "unsupported_body", "send JSON"}, {400, "invalid_body", "the body can't be read"}} {
-			errs = append(errs, &gowuwu.Error{
-				Category: gowuwu.CategoryInvalid, Code: x.code, Message: x.message,
+			errs = append(errs, &core.Error{
+				Category: core.CategoryInvalid, Code: x.code, Message: x.message,
 				Tag: reflect.StructTag(fmt.Sprintf(`http:"status=%d"`, x.status)),
 			})
 		}
@@ -87,11 +87,11 @@ func (e *endpoint) operation(s *gowuwu.Schemas) *openapi.Operation {
 	for _, status := range oks {
 		op.Responses[fmt.Sprint(status)] = e.success(s, status)
 	}
-	e.errors(op, s, append(errs, gowuwu.Internal))
+	e.errors(op, s, append(errs, core.Internal))
 	return op
 }
 
-func (e *endpoint) success(s *gowuwu.Schemas, status int) *openapi.Response {
+func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
 	r := &openapi.Response{Description: http.StatusText(status)}
 	out := e.out
 	if out.Result != nil {
@@ -125,7 +125,7 @@ func (e *endpoint) success(s *gowuwu.Schemas, status int) *openapi.Response {
 }
 
 // headerSchema describes how a header value is written: text, except for plain scalars.
-func headerSchema(s *gowuwu.Schemas, t reflect.Type) *openapi.Schema {
+func headerSchema(s *core.Schemas, t reflect.Type) *openapi.Schema {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -142,8 +142,8 @@ func headerSchema(s *gowuwu.Schemas, t reflect.Type) *openapi.Schema {
 }
 
 // errors adds one reply for each status, with the exact codes.
-func (e *endpoint) errors(op *openapi.Operation, s *gowuwu.Schemas, errs []*gowuwu.Error) {
-	byStatus := map[int][]*gowuwu.Error{}
+func (e *endpoint) errors(op *openapi.Operation, s *core.Schemas, errs []*core.Error) {
+	byStatus := map[int][]*core.Error{}
 	for _, x := range errs {
 		status := statusOf(x)
 		byStatus[status] = append(byStatus[status], x)

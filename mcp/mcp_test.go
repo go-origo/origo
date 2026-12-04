@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 	"github.com/gowuwu/gowuwu/mcp"
 )
@@ -35,26 +35,26 @@ type echoOut struct {
 	Token string        `json:"token"`
 }
 
-type thingMissing struct{ gowuwu.NotFound[thingMissing] }
+type thingMissing struct{ core.NotFound[thingMissing] }
 
-func echo(_ context.Context, in echoIn) (echoOut, gowuwu.NoErrors) {
+func echo(_ context.Context, in echoIn) (echoOut, core.NoErrors) {
 	return echoOut{"hello " + in.Name, in.Wait * 2, in.Token}, nil
 }
 
-func missing(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.Err[thingMissing]) {
-	return gowuwu.NoOutput{}, thingMissing{}
+func missing(context.Context, core.NoInput) (core.NoOutput, core.Err[thingMissing]) {
+	return core.NoOutput{}, thingMissing{}
 }
 
-func noop(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-	return gowuwu.NoOutput{}, nil
+func noop(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	return core.NoOutput{}, nil
 }
 
-func newApp(t *testing.T, cfg mcp.Config) (*gowuwu.App, *mcp.Server) {
+func newApp(t *testing.T, cfg mcp.Config) (*core.App, *mcp.Server) {
 	t.Helper()
 	srv := mcp.New(cfg)
-	app := gowuwu.New(gowuwu.App{}, srv)
+	app := core.New(core.App{}, srv)
 	app.MCP("zeta_noop").Command(noop)
-	app.MCP("echo").Doc(gowuwu.Doc{Summary: "Say hello"}).Command(echo)
+	app.MCP("echo").Doc(core.Doc{Summary: "Say hello"}).Command(echo)
 	app.MCP("missing").Command(missing)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
@@ -503,7 +503,7 @@ func TestMountHTTP(t *testing.T) {
 }
 
 func TestHandlerErrors(t *testing.T) {
-	app := gowuwu.New(gowuwu.App{})
+	app := core.New(core.App{})
 	if _, err := mcp.Handler(app); err == nil {
 		t.Fatal("Handler without the mcp channel must fail")
 	}
@@ -609,17 +609,17 @@ func TestStdioEndsAtEOF(t *testing.T) {
 }
 
 type authDenied struct {
-	gowuwu.Unauthenticated[authDenied]
+	core.Unauthenticated[authDenied]
 }
 
 type authedUser string
 
 func TestResolverRunsBeforeArguments(t *testing.T) {
 	srv := mcp.New(mcp.Config{})
-	app := gowuwu.New(gowuwu.App{}, srv)
+	app := core.New(core.App{}, srv)
 	app.Resolver("auth", func(_ context.Context, in struct {
 		Token string `mcp:"header=Authorization"`
-	}) (authedUser, gowuwu.Err[authDenied]) {
+	}) (authedUser, core.Err[authDenied]) {
 		if in.Token == "" {
 			return "", authDenied{}
 		}
@@ -628,7 +628,7 @@ func TestResolverRunsBeforeArguments(t *testing.T) {
 	app.MCP("secure_echo").Command(func(_ context.Context, in struct {
 		Name string     `json:"name" validate:"required"`
 		User authedUser `ext:"auth"`
-	}) (string, gowuwu.NoErrors) {
+	}) (string, core.NoErrors) {
 		return string(in.User) + ":" + in.Name, nil
 	})
 	h, err := mcp.Handler(app)

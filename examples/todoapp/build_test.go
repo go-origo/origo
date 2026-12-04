@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/examples/todoapp/app"
 	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
 	"github.com/gowuwu/gowuwu/examples/todoapp/money"
@@ -14,12 +14,12 @@ import (
 	"github.com/gowuwu/gowuwu/web"
 )
 
-func echo[T any](_ context.Context, _ T) (string, gowuwu.NoErrors)             { return "", nil }
-func output[T any](context.Context, gowuwu.NoInput) (out T, _ gowuwu.NoErrors) { return out, nil }
-func fails[F gowuwu.Failure](context.Context, gowuwu.NoInput) (string, gowuwu.Err[F]) {
+func echo[T any](_ context.Context, _ T) (string, core.NoErrors)           { return "", nil }
+func output[T any](context.Context, core.NoInput) (out T, _ core.NoErrors) { return out, nil }
+func fails[F core.Failure](context.Context, core.NoInput) (string, core.Err[F]) {
 	return "", nil
 }
-func rule[T any](ctx context.Context, _ T, next gowuwu.Next) gowuwu.NoErrors { return next(ctx) }
+func rule[T any](ctx context.Context, _ T, next core.Next) core.NoErrors { return next(ctx) }
 
 type sharedTitleTransform struct {
 	Title string `json:"title"`
@@ -108,23 +108,23 @@ type (
 	}
 
 	Copied struct {
-		gowuwu.NotFound[todos.TodoNotFound]
+		core.NotFound[todos.TodoNotFound]
 	}
 	BadCode struct {
-		gowuwu.NotFound[BadCode] `code:"Bad Code"`
+		core.NotFound[BadCode] `code:"Bad Code"`
 	}
 	OldStatus struct {
-		gowuwu.NotFound[OldStatus] `status:"402"`
+		core.NotFound[OldStatus] `status:"402"`
 	}
 	BadStatus struct {
-		gowuwu.NotFound[BadStatus] `http:"status=200"`
+		core.NotFound[BadStatus] `http:"status=200"`
 	}
 	Clash struct {
-		gowuwu.NotFound[Clash]
+		core.NotFound[Clash]
 		Title string `json:"title"`
 	}
 	Untagged struct {
-		gowuwu.NotFound[Untagged]
+		core.NotFound[Untagged]
 		Max int
 	}
 
@@ -147,7 +147,7 @@ type (
 var _ = hidden{}.user
 
 func TestBuildErrors(t *testing.T) {
-	ok := echo[gowuwu.NoInput]
+	ok := echo[core.NoInput]
 	for name, c := range map[string]struct {
 		do   func(*app.App)
 		want string
@@ -193,7 +193,7 @@ func TestBuildErrors(t *testing.T) {
 		"no method":         {func(a *app.App) { a.HTTP("/x").Command(ok) }, `such as "POST /todos"`},
 		"wrong method":      {func(a *app.App) { a.HTTP("PSOT /x").Command(ok) }, `such as "POST /todos"`},
 		"prefix, method":    {func(a *app.App) { a.HTTP("GET /x").Branch().HTTP("GET /y").Command(ok) }, `such as "/admin"`},
-		"prefix, doc":       {func(a *app.App) { a.Doc(gowuwu.Doc{Summary: "x"}).Branch().HTTP("GET /y").Command(ok) }, "Doc is only for a command"},
+		"prefix, doc":       {func(a *app.App) { a.Doc(core.Doc{Summary: "x"}).Branch().HTTP("GET /y").Command(ok) }, "Doc is only for a command"},
 		"same address":      {func(a *app.App) { a.HTTP("GET /x").Command(ok); a.HTTP("GET /x").Command(ok) }, "already used at build_test.go"},
 		"conflicting paths": {func(a *app.App) {
 			a.Public().HTTP("GET /{id}/x").Command(echo[todos.TodoID])
@@ -201,9 +201,9 @@ func TestBuildErrors(t *testing.T) {
 		}, "conflicts"},
 		"path, no field":          {func(a *app.App) { a.HTTP("GET /{id}").Command(ok) }, "no matching input field"},
 		"missing channel":         {func(a *app.App) { a.MCP("x").Command(ok) }, "doesn't have the channel MCP"},
-		"mw missing channel":      {func(a *app.App) { a.WithMCP(rule[gowuwu.NoInput]).HTTP("GET /x").Public().Command(ok) }, "doesn't have the channel MCP"},
-		"mw wrong command":        {func(a *app.App) { a.WithCLI(rule[gowuwu.NoInput]).HTTP("GET /x").Public().Command(ok) }, "WithCLI has no CLI commands"},
-		"mw empty channel branch": {func(a *app.App) { a.WithCLI(rule[gowuwu.NoInput]).Branch().HTTP("GET /x").Public().Command(ok) }, "WithCLI has no CLI commands"},
+		"mw missing channel":      {func(a *app.App) { a.WithMCP(rule[core.NoInput]).HTTP("GET /x").Public().Command(ok) }, "doesn't have the channel MCP"},
+		"mw wrong command":        {func(a *app.App) { a.WithCLI(rule[core.NoInput]).HTTP("GET /x").Public().Command(ok) }, "WithCLI has no CLI commands"},
+		"mw empty channel branch": {func(a *app.App) { a.WithCLI(rule[core.NoInput]).Branch().HTTP("GET /x").Public().Command(ok) }, "WithCLI has no CLI commands"},
 		"missing auth":            {func(a *app.App) { a.HTTP("GET /x").Command(ok) }, "missing login check"},
 		"public with auth":        {func(a *app.App) { a.WithAuth().Public().HTTP("GET /x").Command(ok) }, "marked .Public(), but still requires login"},
 		"public with user":        {func(a *app.App) { a.Public().HTTP("POST /x").Command((&todos.Service{}).Create) }, "marked .Public(), but still requires login"},
@@ -240,9 +240,9 @@ func TestBuildErrors(t *testing.T) {
 }
 
 type (
-	bare   struct{ gowuwu.Core[bare] }
+	bare   struct{ core.Core[bare] }
 	copied struct {
-		gowuwu.Core[copied]
+		core.Core[copied]
 		auth.Auth[bare]
 	}
 	A     struct{ X int }
@@ -261,7 +261,7 @@ func TestWithoutExtension(t *testing.T) {
 		"no tag": func(a *bare) { a.HTTP("POST /x").Command(echo[noTag]) },
 		"typo":   func(a *bare) { a.HTTP("POST /x").Command(echo[typo]) },
 	} {
-		a := gowuwu.New(bare{}, web.New(web.Config{}))
+		a := core.New(bare{}, web.New(web.Config{}))
 		f(a)
 		if err := a.Build(); err == nil {
 			t.Errorf("%s: the user could come from a client", name)
@@ -270,13 +270,13 @@ func TestWithoutExtension(t *testing.T) {
 	if err := app.New(auth.Config{}).Build(); err == nil || !strings.Contains(err.Error(), "FindUser") {
 		t.Fatalf("expected FindUser error, got %v", err)
 	}
-	if err := gowuwu.New(copied{Auth: auth.New[bare](auth.Config{FindUser: findUser})}).Build(); err == nil || !strings.Contains(err.Error(), "write [copied]") {
+	if err := core.New(copied{Auth: auth.New[bare](auth.Config{FindUser: findUser})}).Build(); err == nil || !strings.Contains(err.Error(), "write [copied]") {
 		t.Fatalf("expected write [copied] error, got %v", err)
 	}
 
-	a := gowuwu.New(gowuwu.App{})
-	a.Resolver("c", func(context.Context, needB) (A, gowuwu.NoErrors) { return A{}, nil })
-	a.Resolver("c", func(context.Context, needA) (B, gowuwu.NoErrors) { return B{}, nil })
+	a := core.New(core.App{})
+	a.Resolver("c", func(context.Context, needB) (A, core.NoErrors) { return A{}, nil })
+	a.Resolver("c", func(context.Context, needA) (B, core.NoErrors) { return B{}, nil })
 	if err := a.Build(); err == nil || !strings.Contains(err.Error(), "resolver cycle") {
 		t.Fatalf("expected resolver cycle error, got %v", err)
 	}

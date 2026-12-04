@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 )
 
 // Money represents a non-negative currency amount formatted as "10.50".
@@ -30,12 +30,12 @@ func (m *Money) UnmarshalText(b []byte) error {
 	return nil
 }
 
-// Support registers Money schema and validation rules with gowuwu.
-type Support[S any] struct{ gowuwu.Ext[S] }
+// Support registers Money schema and validation rules with core.
+type Support[S any] struct{ core.Ext[S] }
 
 // Setup registers the Money OpenAPI schema and "positive" validation rule.
-func (*Support[S]) Setup(app *gowuwu.App) error {
-	app.Type[Money](gowuwu.Schema{Type: "string", Example: "10.50"})
+func (*Support[S]) Setup(app *core.App) error {
+	app.Type[Money](core.Schema{Type: "string", Example: "10.50"})
 	app.Rule("positive", func(m Money, _ string) error {
 		if m.cents == 0 {
 			return errors.New("must be more than 0.00")

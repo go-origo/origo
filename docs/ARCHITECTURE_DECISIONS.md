@@ -21,7 +21,7 @@ A concrete pressure point is `todoapp --help`: if `main()` opens a database eage
 - `gowuwu` manages **commands, execution pipelines, and transport channels** (`http`, `cli`, `mcp`, and `Call`).
 - **Per-call dependencies** (such as the authenticated `auth.User`) enter through `ext:"..."` resolvers and live inside command inputs.
 - **Application-scoped dependencies** (databases, mailers, HTTP clients) remain ordinary Go struct fields on user services (e.g., `todos.Service`) and are constructed, lazily initialized, and closed by user code in `main()`.
-- `Extension.Setup(*gowuwu.App)` must remain side-effect-free (no network connections) so `Build()`, `web.Spec(app)`, and CLI `--help` can always run offline.
+- `Extension.Setup(*core.App)` must remain side-effect-free (no network connections) so `Build()`, `web.Spec(app)`, and CLI `--help` can always run offline.
 
 ### Rationale & Alternatives
 
@@ -40,13 +40,13 @@ Commands run over HTTP, CLI, MCP, and in-process `Call`. Hardcoding HTTP status 
 
 ### Decision
 
-- Domain failures embed one of **8 transport-agnostic categories** defined in `errors.go`: `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout` (plus `CategoryInternal` reserved for undeclared errors and panics).
+- Domain failures embed one of **8 transport-agnostic categories** defined in `core/errors.go`: `Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout` (plus `CategoryInternal` reserved for undeclared errors and panics).
 - Each command, middleware, and resolver declares its public failures directly in its Go signature via `NoErrors` or `Err[A]`..`Err8[A..H]` (aliases of `Result[L]`).
 - Each channel maps categories to its own wire semantics:
   - `web` maps categories to RFC 9457 `application/problem+json` HTTP statuses (`400`, `401`, `403`, `404`, `409`, `429`, `503`, `504`, `500`), allowing per-error exceptions via struct tags such as `` `http:"status=402"` ``.
-  - `gowuwu.ExitCode(err)` maps categories to deterministic CLI process exit codes: `0` (nil), `1` (internal/other), `2` (`Invalid`), `3` (`Unauthenticated`), `4` (`Forbidden`), `5` (`NotFound`), `6` (`Conflict`), `7` (`Limited`), `8` (`Unavailable`), `9` (`Timeout`).
+  - `core.ExitCode(err)` maps categories to deterministic CLI process exit codes: `0` (nil), `1` (internal/other), `2` (`Invalid`), `3` (`Unauthenticated`), `4` (`Forbidden`), `5` (`NotFound`), `6` (`Conflict`), `7` (`Limited`), `8` (`Unavailable`), `9` (`Timeout`).
   - `mcp` translates public errors into JSON-RPC tool results with `isError: true`.
-- Undeclared errors and panics are logged via `slog` and converted to `gowuwu.Internal` so internal details never leak to clients.
+- Undeclared errors and panics are logged via `slog` and converted to `core.Internal` so internal details never leak to clients.
 
 ### Rationale & Alternatives
 
@@ -64,14 +64,14 @@ Commands run over HTTP, CLI, MCP, and in-process `Call`. Hardcoding HTTP status 
 
 ### Decision
 
-- Channels are passed variadically to `gowuwu.New(app, web.New(...), cli.New(...), mcp.New(...))`.
-- The `gowuwu.Channel` interface requires `Attach(channel.Key, *Built) error`, where `channel.Key` lives in `internal/channel`. Because Go enforces `internal/` package import visibility at compile time, external packages cannot import `internal/channel` or name `channel.Key` in Go source code to implement `Channel` or invoke channel-only methods (`Info.Run`, `Core.Channel`, `ReadJSON`, `ChannelError`, `HTTPMounter`, `HTTPReceiver`).
+- Channels are passed variadically to `core.New(app, web.New(...), cli.New(...), mcp.New(...))`.
+- The `core.Channel` interface requires `Attach(channel.Key, *Built) error`, where `channel.Key` lives in `internal/channel`. Because Go enforces `internal/` package import visibility at compile time, external packages cannot import `internal/channel` or name `channel.Key` in Go source code to implement `Channel` or invoke channel-only methods (`Info.Run`, `Core.Channel`, `ReadJSON`, `ChannelError`, `HTTPMounter`, `HTTPReceiver`).
 - Core validates channel struct tags (`http`, `cli`, `mcp`) via `channel.Check` even when a channel is not passed to `New`, preventing silent typos across shared domain structs.
 - Cross-channel HTTP mounting (specifically `mcp.Config.Path` mounting onto `web`) uses a two-phase `Build()`: first every channel's `Attach` runs, then `HTTPReceiver.Mount` mounts all `HTTPMounter` handlers onto `web`'s mux.
 
 ### Rationale & Alternatives
 
-- **Alternative considered — Embedding channels inside the `App` struct** (like extensions): Would give compile-time errors for `.MCP(...)` when MCP is omitted, but causes Go field/method name collisions, adds `[App]` generic boilerplate per channel, breaks `Chain(func(*gowuwu.App))` access to per-channel methods, and makes it impossible to reuse one `App` type across HTTP-only tests and CLI-only binaries.
+- **Alternative considered — Embedding channels inside the `App` struct** (like extensions): Would give compile-time errors for `.MCP(...)` when MCP is omitted, but causes Go field/method name collisions, adds `[App]` generic boilerplate per channel, breaks `Chain(func(*core.App))` access to per-channel methods, and makes it impossible to reuse one `App` type across HTTP-only tests and CLI-only binaries.
 
 ---
 
@@ -108,7 +108,7 @@ Calling `os.Exit` inside `app.Run()` skips `defer` cleanup in `main()` (such as 
 
 ### Decision
 
-- **`Core.Run() error`** listens for `os.Interrupt` (`SIGINT`) and `syscall.SIGTERM` via `signal.NotifyContext`, resets signal handling via `context.AfterFunc(ctx, stop)` (so a second signal terminates immediately), delegates to `Exec(ctx, os.Args[1:]...)`, and returns `nil` if termination was caused purely by signal cancellation (`onlyCanceled(err)`). It **never calls `os.Exit`**; callers print the error and exit with `os.Exit(gowuwu.ExitCode(err))` after their `defer`s run.
+- **`Core.Run() error`** listens for `os.Interrupt` (`SIGINT`) and `syscall.SIGTERM` via `signal.NotifyContext`, resets signal handling via `context.AfterFunc(ctx, stop)` (so a second signal terminates immediately), delegates to `Exec(ctx, os.Args[1:]...)`, and returns `nil` if termination was caused purely by signal cancellation (`onlyCanceled(err)`). It **never calls `os.Exit`**; callers print the error and exit with `os.Exit(core.ExitCode(err))` after their `defer`s run.
 - **`web.Server.Serve`** implements **drain-then-cancel** shutdown:
   1. Binds the TCP listener and invokes optional `Config.OnReady(addr)` before serving.
   2. Uses an internal `reqCtx` (`BaseContext`) independent of the signal `ctx`, so in-flight HTTP handlers are **not** immediately canceled on the first signal.
@@ -138,7 +138,7 @@ Go's `encoding/json` historically encodes `time.Duration` as raw nanosecond inte
 - `time.Duration` marshals as `d.String()` and unmarshals from JSON strings via `time.ParseDuration` (with JSON `null` decoding to `0` and non-string values rejected).
 - Textual inputs (HTTP path/query/header/cookie, CLI flags/args) also parse `time.Duration` via `time.ParseDuration`.
 - Validation rules (`min`, `max`, `gt`, `gte`, `lt`, `lte`) parse Go duration literals at `Build()` time and compare `time.Duration` values directly.
-- Schema generation (`schema.go`) emits `type: "string"`, `pattern: "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"`, and `example: "1m30s"`.
+- Schema generation (`core/schema.go`) emits `type: "string"`, `pattern: "^-?([0-9]+(\\.[0-9]+)?(ns|us|µs|μs|ms|s|m|h))+$"`, and `example: "1m30s"`.
 - `Retry-After` HTTP header tags reject `time.Duration` at `Build()` because RFC 9110 expects delta-seconds (an `int`), not `"1m0s"`.
 
 ### Rationale & Alternatives
@@ -179,12 +179,12 @@ Middleware and commands can both declare an input field with the same `json` nam
 
 ### Decision
 
-- Every framework call site that invokes a generic function returning `Result[L]` and returns `error` (`app.go` middleware wrapper, `app.go` resolver wrapper, `command.go` command wrapper) **must assign the result to a local variable before returning**:
+- Every framework call site that invokes a generic function returning `Result[L]` and returns `error` (`core/app.go` middleware wrapper, `core/app.go` resolver wrapper, `core/command.go` command wrapper) **must assign the result to a local variable before returning**:
   ```go
   out, failed := f(ctx, in)
   return out, failed
   ```
-- [`error_identity_test.go`](../error_identity_test.go) (`TestErrorIdentity`) explicitly tests `nil`, value failures, wrapped pointer failures, and untyped sentinel errors across commands, resolvers, `With`, `WithHTTP`, `WithCLI`, and `WithMCP`.
+- [`core/error_identity_test.go`](../core/error_identity_test.go) (`TestErrorIdentity`) explicitly tests `nil`, value failures, wrapped pointer failures, and untyped sentinel errors across commands, resolvers, `With`, `WithHTTP`, `WithCLI`, and `WithMCP`.
 - Both `Justfile` (`just ci`) and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) run:
   ```bash
   go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...

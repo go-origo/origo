@@ -62,7 +62,7 @@ jobs:
           path: coverage.out
 
       - name: Run benchmark sanity check
-        run: go test -run='^$' -bench=. -benchmem -benchtime=100ms . ./web
+        run: go test -run='^$' -bench=. -benchmem -benchtime=100ms ./core ./web
 
       - name: Build packages and example binary
         run: |

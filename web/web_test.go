@@ -13,12 +13,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 	"github.com/gowuwu/gowuwu/openapi"
 )
 
-type API struct{ gowuwu.Core[API] }
+type API struct{ core.Core[API] }
 
 // ---- commands
 
@@ -53,7 +53,7 @@ type itemOut struct {
 	Item     item          `result:"*"`
 }
 
-func createItem(_ context.Context, in itemIn) (itemOut, gowuwu.NoErrors) {
+func createItem(_ context.Context, in itemIn) (itemOut, core.NoErrors) {
 	out := itemOut{
 		Location: "/items/" + in.ID, Tags: []string{"a", "b"}, Took: 90 * time.Second,
 		Item: item(in),
@@ -84,21 +84,21 @@ type cookieOut struct {
 	PtrLst []*http.Cookie `http:"header=Set-Cookie"`
 }
 
-type NotThere struct{ gowuwu.NotFound[NotThere] }
+type NotThere struct{ core.NotFound[NotThere] }
 
 type TooMany struct {
-	gowuwu.Limited[TooMany]
+	core.Limited[TooMany]
 	RetryAfter int           `http:"header=Retry-After"`
 	Max        int           `json:"max"`
 	Cooldown   time.Duration `json:"cooldown"`
 }
 
 type NoCredit struct {
-	gowuwu.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
+	core.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
 }
 
 type Gone struct {
-	gowuwu.NotFound[Gone]
+	core.NotFound[Gone]
 	ID string `json:"id"`
 }
 
@@ -106,22 +106,22 @@ type modeIn struct {
 	Mode string `json:"mode"`
 }
 
-func fail(_ context.Context, in modeIn) (gowuwu.NoOutput, gowuwu.Err3[NotThere, TooMany, NoCredit]) {
+func fail(_ context.Context, in modeIn) (core.NoOutput, core.Err3[NotThere, TooMany, NoCredit]) {
 	switch in.Mode {
 	case "missing":
-		return gowuwu.NoOutput{}, NotThere{}
+		return core.NoOutput{}, NotThere{}
 	case "limit":
-		return gowuwu.NoOutput{}, TooMany{RetryAfter: 7, Max: 10, Cooldown: 5 * time.Second}
+		return core.NoOutput{}, TooMany{RetryAfter: 7, Max: 10, Cooldown: 5 * time.Second}
 	case "credit":
-		return gowuwu.NoOutput{}, NoCredit{}
+		return core.NoOutput{}, NoCredit{}
 	case "other":
-		return gowuwu.NoOutput{}, errors.New("secret detail")
+		return core.NoOutput{}, errors.New("secret detail")
 	}
-	return gowuwu.NoOutput{}, nil
+	return core.NoOutput{}, nil
 }
 
-func gone(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.Err2[NotThere, Gone]) {
-	return gowuwu.NoOutput{}, Gone{ID: "7"}
+func gone(context.Context, core.NoInput) (core.NoOutput, core.Err2[NotThere, Gone]) {
+	return core.NoOutput{}, Gone{ID: "7"}
 }
 
 type pathX struct {
@@ -131,14 +131,14 @@ type pathY struct {
 	Y string `json:"y"`
 }
 
-func ok(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { return "ok", nil }
+func ok(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil }
 
 // ---- helpers
 
-func build(t *testing.T, cfg Config, setup func(*API), extra ...gowuwu.Channel) (*API, *Server) {
+func build(t *testing.T, cfg Config, setup func(*API), extra ...core.Channel) (*API, *Server) {
 	t.Helper()
 	srv := New(cfg)
-	app := gowuwu.New(API{}, append([]gowuwu.Channel{srv}, extra...)...)
+	app := core.New(API{}, append([]core.Channel{srv}, extra...)...)
 	setup(app)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
@@ -184,13 +184,13 @@ func wantStatus(t *testing.T, rec *httptest.ResponseRecorder, status int) {
 func fullApp(t *testing.T, cfg Config) *API {
 	app, _ := build(t, cfg, func(app *API) {
 		app.HTTP("POST /items/{id}").Command(createItem)
-		app.HTTP("GET /raw/bytes").Command(func(context.Context, gowuwu.NoInput) (rawOut, gowuwu.NoErrors) {
+		app.HTTP("GET /raw/bytes").Command(func(context.Context, core.NoInput) (rawOut, core.NoErrors) {
 			return rawOut{Data: []byte{0x89, 'P', 'N', 'G'}}, nil
 		})
-		app.HTTP("GET /raw/text").Command(func(context.Context, gowuwu.NoInput) (textOut, gowuwu.NoErrors) {
+		app.HTTP("GET /raw/text").Command(func(context.Context, core.NoInput) (textOut, core.NoErrors) {
 			return textOut{Type: "text/csv", Text: "a,b\n1,2"}, nil
 		})
-		app.HTTP("GET /cookies").Command(func(context.Context, gowuwu.NoInput) (cookieOut, gowuwu.NoErrors) {
+		app.HTTP("GET /cookies").Command(func(context.Context, core.NoInput) (cookieOut, core.NoErrors) {
 			return cookieOut{
 				One:    http.Cookie{Name: "one", Value: "1"},
 				Ptr:    &http.Cookie{Name: "ptr", Value: "2"},
@@ -202,8 +202,8 @@ func fullApp(t *testing.T, cfg Config) *API {
 		app.HTTP("GET /gone").Command(gone)
 		app.HTTP("GET /files/").Command(ok)
 		app.HTTP("GET /ping").Command(ok)
-		app.HTTP("POST /ping").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-			return gowuwu.NoOutput{}, nil
+		app.HTTP("POST /ping").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
 		})
 	})
 	return app
@@ -416,9 +416,9 @@ func TestTrailingSlashIsExact(t *testing.T) {
 }
 
 func TestRouteConflict(t *testing.T) {
-	app := gowuwu.New(API{}, New(Config{}))
-	app.HTTP("GET /a/{x}").Command(func(context.Context, pathX) (string, gowuwu.NoErrors) { return "", nil })
-	app.HTTP("GET /a/{y}").Command(func(context.Context, pathY) (string, gowuwu.NoErrors) { return "", nil })
+	app := core.New(API{}, New(Config{}))
+	app.HTTP("GET /a/{x}").Command(func(context.Context, pathX) (string, core.NoErrors) { return "", nil })
+	app.HTTP("GET /a/{y}").Command(func(context.Context, pathY) (string, core.NoErrors) { return "", nil })
 	err := app.Build()
 	if err == nil || !strings.Contains(err.Error(), "web_test.go:") || !strings.Contains(err.Error(), "GET /a/{y}") {
 		t.Fatalf("Build() = %v, want a conflict at the command's line", err)
@@ -464,11 +464,11 @@ func TestOpenAPI(t *testing.T) {
 			doc.Paths["/ping"]["get"].Security = []map[string][]string{} // public
 		})
 		app.HTTP("POST /items/{id}").Command(createItem)
-		app.HTTP("GET /raw/bytes").Command(func(context.Context, gowuwu.NoInput) (rawOut, gowuwu.NoErrors) { return rawOut{}, nil })
+		app.HTTP("GET /raw/bytes").Command(func(context.Context, core.NoInput) (rawOut, core.NoErrors) { return rawOut{}, nil })
 		app.HTTP("GET /fail").Command(fail)
 		app.HTTP("GET /gone").Command(gone)
 		app.HTTP("GET /ping").Command(ok)
-		app.HTTP("GET /cookies").Command(func(context.Context, gowuwu.NoInput) (cookieOut, gowuwu.NoErrors) { return cookieOut{}, nil })
+		app.HTTP("GET /cookies").Command(func(context.Context, core.NoInput) (cookieOut, core.NoErrors) { return cookieOut{}, nil })
 	})
 	spec := specOf(t, app)
 	if spec["openapi"] != "3.1.0" || at(t, spec, "info", "title") != "T" || at(t, spec, "info", "version") != "1.2" || at(t, spec, "info", "description") != "D" {
@@ -559,7 +559,7 @@ func TestOpenAPIPaths(t *testing.T) {
 		})
 	}
 	srv := New(Config{OpenAPIPath: "/ping"})
-	app := gowuwu.New(API{}, srv)
+	app := core.New(API{}, srv)
 	app.HTTP("GET /ping").Command(ok)
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "already used") {
 		t.Errorf("Build() = %v, want a clash with /ping", err)
@@ -574,7 +574,7 @@ type mockMount struct {
 }
 
 func (*mockMount) Name() string                                   { return "mcp" }
-func (*mockMount) Attach(channel.Key, *gowuwu.Built) error        { return nil }
+func (*mockMount) Attach(channel.Key, *core.Built) error          { return nil }
 func (m *mockMount) MountHTTP(channel.Key) (string, http.Handler) { return m.path, m.h }
 
 func TestMount(t *testing.T) {
@@ -607,7 +607,7 @@ func TestMountRejections(t *testing.T) {
 		{"no slash", &mockMount{"mcp", h}, "must start with /"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := gowuwu.New(API{}, New(Config{}), tc.mount)
+			app := core.New(API{}, New(Config{}), tc.mount)
 			app.HTTP("GET /ping").Command(ok)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Build() = %v, want %q", err, tc.want)
@@ -616,7 +616,7 @@ func TestMountRejections(t *testing.T) {
 	}
 	// Duplicate mounts and empty ones.
 	srv := New(Config{})
-	app := gowuwu.New(API{}, srv)
+	app := core.New(API{}, srv)
 	app.HTTP("GET /ping").Command(ok)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
@@ -683,7 +683,7 @@ func (s *served) wait(t *testing.T) error {
 func TestServeDrains(t *testing.T) {
 	started := make(chan struct{})
 	s := serve(t, Config{}, func(app *API) {
-		app.HTTP("GET /slow").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+		app.HTTP("GET /slow").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 			close(started)
 			time.Sleep(150 * time.Millisecond)
 			return "done", nil
@@ -711,7 +711,7 @@ func TestServeDrains(t *testing.T) {
 func TestServeCancelsLingeringRequests(t *testing.T) {
 	started := make(chan struct{})
 	s := serve(t, Config{ShutdownTimeout: 100 * time.Millisecond}, func(app *API) {
-		app.HTTP("GET /wait").Command(func(ctx context.Context, _ gowuwu.NoInput) (string, gowuwu.NoErrors) {
+		app.HTTP("GET /wait").Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
 			close(started)
 			<-ctx.Done()
 			return "", nil
@@ -728,7 +728,7 @@ func TestServeCancelsLingeringRequests(t *testing.T) {
 func TestServeShutdownTimeout(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	s := serve(t, Config{ShutdownTimeout: 100 * time.Millisecond}, func(app *API) {
-		app.HTTP("GET /stuck").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+		app.HTTP("GET /stuck").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 			close(started)
 			<-release // ignores ctx
 			return "", nil
@@ -756,7 +756,7 @@ func TestServeListenError(t *testing.T) {
 func TestExecServes(t *testing.T) {
 	ready := make(chan string, 1)
 	srv := New(Config{Addr: "127.0.0.1:0", OnReady: func(addr string) { ready <- addr }})
-	app := gowuwu.New(API{}, srv)
+	app := core.New(API{}, srv)
 	app.HTTP("GET /ping").Command(ok)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -793,10 +793,10 @@ func TestUnicodePathParameters(t *testing.T) {
 		Ruta string `json:"ruta"`
 	}
 	app, _ := build(t, Config{}, func(app *API) {
-		app.HTTP("GET /libros/{título}").Command(func(_ context.Context, in bookIn) (bookIn, gowuwu.NoErrors) {
+		app.HTTP("GET /libros/{título}").Command(func(_ context.Context, in bookIn) (bookIn, core.NoErrors) {
 			return in, nil
 		})
-		app.HTTP("GET /archivos/{ruta...}").Command(func(_ context.Context, in fileIn) (fileIn, gowuwu.NoErrors) {
+		app.HTTP("GET /archivos/{ruta...}").Command(func(_ context.Context, in fileIn) (fileIn, core.NoErrors) {
 			return in, nil
 		})
 	})
@@ -854,6 +854,6 @@ func TestBuiltinErrorIgnoresCustomErrStatus(t *testing.T) {
 	}
 	e.errStatus["invalid_input"] = http.StatusTeapot
 	rec := httptest.NewRecorder()
-	e.writeError(rec, gowuwu.ValidationErrors(gowuwu.FieldError{Field: "x", Message: "bad"}))
+	e.writeError(rec, core.ValidationErrors(core.FieldError{Field: "x", Message: "bad"}))
 	wantStatus(t, rec, http.StatusBadRequest)
 }

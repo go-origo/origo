@@ -41,7 +41,7 @@ Common [`Justfile`](Justfile) recipes:
 
 - **Zero external runtime dependencies**: Keep `go.mod` free of third-party dependencies.
 - **Respect package boundaries**:
-  - Core (`gowuwu`) never imports transport packages (`web`, `cli`, `mcp`).
+  - Core (`core`) never imports transport packages (`web`, `cli`, `mcp`).
   - Transport-only contracts live in `internal/channel` and are gated by `channel.Key`.
   - Shared OpenAPI/JSON Schema types live in `openapi`.
 - **Precompile during `Build()`**: Avoid runtime reflection, regex compilation, or struct-tag parsing on per-request hot paths.
@@ -54,8 +54,8 @@ See also [AGENTS.md](AGENTS.md) and the Go standards under `docs/go/` when prese
 ## Testing & Benchmark Workflow
 
 1. Add focused unit tests beside the modified package (`*_test.go`), covering both happy paths and fail-closed error cases.
-2. Add or update cross-channel parity tests in `transport_integration_test.go` or `examples/todoapp/` when changing shared pipeline behavior.
-3. Run the non-optimized error identity check whenever touching `app.go`, `command.go`, `errors.go`, or generic signatures:
+2. Add or update cross-channel parity tests in `core/transport_integration_test.go` or `examples/todoapp/` when changing shared pipeline behavior.
+3. Run the non-optimized error identity check whenever touching `core/app.go`, `core/command.go`, `core/errors.go`, or generic signatures:
    ```bash
    go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
    ```

@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"slices"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/openapi"
 )
 
@@ -42,15 +42,15 @@ type Config struct {
 type (
 	// SignInFirst is returned when authentication is required but absent.
 	SignInFirst struct {
-		gowuwu.Unauthenticated[SignInFirst]
+		core.Unauthenticated[SignInFirst]
 	}
 	// WrongRole is returned when the authenticated user lacks the required role.
-	WrongRole struct{ gowuwu.Forbidden[WrongRole] }
+	WrongRole struct{ core.Forbidden[WrongRole] }
 )
 
 // Auth is the authentication extension embedded in App.
 type Auth[S any] struct {
-	gowuwu.Ext[S]
+	core.Ext[S]
 	cfg Config
 }
 
@@ -58,7 +58,7 @@ type Auth[S any] struct {
 func New[S any](cfg Config) Auth[S] { return Auth[S]{cfg: cfg} }
 
 // Setup registers auth resolvers, fail-closed build checks, and OpenAPI security hooks.
-func (a *Auth[S]) Setup(app *gowuwu.App) error {
+func (a *Auth[S]) Setup(app *core.App) error {
 	if a.cfg.FindUser == nil {
 		return errors.New("needs auth.Config{FindUser: ...}")
 	}
@@ -73,7 +73,7 @@ type credentials struct {
 	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization"`
 }
 
-func (a *Auth[S]) findUser(ctx context.Context, in credentials) (OptionalUser, gowuwu.NoErrors) {
+func (a *Auth[S]) findUser(ctx context.Context, in credentials) (OptionalUser, core.NoErrors) {
 	if u, ok := ctx.Value(userKey{}).(User); ok {
 		return Some(u), nil
 	}
@@ -91,7 +91,7 @@ type maybeSignedIn struct {
 	User OptionalUser `ext:"auth"`
 }
 
-func needUser(_ context.Context, in maybeSignedIn) (User, gowuwu.Err[SignInFirst]) {
+func needUser(_ context.Context, in maybeSignedIn) (User, core.Err[SignInFirst]) {
 	u, ok := in.User.User()
 	if !ok {
 		return User{}, SignInFirst{}
@@ -115,14 +115,14 @@ type signedIn struct {
 
 // WithAuth requires a signed-in user without passing User to the command input.
 func (a *Auth[S]) WithAuth() *S {
-	return a.With(func(ctx context.Context, _ signedIn, next gowuwu.Next) gowuwu.NoErrors {
+	return a.With(func(ctx context.Context, _ signedIn, next core.Next) core.NoErrors {
 		return next(ctx)
 	})
 }
 
 // WithRole requires a signed-in user having the given role.
 func (a *Auth[S]) WithRole(role string) *S {
-	return a.With(func(ctx context.Context, in signedIn, next gowuwu.Next) gowuwu.Err[WrongRole] {
+	return a.With(func(ctx context.Context, in signedIn, next core.Next) core.Err[WrongRole] {
 		if in.User.Role != role {
 			return WrongRole{}
 		}
@@ -133,7 +133,7 @@ func (a *Auth[S]) WithRole(role string) *S {
 // Public marks a command or branch as intentionally accessible without authentication.
 func (a *Auth[S]) Public() *S { return a.Set(publicKey{}, true) }
 
-func checkAuth(cmd *gowuwu.Info) error {
+func checkAuth(cmd *core.Info) error {
 	needsUser := cmd.UsesExt("auth", reflect.TypeFor[User]())
 	optional := cmd.UsesExt("auth", reflect.TypeFor[OptionalUser]())
 	_, isPublic := cmd.Value(publicKey{})
@@ -147,7 +147,7 @@ func checkAuth(cmd *gowuwu.Info) error {
 }
 
 // Me returns the currently authenticated user.
-func Me(_ context.Context, in signedIn) (User, gowuwu.NoErrors) { return in.User, nil }
+func Me(_ context.Context, in signedIn) (User, core.NoErrors) { return in.User, nil }
 
 func describe(doc *openapi.Document) {
 	used := false

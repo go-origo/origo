@@ -9,12 +9,12 @@ For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
 
 | Package | Path | Responsibility | Dependency Rules |
 | --- | --- | --- | --- |
-| `gowuwu` | `.` (`app.go`, `command.go`, `errors.go`, `input.go`, `validate.go`, `output.go`, `run.go`, `schema.go`) | Core DSL (`Core[S]`, `Ext[S]`, `New`), build-time reflection & plan compilation, execution pipeline, middleware, resolvers, 20-rule recursive validation, typed error categories, JSON Schema generation, and `Run`/`Exec` lifecycle | Imports only Go stdlib, `internal/channel`, and `openapi`. **Never** imports `web`, `cli`, or `mcp`. |
-| `internal/channel` | `internal/channel/channel.go` | Sealed `channel.Key` capability token, `Raw`/`Request` transport contracts, `HTTPMounter`/`HTTPReceiver` mounting hooks, struct tag validation (`Check`, `Tag`, `Tagged`, `IsOutside`), and shared `encoding/json/v2` helpers (`JSONOptions`, `MarshalJSON*`, `UnmarshalJSON`) | Stdlib only. Internal package prevents third-party packages from implementing `gowuwu.Channel`. |
-| `openapi` | `openapi/openapi.go` | OpenAPI 3.1.0 & JSON Schema 2020-12 data types (`Document`, `Operation`, `Schema`, `SecurityScheme`, etc.) | Stdlib only. Shared by `gowuwu`, `web`, and extensions (`OnOpenAPI`) without transport coupling. |
-| `web` | `web/web.go`, `web/openapi.go` | HTTP `net/http` transport (`web.New`, `web.Handler`, `web.Spec`), RFC 9457 `application/problem+json` error encoding, OpenAPI 3.1.0 document generation, graceful drain-then-cancel shutdown, and `HTTPReceiver` mounting | Imports `gowuwu`, `internal/channel`, `openapi`, and stdlib. |
-| `cli` | `cli/cli.go` | Command-line transport (`cli.New`), flag & positional argument parsing, `--` handling, built-in `help`/`--help`/`-h` rendering, indented JSON output | Imports `gowuwu`, `internal/channel`, and stdlib. |
-| `mcp` | `mcp/mcp.go` | Model Context Protocol (version `2025-03-26`) JSON-RPC 2.0 transport (`mcp.New`, `mcp.Handler`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, `Origin` validation, `Mcp-Session-Id` sessions, `HTTPMounter` integration) | Imports `gowuwu`, `internal/channel`, and stdlib. |
+| `core` | `core/` (`core/app.go`, `core/command.go`, `core/errors.go`, `core/input.go`, `core/validate.go`, `core/output.go`, `core/run.go`, `core/schema.go`) | Core DSL (`Core[S]`, `Ext[S]`, `New`), build-time reflection & plan compilation, execution pipeline, middleware, resolvers, 20-rule recursive validation, typed error categories, JSON Schema generation, and `Run`/`Exec` lifecycle | Imports only Go stdlib, `internal/channel`, and `openapi`. **Never** imports `web`, `cli`, or `mcp`. |
+| `internal/channel` | `internal/channel/channel.go` | Sealed `channel.Key` capability token, `Raw`/`Request` transport contracts, `HTTPMounter`/`HTTPReceiver` mounting hooks, struct tag validation (`Check`, `Tag`, `Tagged`, `IsOutside`), and shared `encoding/json/v2` helpers (`JSONOptions`, `MarshalJSON*`, `UnmarshalJSON`) | Stdlib only. Internal package prevents third-party packages from implementing `core.Channel`. |
+| `openapi` | `openapi/openapi.go` | OpenAPI 3.1.0 & JSON Schema 2020-12 data types (`Document`, `Operation`, `Schema`, `SecurityScheme`, etc.) | Stdlib only. Shared by `core`, `web`, and extensions (`OnOpenAPI`) without transport coupling. |
+| `web` | `web/web.go`, `web/openapi.go` | HTTP `net/http` transport (`web.New`, `web.Handler`, `web.Spec`), RFC 9457 `application/problem+json` error encoding, OpenAPI 3.1.0 document generation, graceful drain-then-cancel shutdown, and `HTTPReceiver` mounting | Imports `core`, `internal/channel`, `openapi`, and stdlib. |
+| `cli` | `cli/cli.go` | Command-line transport (`cli.New`), flag & positional argument parsing, `--` handling, built-in `help`/`--help`/`-h` rendering, indented JSON output | Imports `core`, `internal/channel`, and stdlib. |
+| `mcp` | `mcp/mcp.go` | Model Context Protocol (version `2025-03-26`) JSON-RPC 2.0 transport (`mcp.New`, `mcp.Handler`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, `Origin` validation, `Mcp-Session-Id` sessions, `HTTPMounter` integration) | Imports `core`, `internal/channel`, and stdlib. |
 | `examples/todoapp` | `examples/todoapp/` (`app`, `auth`, `money`, `ops`, `todos`, `main.go`) | Reference multi-channel application demonstrating extensions, fail-closed auth (`Set` + `OnBuild`), custom `Type`/`Rule`, `InTransform`, `Validate`, `time.Duration`, cookies, CSV export, nested `Call`, and `ExitCode` | Example consumer; demonstrates strict separation of domain commands from transport packages. |
 
 ## Development Workflow & `just` Commands
@@ -63,7 +63,7 @@ out, err := f(ctx, in)
 return out, err
 ```
 
-Apply this pattern everywhere `Result[L]` is converted to `error` (commands, middleware, resolvers, and generic wrappers in `app.go` and `command.go`). Always verify changes touching error or execution paths with:
+Apply this pattern everywhere `Result[L]` is converted to `error` (commands, middleware, resolvers, and generic wrappers in `core/app.go` and `core/command.go`). Always verify changes touching error or execution paths with:
 
 ```bash
 go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
@@ -74,17 +74,17 @@ go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 1. **Zero external runtime dependencies**: `go.mod` must remain stdlib-only. Never pull in third-party validation, routing, CLI, OpenAPI, or MCP libraries.
 2. **Build-time reflection, hot-path execution**: Inspect struct tags, build `inputPlan`, compile validation rules (`compileFieldValidation`), precompute `FieldSet`, pre-build `web` OpenAPI bytes and `mcp` `tools/list` JSON once during `Build()`. Avoid repeated tag parsing, regex compilation, or schema building per request.
 3. **Shared JSON marshaling/unmarshaling**: Always use `channel.MarshalJSON`, `channel.MarshalJSONWrite`, `channel.MarshalJSONEncode`, and `channel.UnmarshalJSON` (backed by `channel.JSONOptions()`) so `time.Duration` consistently encodes/decodes as Go duration strings across core, HTTP, CLI, and MCP.
-4. **Minimize hot-path allocations**: Reuse pooled buffers (`sync.Pool` in `web`), inline fixed-size arrays (`slots [4]resolverSlot`, `stepActive [8]atomic.Bool` in `call`), single-index fast path (`fieldAt`), and lazy map initialization (`active *map[validationVisit]bool` in `validate.go`).
+4. **Minimize hot-path allocations**: Reuse pooled buffers (`sync.Pool` in `web`), inline fixed-size arrays (`slots [4]resolverSlot`, `stepActive [8]atomic.Bool` in `call`), single-index fast path (`fieldAt`), and lazy map initialization (`active *map[validationVisit]bool` in `core/validate.go`).
 
 ## Testing Requirements
 
-- **Unit & integration tests**: Keep table-driven tests beside each package (`*_test.go`) and cross-transport parity tests in `transport_integration_test.go`.
+- **Unit & integration tests**: Keep table-driven tests beside each package (`*_test.go`) and cross-transport parity tests in `core/transport_integration_test.go`.
 - **Race safety**: Run `just test-race` before committing; concurrent execution tests (including concurrent `Call`, resolver caching, and HTTP/MCP sessions) must be race-free.
 - **Error identity**: Run `go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...`.
 - **Fuzzing & benchmarks**: Run `just fuzz` when modifying parsers, tag checkers, validators, HTTP/CLI/MCP decoders, or JSON handling; run `just bench` to check allocation regressions on hot paths.
 
 ## Collaboration Rules
 
-- **Respect package boundaries**: Never introduce circular imports or transport leakage into the root `gowuwu` package or domain command packages.
+- **Respect package boundaries**: Never introduce circular imports or transport leakage into the `core` package or domain command packages.
 - **No undocumented architectural drift**: Major design trade-offs belong in [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) and open questions in [`ROADMAP.md`](ROADMAP.md).
 - **Clean working tree**: Never leave temporary build binaries, untracked `coverage.out` files, or unformatted Go files in commits.

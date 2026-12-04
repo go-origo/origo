@@ -14,7 +14,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
@@ -23,7 +23,7 @@ type Config struct {
 	Out io.Writer // default: os.Stdout
 }
 
-// CommandLine is the channel. Pass it to gowuwu.New.
+// CommandLine is the channel. Pass it to core.New.
 type CommandLine struct {
 	out  io.Writer
 	cmds []*command
@@ -41,20 +41,20 @@ func New(cfg Config) *CommandLine {
 func (*CommandLine) Name() string { return "cli" }
 
 type command struct {
-	*gowuwu.Info
+	*core.Info
 	words []string
 	flags []flag
 }
 
 type flag struct {
-	gowuwu.Field
+	core.Field
 	name    string
 	outside bool // only from its own flag, never by position
 	isBool  bool
 	isSlice bool
 }
 
-func newFlag(f gowuwu.Field, name string, outside bool) flag {
+func newFlag(f core.Field, name string, outside bool) flag {
 	t := f.Type
 	return flag{
 		Field:   f,
@@ -66,7 +66,7 @@ func newFlag(f gowuwu.Field, name string, outside bool) flag {
 }
 
 // Attach plans every command. The core calls it once, at the end of Build.
-func (c *CommandLine) Attach(_ channel.Key, b *gowuwu.Built) error {
+func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 	hasMCP := b.HasChannel(channel.Key{}, "mcp")
 	var cmds []*command
 	for _, info := range b.Commands {
@@ -284,7 +284,7 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 
 func (cmd *command) invalid(format string, a ...any) error {
 	msg := fmt.Sprintf(format, a...) + "\nusage: " + cmd.usage()
-	return gowuwu.ChannelError(channel.Key{}, gowuwu.CategoryInvalid, "invalid_args", msg)
+	return core.ChannelError(channel.Key{}, core.CategoryInvalid, "invalid_args", msg)
 }
 
 // parse splits args into flags and plain values, then maps them to input fields.

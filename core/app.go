@@ -1,10 +1,10 @@
-// Package gowuwu takes commands and connects them to channels.
+// Package core takes commands and connects them to channels.
 //
 // A chain describes what comes next. Command or Branch closes it:
 //
 //	create := app.HTTP("POST /todos").CLI("todo create").Command(todo.Create)
 //	admin := app.HTTP("/admin").CLI("admin").WithAuth().Branch()
-package gowuwu
+package core
 
 import (
 	"context"
@@ -54,7 +54,7 @@ type App struct{ Core[App] }
 //
 //	func (a *Auth[S]) WithAuth() *S { return a.With(...) }
 //
-// An extension can have Setup(*gowuwu.App) error. New calls it once.
+// An extension can have Setup(*core.App) error. New calls it once.
 type Ext[S any] struct {
 	self *S
 	n    *node
@@ -120,7 +120,7 @@ func New[S any](app S, channels ...Channel) *S {
 		case f.Type.Kind() == reflect.Pointer:
 			n.fail("%v.%s: embed by value", t, f.Name)
 		case !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[binder]()):
-			n.fail("%v.%s must be gowuwu.Core or an extension", t, f.Name)
+			n.fail("%v.%s must be core.Core or an extension", t, f.Name)
 		default:
 			if f.Anonymous && f.Type == coreType {
 				hasCore = true
@@ -130,7 +130,7 @@ func New[S any](app S, channels ...Channel) *S {
 		}
 	}
 	if !hasCore {
-		n.fail("%v must anonymously embed gowuwu.Core[%v]", t, t)
+		n.fail("%v must anonymously embed core.Core[%v]", t, t)
 	}
 	for _, ch := range channels {
 		if isNil(ch) {
@@ -237,11 +237,11 @@ func (s *shared) caller() string {
 
 func (s *shared) isInsideFrame(fn string) bool {
 	if strings.HasPrefix(fn, pkgPath+".") ||
-		strings.HasPrefix(fn, pkgPath+"/internal/") ||
-		strings.HasPrefix(fn, pkgPath+"/web.") ||
-		strings.HasPrefix(fn, pkgPath+"/cli.") ||
-		strings.HasPrefix(fn, pkgPath+"/mcp.") ||
-		strings.HasPrefix(fn, pkgPath+"/openapi.") {
+		strings.HasPrefix(fn, modPath+"/internal/") ||
+		strings.HasPrefix(fn, modPath+"/web.") ||
+		strings.HasPrefix(fn, modPath+"/cli.") ||
+		strings.HasPrefix(fn, modPath+"/mcp.") ||
+		strings.HasPrefix(fn, modPath+"/openapi.") {
 		return true
 	}
 	return slices.ContainsFunc(s.skip, func(p string) bool { return strings.HasPrefix(fn, p) })

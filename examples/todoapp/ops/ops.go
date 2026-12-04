@@ -6,29 +6,29 @@ import (
 	"log/slog"
 	"sync/atomic"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 )
 
 // Ops adds .WithLog(), .WithLimit(), and .WithOps() to App chains.
-type Ops[S any] struct{ gowuwu.Ext[S] }
+type Ops[S any] struct{ core.Ext[S] }
 
 // TooManyCalls is returned when the configured call limit is exceeded.
 type TooManyCalls struct {
-	gowuwu.Limited[TooManyCalls]
+	core.Limited[TooManyCalls]
 	RetryAfter int `http:"header=Retry-After"`
 	Max        int `json:"max"`
 }
 
-func logMiddleware(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors {
+func logMiddleware(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 	err := next(ctx)
-	call := gowuwu.Current(ctx)
+	call := core.Current(ctx)
 	slog.Info("call", "command", call.Command.String(), "channel", call.Channel, "err", err)
 	return err
 }
 
-func limitMiddleware(maxCalls int) func(context.Context, gowuwu.NoInput, gowuwu.Next) gowuwu.Err[TooManyCalls] {
+func limitMiddleware(maxCalls int) func(context.Context, core.NoInput, core.Next) core.Err[TooManyCalls] {
 	var calls atomic.Int64
-	return func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.Err[TooManyCalls] {
+	return func(ctx context.Context, _ core.NoInput, next core.Next) core.Err[TooManyCalls] {
 		if calls.Add(1) > int64(maxCalls) {
 			return TooManyCalls{RetryAfter: 60, Max: maxCalls}
 		}
@@ -44,7 +44,7 @@ func (o *Ops[S]) WithLimit(maxCalls int) *S { return o.With(limitMiddleware(maxC
 
 // WithOps adds both logging and call limiting via Chain.
 func (o *Ops[S]) WithOps(maxCalls int) *S {
-	return o.Chain(func(chain *gowuwu.App) {
+	return o.Chain(func(chain *core.App) {
 		chain.With(logMiddleware).With(limitMiddleware(maxCalls))
 	})
 }

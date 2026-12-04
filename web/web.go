@@ -23,7 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
@@ -51,7 +51,7 @@ type Config struct {
 	OnReady func(addr string)
 }
 
-// Server is the HTTP channel. Pass it to gowuwu.New.
+// Server is the HTTP channel. Pass it to core.New.
 type Server struct {
 	cfg      Config
 	mux      *http.ServeMux
@@ -90,9 +90,9 @@ func New(cfg Config) *Server {
 // Name is the channel name.
 func (*Server) Name() string { return "http" }
 
-// App is any app made by gowuwu.New.
+// App is any app made by core.New.
 type App interface {
-	Channel(channel.Key, string) (gowuwu.Channel, error)
+	Channel(channel.Key, string) (core.Channel, error)
 }
 
 // Handler builds the app and returns its routes. It opens no port.
@@ -139,7 +139,7 @@ func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
 }
 
 // Attach plans every command. The core calls it once during Build.
-func (s *Server) Attach(_ channel.Key, b *gowuwu.Built) error {
+func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	s.mux = http.NewServeMux()
 	s.paths = map[string]string{}
 	var errs []error
@@ -286,14 +286,14 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 // ---- one route
 
 type endpoint struct {
-	cmd          *gowuwu.Info
-	view         gowuwu.View
-	out          *gowuwu.Output
+	cmd          *core.Info
+	view         core.View
+	out          *core.Output
 	method, path string
 	params       []param          // path and query
 	source       map[string]param // by field name; the body isn't here
-	body         []gowuwu.Field
-	bodySet      *gowuwu.FieldSet
+	body         []core.Field
+	bodySet      *core.FieldSet
 	maxBody      int64
 	status       int
 	errStatus    map[string]int // HTTP status of each declared error, by code
@@ -303,12 +303,12 @@ type endpoint struct {
 }
 
 type param struct {
-	gowuwu.Field
+	core.Field
 	from, name string // name is how the client writes it
 }
 
 // newEndpoint decides where every normal field comes from, once.
-func newEndpoint(cmd *gowuwu.Info, maxBody int64) (*endpoint, error) {
+func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	view, ok := cmd.For("http")
 	if !ok {
 		return nil, errors.New("the command has no HTTP view")
@@ -358,9 +358,9 @@ func newEndpoint(cmd *gowuwu.Info, maxBody int64) (*endpoint, error) {
 	}
 	e.hasBody = len(e.body) > 0
 	if e.hasBody {
-		e.bodySet = gowuwu.NewFieldSet(e.body)
+		e.bodySet = core.NewFieldSet(e.body)
 	}
-	e.hasOutside = slices.ContainsFunc(view.Outside, func(o gowuwu.Outside) bool { return o.Channel == "http" })
+	e.hasOutside = slices.ContainsFunc(view.Outside, func(o core.Outside) bool { return o.Channel == "http" })
 	for _, x := range view.Errors {
 		e.errStatus[x.Code] = statusOf(x)
 	}
@@ -455,7 +455,7 @@ func (q *request) readBody() (func(string) (channel.Raw, bool, error), error) {
 	if err != nil {
 		return nil, &httpError{http.StatusBadRequest, "invalid_body", "the body can't be read"}
 	}
-	return gowuwu.ReadJSONSet(channel.Key{}, data, q.e.bodySet)
+	return core.ReadJSONSet(channel.Key{}, data, q.e.bodySet)
 }
 
 // ---- responses
@@ -474,7 +474,7 @@ func putBuffer(b *bytes.Buffer) {
 	}
 }
 
-func isContentType(f gowuwu.Field) bool { return strings.EqualFold(f.Name, "Content-Type") }
+func isContentType(f core.Field) bool { return strings.EqualFold(f.Name, "Content-Type") }
 
 func (e *endpoint) reply(w http.ResponseWriter, out any) error {
 	info := e.out
@@ -484,7 +484,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any) error {
 	}
 	if info.Statuses != nil && !slices.Contains(info.Statuses, status) {
 		slog.Error("the status isn't in the tag of the output", "command", e.cmd.String(), "status", status)
-		return gowuwu.Internal
+		return core.Internal
 	}
 	buf := getBuffer()
 	defer putBuffer(buf)
@@ -504,7 +504,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any) error {
 		if !raw {
 			if err := channel.MarshalJSONWrite(buf, result); err != nil { // before the status
 				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
-				return gowuwu.Internal
+				return core.Internal
 			}
 			w.Header().Set("Content-Type", "application/json")
 		}
@@ -607,19 +607,19 @@ func textOf(x any) (string, bool) {
 // ---- errors
 
 // statuses is the only place with the HTTP status of a category.
-var statuses = map[gowuwu.Category]int{
-	gowuwu.CategoryInvalid:         http.StatusBadRequest,
-	gowuwu.CategoryUnauthenticated: http.StatusUnauthorized,
-	gowuwu.CategoryForbidden:       http.StatusForbidden,
-	gowuwu.CategoryNotFound:        http.StatusNotFound,
-	gowuwu.CategoryConflict:        http.StatusConflict,
-	gowuwu.CategoryLimited:         http.StatusTooManyRequests,
-	gowuwu.CategoryInternal:        http.StatusInternalServerError,
-	gowuwu.CategoryUnavailable:     http.StatusServiceUnavailable,
-	gowuwu.CategoryTimeout:         http.StatusGatewayTimeout,
+var statuses = map[core.Category]int{
+	core.CategoryInvalid:         http.StatusBadRequest,
+	core.CategoryUnauthenticated: http.StatusUnauthorized,
+	core.CategoryForbidden:       http.StatusForbidden,
+	core.CategoryNotFound:        http.StatusNotFound,
+	core.CategoryConflict:        http.StatusConflict,
+	core.CategoryLimited:         http.StatusTooManyRequests,
+	core.CategoryInternal:        http.StatusInternalServerError,
+	core.CategoryUnavailable:     http.StatusServiceUnavailable,
+	core.CategoryTimeout:         http.StatusGatewayTimeout,
 }
 
-func statusOf(e *gowuwu.Error) int {
+func statusOf(e *core.Error) int {
 	if kind, value, _ := channel.Tag(e.Tag, "http"); kind == "status" {
 		if n, err := strconv.Atoi(value); err == nil {
 			return n
@@ -641,11 +641,11 @@ func (e *httpError) Error() string { return e.message }
 
 // writeError replies with application/problem+json (RFC 9457).
 func (e *endpoint) writeError(w http.ResponseWriter, err error) {
-	status, code, detail := http.StatusInternalServerError, gowuwu.Internal.Code, gowuwu.Internal.Message
-	var pub *gowuwu.Error
+	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
+	var pub *core.Error
 	if x, ok := errors.AsType[*httpError](err); ok {
 		status, code, detail = x.status, x.code, x.message
-	} else if p, ok := errors.AsType[*gowuwu.Error](err); ok && p != nil {
+	} else if p, ok := errors.AsType[*core.Error](err); ok && p != nil {
 		pub, code, detail = p, p.Code, p.Message
 		var known bool
 		if p.Data != nil {
@@ -662,7 +662,7 @@ func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 		if err := encodeProblem(buf, status, code, detail, pub, false); err != nil {
 			slog.Error("the error can't be JSON", "command", e.cmd.String(), "error", err)
 			buf.Reset()
-			_ = encodeProblem(buf, 500, gowuwu.Internal.Code, gowuwu.Internal.Message, nil, false)
+			_ = encodeProblem(buf, 500, core.Internal.Code, core.Internal.Message, nil, false)
 			status, pub = 500, nil
 		}
 	}
@@ -686,7 +686,7 @@ func writeProblemField(enc *jsontext.Encoder, name string, value jsontext.Token)
 }
 
 // encodeProblem writes the object; pub adds its field errors and, with data, its own fields.
-func encodeProblem(buf *bytes.Buffer, status int, code, detail string, pub *gowuwu.Error, data bool) error {
+func encodeProblem(buf *bytes.Buffer, status int, code, detail string, pub *core.Error, data bool) error {
 	enc := encPool.Get().(*jsontext.Encoder)
 	enc.Reset(buf)
 	defer func() {

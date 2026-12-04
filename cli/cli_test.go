@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 	"github.com/gowuwu/gowuwu/mcp"
 )
@@ -19,8 +19,8 @@ import (
 // stubChannel lets a command exist without a CLI address.
 type stubChannel struct{}
 
-func (stubChannel) Name() string                            { return "mcp" }
-func (stubChannel) Attach(channel.Key, *gowuwu.Built) error { return nil }
+func (stubChannel) Name() string                          { return "mcp" }
+func (stubChannel) Attach(channel.Key, *core.Built) error { return nil }
 
 type createIn struct {
 	Title  string        `json:"title" validate:"required"`
@@ -49,45 +49,45 @@ type listOut struct {
 
 type (
 	authFail struct {
-		gowuwu.Unauthenticated[authFail]
+		core.Unauthenticated[authFail]
 	}
 	forbiddenFail struct {
-		gowuwu.Forbidden[forbiddenFail]
+		core.Forbidden[forbiddenFail]
 	}
-	missingFail struct{ gowuwu.NotFound[missingFail] }
+	missingFail struct{ core.NotFound[missingFail] }
 )
 
-func newApp(t *testing.T) (*gowuwu.App, *bytes.Buffer) {
+func newApp(t *testing.T) (*core.App, *bytes.Buffer) {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: buf}))
-	app.CLI("todo create").Doc(gowuwu.Doc{Summary: "Create a todo"}).
-		Command(func(_ context.Context, in createIn) (createOut, gowuwu.NoErrors) {
+	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
+	app.CLI("todo create").Doc(core.Doc{Summary: "Create a todo"}).
+		Command(func(_ context.Context, in createIn) (createOut, core.NoErrors) {
 			return createOut(in), nil
 		})
-	app.CLI("todo list").Doc(gowuwu.Doc{Summary: "List todos"}).
-		Command(func(_ context.Context, in listIn) (listOut, gowuwu.NoErrors) {
+	app.CLI("todo list").Doc(core.Doc{Summary: "List todos"}).
+		Command(func(_ context.Context, in listIn) (listOut, core.NoErrors) {
 			return listOut{"list", in.Filter}, nil
 		})
-	app.CLI("todo list all").Doc(gowuwu.Doc{Summary: "List every todo"}).
-		Command(func(_ context.Context, in listIn) (listOut, gowuwu.NoErrors) {
+	app.CLI("todo list all").Doc(core.Doc{Summary: "List every todo"}).
+		Command(func(_ context.Context, in listIn) (listOut, core.NoErrors) {
 			return listOut{"list all", in.Filter}, nil
 		})
-	app.CLI("admin ban").Doc(gowuwu.Doc{Summary: "Ban a user"}).
-		Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-			return gowuwu.NoOutput{}, nil
+	app.CLI("admin ban").Doc(core.Doc{Summary: "Ban a user"}).
+		Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
 		})
-	app.CLI("fail auth").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.Err[authFail]) {
-		return gowuwu.NoOutput{}, authFail{}
+	app.CLI("fail auth").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[authFail]) {
+		return core.NoOutput{}, authFail{}
 	})
-	app.CLI("fail forbidden").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.Err[forbiddenFail]) {
-		return gowuwu.NoOutput{}, forbiddenFail{}
+	app.CLI("fail forbidden").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[forbiddenFail]) {
+		return core.NoOutput{}, forbiddenFail{}
 	})
-	app.CLI("fail missing").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.Err[missingFail]) {
-		return gowuwu.NoOutput{}, missingFail{}
+	app.CLI("fail missing").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[missingFail]) {
+		return core.NoOutput{}, missingFail{}
 	})
-	app.CLI("fail internal").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-		return gowuwu.NoOutput{}, errors.New("boom")
+	app.CLI("fail internal").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		return core.NoOutput{}, errors.New("boom")
 	})
 	return app, buf
 }
@@ -207,7 +207,7 @@ func TestLongestPrefix(t *testing.T) {
 
 func TestOutsideNotPositional(t *testing.T) {
 	_, err := exec(t, "todo", "create", "Milk", "a", "true", "1s", "t1")
-	if gowuwu.ExitCode(err) != 2 || !strings.Contains(err.Error(), `unexpected argument "t1"`) {
+	if core.ExitCode(err) != 2 || !strings.Contains(err.Error(), `unexpected argument "t1"`) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -309,7 +309,7 @@ func TestUnknownCommandHelp(t *testing.T) {
 		{"nope", "--", "--help"},
 	} {
 		out, err := exec(t, args...)
-		if gowuwu.ExitCode(err) != 2 || !strings.Contains(err.Error(), "unknown command") || out != "" {
+		if core.ExitCode(err) != 2 || !strings.Contains(err.Error(), "unknown command") || out != "" {
 			t.Errorf("%q: out = %q, err = %v", args, out, err)
 		}
 	}
@@ -339,7 +339,7 @@ func TestExitCodes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := exec(t, tc.args...)
-			if got := gowuwu.ExitCode(err); got != tc.want {
+			if got := core.ExitCode(err); got != tc.want {
 				t.Fatalf("ExitCode = %d, want %d (err: %v)", got, tc.want, err)
 			}
 		})
@@ -348,8 +348,8 @@ func TestExitCodes(t *testing.T) {
 
 func TestArgumentErrorsArePublic(t *testing.T) {
 	_, err := exec(t, "todo", "create", "--nope")
-	e, ok := errors.AsType[*gowuwu.Error](err)
-	if !ok || e.Category != gowuwu.CategoryInvalid || e.Code != "invalid_args" {
+	e, ok := errors.AsType[*core.Error](err)
+	if !ok || e.Category != core.CategoryInvalid || e.Code != "invalid_args" {
 		t.Fatalf("err = %#v", err)
 	}
 	if !strings.Contains(e.Message, "unknown flag --nope") || !strings.Contains(e.Message, "usage: todo create") {
@@ -371,26 +371,26 @@ type dupFlag struct {
 func TestAttachErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		reg  func(*gowuwu.App)
+		reg  func(*core.App)
 		want string
 	}{
-		{"reserved command", func(a *gowuwu.App) {
-			a.CLI("help me").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-				return gowuwu.NoOutput{}, nil
+		{"reserved command", func(a *core.App) {
+			a.CLI("help me").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+				return core.NoOutput{}, nil
 			})
 		}, `"help" is reserved`},
-		{"help flag", func(a *gowuwu.App) {
-			a.CLI("x").Command(func(context.Context, helpFlag) (gowuwu.NoOutput, gowuwu.NoErrors) { return gowuwu.NoOutput{}, nil })
+		{"help flag", func(a *core.App) {
+			a.CLI("x").Command(func(context.Context, helpFlag) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		}, "--help"},
-		{"h flag", func(a *gowuwu.App) {
-			a.CLI("x").Command(func(context.Context, shortFlag) (gowuwu.NoOutput, gowuwu.NoErrors) { return gowuwu.NoOutput{}, nil })
+		{"h flag", func(a *core.App) {
+			a.CLI("x").Command(func(context.Context, shortFlag) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		}, "--h "},
-		{"duplicate case-insensitive", func(a *gowuwu.App) {
-			a.CLI("x").Command(func(context.Context, dupFlag) (gowuwu.NoOutput, gowuwu.NoErrors) { return gowuwu.NoOutput{}, nil })
+		{"duplicate case-insensitive", func(a *core.App) {
+			a.CLI("x").Command(func(context.Context, dupFlag) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		}, "--DUP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
+			app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
 			tc.reg(app)
 			err := app.Build()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -401,9 +401,9 @@ func TestAttachErrors(t *testing.T) {
 }
 
 func TestCommandWithoutCLISkipped(t *testing.T) {
-	app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), stubChannel{})
-	app.MCP("only_mcp").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-		return gowuwu.NoOutput{}, nil
+	app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), stubChannel{})
+	app.MCP("only_mcp").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		return core.NoOutput{}, nil
 	})
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
@@ -418,9 +418,9 @@ func TestName(t *testing.T) {
 
 func TestMCPCommandReservedOnlyWhenMCPAttached(t *testing.T) {
 	t.Run("rejected with mcp channel", func(t *testing.T) {
-		app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), mcp.New(mcp.Config{}))
-		app.CLI("mcp status").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-			return gowuwu.NoOutput{}, nil
+		app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), mcp.New(mcp.Config{}))
+		app.CLI("mcp status").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
 		})
 		err := app.Build()
 		if err == nil || !strings.Contains(err.Error(), `"mcp" is reserved when the MCP channel is attached`) {
@@ -430,8 +430,8 @@ func TestMCPCommandReservedOnlyWhenMCPAttached(t *testing.T) {
 
 	t.Run("allowed without mcp channel", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: buf}))
-		app.CLI("mcp status").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+		app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
+		app.CLI("mcp status").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 			return "ok", nil
 		})
 		if err := app.Exec(t.Context(), "mcp", "status"); err != nil {
@@ -456,12 +456,12 @@ func TestPositionalArgumentsPreferCommandFieldsOverMiddleware(t *testing.T) {
 	var gotEnv, gotMwSecond string
 	var gotCmd cmdIn
 	buf := &bytes.Buffer{}
-	app := gowuwu.New(gowuwu.App{}, cli.New(cli.Config{Out: buf}))
-	app.With(func(ctx context.Context, in mwIn, next gowuwu.Next) gowuwu.NoErrors {
+	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
+	app.With(func(ctx context.Context, in mwIn, next core.Next) core.NoErrors {
 		gotEnv, gotMwSecond = in.Env, in.Second
 		err := next(ctx)
 		return err
-	}).CLI("run").Command(func(_ context.Context, in cmdIn) (cmdIn, gowuwu.NoErrors) {
+	}).CLI("run").Command(func(_ context.Context, in cmdIn) (cmdIn, core.NoErrors) {
 		gotCmd = in
 		return in, nil
 	})

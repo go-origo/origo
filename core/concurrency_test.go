@@ -1,4 +1,4 @@
-package gowuwu_test
+package core_test
 
 import (
 	"bytes"
@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/mcp"
 	"github.com/gowuwu/gowuwu/web"
 )
@@ -38,10 +38,10 @@ func runTogether(count int, run func(int)) {
 }
 
 func TestConcurrentBuild(t *testing.T) {
-	app := gowuwu.New(gowuwu.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	cmd := app.HTTP("GET /status").Command(compileVersion)
 	var builds atomic.Int32
-	app.OnBuild(func(*gowuwu.Info) error {
+	app.OnBuild(func(*core.Info) error {
 		builds.Add(1)
 		return nil
 	})
@@ -50,7 +50,7 @@ func TestConcurrentBuild(t *testing.T) {
 		status int
 		body   string
 		spec   []byte
-		cmds   []*gowuwu.Info
+		cmds   []*core.Info
 	}
 	var results [32]result
 	runTogether(len(results), func(i int) {
@@ -93,7 +93,7 @@ func TestConcurrentBuild(t *testing.T) {
 	}
 	for i, result := range results {
 		if result.status != first.status || result.body != first.body || !bytes.Equal(result.spec, first.spec) ||
-			!slices.Equal(result.cmds, []*gowuwu.Info{cmd.Info()}) {
+			!slices.Equal(result.cmds, []*core.Info{cmd.Info()}) {
 			t.Errorf("goroutine %d received a different build result", i)
 		}
 	}
@@ -126,12 +126,12 @@ type concurrentResponse struct {
 func TestConcurrentTransportCalls(t *testing.T) {
 	const count = 240
 	ctx := t.Context()
-	app := gowuwu.New(gowuwu.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp", RequireInitialize: true}))
+	app := core.New(core.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp", RequireInitialize: true}))
 	calls := make(map[string]*atomic.Int32, count)
 	for i := range count {
 		calls[fmt.Sprintf("user-%d", i)] = new(atomic.Int32)
 	}
-	app.Resolver("caller", func(ctx context.Context, in concurrentCredentials) (concurrentUser, gowuwu.NoErrors) {
+	app.Resolver("caller", func(ctx context.Context, in concurrentCredentials) (concurrentUser, core.NoErrors) {
 		user, _ := ctx.Value(concurrentCallerKey{}).(string)
 		if user != in.Token || calls[user] == nil || ctx.Value(concurrentMiddlewareKey{}) != nil {
 			return "", fmt.Errorf("resolver got token %q and context user %q", in.Token, user)
@@ -139,18 +139,18 @@ func TestConcurrentTransportCalls(t *testing.T) {
 		calls[user].Add(1)
 		return concurrentUser(user), nil
 	})
-	identify := func(ctx context.Context, in concurrentIdentity, next gowuwu.Next) gowuwu.NoErrors {
+	identify := func(ctx context.Context, in concurrentIdentity, next core.Next) core.NoErrors {
 		if ctx.Value(concurrentCallerKey{}) != string(in.User) {
 			return fmt.Errorf("middleware resolved %q for caller %q", in.User, ctx.Value(concurrentCallerKey{}))
 		}
 		return next(context.WithValue(ctx, concurrentMiddlewareKey{}, in.User))
 	}
 	cmd := app.HTTP("POST /work").MCP("work").With(identify).With(identify).
-		Command(func(ctx context.Context, in concurrentRequest) (concurrentResponse, gowuwu.NoErrors) {
+		Command(func(ctx context.Context, in concurrentRequest) (concurrentResponse, core.NoErrors) {
 			if ctx.Value(concurrentCallerKey{}) != string(in.User) || ctx.Value(concurrentMiddlewareKey{}) != in.User {
 				return concurrentResponse{}, fmt.Errorf("command context does not match user %q", in.User)
 			}
-			return concurrentResponse{in.Name, string(in.User), gowuwu.Current(ctx).Channel}, nil
+			return concurrentResponse{in.Name, string(in.User), core.Current(ctx).Channel}, nil
 		})
 	handler, err := web.Handler(app)
 	if err != nil {
@@ -204,12 +204,12 @@ func TestConcurrentTransportCalls(t *testing.T) {
 				t.Errorf("MCP result %d = %+v, %v, want %+v", i, got, err, want)
 			}
 		case 2:
-			got, err := cmd.Call(gowuwu.WithInput(ctx, concurrentCredentials{Token: user}), concurrentRequest{Name: name, User: "untrusted"})
+			got, err := cmd.Call(core.WithInput(ctx, concurrentCredentials{Token: user}), concurrentRequest{Name: name, User: "untrusted"})
 			if err != nil || got != want {
 				t.Errorf("Command.Call %d = %+v, %v, want %+v", i, got, err, want)
 			}
 		}
-		if ctx.Value(concurrentMiddlewareKey{}) != nil || gowuwu.Current(ctx) != (gowuwu.Running{}) {
+		if ctx.Value(concurrentMiddlewareKey{}) != nil || core.Current(ctx) != (core.Running{}) {
 			t.Errorf("invocation %d modified its caller context", i)
 		}
 	})
@@ -221,14 +221,14 @@ func TestConcurrentTransportCalls(t *testing.T) {
 }
 
 func TestConcurrentMiddlewareRetries(t *testing.T) {
-	app := gowuwu.New(gowuwu.App{})
+	app := core.New(core.App{})
 	type attemptKey struct{}
 	type attempt struct {
 		entered, release chan struct{}
 		calls            int
 	}
 	transient := errors.New("retry this attempt")
-	cmd := app.With(func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors {
+	cmd := app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		state := &attempt{entered: make(chan struct{}), release: make(chan struct{})}
 		ctx = context.WithValue(ctx, attemptKey{}, state)
 		first := make(chan error, 1)
@@ -256,7 +256,7 @@ func TestConcurrentMiddlewareRetries(t *testing.T) {
 			return fmt.Errorf("overlapping next = %v, want concurrent next error", overlap)
 		}
 		return next(ctx)
-	}).Command(func(ctx context.Context, _ gowuwu.NoInput) (int, gowuwu.NoErrors) {
+	}).Command(func(ctx context.Context, _ core.NoInput) (int, core.NoErrors) {
 		state := ctx.Value(attemptKey{}).(*attempt)
 		state.calls++
 		if state.calls == 1 {
@@ -270,14 +270,14 @@ func TestConcurrentMiddlewareRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	runTogether(64, func(i int) {
-		if out, err := cmd.Call(t.Context(), gowuwu.NoInput{}); err != nil || out != 2 {
+		if out, err := cmd.Call(t.Context(), core.NoInput{}); err != nil || out != 2 {
 			t.Errorf("call %d = %d, %v, want 2, nil", i, out, err)
 		}
 	})
 }
 
 func TestConcurrentNestedCallsWithInput(t *testing.T) {
-	app := gowuwu.New(gowuwu.App{})
+	app := core.New(core.App{})
 	type scopeInput struct {
 		Scope string `json:"scope"`
 	}
@@ -285,18 +285,18 @@ func TestConcurrentNestedCallsWithInput(t *testing.T) {
 		Name string `json:"name"`
 	}
 	type scopeKey struct{}
-	withScope := func(ctx context.Context, in scopeInput, next gowuwu.Next) gowuwu.NoErrors {
+	withScope := func(ctx context.Context, in scopeInput, next core.Next) core.NoErrors {
 		return next(context.WithValue(ctx, scopeKey{}, in.Scope))
 	}
 
-	inner := app.With(withScope).Command(func(ctx context.Context, in callInput) (string, gowuwu.NoErrors) {
+	inner := app.With(withScope).Command(func(ctx context.Context, in callInput) (string, core.NoErrors) {
 		return in.Name + ":" + ctx.Value(scopeKey{}).(string), nil
 	})
-	outer := app.With(withScope).Command(func(ctx context.Context, in callInput) (string, gowuwu.NoErrors) {
-		parent := gowuwu.Current(ctx)
+	outer := app.With(withScope).Command(func(ctx context.Context, in callInput) (string, core.NoErrors) {
+		parent := core.Current(ctx)
 		runTogether(2, func(i int) {
 			scope := fmt.Sprintf("%s-child-%d", in.Name, i)
-			got, err := inner.Call(gowuwu.WithInput(ctx, scopeInput{Scope: scope}), in)
+			got, err := inner.Call(core.WithInput(ctx, scopeInput{Scope: scope}), in)
 			if want := in.Name + ":" + scope; err != nil || got != want {
 				t.Errorf("inner call = %q, %v, want %q", got, err, want)
 			}
@@ -304,7 +304,7 @@ func TestConcurrentNestedCallsWithInput(t *testing.T) {
 		if got, err := inner.Call(ctx, in); err != nil || got != in.Name+":" {
 			return "", fmt.Errorf("inner call without WithInput = %q, %v", got, err)
 		}
-		if gowuwu.Current(ctx) != parent {
+		if core.Current(ctx) != parent {
 			return "", errors.New("nested call changed its parent command")
 		}
 		return ctx.Value(scopeKey{}).(string), nil
@@ -314,7 +314,7 @@ func TestConcurrentNestedCallsWithInput(t *testing.T) {
 	}
 	runTogether(64, func(i int) {
 		name := fmt.Sprintf("parent-%d", i)
-		ctx := gowuwu.WithInput(t.Context(), scopeInput{Scope: name})
+		ctx := core.WithInput(t.Context(), scopeInput{Scope: name})
 		if got, err := outer.Call(ctx, callInput{Name: name}); err != nil || got != name {
 			t.Errorf("outer call = %q, %v, want %q", got, err, name)
 		}

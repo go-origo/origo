@@ -25,7 +25,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
@@ -59,7 +59,7 @@ type session struct {
 	lastUsed time.Time
 }
 
-// Server is the channel. Pass it to gowuwu.New.
+// Server is the channel. Pass it to core.New.
 type Server struct {
 	cfg   Config
 	tools map[string]*tool
@@ -103,7 +103,7 @@ func (*Server) Name() string { return "mcp" }
 
 // App is what Handler needs from the application.
 type App interface {
-	Channel(channel.Key, string) (gowuwu.Channel, error)
+	Channel(channel.Key, string) (core.Channel, error)
 }
 
 // Handler builds the app and returns the MCP server over HTTP.
@@ -128,14 +128,14 @@ func (s *Server) MountHTTP(channel.Key) (string, http.Handler) {
 }
 
 type tool struct {
-	cmd      *gowuwu.Info
+	cmd      *core.Info
 	name     string
-	fieldSet *gowuwu.FieldSet
-	schema   *gowuwu.Schema
+	fieldSet *core.FieldSet
+	schema   *core.Schema
 }
 
 // Attach plans every tool. The core calls it once, at the end of Build.
-func (s *Server) Attach(_ channel.Key, b *gowuwu.Built) error {
+func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	s.tools = make(map[string]*tool, len(b.Commands))
 	infos := make([]toolInfo, 0, len(b.Commands))
 	for _, cmd := range b.Commands {
@@ -143,13 +143,13 @@ func (s *Server) Attach(_ channel.Key, b *gowuwu.Built) error {
 		if !ok {
 			continue
 		}
-		var fields []gowuwu.Field
+		var fields []core.Field
 		for _, f := range view.Fields {
 			if f.Normal("mcp") {
 				fields = append(fields, f)
 			}
 		}
-		t := &tool{cmd: cmd, name: cmd.Address("mcp"), fieldSet: gowuwu.NewFieldSet(fields)}
+		t := &tool{cmd: cmd, name: cmd.Address("mcp"), fieldSet: core.NewFieldSet(fields)}
 		if _, dup := s.tools[t.name]; dup {
 			return fmt.Errorf("mcp: two commands have the tool name %q", t.name)
 		}
@@ -192,9 +192,9 @@ type (
 		Tools []toolInfo `json:"tools"`
 	}
 	toolInfo struct {
-		Name        string         `json:"name"`
-		Description string         `json:"description,omitzero"`
-		InputSchema *gowuwu.Schema `json:"inputSchema"`
+		Name        string       `json:"name"`
+		Description string       `json:"description,omitzero"`
+		InputSchema *core.Schema `json:"inputSchema"`
 	}
 	toolResult struct {
 		IsError bool      `json:"isError"`
@@ -336,7 +336,7 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 				if string(args) == "null" {
 					args = nil
 				}
-				read, readErr = gowuwu.ReadJSONSet(channel.Key{}, args, t.fieldSet)
+				read, readErr = core.ReadJSONSet(channel.Key{}, args, t.fieldSet)
 			}
 			if readErr != nil {
 				return channel.Raw{}, false, readErr
@@ -360,7 +360,7 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	}
 	b, err := channel.MarshalJSON(info.Of(out))
 	if err != nil {
-		return text(gowuwu.Internal.Message, true), nil
+		return text(core.Internal.Message, true), nil
 	}
 	return text(string(b), false), nil
 }

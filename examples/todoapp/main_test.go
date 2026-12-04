@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/examples/todoapp/app"
 	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
 	"github.com/gowuwu/gowuwu/examples/todoapp/ops"
@@ -251,17 +251,17 @@ func TestResolverRunsOnce(t *testing.T) {
 		Maybe auth.OptionalUser `ext:"auth"`
 	}
 	x := newTestApp(t)
-	x.HTTP("GET /both").WithAuth().WithRole("admin").Command(func(_ context.Context, in both) (string, gowuwu.NoErrors) {
+	x.HTTP("GET /both").WithAuth().WithRole("admin").Command(func(_ context.Context, in both) (string, core.NoErrors) {
 		u, _ := in.Maybe.User()
 		return in.User.Name + " " + u.Name, nil
 	})
-	x.HTTP("GET /retry").With(func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors {
+	x.HTTP("GET /retry").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		if next(ctx) == nil {
 			t.Error("the first try should fail")
 		}
 		return next(ctx)
 	}).Command(auth.Me)
-	x.Public().HTTP("GET /public").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { return "ok", nil })
+	x.Public().HTTP("GET /public").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil })
 	for _, c := range []struct {
 		path, token, want string
 		found             int64
@@ -300,7 +300,7 @@ func TestManyUsers(t *testing.T) {
 }
 
 func TestChainsAndBranches(t *testing.T) {
-	ok := func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { return "ok", nil }
+	ok := func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil }
 	x := newTestApp(t)
 	admin := x.HTTP("/admin").CLI("admin").MCP("admin").WithAuth().Branch()
 	admin.HTTP("GET /http").Command(ok)
@@ -339,22 +339,22 @@ type moveInput struct {
 
 func TestSharedInput(t *testing.T) {
 	var checked []int
-	team := func(ctx context.Context, in moveInput, next gowuwu.Next) gowuwu.NoErrors {
+	team := func(ctx context.Context, in moveInput, next core.Next) core.NoErrors {
 		checked = append(checked, in.TeamID)
 		return next(ctx)
 	}
-	why := func(ctx context.Context, _ reason, next gowuwu.Next) gowuwu.NoErrors { return next(ctx) }
+	why := func(ctx context.Context, _ reason, next core.Next) core.NoErrors { return next(ctx) }
 	x := newTestApp(t)
 	move := x.WithAuth().With(team).With(why).HTTP("POST /move").CLI("move").MCP("move").
-		Command(func(_ context.Context, in moveInput) (int, gowuwu.NoErrors) { return in.TeamID, nil })
+		Command(func(_ context.Context, in moveInput) (int, core.NoErrors) { return in.TeamID, nil })
 	has(t, x.http("POST", "/move", "ada", `{"teamId":7,"reason":"x"}`), "200 7")
 	has(t, x.http("POST", "/move", "ada", `{"teamId":7}`), "400", `"field":"reason"`)
 	has(t, x.http("POST", "/move", "ada", `{"teamId":7,"reason":"x","teamId":8}`), "400")
 	has(t, x.http("POST", "/move", "ada", `{"teamId":7,"reason":"x","TeamID":8}`), "400", "is not a known field")
 	has(t, x.cli("move", "--teamId=7", "--reason=x", "--authorization=ada"), "7")
 	has(t, x.tool("move", "ada", `{"teamId":7,"reason":"x"}`), `"text":"7"`)
-	ctx := gowuwu.WithInput(auth.WithUser(context.Background(), auth.User{Name: "ada"}), reason{"x"})
-	ctx = gowuwu.WithInput(ctx, moveInput{8})
+	ctx := core.WithInput(auth.WithUser(context.Background(), auth.User{Name: "ada"}), reason{"x"})
+	ctx = core.WithInput(ctx, moveInput{8})
 	if out, err := move.Call(ctx, moveInput{7}); out != 7 || err != nil {
 		t.Error(out, err)
 	}
@@ -368,18 +368,18 @@ func TestSharedInput(t *testing.T) {
 func TestErrors(t *testing.T) {
 	x := newTestApp(t)
 	pub := x.Public().Branch()
-	pub.HTTP("GET /undeclared").CLI("undeclared").MCP("undeclared").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+	pub.HTTP("GET /undeclared").CLI("undeclared").MCP("undeclared").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 		return "hidden", todos.TodoNotFound{}
 	})
-	pub.HTTP("GET /public").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
-		return "", &gowuwu.Error{Category: gowuwu.CategoryNotFound, Code: "mine", Message: "secret"}
+	pub.HTTP("GET /public").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
+		return "", &core.Error{Category: core.CategoryNotFound, Code: "mine", Message: "secret"}
 	})
 	seen := ""
-	pub.With(func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors {
+	pub.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		err := next(ctx)
 		seen = fmt.Sprint(err)
 		return err
-	}).HTTP("GET /panic").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { panic("secret") })
+	}).HTTP("GET /panic").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { panic("secret") })
 	for _, path := range []string{"/undeclared", "/public", "/panic"} {
 		got := x.http("GET", path, "", "")
 		has(t, got, "500", `"code":"internal"`)
@@ -401,18 +401,18 @@ func TestErrors(t *testing.T) {
 func TestErrorIdentity(t *testing.T) {
 	x := newTestApp(t)
 	pub := x.Public().Branch()
-	pass := func(ctx context.Context, _ gowuwu.NoInput, next gowuwu.Next) gowuwu.NoErrors { return next(ctx) }
-	failCmd := pub.With(pass).With(pass).HTTP("GET /x").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.NoErrors) { return 1, errLost })
-	typed := pub.With(pass).HTTP("GET /y").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err[ops.TooManyCalls]) {
+	pass := func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors { return next(ctx) }
+	failCmd := pub.With(pass).With(pass).HTTP("GET /x").Command(func(context.Context, core.NoInput) (int, core.NoErrors) { return 1, errLost })
+	typed := pub.With(pass).HTTP("GET /y").Command(func(context.Context, core.NoInput) (int, core.Err[ops.TooManyCalls]) {
 		return 1, ops.TooManyCalls{Max: 3}
 	})
 	if err := x.Build(); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := failCmd.Call(context.Background(), gowuwu.NoInput{}); err != errLost || !errors.Is(err, errLost) || out != 0 {
+	if out, err := failCmd.Call(context.Background(), core.NoInput{}); err != errLost || !errors.Is(err, errLost) || out != 0 {
 		t.Error(out, err)
 	}
-	_, err := typed.Call(context.Background(), gowuwu.NoInput{})
+	_, err := typed.Call(context.Background(), core.NoInput{})
 	if e, ok := errors.AsType[ops.TooManyCalls](err); !ok || e.Max != 3 {
 		t.Error(e, ok)
 	}
@@ -421,27 +421,27 @@ func TestErrorIdentity(t *testing.T) {
 func TestErrorIdentityWithoutMiddleware(t *testing.T) {
 	x := newTestApp(t)
 	pub := x.Public().Branch()
-	plain := pub.HTTP("GET /a").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.NoErrors) { return 1, errLost })
-	one := pub.HTTP("GET /b").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err[todos.TodoNotFound]) {
+	plain := pub.HTTP("GET /a").Command(func(context.Context, core.NoInput) (int, core.NoErrors) { return 1, errLost })
+	one := pub.HTTP("GET /b").Command(func(context.Context, core.NoInput) (int, core.Err[todos.TodoNotFound]) {
 		return 1, todos.TodoNotFound{}
 	})
-	data := pub.HTTP("GET /c").Command(func(context.Context, gowuwu.NoInput) (int, gowuwu.Err2[todos.TodoNotFound, ops.TooManyCalls]) {
+	data := pub.HTTP("GET /c").Command(func(context.Context, core.NoInput) (int, core.Err2[todos.TodoNotFound, ops.TooManyCalls]) {
 		return 1, ops.TooManyCalls{Max: 3}
 	})
 	if err := x.Build(); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if _, err := plain.Call(ctx, gowuwu.NoInput{}); err != errLost || !errors.Is(err, errLost) {
+	if _, err := plain.Call(ctx, core.NoInput{}); err != errLost || !errors.Is(err, errLost) {
 		t.Error("plain:", err)
 	}
-	_, err := one.Call(ctx, gowuwu.NoInput{})
+	_, err := one.Call(ctx, core.NoInput{})
 	_, as := errors.AsType[todos.TodoNotFound](err)
 	_, is := err.(todos.TodoNotFound)
 	if !as || !is || !errors.Is(err, todos.TodoNotFound{}) || err != (todos.TodoNotFound{}) {
 		t.Error("one error:", err, as, is)
 	}
-	_, err = data.Call(ctx, gowuwu.NoInput{})
+	_, err = data.Call(ctx, core.NoInput{})
 	if e, ok := errors.AsType[ops.TooManyCalls](err); !ok || e.Max != 3 {
 		t.Error("error with data:", e, ok)
 	}
@@ -540,7 +540,7 @@ func TestOpenAPI(t *testing.T) {
 }
 
 type (
-	badReason struct{ gowuwu.Invalid[badReason] }
+	badReason struct{ core.Invalid[badReason] }
 	mcpTag    struct{ Value string }
 	mcpMeta   struct {
 		Tag mcpTag `ext:"mcp_tag"`
@@ -556,7 +556,7 @@ type (
 func TestChannelMiddleware(t *testing.T) {
 	x := newTestApp(t)
 	var mcpResolved atomic.Int64
-	x.Resolver("mcp_tag", func(context.Context, gowuwu.NoInput) (mcpTag, gowuwu.NoErrors) {
+	x.Resolver("mcp_tag", func(context.Context, core.NoInput) (mcpTag, core.NoErrors) {
 		mcpResolved.Add(1)
 		return mcpTag{"from-mcp"}, nil
 	})
@@ -567,18 +567,18 @@ func TestChannelMiddleware(t *testing.T) {
 	needsReason := func(ctx context.Context, in struct {
 		Reason string `json:"reason" validate:"required"`
 		mcpMeta
-	}, next gowuwu.Next) gowuwu.Err[badReason] {
+	}, next core.Next) core.Err[badReason] {
 		if in.Reason == "bad" {
 			return badReason{}
 		}
 		seenReasons = append(seenReasons, in.Reason+":"+in.Tag.Value)
 		return next(ctx)
 	}
-	trackHTTP := func(ctx context.Context, in httpHeader, next gowuwu.Next) gowuwu.NoErrors {
+	trackHTTP := func(ctx context.Context, in httpHeader, next core.Next) core.NoErrors {
 		seenClients = append(seenClients, in.Client)
 		return next(ctx)
 	}
-	trackCLI := func(ctx context.Context, in cliDryRun, next gowuwu.Next) gowuwu.NoErrors {
+	trackCLI := func(ctx context.Context, in cliDryRun, next core.Next) core.NoErrors {
 		seenDryRuns = append(seenDryRuns, in.DryRun)
 		return next(ctx)
 	}
@@ -590,7 +590,7 @@ func TestChannelMiddleware(t *testing.T) {
 		WithMCP(needsReason).
 		Branch()
 	create := api.HTTP("POST /todos").CLI("todo create").MCP("todo_create").Command(svc.Create)
-	api.HTTP("GET /health").Public().Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) { return "ok", nil })
+	api.HTTP("GET /health").Public().Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil })
 
 	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"FromHTTP"}`), "201", `"title":"FromHTTP"`)
 	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"Bad","reason":"x"}`), "400", "is not a known field")

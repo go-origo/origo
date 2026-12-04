@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/mcp"
 )
 
@@ -18,8 +18,8 @@ func FuzzMCPAnswer(f *testing.F) {
 		Name  string        `json:"name" validate:"required"`
 		Delay time.Duration `json:"delay"`
 	}
-	app := gowuwu.New(gowuwu.App{}, mcp.New(mcp.Config{}))
-	app.MCP("echo").Command(func(_ context.Context, in input) (string, gowuwu.NoErrors) { return in.Name, nil })
+	app := core.New(core.App{}, mcp.New(mcp.Config{}))
+	app.MCP("echo").Command(func(_ context.Context, in input) (string, core.NoErrors) { return in.Name, nil })
 	handler, err := mcp.Handler(app)
 	if err != nil {
 		f.Fatal(err)

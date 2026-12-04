@@ -1,4 +1,4 @@
-package gowuwu
+package core
 
 import (
 	"context"
@@ -42,7 +42,7 @@ const (
 // Failure is an error that clients can see. It embeds one of the types below, and T is its
 // own type: the code and the message come from its name.
 //
-//	type TodoNotFound struct{ gowuwu.NotFound[TodoNotFound] }
+//	type TodoNotFound struct{ core.NotFound[TodoNotFound] }
 type Failure interface {
 	error
 	failure() (Category, reflect.Type)
@@ -275,6 +275,7 @@ func errorInfo(t reflect.Type) *errorType { return errorTypes.get(t, readErrorTy
 var (
 	codeRule = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	pkgPath  = reflect.TypeFor[Error]().PkgPath()
+	modPath  = strings.TrimSuffix(pkgPath, "/core")
 )
 
 func readErrorType(t reflect.Type) *errorType {

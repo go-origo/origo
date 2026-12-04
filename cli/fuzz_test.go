@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
@@ -21,10 +21,10 @@ func FuzzCLIParse(f *testing.F) {
 		Token string        `cli:"flag=token"`
 	}
 	commandLine := cli.New(cli.Config{Out: io.Discard})
-	app := gowuwu.New(gowuwu.App{}, commandLine)
-	app.CLI("job create").Command(func(_ context.Context, in input) (string, gowuwu.NoErrors) { return in.Name, nil })
-	app.CLI("job list").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
-		return gowuwu.NoOutput{}, nil
+	app := core.New(core.App{}, commandLine)
+	app.CLI("job create").Command(func(_ context.Context, in input) (string, core.NoErrors) { return in.Name, nil })
+	app.CLI("job list").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		return core.NoOutput{}, nil
 	})
 	if err := app.Build(); err != nil {
 		f.Fatal(err)

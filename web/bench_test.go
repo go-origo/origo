@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/mcp"
 	"github.com/gowuwu/gowuwu/web"
 )
@@ -33,11 +33,11 @@ type httpBenchmarkJob struct {
 }
 
 type httpBenchmarkMissing struct {
-	gowuwu.NotFound[httpBenchmarkMissing]
+	core.NotFound[httpBenchmarkMissing]
 	ID int `json:"id"`
 }
 
-func runHTTPBenchmark(b *testing.B, app *gowuwu.App, method, target, payload string, status int, mediaType, bodyFragment string) {
+func runHTTPBenchmark(b *testing.B, app *core.App, method, target, payload string, status int, mediaType, bodyFragment string) {
 	b.Helper()
 	b.ReportAllocs()
 	logger := slog.Default()
@@ -74,16 +74,16 @@ func runHTTPBenchmark(b *testing.B, app *gowuwu.App, method, target, payload str
 }
 
 func BenchmarkHTTP_Get(b *testing.B) {
-	app := gowuwu.New(gowuwu.App{}, web.New(web.Config{}))
-	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (httpBenchmarkPage, gowuwu.NoErrors) {
+	app := core.New(core.App{}, web.New(web.Config{}))
+	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (httpBenchmarkPage, core.NoErrors) {
 		return httpBenchmarkPage(in), nil
 	})
 	runHTTPBenchmark(b, app, http.MethodGet, "/jobs/123?limit=10", "", http.StatusOK, "application/json", `"id":123`)
 }
 
 func BenchmarkHTTP_PostJSON(b *testing.B) {
-	app := gowuwu.New(gowuwu.App{}, web.New(web.Config{}))
-	app.HTTP("POST /jobs").Command(func(_ context.Context, in httpBenchmarkJob) (httpBenchmarkJob, gowuwu.NoErrors) {
+	app := core.New(core.App{}, web.New(web.Config{}))
+	app.HTTP("POST /jobs").Command(func(_ context.Context, in httpBenchmarkJob) (httpBenchmarkJob, core.NoErrors) {
 		in.Delay *= 2
 		return in, nil
 	})
@@ -91,16 +91,16 @@ func BenchmarkHTTP_PostJSON(b *testing.B) {
 }
 
 func BenchmarkHTTP_Error(b *testing.B) {
-	app := gowuwu.New(gowuwu.App{}, web.New(web.Config{}))
-	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (gowuwu.NoOutput, gowuwu.Err[httpBenchmarkMissing]) {
-		return gowuwu.NoOutput{}, httpBenchmarkMissing{ID: in.ID}
+	app := core.New(core.App{}, web.New(web.Config{}))
+	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (core.NoOutput, core.Err[httpBenchmarkMissing]) {
+		return core.NoOutput{}, httpBenchmarkMissing{ID: in.ID}
 	})
 	runHTTPBenchmark(b, app, http.MethodGet, "/jobs/123?limit=10", "", http.StatusNotFound, "application/problem+json", `"id":123`)
 }
 
 func BenchmarkHTTP_MountedMCP(b *testing.B) {
-	app := gowuwu.New(gowuwu.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp"}))
-	app.MCP("job_create").Command(func(_ context.Context, in httpBenchmarkJob) (httpBenchmarkJob, gowuwu.NoErrors) {
+	app := core.New(core.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp"}))
+	app.MCP("job_create").Command(func(_ context.Context, in httpBenchmarkJob) (httpBenchmarkJob, core.NoErrors) {
 		in.Delay *= 2
 		return in, nil
 	})

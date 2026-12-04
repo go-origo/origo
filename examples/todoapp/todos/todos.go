@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
 	"github.com/gowuwu/gowuwu/examples/todoapp/money"
 )
@@ -23,15 +23,15 @@ type Todo struct {
 
 type (
 	// TodoNotFound indicates the requested todo does not exist.
-	TodoNotFound struct{ gowuwu.NotFound[TodoNotFound] }
+	TodoNotFound struct{ core.NotFound[TodoNotFound] }
 	// NoCredit demonstrates an overridden 402 HTTP status on a Forbidden error.
 	NoCredit struct {
-		gowuwu.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
+		core.Forbidden[NoCredit] `http:"status=402" message:"no credit left"`
 	}
 	// NameTaken demonstrates a custom code, Error() message, and payload field.
 	NameTaken struct {
-		gowuwu.Conflict[NameTaken] `code:"title_taken"`
-		Name                       string `json:"name"`
+		core.Conflict[NameTaken] `code:"title_taken"`
+		Name                     string `json:"name"`
 	}
 )
 
@@ -64,7 +64,7 @@ type Created struct {
 }
 
 // Create inserts a new todo for the authenticated user.
-func (s *Service) Create(_ context.Context, in NewTodo) (Created, gowuwu.Err2[NoCredit, NameTaken]) {
+func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken]) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if in.Title == "paid" {
@@ -86,7 +86,7 @@ type TodoID struct {
 }
 
 // Get fetches a single todo by ID.
-func (s *Service) Get(_ context.Context, in TodoID) (Todo, gowuwu.Err[TodoNotFound]) {
+func (s *Service) Get(_ context.Context, in TodoID) (Todo, core.Err[TodoNotFound]) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if in.ID < 1 || in.ID > len(s.todos) {
@@ -110,7 +110,7 @@ type Page struct {
 }
 
 // List returns matching todos for anonymous or authenticated callers.
-func (s *Service) List(_ context.Context, in Search) (Page, gowuwu.NoErrors) {
+func (s *Service) List(_ context.Context, in Search) (Page, core.NoErrors) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	page := Page{For: "everybody", Trace: in.Trace, Todos: []Todo{}}
@@ -126,11 +126,11 @@ func (s *Service) List(_ context.Context, in Search) (Page, gowuwu.NoErrors) {
 }
 
 // DeleteAll clears all todos.
-func (s *Service) DeleteAll(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.NoErrors) {
+func (s *Service) DeleteAll(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.todos = nil
-	return gowuwu.NoOutput{}, nil
+	return core.NoOutput{}, nil
 }
 
 // Payment is the input for Pay.
@@ -146,7 +146,7 @@ type Receipt struct {
 }
 
 // Pay processes a payment using the custom Money type and positive rule.
-func Pay(_ context.Context, in Payment) (Receipt, gowuwu.NoErrors) {
+func Pay(_ context.Context, in Payment) (Receipt, core.NoErrors) {
 	return Receipt{By: in.User.Name, Amount: in.Amount}, nil
 }
 
@@ -157,7 +157,7 @@ type CSVExport struct {
 }
 
 // Export renders all todos as CSV.
-func (s *Service) Export(context.Context, gowuwu.NoInput) (CSVExport, gowuwu.NoErrors) {
+func (s *Service) Export(context.Context, core.NoInput) (CSVExport, core.NoErrors) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var b strings.Builder
@@ -178,7 +178,7 @@ type WindowInput struct {
 // Validate enforces that End is strictly after Start.
 func (in *WindowInput) Validate(context.Context) error {
 	if in.End <= in.Start {
-		return gowuwu.ValidationErrors(gowuwu.FieldError{Field: "end", Message: "must be after start"})
+		return core.ValidationErrors(core.FieldError{Field: "end", Message: "must be after start"})
 	}
 	return nil
 }
@@ -190,7 +190,7 @@ type WindowOut struct {
 }
 
 // ScheduleWindow returns the duration span between Start and End.
-func ScheduleWindow(_ context.Context, in WindowInput) (WindowOut, gowuwu.NoErrors) {
+func ScheduleWindow(_ context.Context, in WindowInput) (WindowOut, core.NoErrors) {
 	return WindowOut{Span: in.End - in.Start, By: in.User.Name}, nil
 }
 
@@ -203,7 +203,7 @@ type SessionOut struct {
 // IssueSession issues a session cookie for the signed-in user.
 func IssueSession(_ context.Context, in struct {
 	User auth.User `ext:"auth"`
-}) (SessionOut, gowuwu.NoErrors) {
+}) (SessionOut, core.NoErrors) {
 	return SessionOut{
 		Cookie: &http.Cookie{Name: "todo_sid", Value: "sid:" + in.User.Name, Path: "/", HttpOnly: true},
 		User:   in.User.Name,
@@ -213,6 +213,6 @@ func IssueSession(_ context.Context, in struct {
 // ReadSession reads a session cookie sent by the HTTP client.
 func ReadSession(_ context.Context, in struct {
 	Session string `http:"cookie=todo_sid" validate:"required"`
-}) (string, gowuwu.NoErrors) {
+}) (string, core.NoErrors) {
 	return in.Session, nil
 }

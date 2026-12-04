@@ -1,4 +1,4 @@
-package gowuwu_test
+package core_test
 
 import (
 	"bytes"
@@ -12,23 +12,23 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
 	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/mcp"
 	"github.com/gowuwu/gowuwu/web"
 )
 
 type integrationApp struct {
-	gowuwu.Core[integrationApp]
+	core.Core[integrationApp]
 }
 
 type (
 	needLogin struct {
-		gowuwu.Unauthenticated[needLogin]
+		core.Unauthenticated[needLogin]
 	}
-	deniedRole   struct{ gowuwu.Forbidden[deniedRole] }
-	missingItem  struct{ gowuwu.NotFound[missingItem] }
-	badReasonErr struct{ gowuwu.Invalid[badReasonErr] }
+	deniedRole   struct{ core.Forbidden[deniedRole] }
+	missingItem  struct{ core.NotFound[missingItem] }
+	badReasonErr struct{ core.Invalid[badReasonErr] }
 )
 
 type callerUser struct {
@@ -64,7 +64,7 @@ type exportOut struct {
 	Body string `result:"*"`
 }
 
-func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFirst bool, onReady func(string)) (*integrationApp, *gowuwu.Command[jobIn, jobOut], *atomic.Int64) {
+func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFirst bool, onReady func(string)) (*integrationApp, *core.Command[jobIn, jobOut], *atomic.Int64) {
 	t.Helper()
 	var authCalls atomic.Int64
 	webSrv := web.New(web.Config{
@@ -78,12 +78,12 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 
 	var app *integrationApp
 	if mcpFirst {
-		app = gowuwu.New(integrationApp{}, mcpSrv, cliSrv, webSrv)
+		app = core.New(integrationApp{}, mcpSrv, cliSrv, webSrv)
 	} else {
-		app = gowuwu.New(integrationApp{}, webSrv, cliSrv, mcpSrv)
+		app = core.New(integrationApp{}, webSrv, cliSrv, mcpSrv)
 	}
 
-	app.Resolver("auth", func(ctx context.Context, in tokenInput) (callerUser, gowuwu.Err[needLogin]) {
+	app.Resolver("auth", func(ctx context.Context, in tokenInput) (callerUser, core.Err[needLogin]) {
 		authCalls.Add(1)
 		if u, ok := ctx.Value(authCtxKey{}).(callerUser); ok {
 			return u, nil
@@ -97,14 +97,14 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 	var httpHits, cliHits, mcpHits atomic.Int64
 	requireAuth := func(ctx context.Context, _ struct {
 		User callerUser `ext:"auth"`
-	}, next gowuwu.Next) gowuwu.NoErrors {
+	}, next core.Next) core.NoErrors {
 		return next(ctx)
 	}
 	jobs := app.HTTP("/api").CLI("app").MCP("app").
 		With(requireAuth).
 		WithHTTP(func(ctx context.Context, in struct {
 			Client string `http:"header=X-Client"`
-		}, next gowuwu.Next) gowuwu.NoErrors {
+		}, next core.Next) core.NoErrors {
 			if in.Client != "" {
 				httpHits.Add(1)
 			}
@@ -112,7 +112,7 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 		}).
 		WithCLI(func(ctx context.Context, in struct {
 			DryRun bool `json:"dryRun"`
-		}, next gowuwu.Next) gowuwu.NoErrors {
+		}, next core.Next) core.NoErrors {
 			if in.DryRun {
 				cliHits.Add(1)
 			}
@@ -120,7 +120,7 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 		}).
 		WithMCP(func(ctx context.Context, in struct {
 			Reason string `json:"reason" validate:"required"`
-		}, next gowuwu.Next) gowuwu.Err[badReasonErr] {
+		}, next core.Next) core.Err[badReasonErr] {
 			if in.Reason == "blocked" {
 				return badReasonErr{}
 			}
@@ -130,8 +130,8 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 		Branch()
 
 	create := jobs.HTTP("POST /jobs").CLI("job create").MCP("job_create").
-		Doc(gowuwu.Doc{Summary: "Create a job"}).
-		Command(func(_ context.Context, in jobIn) (jobOut, gowuwu.NoErrors) {
+		Doc(core.Doc{Summary: "Create a job"}).
+		Command(func(_ context.Context, in jobIn) (jobOut, core.NoErrors) {
 			return jobOut{
 				Status: 201,
 				Cookie: &http.Cookie{Name: "last_job", Value: in.Name, Path: "/"},
@@ -141,15 +141,15 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 
 	public := app.HTTP("/api").CLI("app").MCP("app").Branch()
 	public.HTTP("GET /export").CLI("export").MCP("export").
-		Command(func(context.Context, gowuwu.NoInput) (exportOut, gowuwu.NoErrors) {
+		Command(func(context.Context, core.NoInput) (exportOut, core.NoErrors) {
 			return exportOut{Body: "id,name\n1,demo\n"}, nil
 		})
 
-	public.CLI("fail forbidden").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.Err[deniedRole]) {
-		return gowuwu.NoOutput{}, deniedRole{}
+	public.CLI("fail forbidden").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[deniedRole]) {
+		return core.NoOutput{}, deniedRole{}
 	})
-	public.CLI("fail missing").Command(func(context.Context, gowuwu.NoInput) (gowuwu.NoOutput, gowuwu.Err[missingItem]) {
-		return gowuwu.NoOutput{}, missingItem{}
+	public.CLI("fail missing").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[missingItem]) {
+		return core.NoOutput{}, missingItem{}
 	})
 
 	if err := app.Build(); err != nil {
@@ -243,8 +243,8 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				{[]string{"app", "fail", "forbidden"}, 4},
 				{[]string{"app", "fail", "missing"}, 5},
 			} {
-				if err := app.Exec(context.Background(), tc.args...); gowuwu.ExitCode(err) != tc.code {
-					t.Errorf("args %v: ExitCode(%v) = %d, want %d", tc.args, err, gowuwu.ExitCode(err), tc.code)
+				if err := app.Exec(context.Background(), tc.args...); core.ExitCode(err) != tc.code {
+					t.Errorf("args %v: ExitCode(%v) = %d, want %d", tc.args, err, core.ExitCode(err), tc.code)
 				}
 			}
 

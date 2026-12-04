@@ -1,4 +1,4 @@
-package gowuwu
+package core
 
 import (
 	"context"

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/core"
 )
 
 func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Server, http.Handler, *time.Time) {
@@ -17,8 +17,8 @@ func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Serve
 	srv := New(Config{SessionTTL: ttl})
 	srv.maxSessions = capLimit
 	srv.now = func() time.Time { return now }
-	app := gowuwu.New(gowuwu.App{}, srv)
-	app.MCP("ping_cmd").Command(func(context.Context, gowuwu.NoInput) (string, gowuwu.NoErrors) {
+	app := core.New(core.App{}, srv)
+	app.MCP("ping_cmd").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 		return "ok", nil
 	})
 	h, err := Handler(app)
