@@ -1,0 +1,686 @@
+// Package web is the HTTP channel: it serves commands over net/http and
+// describes them as an OpenAPI 3.1.0 document.
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net"
+	"net/http"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/internal/channel"
+)
+
+// ErrShutdownTimeout is returned by Serve when handlers are still running after
+// the shutdown grace period, even after their request contexts were canceled.
+var ErrShutdownTimeout = errors.New("web: shutdown timed out with requests still in flight")
+
+// Config configures the HTTP channel. Zero values select the defaults.
+type Config struct {
+	Addr              string        // default ":8080"
+	Title             string        // of the OpenAPI document
+	Version           string        // of the OpenAPI document
+	Description       string        // of the OpenAPI document
+	MaxBodyBytes      int64         // default 1 MiB
+	ReadHeaderTimeout time.Duration // default 5s
+	ShutdownTimeout   time.Duration // default 10s
+	OpenAPIPath       string        // default "/openapi.json"; "-" registers no route
+	DisableOpenAPI    bool          // registers no OpenAPI route; Spec still works
+
+	// Middleware wraps the whole mux. Middleware[0] is the outermost.
+	Middleware []func(http.Handler) http.Handler
+	// OnReady is called once, with the bound address, when the listener is open.
+	OnReady func(addr string)
+}
+
+// Server is the HTTP channel. Pass it to gowuwu.New.
+type Server struct {
+	cfg      Config
+	mux      *http.ServeMux
+	handler  http.Handler
+	spec     []byte
+	paths    map[string]string // path -> where it was registered
+	inFlight atomic.Int64
+}
+
+// New returns the HTTP channel.
+func New(cfg Config) *Server {
+	if cfg.Addr == "" {
+		cfg.Addr = ":8080"
+	}
+	if cfg.MaxBodyBytes <= 0 {
+		cfg.MaxBodyBytes = 1 << 20
+	}
+	if cfg.ReadHeaderTimeout <= 0 {
+		cfg.ReadHeaderTimeout = 5 * time.Second
+	}
+	if cfg.ShutdownTimeout <= 0 {
+		cfg.ShutdownTimeout = 10 * time.Second
+	}
+	if cfg.OpenAPIPath == "" {
+		cfg.OpenAPIPath = "/openapi.json"
+	}
+	return &Server{cfg: cfg}
+}
+
+// Name is the channel name.
+func (*Server) Name() string { return "http" }
+
+// App is any app made by gowuwu.New.
+type App interface {
+	Channel(channel.Key, string) (gowuwu.Channel, error)
+}
+
+// Handler builds the app and returns its routes. It opens no port.
+func Handler(app App) (http.Handler, error) {
+	s, err := server(app)
+	if err != nil {
+		return nil, err
+	}
+	return s.handler, nil
+}
+
+// Spec builds the app and returns a copy of its OpenAPI document.
+func Spec(app App) ([]byte, error) {
+	s, err := server(app)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.spec), nil
+}
+
+func server(app App) (*Server, error) {
+	ch, err := app.Channel(channel.Key{}, "http")
+	if err != nil {
+		return nil, err
+	}
+	s, ok := ch.(*Server)
+	if !ok || s.handler == nil {
+		return nil, errors.New("web: the app's http channel is not a *web.Server")
+	}
+	return s, nil
+}
+
+var position = regexp.MustCompile(` \(registered at [^)]*\)`)
+
+// handle registers a route. net/http panics on conflicting patterns: report them instead.
+func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%s: %s: %s", at, pattern, position.ReplaceAllString(fmt.Sprint(r), ""))
+		}
+	}()
+	s.mux.Handle(pattern, h)
+	return nil
+}
+
+// Attach plans every command. The core calls it once during Build.
+func (s *Server) Attach(_ channel.Key, b *gowuwu.Built) error {
+	s.mux = http.NewServeMux()
+	s.paths = map[string]string{}
+	var errs []error
+	var endpoints []*endpoint
+	for _, cmd := range b.Commands {
+		e, err := newEndpoint(cmd, s.cfg.MaxBodyBytes)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
+			continue
+		}
+		endpoints = append(endpoints, e)
+		pattern := e.method + " " + e.path
+		if strings.HasSuffix(e.path, "/") {
+			pattern += "{$}" // only its own path, not the whole subtree
+		}
+		if err := s.handle(cmd.At, pattern, e); err != nil {
+			errs = append(errs, err)
+		}
+		if _, taken := s.paths[e.path]; !taken {
+			s.paths[e.path] = cmd.At
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	spec, err := s.document(b, endpoints)
+	if err != nil {
+		return err
+	}
+	s.spec = spec
+	if p := s.cfg.OpenAPIPath; !s.cfg.DisableOpenAPI && p != "-" {
+		if !strings.HasPrefix(p, "/") {
+			return fmt.Errorf("web: OpenAPIPath %q must start with /", p)
+		}
+		if at, taken := s.paths[p]; taken {
+			return fmt.Errorf("web: OpenAPIPath %q is already used at %s", p, at)
+		}
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(s.spec)
+		})
+		if err := s.handle("OpenAPI", "GET "+p, h); err != nil {
+			return err
+		}
+		s.paths[p] = "OpenAPI"
+	}
+	var h http.Handler = s.mux
+	for _, mw := range slices.Backward(s.cfg.Middleware) { // [0] ends up outermost
+		if mw != nil {
+			h = mw(h)
+		}
+	}
+	s.handler = s.track(h)
+	return nil
+}
+
+// Mount adds the handlers of other channels, such as MCP, after every Attach.
+func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
+	if s.mux == nil {
+		return errors.New("web: Mount before Attach")
+	}
+	var errs []error
+	for _, m := range mounters {
+		path, h := m.MountHTTP(channel.Key{})
+		if path == "" || h == nil {
+			continue
+		}
+		at := fmt.Sprintf("mount %T", m)
+		switch prev, taken := s.paths[path]; {
+		case !strings.HasPrefix(path, "/"):
+			errs = append(errs, fmt.Errorf("%s: path %q must start with /", at, path))
+		case taken:
+			errs = append(errs, fmt.Errorf("%s: path %q is already used at %s", at, path, prev))
+		default:
+			if err := s.handle(at, path, h); err != nil {
+				errs = append(errs, err)
+			} else {
+				s.paths[path] = at
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// track counts running requests, middleware included, so Serve can tell what is left.
+func (s *Server) track(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.inFlight.Add(1)
+		defer s.inFlight.Add(-1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Serve runs until ctx ends. Then it takes no new requests and waits for the running
+// ones; the ones left after ShutdownTimeout see their context canceled.
+func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
+	if s.handler == nil {
+		return errors.New("web: Serve before Build")
+	}
+	ln, err := net.Listen("tcp", s.cfg.Addr)
+	if err != nil {
+		return err
+	}
+	if s.cfg.OnReady != nil {
+		s.cfg.OnReady(ln.Addr().String())
+	}
+	reqCtx, cancelReqs := context.WithCancel(context.Background())
+	defer cancelReqs()
+	srv := &http.Server{
+		Handler:           s.handler,
+		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
+		BaseContext:       func(net.Listener) context.Context { return reqCtx },
+	}
+	failed := make(chan error, 1)
+	go func() {
+		slog.Info("listening", "addr", ln.Addr().String())
+		failed <- srv.Serve(ln)
+	}()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.ShutdownTimeout)
+	defer cancel()
+	shutdownErr := srv.Shutdown(grace)
+	cancelReqs() // handlers that outlived the grace period learn it
+	if shutdownErr != nil {
+		_ = srv.Close()
+	}
+	// Poll the counter because a WaitGroup would race with requests starting on open connections.
+	deadline := time.Now().Add(min(s.cfg.ShutdownTimeout/2, 2*time.Second))
+	for s.inFlight.Load() > 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if n := s.inFlight.Load(); n > 0 {
+		return fmt.Errorf("%w: %d remaining", ErrShutdownTimeout, n)
+	}
+	return nil
+}
+
+// ---- one route
+
+type endpoint struct {
+	cmd          *gowuwu.Info
+	view         gowuwu.View
+	out          *gowuwu.Output
+	method, path string
+	params       []param          // path and query
+	source       map[string]param // by field name; the body isn't here
+	body         []gowuwu.Field
+	bodySet      *gowuwu.FieldSet
+	maxBody      int64
+	status       int
+	errStatus    map[string]int // HTTP status of each declared error, by code
+	contentType  bool           // the output sets Content-Type itself
+
+	hasPath, hasQuery, hasBody, hasOutside bool
+}
+
+type param struct {
+	gowuwu.Field
+	from, name string // name is how the client writes it
+}
+
+var wildcard = regexp.MustCompile(`\{(\w+)(?:\.\.\.)?\}`)
+
+// newEndpoint decides where every normal field comes from, once.
+func newEndpoint(cmd *gowuwu.Info, maxBody int64) (*endpoint, error) {
+	view, ok := cmd.For("http")
+	if !ok {
+		return nil, errors.New("the command has no HTTP view")
+	}
+	e := &endpoint{
+		cmd: cmd, view: view, out: cmd.Output(), maxBody: maxBody,
+		method: cmd.Method("http"), path: cmd.Address("http"),
+		source: map[string]param{}, errStatus: map[string]int{},
+	}
+	inPath := map[string]bool{}
+	for _, w := range wildcard.FindAllStringSubmatch(e.path, -1) {
+		inPath[w[1]] = true
+	}
+	var errs []error
+	for _, f := range view.Fields {
+		if !f.Normal("http") {
+			continue
+		}
+		from, name, _ := channel.Tag(f.Tag, "http")
+		if name == "" {
+			name = f.Name
+		}
+		switch {
+		case from == "" && inPath[name]:
+			from = "path"
+		case from == "" && slices.Contains([]string{"GET", "DELETE", "HEAD", "OPTIONS"}, e.method):
+			from = "query"
+		case from == "":
+			from = "body"
+		}
+		switch from {
+		case "body":
+			e.body = append(e.body, f)
+		case "path", "query":
+			if from == "path" && !inPath[name] {
+				errs = append(errs, fmt.Errorf("%q comes from the path, but %s has no {%s}", f.Name, e.path, name))
+				continue
+			}
+			p := param{f, from, name}
+			e.params = append(e.params, p)
+			e.source[f.Name] = p
+			e.hasPath = e.hasPath || from == "path"
+			e.hasQuery = e.hasQuery || from == "query"
+		}
+	}
+	e.hasBody = len(e.body) > 0
+	if e.hasBody {
+		e.bodySet = gowuwu.NewFieldSet(e.body)
+	}
+	e.hasOutside = slices.ContainsFunc(view.Outside, func(o gowuwu.Outside) bool { return o.Channel == "http" })
+	for _, x := range view.Errors {
+		e.errStatus[x.Code] = statusOf(x)
+	}
+	e.contentType = slices.ContainsFunc(e.out.Headers, isContentType)
+	switch {
+	case e.out.Statuses != nil:
+		e.status = e.out.Statuses[0]
+	case e.out.Result == nil:
+		e.status = http.StatusNoContent
+	default:
+		e.status = http.StatusOK
+	}
+	return e, errors.Join(errs...)
+}
+
+// request is what one HTTP request gives to the command, read only when asked.
+type request struct {
+	e        *endpoint
+	w        http.ResponseWriter
+	r        *http.Request
+	query    map[string][]string
+	body     func(string) (channel.Raw, bool, error)
+	bodyErr  error
+	bodyRead bool
+}
+
+func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := &request{e: e, w: w, r: r}
+	var req channel.Request
+	if e.hasPath || e.hasQuery || e.hasBody {
+		req.Read = q.read
+	}
+	if e.hasOutside {
+		req.Outside = q.outside
+	}
+	out, err := e.cmd.Run(channel.Key{}, r.Context(), "http", req)
+	if err == nil {
+		err = e.reply(w, out)
+	}
+	if err != nil {
+		e.writeError(w, err)
+	}
+}
+
+func (q *request) outside(kind, name string) ([]string, bool) {
+	switch kind {
+	case "header":
+		v := q.r.Header.Values(name)
+		return v, len(v) > 0
+	case "cookie":
+		cookies := q.r.CookiesNamed(name)
+		values := make([]string, len(cookies))
+		for i, c := range cookies {
+			values[i] = c.Value
+		}
+		return values, len(values) > 0
+	}
+	return nil, false
+}
+
+func (q *request) read(field string) (channel.Raw, bool, error) {
+	if p, ok := q.e.source[field]; ok {
+		if p.from == "path" {
+			return channel.Raw{Text: []string{q.r.PathValue(p.name)}}, true, nil
+		}
+		if q.query == nil {
+			q.query = q.r.URL.Query()
+		}
+		v, ok := q.query[p.name]
+		return channel.Raw{Text: v}, ok, nil
+	}
+	if !q.bodyRead { // only now, so a 401 doesn't need it
+		q.body, q.bodyErr = q.readBody()
+		q.bodyRead = true
+	}
+	if q.bodyErr != nil {
+		return channel.Raw{}, false, q.bodyErr
+	}
+	return q.body(field)
+}
+
+func (q *request) readBody() (func(string) (channel.Raw, bool, error), error) {
+	if kind := q.r.Header.Get("Content-Type"); kind != "" {
+		if kind, _, _ = mime.ParseMediaType(kind); kind != "application/json" && !strings.HasSuffix(kind, "+json") {
+			return nil, &httpError{http.StatusUnsupportedMediaType, "unsupported_body", "send JSON"}
+		}
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(q.w, q.r.Body, q.e.maxBody))
+	if _, large := errors.AsType[*http.MaxBytesError](err); large {
+		return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
+	}
+	if err != nil {
+		return nil, &httpError{http.StatusBadRequest, "invalid_body", "the body can't be read"}
+	}
+	return gowuwu.ReadJSONSet(channel.Key{}, data, q.e.bodySet)
+}
+
+// ---- responses
+
+var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func getBuffer() *bytes.Buffer {
+	b := bufPool.Get().(*bytes.Buffer)
+	b.Reset()
+	return b
+}
+
+func putBuffer(b *bytes.Buffer) {
+	if b.Cap() <= 64<<10 {
+		bufPool.Put(b)
+	}
+}
+
+func isContentType(f gowuwu.Field) bool { return strings.EqualFold(f.Name, "Content-Type") }
+
+func (e *endpoint) reply(w http.ResponseWriter, out any) error {
+	info := e.out
+	status := e.status
+	if n := info.Status(out); n != 0 {
+		status = n
+	}
+	if info.Statuses != nil && !slices.Contains(info.Statuses, status) {
+		slog.Error("the status isn't in the tag of the output", "command", e.cmd.String(), "status", status)
+		return gowuwu.Internal
+	}
+	buf := getBuffer()
+	defer putBuffer(buf)
+	if info.Result != nil {
+		result := info.Of(out)
+		var raw bool
+		if e.contentType { // the output names its own type: bytes and text go out as they are
+			switch x := result.(type) {
+			case []byte:
+				buf.Write(x)
+				raw = true
+			case string:
+				buf.WriteString(x)
+				raw = true
+			}
+		}
+		if !raw {
+			if err := channel.MarshalJSONWrite(buf, result); err != nil { // before the status
+				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
+				return gowuwu.Internal
+			}
+			w.Header().Set("Content-Type", "application/json")
+		}
+	}
+	for _, f := range info.Headers {
+		writeHeader(w, f.Name, info.Value(out, f), f.Tag.Get("default"))
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+	return nil
+}
+
+var (
+	stringerT = reflect.TypeFor[fmt.Stringer]()
+	textT     = reflect.TypeFor[encoding.TextMarshaler]()
+)
+
+// writeHeader writes one tagged field. A zero value is replaced by def, a nil one is skipped.
+func writeHeader(w http.ResponseWriter, name string, v reflect.Value, def string) {
+	switch x := v.Interface().(type) {
+	case http.Cookie:
+		setCookie(w, &x)
+		return
+	case *http.Cookie:
+		setCookie(w, x)
+		return
+	case []http.Cookie:
+		for i := range x {
+			setCookie(w, &x[i])
+		}
+		return
+	case []*http.Cookie:
+		for _, c := range x {
+			setCookie(w, c)
+		}
+		return
+	}
+	var texts []string
+	switch {
+	case v.Kind() == reflect.Slice:
+		for i := range v.Len() {
+			if s, ok := headerText(v.Index(i)); ok {
+				texts = append(texts, s)
+			}
+		}
+	case !v.IsZero():
+		if s, ok := headerText(v); ok {
+			texts = []string{s}
+		}
+	}
+	if len(texts) == 0 && def != "" {
+		texts = []string{def}
+	}
+	for _, t := range texts {
+		if v.Kind() == reflect.Slice {
+			w.Header().Add(name, t)
+		} else {
+			w.Header().Set(name, t)
+		}
+	}
+}
+
+func setCookie(w http.ResponseWriter, c *http.Cookie) {
+	if c != nil && c.Name != "" {
+		http.SetCookie(w, c)
+	}
+}
+
+func headerText(v reflect.Value) (string, bool) {
+	if v.Kind() == reflect.Pointer && v.IsNil() {
+		return "", false
+	}
+	if s, ok := textOf(v.Interface()); ok {
+		return s, true
+	}
+	if v.Kind() == reflect.Pointer {
+		return headerText(v.Elem())
+	}
+	if pt := reflect.PointerTo(v.Type()); pt.Implements(stringerT) || pt.Implements(textT) {
+		p := reflect.New(v.Type()) // the method belongs to the pointer
+		p.Elem().Set(v)
+		if s, ok := textOf(p.Interface()); ok {
+			return s, true
+		}
+	}
+	return fmt.Sprint(v.Interface()), true
+}
+
+func textOf(x any) (string, bool) {
+	switch x := x.(type) {
+	case fmt.Stringer:
+		return x.String(), true
+	case encoding.TextMarshaler:
+		b, err := x.MarshalText()
+		return string(b), err == nil
+	}
+	return "", false
+}
+
+// ---- errors
+
+// statuses is the only place with the HTTP status of a category.
+var statuses = map[gowuwu.Category]int{
+	gowuwu.CategoryInvalid:         http.StatusBadRequest,
+	gowuwu.CategoryUnauthenticated: http.StatusUnauthorized,
+	gowuwu.CategoryForbidden:       http.StatusForbidden,
+	gowuwu.CategoryNotFound:        http.StatusNotFound,
+	gowuwu.CategoryConflict:        http.StatusConflict,
+	gowuwu.CategoryLimited:         http.StatusTooManyRequests,
+	gowuwu.CategoryInternal:        http.StatusInternalServerError,
+	gowuwu.CategoryUnavailable:     http.StatusServiceUnavailable,
+	gowuwu.CategoryTimeout:         http.StatusGatewayTimeout,
+}
+
+func statusOf(e *gowuwu.Error) int {
+	if kind, value, _ := channel.Tag(e.Tag, "http"); kind == "status" {
+		if n, err := strconv.Atoi(value); err == nil {
+			return n
+		}
+	}
+	if n, ok := statuses[e.Category]; ok {
+		return n
+	}
+	return http.StatusInternalServerError
+}
+
+// httpError exists only on HTTP, for what the channel itself rejects.
+type httpError struct {
+	status        int
+	code, message string
+}
+
+func (e *httpError) Error() string { return e.message }
+
+// writeError replies with application/problem+json (RFC 9457).
+func (e *endpoint) writeError(w http.ResponseWriter, err error) {
+	status, code, detail := http.StatusInternalServerError, gowuwu.Internal.Code, gowuwu.Internal.Message
+	var pub *gowuwu.Error
+	if x, ok := errors.AsType[*httpError](err); ok {
+		status, code, detail = x.status, x.code, x.message
+	} else if p, ok := errors.AsType[*gowuwu.Error](err); ok && p != nil {
+		pub, code, detail = p, p.Code, p.Message
+		var known bool
+		if status, known = e.errStatus[code]; !known {
+			status = statusOf(p)
+		}
+	}
+	buf := getBuffer()
+	defer putBuffer(buf)
+	if err := encodeProblem(buf, status, code, detail, pub, true); err != nil {
+		buf.Reset()
+		if err := encodeProblem(buf, status, code, detail, pub, false); err != nil {
+			slog.Error("the error can't be JSON", "command", e.cmd.String(), "error", err)
+			buf.Reset()
+			_ = encodeProblem(buf, 500, gowuwu.Internal.Code, gowuwu.Internal.Message, nil, false)
+			status, pub = 500, nil
+		}
+	}
+	if pub != nil {
+		for _, f := range pub.Headers() {
+			writeHeader(w, f.Name, pub.Value(f), f.Tag.Get("default"))
+		}
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// encodeProblem writes the object; pub adds its field errors and, with data, its own fields.
+func encodeProblem(buf *bytes.Buffer, status int, code, detail string, pub *gowuwu.Error, data bool) error {
+	enc := jsontext.NewEncoder(buf)
+	var errs []error
+	put := func(name string, value jsontext.Token) {
+		errs = append(errs, enc.WriteToken(jsontext.String(name)), enc.WriteToken(value))
+	}
+	errs = append(errs, enc.WriteToken(jsontext.BeginObject))
+	put("title", jsontext.String(http.StatusText(status)))
+	put("status", jsontext.Int(int64(status)))
+	put("code", jsontext.String(code))
+	put("detail", jsontext.String(detail))
+	if pub != nil && len(pub.Fields) > 0 {
+		errs = append(errs, enc.WriteToken(jsontext.String("errors")), channel.MarshalJSONEncode(enc, pub.Fields))
+	}
+	if pub != nil && data {
+		errs = append(errs, pub.WriteBody(enc))
+	}
+	errs = append(errs, enc.WriteToken(jsontext.EndObject))
+	return errors.Join(errs...)
+}

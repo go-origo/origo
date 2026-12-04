@@ -1,0 +1,189 @@
+package web
+
+import (
+	"encoding/json/v2"
+	"fmt"
+	"net/http"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/gowuwu/gowuwu"
+	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/gowuwu/gowuwu/openapi"
+)
+
+// document builds the OpenAPI 3.1.0 document and returns it as JSON.
+func (s *Server) document(b *gowuwu.Built, endpoints []*endpoint) ([]byte, error) {
+	schemas := b.Schemas("#/components/schemas/")
+	doc := &openapi.Document{
+		OpenAPI: "3.1.0",
+		Info:    openapi.Info{Title: s.cfg.Title, Version: s.cfg.Version, Description: s.cfg.Description},
+		Paths:   map[string]map[string]*openapi.Operation{},
+	}
+	for _, e := range endpoints {
+		path := specPath(e.path)
+		if doc.Paths[path] == nil {
+			doc.Paths[path] = map[string]*openapi.Operation{}
+		}
+		doc.Paths[path][strings.ToLower(e.method)] = e.operation(schemas)
+	}
+	doc.Components.Schemas = schemas.Named()
+	b.EditOpenAPI(doc)
+	if doc.Paths == nil { // a hook may have cleared it
+		doc.Paths = map[string]map[string]*openapi.Operation{}
+	}
+	return channel.MarshalJSON(doc, json.Deterministic(true))
+}
+
+var catchAll = regexp.MustCompile(`\{(\w+)\.\.\.\}`)
+
+// specPath writes {rest...} as {rest}, which is what OpenAPI knows.
+func specPath(path string) string { return catchAll.ReplaceAllString(path, "{$1}") }
+
+func (e *endpoint) operation(s *gowuwu.Schemas) *openapi.Operation {
+	op := &openapi.Operation{
+		Summary: e.cmd.Doc.Summary, Description: e.cmd.Doc.Description,
+		Responses: map[string]*openapi.Response{},
+	}
+	for _, p := range e.params {
+		op.Parameters = append(op.Parameters, openapi.Parameter{Name: p.name, In: p.from, Required: p.Required || p.from == "path", Schema: s.Field(p.Field)})
+	}
+	for _, o := range e.view.Outside {
+		if o.Channel == "http" {
+			op.Parameters = append(op.Parameters, openapi.Parameter{Name: o.Name, In: o.Kind, Required: o.Field.Required, Schema: s.Field(o.Field)})
+		}
+	}
+	errs := slices.Clone(e.view.Errors)
+	if len(e.view.Fields)+len(e.view.Outside) > 0 {
+		errs = append(errs, &gowuwu.Error{Category: gowuwu.CategoryInvalid, Code: "invalid_input", Message: "the input is not valid"})
+	}
+	if e.hasBody {
+		required := slices.ContainsFunc(e.body, func(f gowuwu.Field) bool { return f.Required })
+		op.RequestBody = &openapi.Body{Required: required, Content: map[string]openapi.Media{"application/json": {Schema: s.Object(e.body)}}}
+		for _, x := range []struct {
+			status        int
+			code, message string
+		}{{413, "body_too_large", "the body is too large"}, {415, "unsupported_body", "send JSON"}, {400, "invalid_body", "the body can't be read"}} {
+			errs = append(errs, &gowuwu.Error{
+				Category: gowuwu.CategoryInvalid, Code: x.code, Message: x.message,
+				Tag: reflect.StructTag(fmt.Sprintf(`http:"status=%d"`, x.status)),
+			})
+		}
+	}
+	oks := e.out.Statuses
+	if oks == nil {
+		oks = []int{e.status}
+	}
+	for _, status := range oks {
+		op.Responses[fmt.Sprint(status)] = e.success(s, status)
+	}
+	e.errors(op, s, append(errs, gowuwu.Internal))
+	return op
+}
+
+func (e *endpoint) success(s *gowuwu.Schemas, status int) *openapi.Response {
+	r := &openapi.Response{Description: http.StatusText(status)}
+	out := e.out
+	if out.Result != nil {
+		r.Content = map[string]openapi.Media{"application/json": {Schema: s.Type(out.Result)}}
+	}
+	for _, f := range out.Headers {
+		if r.Headers == nil {
+			r.Headers = map[string]openapi.Header{}
+		}
+		r.Headers[f.Name] = openapi.Header{Schema: headerSchema(s, f.Type)}
+		if out.Result == nil || !isContentType(f) {
+			continue
+		}
+		// Raw bytes or text, written as they are, with the type that the output names.
+		contentType, fallback := f.Tag.Get("default"), ""
+		switch out.Result {
+		case reflect.TypeFor[[]byte]():
+			fallback = "application/octet-stream"
+		case reflect.TypeFor[string]():
+			fallback = "text/plain"
+		default:
+			continue
+		}
+		schema := &openapi.Schema{Type: "string", ContentMediaType: contentType}
+		if contentType == "" {
+			contentType, schema = fallback, &openapi.Schema{}
+		}
+		r.Content = map[string]openapi.Media{contentType: {Schema: schema}}
+	}
+	return r
+}
+
+// headerSchema describes how a header value is written: text, except for plain scalars.
+func headerSchema(s *gowuwu.Schemas, t reflect.Type) *openapi.Schema {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch {
+	case t.Kind() == reflect.Slice:
+		return &openapi.Schema{Type: "array", Items: headerSchema(s, t.Elem())}
+	case t.Kind() == reflect.Struct:
+		return &openapi.Schema{Type: "string"} // a cookie, or a type with its own text
+	}
+	if pt := reflect.PointerTo(t); (pt.Implements(stringerT) || pt.Implements(textT)) && t.String() != "time.Duration" {
+		return &openapi.Schema{Type: "string"}
+	}
+	return s.Type(t)
+}
+
+// errors adds one reply for each status, with the exact codes.
+func (e *endpoint) errors(op *openapi.Operation, s *gowuwu.Schemas, errs []*gowuwu.Error) {
+	byStatus := map[int][]*gowuwu.Error{}
+	for _, x := range errs {
+		status := statusOf(x)
+		byStatus[status] = append(byStatus[status], x)
+	}
+	for status, errs := range byStatus {
+		r := &openapi.Response{Description: http.StatusText(status)}
+		var plain []string
+		var all []*openapi.Schema
+		for _, x := range errs {
+			for _, f := range x.Headers() {
+				if r.Headers == nil {
+					r.Headers = map[string]openapi.Header{}
+				}
+				r.Headers[f.Name] = openapi.Header{Schema: headerSchema(s, f.Type)}
+			}
+			if len(x.Body()) == 0 {
+				plain = append(plain, x.Code)
+				continue
+			}
+			o := problemSchema([]string{x.Code})
+			for _, f := range x.Body() {
+				o.Properties[f.Name] = s.Type(f.Type)
+				o.Required = append(o.Required, f.Name)
+			}
+			slices.Sort(o.Required)
+			all = append(all, o)
+		}
+		if plain != nil {
+			slices.Sort(plain)
+			all = append(all, problemSchema(plain))
+		}
+		schema := all[0]
+		if len(all) > 1 {
+			schema = &openapi.Schema{OneOf: all}
+		}
+		r.Content = map[string]openapi.Media{"application/problem+json": {Schema: schema}}
+		op.Responses[fmt.Sprint(status)] = r
+	}
+}
+
+func problemSchema(codes []string) *openapi.Schema {
+	text := func() *openapi.Schema { return &openapi.Schema{Type: "string"} }
+	o := &openapi.Schema{Type: "object", Required: []string{"title", "status", "code", "detail"}, Properties: map[string]*openapi.Schema{
+		"title": text(), "status": {Type: "integer"}, "code": {Type: "string", Enum: codes}, "detail": text(),
+	}}
+	if slices.Contains(codes, "invalid_input") {
+		o.Properties["errors"] = &openapi.Schema{Type: "array", Items: &openapi.Schema{Type: "object",
+			Properties: map[string]*openapi.Schema{"field": text(), "message": text()}, Required: []string{"field", "message"}}}
+	}
+	return o
+}
