@@ -1,0 +1,459 @@
+package gowuwu
+
+import (
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"log/slog"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
+)
+
+// Category says what kind of error this is. It has no numbers: each channel has its own.
+type Category string
+
+const (
+	// CategoryInvalid identifies invalid input.
+	CategoryInvalid Category = "invalid"
+	// CategoryUnauthenticated identifies missing or invalid authentication.
+	CategoryUnauthenticated Category = "unauthenticated"
+	// CategoryForbidden identifies a denied operation.
+	CategoryForbidden Category = "forbidden"
+	// CategoryNotFound identifies a missing resource.
+	CategoryNotFound Category = "not_found"
+	// CategoryConflict identifies a conflict with current state.
+	CategoryConflict Category = "conflict"
+	// CategoryLimited identifies a resource or rate limit.
+	CategoryLimited Category = "limited"
+	// CategoryUnavailable identifies an unavailable service.
+	CategoryUnavailable Category = "unavailable"
+	// CategoryTimeout identifies an operation that timed out.
+	CategoryTimeout Category = "timeout"
+	// CategoryInternal identifies an unexpected failure.
+	CategoryInternal Category = "internal" // only for errors that clients can't see
+)
+
+// Failure is an error that clients can see. It embeds one of the types below, and T is its
+// own type: the code and the message come from its name.
+//
+//	type TodoNotFound struct{ gowuwu.NotFound[TodoNotFound] }
+type Failure interface {
+	error
+	failure() (Category, reflect.Type)
+}
+
+type (
+	// Invalid is embedded by a failure for invalid input.
+	Invalid[T any] struct{}
+	// Unauthenticated is embedded by a failure for missing or invalid authentication.
+	Unauthenticated[T any] struct{}
+	// Forbidden is embedded by a failure for a denied operation.
+	Forbidden[T any] struct{}
+	// NotFound is embedded by a failure for a missing resource.
+	NotFound[T any] struct{}
+	// Conflict is embedded by a failure for a conflict with current state.
+	Conflict[T any] struct{}
+	// Limited is embedded by a failure for a resource or rate limit.
+	Limited[T any] struct{}
+	// Unavailable is embedded by a failure for an unavailable service.
+	Unavailable[T any] struct{}
+	// Timeout is embedded by a failure for an operation that timed out.
+	Timeout[T any] struct{}
+)
+
+// Error returns the default message for T.
+func (Invalid[T]) Error() string { return textOf[T]() }
+
+// Error returns the default message for T.
+func (Unauthenticated[T]) Error() string { return textOf[T]() }
+
+// Error returns the default message for T.
+func (Forbidden[T]) Error() string { return textOf[T]() }
+
+// Error returns the default message for T.
+func (NotFound[T]) Error() string { return textOf[T]() }
+
+// Error returns the default message for T.
+func (Conflict[T]) Error() string { return textOf[T]() }
+
+// Error returns the default message for T.
+func (Limited[T]) Error() string { return textOf[T]() }
+
+// Error returns the default message for T.
+func (Unavailable[T]) Error() string { return textOf[T]() }
+
+// Error returns the default message for T.
+func (Timeout[T]) Error() string { return textOf[T]() }
+
+func (Invalid[T]) failure() (Category, reflect.Type) { return CategoryInvalid, reflect.TypeFor[T]() }
+func (Unauthenticated[T]) failure() (Category, reflect.Type) {
+	return CategoryUnauthenticated, reflect.TypeFor[T]()
+}
+func (Forbidden[T]) failure() (Category, reflect.Type) {
+	return CategoryForbidden, reflect.TypeFor[T]()
+}
+func (NotFound[T]) failure() (Category, reflect.Type) { return CategoryNotFound, reflect.TypeFor[T]() }
+func (Conflict[T]) failure() (Category, reflect.Type) { return CategoryConflict, reflect.TypeFor[T]() }
+func (Limited[T]) failure() (Category, reflect.Type)  { return CategoryLimited, reflect.TypeFor[T]() }
+func (Unavailable[T]) failure() (Category, reflect.Type) {
+	return CategoryUnavailable, reflect.TypeFor[T]()
+}
+func (Timeout[T]) failure() (Category, reflect.Type) { return CategoryTimeout, reflect.TypeFor[T]() }
+
+func textOf[T any]() string { return errorInfo(reflect.TypeFor[T]()).message }
+
+// ---- signatures
+
+// Result is the same as error, but its type says which errors a function returns.
+type Result[L failures] interface{ error }
+
+type failures interface{ list() []Failure }
+
+type (
+	// NoErrors declares no public failures.
+	NoErrors = Result[list0]
+	// Err declares one public failure.
+	Err[A Failure] = Result[list1[A]]
+	// Err2 declares 2 public failures.
+	Err2[A, B Failure] = Result[list2[A, B]]
+	// Err3 declares 3 public failures.
+	Err3[A, B, C Failure] = Result[list3[A, B, C]]
+	// Err4 declares 4 public failures.
+	Err4[A, B, C, D Failure] = Result[list4[A, B, C, D]]
+	// Err5 declares 5 public failures.
+	Err5[A, B, C, D, E Failure] = Result[list5[A, B, C, D, E]]
+	// Err6 declares 6 public failures.
+	Err6[A, B, C, D, E, F Failure] = Result[list6[A, B, C, D, E, F]]
+	// Err7 declares 7 public failures.
+	Err7[A, B, C, D, E, F, G Failure] = Result[list7[A, B, C, D, E, F, G]]
+	// Err8 declares 8 public failures.
+	Err8[A, B, C, D, E, F, G, H Failure] = Result[list8[A, B, C, D, E, F, G, H]]
+)
+
+type (
+	list0                                 struct{}
+	list1[A Failure]                      struct{}
+	list2[A, B Failure]                   struct{}
+	list3[A, B, C Failure]                struct{}
+	list4[A, B, C, D Failure]             struct{}
+	list5[A, B, C, D, E Failure]          struct{}
+	list6[A, B, C, D, E, F Failure]       struct{}
+	list7[A, B, C, D, E, F, G Failure]    struct{}
+	list8[A, B, C, D, E, F, G, H Failure] struct{}
+)
+
+func zero[F Failure]() (f F) { return }
+
+func (list0) list() []Failure       { return nil }
+func (list1[A]) list() []Failure    { return []Failure{zero[A]()} }
+func (list2[A, B]) list() []Failure { return []Failure{zero[A](), zero[B]()} }
+func (list3[A, B, C]) list() []Failure {
+	return append(list2[A, B]{}.list(), zero[C]())
+}
+func (list4[A, B, C, D]) list() []Failure {
+	return append(list3[A, B, C]{}.list(), zero[D]())
+}
+func (list5[A, B, C, D, E]) list() []Failure {
+	return append(list4[A, B, C, D]{}.list(), zero[E]())
+}
+func (list6[A, B, C, D, E, F]) list() []Failure {
+	return append(list5[A, B, C, D, E]{}.list(), zero[F]())
+}
+func (list7[A, B, C, D, E, F, G]) list() []Failure {
+	return append(list6[A, B, C, D, E, F]{}.list(), zero[G]())
+}
+func (list8[A, B, C, D, E, F, G, H]) list() []Failure {
+	return append(list7[A, B, C, D, E, F, G]{}.list(), zero[H]())
+}
+
+// ---- what channels see
+
+// Error is what a channel can show.
+type Error struct {
+	Category Category
+	Code     string
+	Message  string
+	Fields   []FieldError      // for an input that isn't valid
+	Tag      reflect.StructTag // beside the embedded category, such as http:"status=402"
+	Data     Failure           // the error itself, or nil
+	builtin  bool              // made by gowuwu, so it needs no signature
+	typ      *errorType
+}
+
+// FieldError describes an invalid input field.
+type FieldError struct {
+	Field   string `json:"field"`
+	Message string `json:"message"`
+}
+
+// Error returns the field name and its validation message.
+func (e FieldError) Error() string { return e.Field + ": " + e.Message }
+
+// Error returns the public message, including any field errors.
+func (e *Error) Error() string {
+	if e == nil {
+		return "<nil>"
+	}
+	var message strings.Builder
+	message.WriteString(e.Message)
+	for _, field := range e.Fields {
+		message.WriteString("\n  ")
+		message.WriteString(field.Error())
+	}
+	return message.String()
+}
+
+// ValidationErrors reports invalid input when fields are present.
+func ValidationErrors(fields ...FieldError) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	return ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input is not valid", fields...)
+}
+
+// ChannelError creates a public error for a first-party channel.
+func ChannelError(_ channel.Key, cat Category, code, message string, fields ...FieldError) *Error {
+	return &Error{Category: cat, Code: code, Message: message, Fields: fields, builtin: true}
+}
+
+// Internal is the public representation of an unexpected failure.
+var Internal = ChannelError(channel.Key{}, CategoryInternal, "internal", "internal error")
+
+// ExitCode maps an error category to a process exit status.
+func ExitCode(err error) int {
+	if err == nil {
+		return 0
+	}
+	var category Category
+	if e, ok := errors.AsType[*Error](err); ok && e != nil {
+		category = e.Category
+	} else if f, ok := errors.AsType[Failure](err); ok && !isNil(f) {
+		category, _ = f.failure()
+	}
+	switch category {
+	case CategoryInvalid:
+		return 2
+	case CategoryUnauthenticated:
+		return 3
+	case CategoryForbidden:
+		return 4
+	case CategoryNotFound:
+		return 5
+	case CategoryConflict:
+		return 6
+	case CategoryLimited:
+		return 7
+	case CategoryUnavailable:
+		return 8
+	case CategoryTimeout:
+		return 9
+	default:
+		return 1
+	}
+}
+
+type errorType struct {
+	code, message  string
+	tag            reflect.StructTag
+	categoryFields int
+	body           []Field // with a json name
+	headers        []Field // with the tag of a channel
+	err            error
+}
+
+var errorTypes cache[*errorType]
+
+// errorInfo reads a type once.
+func errorInfo(t reflect.Type) *errorType { return errorTypes.get(t, readErrorType) }
+
+var (
+	codeRule = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	pkgPath  = reflect.TypeFor[Error]().PkgPath()
+)
+
+func readErrorType(t reflect.Type) *errorType {
+	name, _, _ := strings.Cut(t.Name(), "[")
+	e := &errorType{message: strings.Join(words(name), " ")}
+	e.code = strings.ReplaceAll(e.message, " ", "_")
+	if t.Kind() != reflect.Struct {
+		e.err = fmt.Errorf("the error %v must be a struct", t)
+		return e
+	}
+	bodyNames := map[string]bool{}
+	for f := range t.Fields() {
+		if f.Anonymous && isCategoryType(f.Type) {
+			e.categoryFields++
+			e.tag = f.Tag
+			if v := f.Tag.Get("code"); v != "" {
+				e.code = v
+			}
+			if v := f.Tag.Get("message"); v != "" {
+				e.message = v
+			}
+			e.err = errors.Join(e.err, wrapField(t, f, channel.Check(f.Tag, channel.ErrorStatus)))
+			continue
+		}
+		if !f.IsExported() {
+			continue
+		}
+		e.err = errors.Join(e.err, wrapField(t, f, channel.Check(f.Tag, channel.Error)))
+		jsonName, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		x := Field{Name: jsonName, Type: f.Type, Tag: f.Tag, index: f.Index}
+		switch {
+		case channel.Tagged(f.Tag) && jsonName == "":
+			_, x.Name, _ = channel.Tag(f.Tag, "http")
+			if !headerType(f.Type, x.Name) {
+				e.err = errors.Join(e.err, fmt.Errorf("%v.%s (%v) cannot be written as HTTP header %q", t, f.Name, f.Type, x.Name))
+			}
+			e.headers = append(e.headers, x)
+		case !channel.Tagged(f.Tag) && jsonName != "":
+			if jsonName != "-" {
+				if bodyNames[jsonName] {
+					e.err = errors.Join(e.err, fmt.Errorf("%v has duplicate error body field %q", t, jsonName))
+				}
+				bodyNames[jsonName] = true
+				e.body = append(e.body, x)
+			}
+		default:
+			e.err = errors.Join(e.err, fmt.Errorf("%v.%s needs either json or the tag of a channel", t, f.Name))
+		}
+	}
+	if e.categoryFields != 1 {
+		e.err = errors.Join(e.err, fmt.Errorf("%v must embed exactly one gowuwu error category by value", t))
+	}
+	if !codeRule.MatchString(e.code) {
+		e.err = errors.Join(e.err, fmt.Errorf("%v has the code %q: use only a-z, 0-9 and _", t, e.code))
+	}
+	return e
+}
+
+func isCategoryType(t reflect.Type) bool {
+	if t.PkgPath() != pkgPath {
+		return false
+	}
+	name, _, _ := strings.Cut(t.Name(), "[")
+	switch name {
+	case "Invalid", "Unauthenticated", "Forbidden", "NotFound", "Conflict", "Limited", "Unavailable", "Timeout":
+		return true
+	default:
+		return false
+	}
+}
+
+func wrapField(t reflect.Type, f reflect.StructField, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%v.%s: %w", t, f.Name, err)
+}
+
+// words turns TodoNotFound into todo, not and found.
+func words(name string) (out []string) {
+	r := []rune(name)
+	start := 0
+	for i := 1; i <= len(r); i++ {
+		if i == len(r) || unicode.IsUpper(r[i]) && (!unicode.IsUpper(r[i-1]) || i+1 < len(r) && unicode.IsLower(r[i+1])) {
+			out = append(out, strings.ToLower(string(r[start:i])))
+			start = i
+		}
+	}
+	return out
+}
+
+// declare checks an error of a signature.
+func declare(f Failure) (*Error, error) {
+	t := reflect.TypeOf(f)
+	if t == nil || t.Kind() != reflect.Struct {
+		return nil, fmt.Errorf("the error %v must be a struct, not a pointer or an interface", t)
+	}
+	info := errorInfo(t)
+	if info.err != nil {
+		return nil, info.err
+	}
+	category, self := f.failure()
+	if self != t {
+		return nil, fmt.Errorf("%v embeds an error made for %v: write [%s]", t, self, t.Name())
+	}
+	return &Error{Category: category, Code: info.code, Message: info.message, Tag: info.tag, Data: f, typ: info}, nil
+}
+
+// public is what a channel gets. An undeclared error is only in the log.
+func (c *Info) public(ctx context.Context, err error) (result error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.ErrorContext(ctx, "panic translating command error", "command", c.String(), "panic", p)
+			result = Internal
+		}
+	}()
+	if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
+		return bad
+	}
+	if read, ok := errors.AsType[*readError](err); ok && read != nil {
+		return read.error
+	}
+	ch := Current(ctx).Channel
+	if f, ok := errors.AsType[Failure](err); ok {
+		t := reflect.TypeOf(f)
+		if t.Kind() == reflect.Pointer {
+			if reflect.ValueOf(f).IsNil() {
+				slog.ErrorContext(ctx, "command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
+				return Internal
+			}
+			t = t.Elem()
+		}
+		if declared := c.views[ch].errMap[t]; declared != nil {
+			e := *declared
+			e.Message, e.Data = f.Error(), f
+			return &e
+		}
+		err = fmt.Errorf("%v isn't declared by the command, middleware or resolvers: %w", t, err)
+	}
+	slog.ErrorContext(ctx, "command failed", "command", c.String(), "channel", ch, "error", err)
+	return Internal
+}
+
+// readError is an error of the channel itself, such as a body that is too large.
+type readError struct{ error }
+
+// Body lists the fields that belong in the public payload.
+func (e *Error) Body() []Field {
+	if e.typ == nil {
+		return nil
+	}
+	return slices.Clone(e.typ.body)
+}
+
+// Headers lists the fields that belong in response headers.
+func (e *Error) Headers() []Field {
+	if e.typ == nil {
+		return nil
+	}
+	return slices.Clone(e.typ.headers)
+}
+
+// Value retrieves a payload or header field from the original failure.
+func (e *Error) Value(f Field) reflect.Value {
+	return reflect.Indirect(reflect.ValueOf(e.Data)).FieldByIndex(f.index)
+}
+
+// WriteBody writes the fields of Body inside an open JSON object.
+func (e *Error) WriteBody(enc *jsontext.Encoder) error {
+	if e.typ == nil {
+		return nil
+	}
+	for _, f := range e.typ.body {
+		if err := enc.WriteToken(jsontext.String(f.Name)); err != nil {
+			return err
+		}
+		if err := channel.MarshalJSONEncode(enc, e.Value(f).Interface()); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -1,0 +1,99 @@
+package gowuwu
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
+)
+
+type identityFailure struct {
+	NotFound[identityFailure]
+	Key string `json:"key"`
+}
+
+func TestErrorIdentity(t *testing.T) {
+	type token struct{}
+	type secured struct {
+		Token token `ext:"token"`
+	}
+	value := identityFailure{Key: "value"}
+	wrapped := wrapTestFailure(&identityFailure{Key: "pointer"})
+	sentinel := errors.New("untyped")
+
+	for _, name := range []string{"command", "resolver", "with", "http", "cli", "mcp"} {
+		for _, tc := range []struct {
+			name string
+			err  error
+		}{
+			{"nil", nil}, {"value", value}, {"wrapped", wrapped}, {"sentinel", sentinel},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
+				mw := func(ctx context.Context, _ NoInput, next Next) Err[identityFailure] {
+					if tc.err != nil {
+						return tc.err
+					}
+					return next(ctx)
+				}
+				var got error
+				switch name {
+				case "command":
+					cmd := app.Command(func(context.Context, NoInput) (NoOutput, Err[identityFailure]) { return NoOutput{}, tc.err })
+					requireBuild(t, app)
+					_, got = cmd.Call(ctx, NoInput{})
+				case "resolver":
+					app.Resolver("token", func(context.Context, NoInput) (token, Err[identityFailure]) { return token{}, tc.err })
+					cmd := app.Command(func(context.Context, secured) (NoOutput, NoErrors) { return NoOutput{}, nil })
+					requireBuild(t, app)
+					_, got = cmd.Call(ctx, secured{})
+				case "with":
+					cmd := app.With(mw).Command(emptyCommand)
+					requireBuild(t, app)
+					_, got = cmd.Call(ctx, NoInput{})
+				default:
+					// Observe the raw result in an outer middleware before Run translates it.
+					chain := app.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {
+						got = next(ctx)
+						return got
+					})
+					switch name {
+					case "http":
+						chain = chain.WithHTTP(mw).HTTP("GET /")
+					case "cli":
+						chain = chain.WithCLI(mw).CLI("call")
+					case "mcp":
+						chain = chain.WithMCP(mw).MCP("call")
+					}
+					chain.Command(emptyCommand)
+					requireBuild(t, app)
+					_, public := app.Commands()[0].Run(channel.Key{}, ctx, name, channel.Request{})
+					if tc.err == value || tc.err == wrapped {
+						e, ok := errors.AsType[*Error](public)
+						if !ok || e.Code != "identity_failure" {
+							t.Fatalf("unexpected translated error %#v", public)
+						}
+					}
+				}
+				if got != tc.err || !errors.Is(got, tc.err) {
+					t.Fatalf("got %T(%v), want original %T(%v)", got, got, tc.err, tc.err)
+				}
+				switch tc.err {
+				case value:
+					if decoded, ok := errors.AsType[identityFailure](got); !ok || decoded != value {
+						t.Fatalf("value identity lost, got %#v", got)
+					}
+					if _, ok := got.(identityFailure); !ok {
+						t.Fatalf("value type assertion failed for %T", got)
+					}
+				case wrapped:
+					if decoded, ok := errors.AsType[*identityFailure](got); !ok || decoded.Key != "pointer" {
+						t.Fatalf("pointer identity lost, got %#v", got)
+					}
+				}
+			})
+		}
+	}
+}

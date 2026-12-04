@@ -1,0 +1,758 @@
+// Package gowuwu takes commands and connects them to channels.
+//
+// A chain describes what comes next. Command or Branch closes it:
+//
+//	create := app.HTTP("POST /todos").CLI("todo create").Command(todo.Create)
+//	admin := app.HTTP("/admin").CLI("admin").WithAuth().Branch()
+package gowuwu
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/gowuwu/gowuwu/openapi"
+)
+
+type (
+	// NoInput is for functions without an input.
+	NoInput struct{}
+	// NoOutput is for commands without an output.
+	NoOutput struct{}
+	// Next runs the rest of the chain with the middleware context or a context derived from it.
+	Next = func(context.Context) error
+	// Schema describes a type.
+	Schema = openapi.Schema
+)
+
+// Doc describes a command.
+type Doc struct{ Summary, Description string }
+
+// Channel is HTTP, CLI or MCP. Only gowuwu can write one.
+type Channel interface {
+	Name() string
+	Attach(channel.Key, *Built) error
+}
+
+// Core is embedded by the user's App.
+type Core[S any] struct{ Ext[S] }
+
+// App is what an extension gets in Setup. Use it as it is if you need no extensions.
+type App struct{ Core[App] }
+
+// Ext is embedded by extensions. S is the user's App. An exported method that returns *S is
+// part of the chain:
+//
+//	func (a *Auth[S]) WithAuth() *S { return a.With(...) }
+//
+// An extension can have Setup(*gowuwu.App) error. New calls it once.
+type Ext[S any] struct {
+	self *S
+	n    *node
+}
+
+// Setup gives Core precedence over extension methods named Setup.
+func (*Core[S]) Setup(*App) error { return nil }
+
+type shared struct {
+	channels     []Channel
+	channelNames map[string]Channel
+	nodes        []*node // chains
+	branches     []*node
+	cmds         []*Info
+	resolvers    map[resolverKey]*resolver
+	resolverList []*resolver
+	rules        map[string]customRule
+	types        map[reflect.Type]*Schema
+	onBuild      []func(*Info) error
+	openapi      []func(*openapi.Document)
+	skip         []string // methods of the extensions, for caller
+	errs         []error
+	buildOnce    sync.Once
+	frozen       atomic.Bool
+	done         atomic.Bool
+	setupDepth   int
+	buildErr     error
+}
+
+// node is the app, a branch or a chain. A chain becomes a command, or what is above a branch.
+type node struct {
+	*shared
+	parent      *node
+	at          string
+	middlewares []*middleware
+	address     map[string]string // by channel
+	meta        map[any]any
+	doc         Doc
+	chain       bool
+	closed      bool
+	reused      bool
+}
+
+// New configures an app and its channels. S must be a struct that embeds
+// Core[S] by value. For a non-struct S, New returns nil.
+func New[S any](app S, channels ...Channel) *S {
+	n := &node{shared: &shared{
+		channelNames: map[string]Channel{},
+		resolvers:    map[resolverKey]*resolver{},
+		rules:        map[string]customRule{},
+		types:        map[reflect.Type]*Schema{},
+	}}
+	t := reflect.TypeFor[S]()
+	if t.Kind() != reflect.Struct {
+		return nil
+	}
+	coreType := reflect.TypeFor[Core[S]]()
+	hasCore := false
+	for f := range t.Fields() {
+		switch {
+		case !f.IsExported():
+			n.fail("%v.%s must be exported", t, f.Name)
+		case f.Type.Kind() == reflect.Pointer:
+			n.fail("%v.%s: embed by value", t, f.Name)
+		case !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[binder]()):
+			n.fail("%v.%s must be gowuwu.Core or an extension", t, f.Name)
+		default:
+			if f.Anonymous && f.Type == coreType {
+				hasCore = true
+			}
+			name, _, _ := strings.Cut(f.Type.Name(), "[")
+			n.skip = append(n.skip, f.Type.PkgPath()+".(*"+name+"[")
+		}
+	}
+	if !hasCore {
+		n.fail("%v must anonymously embed gowuwu.Core[%v]", t, t)
+	}
+	for _, ch := range channels {
+		if isNil(ch) {
+			n.fail("New: channel is nil")
+			continue
+		}
+		name := ch.Name()
+		if _, exists := n.channelNames[name]; exists {
+			n.fail("New: channel %q is registered twice", name)
+			continue
+		}
+		n.channelNames[name] = ch
+		n.channels = append(n.channels, ch)
+	}
+	self := &app
+	fields := reflect.ValueOf(self).Elem()
+	if err := bindFields(fields, self, n); err != nil {
+		return self
+	}
+	n.setupDepth++
+	defer func() { n.setupDepth-- }()
+	for field, value := range fields.Fields() {
+		if !canBind(field) || field.Type == coreType {
+			continue
+		}
+		if ext, ok := value.Addr().Interface().(interface{ Setup(*App) error }); ok {
+			if err := ext.Setup(spawn(App{}, n)); err != nil {
+				n.fail("%v Setup: %w", field.Type, err)
+			}
+		}
+	}
+	return self
+}
+
+func isNil(value any) bool {
+	if value == nil {
+		return true
+	}
+	v := reflect.ValueOf(value)
+	switch v.Kind() {
+	case reflect.Chan, reflect.Func, reflect.Map, reflect.Pointer, reflect.Slice:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+type binder interface{ bind(any, *node) error }
+
+func (e *Ext[S]) bind(self any, n *node) error {
+	if e == nil {
+		return errors.New("must embed by value")
+	}
+	s, ok := self.(*S)
+	if !ok {
+		return fmt.Errorf("is made for %v: write [%s]", reflect.TypeFor[S](), reflect.TypeOf(self).Elem().Name())
+	}
+	e.self, e.n = s, n
+	return nil
+}
+
+// spawn shows a node with the user's methods. It copies the configs of the extensions, so
+// what they change later must be behind a pointer.
+func spawn[S any](app S, n *node) *S {
+	self := &app
+	_ = bindFields(reflect.ValueOf(self).Elem(), self, n)
+	return self
+}
+
+func canBind(field reflect.StructField) bool {
+	return field.IsExported() && field.Type.Kind() == reflect.Struct &&
+		reflect.PointerTo(field.Type).Implements(reflect.TypeFor[binder]())
+}
+
+func bindFields(fields reflect.Value, self any, n *node) error {
+	var errs []error
+	for f, x := range fields.Fields() {
+		if !canBind(f) {
+			continue
+		}
+		if err := x.Addr().Interface().(binder).bind(self, n); err != nil {
+			n.fail("%v.%s %w", fields.Type(), f.Name, err)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (n *node) fail(format string, args ...any) {
+	n.errs = append(n.errs, fmt.Errorf("%s: %w", n.caller(), fmt.Errorf(format, args...)))
+}
+
+// caller is the user's line: the first one outside the framework and the extensions.
+func (s *shared) caller() string {
+	pcs := make([]uintptr, 32)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		inside := strings.HasPrefix(f.Function, pkgPath+".") || strings.HasPrefix(f.Function, pkgPath+"/") ||
+			slices.ContainsFunc(s.skip, func(p string) bool { return strings.HasPrefix(f.Function, p) })
+		if !inside || strings.HasSuffix(f.File, "_test.go") || !more {
+			return fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
+		}
+	}
+}
+
+// change stops everything after Build.
+func (e *Ext[S]) change() *node {
+	if e.n == nil {
+		panic("gowuwu: this app was not made by New")
+	}
+	if e.n.frozen.Load() {
+		panic("gowuwu: " + e.n.caller() + ": the app is already built, so it can't change")
+	}
+	return e.n
+}
+
+// open goes on with a chain, or starts one if this is the app or a branch. A chain never
+// changes the place where it started.
+func (e *Ext[S]) open() *Ext[S] {
+	n := e.change()
+	if n.chain {
+		if n.closed && !n.reused {
+			n.reused = true
+			n.fail("the chain of %s is already closed: save a Branch() to use it more than once", n.at)
+		}
+		return e
+	}
+	c := &node{shared: n.shared, parent: n, at: n.caller(), address: map[string]string{}, chain: true}
+	n.nodes = append(n.nodes, c)
+	x := &Ext[S]{n: c}
+	x.self = spawn(*e.self, c)
+	return x
+}
+
+// ---- the chain
+
+func (e *Ext[S]) connect(ch, address string) *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	if _, ok := x.n.address[ch]; ok {
+		x.n.fail("%s is already in this chain", strings.ToUpper(ch))
+		return x.self
+	}
+	x.n.address[ch] = address
+	return x.self
+}
+
+// HTTP is a method and a path, as in net/http: "POST /todos". Before Branch it is a prefix,
+// such as "/admin".
+func (e *Ext[S]) HTTP(pattern string) *S { return e.connect("http", pattern) }
+
+// CLI is a name such as "todo create". Before Branch it is a prefix.
+func (e *Ext[S]) CLI(name string) *S { return e.connect("cli", name) }
+
+// MCP is the name of a tool, such as "todo_create". Before Branch it is a prefix.
+func (e *Ext[S]) MCP(name string) *S { return e.connect("mcp", name) }
+
+// Doc describes the command.
+func (e *Ext[S]) Doc(d Doc) *S {
+	x := e.open()
+	if !x.n.closed {
+		x.n.doc = d
+	}
+	return x.self
+}
+
+type middleware struct {
+	channel string // Empty means all channels and Call.
+	at      string
+	in      reflect.Type
+	input   *inputPlan
+	errs    []Failure
+	run     func(context.Context, *call, Next) error
+}
+
+func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Context, I, Next) Result[L]) *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	if m == nil {
+		x.n.fail("the middleware is nil")
+		return x.self
+	}
+	var l L
+	mw := &middleware{channel: ch, at: x.n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
+	mw.run = func(ctx context.Context, c *call, next Next) error {
+		var in I
+		if err := c.fill(ctx, &in, mw.input); err != nil {
+			return err
+		}
+		// The local assignment preserves the interface identity on Go 1.27.4.
+		err := m(ctx, in, next)
+		return err
+	}
+	x.n.middlewares = append(x.n.middlewares, mw)
+	return x.self
+}
+
+// With adds a middleware for every channel and Call. It is like a command, but it also gets next.
+func (e *Ext[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "", m)
+}
+
+// WithHTTP adds a middleware that runs, and adds inputs and errors, only on HTTP.
+func (e *Ext[S]) WithHTTP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "http", m)
+}
+
+// WithCLI adds a middleware that runs, and adds inputs and errors, only on the CLI.
+func (e *Ext[S]) WithCLI[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "cli", m)
+}
+
+// WithMCP adds a middleware that runs, and adds inputs and errors, only on MCP.
+func (e *Ext[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "mcp", m)
+}
+
+// Set attaches metadata to the chain, inherited by commands in a branch. Extensions use it with OnBuild.
+func (e *Ext[S]) Set(key, value any) *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	if key == nil || !reflect.TypeOf(key).Comparable() || !reflect.ValueOf(key).Comparable() {
+		x.n.fail("Set needs a non-nil, comparable key")
+		return x.self
+	}
+	if x.n.meta == nil {
+		x.n.meta = map[any]any{}
+	}
+	x.n.meta[key] = value
+	return x.self
+}
+
+// Chain is for the methods of extensions that add more than one thing. In an extension, *S
+// has no methods, because Go doesn't know what S is there.
+func (e *Ext[S]) Chain(f func(chain *App)) *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	if f == nil {
+		x.n.fail("Chain callback is nil")
+		return x.self
+	}
+	x.n.setupDepth++
+	defer func() { x.n.setupDepth-- }()
+	f(spawn(App{}, x.n))
+	if x.n.closed {
+		x.n.fail("Chain can't close the chain: the user does it, with Command or Branch")
+	}
+	return x.self
+}
+
+// Branch closes the chain. The branch has its middleware, and its addresses as prefixes.
+func (e *Ext[S]) Branch() *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	x.n.closed = true
+	for ch, a := range x.n.address {
+		if !prefixes[ch].MatchString(a) {
+			x.n.fail("%s(%q) isn't a prefix such as %s", strings.ToUpper(ch), a, examples[ch])
+		}
+	}
+	if x.n.doc != (Doc{}) {
+		x.n.fail("Doc is only for a command")
+	}
+	b := &node{shared: x.n.shared, parent: x.n, at: x.n.at}
+	b.branches = append(b.branches, b)
+	return spawn(*x.self, b)
+}
+
+var (
+	prefixes = map[string]*regexp.Regexp{
+		"http": regexp.MustCompile(`^(/[^/\s]+)+$`),
+		"cli":  regexp.MustCompile(`^[^\s-]\S*( [^\s-]\S*)*$`),
+		"mcp":  regexp.MustCompile(`^[A-Za-z0-9_-]+$`),
+	}
+	addresses = map[string]*regexp.Regexp{
+		"http": regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`),
+		"cli":  prefixes["cli"],
+		"mcp":  prefixes["mcp"],
+	}
+	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`}
+	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_"}
+)
+
+// ---- what else an extension, or the user, can add
+
+type resolverKey struct {
+	ext string
+	t   reflect.Type
+}
+
+type resolver struct {
+	key   resolverKey
+	slot  int
+	at    string
+	in    reflect.Type
+	input *inputPlan
+	errs  []Failure
+	run   func(context.Context, *call) (reflect.Value, error)
+}
+
+// Resolver registers a function for an ext field with the given name and output type.
+func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {
+	n := e.change()
+	if f == nil {
+		n.fail("the resolver is nil")
+		return
+	}
+	key := resolverKey{name, reflect.TypeFor[V]()}
+	if name == "" || n.resolvers[key] != nil {
+		n.fail("Resolver needs a name, and only one can give ext:%q of type %v", name, key.t)
+		return
+	}
+	var l L
+	r := &resolver{key: key, slot: len(n.resolverList), at: n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
+	r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
+		var in I
+		if err := c.fill(ctx, &in, r.input); err != nil {
+			return reflect.Value{}, err
+		}
+		v, err := f(ctx, in)
+		return reflect.ValueOf(&v).Elem(), err
+	}
+	n.resolvers[key] = r
+	n.resolverList = append(n.resolverList, r)
+}
+
+// Type describes a type that reads its own text or JSON.
+func (e *Ext[S]) Type[T any](schema Schema) {
+	n := e.change()
+	t := reflect.TypeFor[T]()
+	switch {
+	case n.types[t] != nil:
+		n.fail("the type %v is already registered", t)
+	case t != timeT && t != durationT && !reads(t):
+		n.fail("the type %v must read its own text or JSON", t)
+	default:
+		n.types[t] = &schema
+	}
+}
+
+// Rule adds validate:"name" and validate:"name=arg", for fields of type T.
+func (e *Ext[S]) Rule[T any](name string, check func(v T, arg string) error) {
+	n := e.change()
+	if check == nil {
+		n.fail("the rule %q has a nil check", name)
+		return
+	}
+	_, builtin := builtinRules[name]
+	if _, exists := n.rules[name]; name == "" || exists || builtin {
+		n.fail("the rule %q can't be added: it has no name, or it already exists", name)
+		return
+	}
+	n.rules[name] = customRule{reflect.TypeFor[T](), func(v any, arg string) error { return check(v.(T), arg) }}
+}
+
+// OnBuild checks each command during Build. Returning an error stops Build.
+func (e *Ext[S]) OnBuild(f func(*Info) error) {
+	n := e.change()
+	if f == nil {
+		n.fail("OnBuild hook is nil")
+		return
+	}
+	n.onBuild = append(n.onBuild, f)
+}
+
+// OnOpenAPI changes the document once it is complete.
+func (e *Ext[S]) OnOpenAPI(f func(*openapi.Document)) {
+	n := e.change()
+	if f == nil {
+		n.fail("OnOpenAPI hook is nil")
+		return
+	}
+	n.openapi = append(n.openapi, f)
+}
+
+// Core repeats the methods of Ext. Otherwise they would be ambiguous in an App with extensions.
+
+// HTTP sets the HTTP address or prefix.
+func (c *Core[S]) HTTP(pattern string) *S { return c.Ext.HTTP(pattern) }
+
+// CLI sets the CLI address or prefix.
+func (c *Core[S]) CLI(name string) *S { return c.Ext.CLI(name) }
+
+// MCP sets the MCP address or prefix.
+func (c *Core[S]) MCP(name string) *S { return c.Ext.MCP(name) }
+
+// Doc describes the command.
+func (c *Core[S]) Doc(d Doc) *S { return c.Ext.Doc(d) }
+
+// Set attaches metadata to the chain.
+func (c *Core[S]) Set(key, value any) *S { return c.Ext.Set(key, value) }
+
+// Chain adds several changes to a single chain.
+func (c *Core[S]) Chain(f func(*App)) *S { return c.Ext.Chain(f) }
+
+// Branch closes the chain with a branch.
+func (c *Core[S]) Branch() *S { return c.Ext.Branch() }
+
+// With adds middleware for every channel and Call.
+func (c *Core[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.With(m)
+}
+
+// WithHTTP adds HTTP middleware.
+func (c *Core[S]) WithHTTP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithHTTP(m)
+}
+
+// WithCLI adds CLI middleware.
+func (c *Core[S]) WithCLI[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithCLI(m)
+}
+
+// WithMCP adds MCP middleware.
+func (c *Core[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithMCP(m)
+}
+
+// Command closes the chain with a typed command.
+func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
+	return c.Ext.Command(f)
+}
+
+// Resolver registers a function for an ext field.
+func (c *Core[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {
+	c.Ext.Resolver(name, f)
+}
+
+// Type describes a type that reads its own text or JSON.
+func (c *Core[S]) Type[T any](schema Schema) { c.Ext.Type[T](schema) }
+
+// Rule registers a validation rule.
+func (c *Core[S]) Rule[T any](name string, check func(v T, arg string) error) {
+	c.Ext.Rule(name, check)
+}
+
+// OnBuild registers a command check.
+func (c *Core[S]) OnBuild(f func(*Info) error) { c.Ext.OnBuild(f) }
+
+// OnOpenAPI registers an OpenAPI document hook.
+func (c *Core[S]) OnOpenAPI(f func(*openapi.Document)) { c.Ext.OnOpenAPI(f) }
+
+// ---- building
+
+// Built is what a channel gets from Build: the commands connected to it.
+type Built struct {
+	Commands []*Info
+	s        *shared
+}
+
+// EditOpenAPI runs the functions given to OnOpenAPI.
+func (b *Built) EditOpenAPI(doc *openapi.Document) {
+	for _, f := range b.s.openapi {
+		f(doc)
+	}
+}
+
+// Build validates the app and attaches its channels once. Build hooks and
+// channel attachment must use the metadata supplied to them during Build.
+func (c *Core[S]) Build() error {
+	if c == nil || c.n == nil {
+		return errors.New("gowuwu: this app was not made by New")
+	}
+	s := c.n.shared
+	if s.setupDepth > 0 {
+		return errors.New("gowuwu: cannot call Build inside Setup or Chain")
+	}
+	s.buildOnce.Do(func() {
+		defer s.done.Store(true)
+		defer func() {
+			if p := recover(); p != nil {
+				s.buildErr = fmt.Errorf("gowuwu: panic during Build: %v", p)
+			}
+		}()
+		s.frozen.Store(true)
+		s.buildErr = s.build()
+	})
+	return s.buildErr
+}
+
+// Commands builds the app and returns a copy of the command list.
+func (c *Core[S]) Commands() []*Info {
+	if c.Build() != nil || !c.n.done.Load() {
+		return nil
+	}
+	return slices.Clone(c.n.cmds)
+}
+
+// Channel builds the app and retrieves a configured channel by name.
+func (c *Core[S]) Channel(_ channel.Key, name string) (Channel, error) {
+	if err := c.Build(); err != nil {
+		return nil, err
+	}
+	if ch := c.n.channelNames[name]; ch != nil {
+		return ch, nil
+	}
+	return nil, fmt.Errorf("gowuwu: the app has no channel %q", name)
+}
+
+func (s *shared) validateBuild() error {
+	errs := slices.Clone(s.errs)
+	for _, n := range s.nodes {
+		if !n.closed {
+			errs = append(errs, fmt.Errorf("%s: this chain isn't closed: add Command or Branch", n.at))
+		}
+		for _, m := range n.middlewares {
+			if m.channel != "" && s.channelNames[m.channel] == nil {
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", m.at, strings.ToUpper(m.channel)))
+			}
+			var err error
+			m.input, err = s.compileInput(m.in, false)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", m.at, err))
+			}
+		}
+	}
+	for _, b := range s.branches {
+		if !slices.ContainsFunc(s.cmds, func(c *Info) bool { return slices.Contains(c.n.above(), b) }) {
+			errs = append(errs, fmt.Errorf("%s: this branch has no commands", b.at))
+		}
+	}
+	for _, n := range s.nodes {
+		for _, m := range n.middlewares {
+			if m.channel == "" || s.channelNames[m.channel] == nil {
+				continue
+			}
+			if !slices.ContainsFunc(s.cmds, func(c *Info) bool {
+				return c.Address(m.channel) != "" && slices.Contains(c.n.above(), n)
+			}) {
+				ch := strings.ToUpper(m.channel)
+				errs = append(errs, fmt.Errorf("%s: With%s has no %s commands", m.at, ch, ch))
+			}
+		}
+	}
+	for _, r := range s.resolverList {
+		var err error
+		r.input, err = s.compileInput(r.in, false)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: resolver %q: %w", r.at, r.key.ext, err))
+		}
+	}
+	for _, r := range s.resolverList {
+		p := plan{s: s}
+		if err := p.resolver(r); err != nil {
+			errs = append(errs, fmt.Errorf("%s: resolver %q: %w", r.at, r.key.ext, err))
+		}
+	}
+	places := map[string]string{}
+	for _, c := range s.cmds {
+		if err := c.plan(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", c.At, err))
+		}
+		for _, ch := range channel.Names {
+			if _, exposed := c.n.address[ch]; !exposed {
+				continue
+			}
+			place := ch + " " + strings.TrimSpace(c.Method(ch)+" "+c.Address(ch))
+			if prev, exists := places[place]; exists {
+				errs = append(errs, fmt.Errorf("%s: %s is already used at %s", c.At, place, prev))
+			} else {
+				places[place] = c.At
+			}
+			if s.channelNames[ch] == nil {
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", c.At, strings.ToUpper(ch)))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *shared) build() error {
+	if err := s.validateBuild(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, cmd := range s.cmds {
+		for _, hook := range s.onBuild {
+			if err := hook(cmd); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	for _, ch := range s.channels {
+		b := &Built{s: s}
+		for _, cmd := range s.cmds {
+			if cmd.Address(ch.Name()) != "" {
+				b.Commands = append(b.Commands, cmd)
+			}
+		}
+		if err := ch.Attach(channel.Key{}, b); err != nil {
+			errs = append(errs, fmt.Errorf("attach %s: %w", ch.Name(), err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	var mounters []channel.HTTPMounter
+	for _, ch := range s.channels {
+		if m, ok := ch.(channel.HTTPMounter); ok {
+			mounters = append(mounters, m)
+		}
+	}
+	for _, ch := range s.channels {
+		if r, ok := ch.(channel.HTTPReceiver); ok {
+			if err := r.Mount(channel.Key{}, slices.Clone(mounters)); err != nil {
+				errs = append(errs, fmt.Errorf("mount on %s: %w", ch.Name(), err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}

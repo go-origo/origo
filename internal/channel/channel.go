@@ -1,0 +1,242 @@
+// Package channel defines internal transport contracts shared between core gowuwu
+// and its first-party channel packages (web, cli, mcp).
+//
+// Because it lives under internal/, external packages cannot import it or
+// construct a channel.Key, keeping the Channel interface sealed to gowuwu.
+package channel
+
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Key is an unforgeable capability token required by methods that only
+// first-party gowuwu channels may implement or invoke.
+type Key struct{}
+
+// Raw carries a single input field value as received by a channel:
+// either raw JSON bytes (JSON body / MCP arguments / CLI non-textual flag)
+// or one or more plain text strings (query, path, header, cookie, CLI args).
+type Raw struct {
+	JSON []byte
+	Text []string
+}
+
+// Request supplies input values for a single command invocation from a channel.
+type Request struct {
+	// Read retrieves a normal input field by its canonical json name.
+	Read func(field string) (Raw, bool, error)
+	// Outside retrieves values bound exclusively from transport-specific
+	// sources ("header", "cookie", or "flag").
+	Outside func(kind, name string) ([]string, bool)
+}
+
+// HTTPMounter is optionally implemented by channels (such as mcp) that can
+// mount an http.Handler directly onto the web server's mux.
+type HTTPMounter interface {
+	MountHTTP(Key) (path string, handler http.Handler)
+}
+
+// HTTPReceiver is implemented by the web channel to mount HTTPMounter
+// channels in a second phase after every channel's Attach has completed.
+type HTTPReceiver interface {
+	Mount(Key, []HTTPMounter) error
+}
+
+// Use classifies where a struct tag appears so channel tags can be validated
+// even for channels that are not currently attached to the App.
+type Use int
+
+const (
+	// Input marks fields inside command, middleware, or resolver input structs.
+	Input Use = 1 << iota
+	// Output marks fields inside command output structs.
+	Output
+	// Error marks payload/header fields inside Failure error structs.
+	Error
+	// ErrorStatus marks the embedded gowuwu category field inside Failure error structs.
+	ErrorStatus
+)
+
+var kinds = map[string]map[string]Use{
+	"http": {
+		"path":   Input,
+		"query":  Input,
+		"body":   Input,
+		"cookie": Input,
+		"header": Input | Output | Error,
+		"status": Output | ErrorStatus,
+	},
+	"cli": {"flag": Input},
+	"mcp": {"header": Input},
+}
+
+// Names lists every built-in channel name that supports struct tags.
+var Names = []string{"http", "cli", "mcp"}
+
+// Tag parses a channel tag such as `http:"header=Location"` into its kind and
+// optional target name.
+func Tag(t reflect.StructTag, ch string) (kind, value string, ok bool) {
+	v, ok := t.Lookup(ch)
+	kind, value, _ = strings.Cut(v, "=")
+	return kind, value, ok
+}
+
+// Tagged reports whether t carries a tag for any known channel.
+func Tagged(t reflect.StructTag) bool {
+	return slices.ContainsFunc(Names, func(ch string) bool {
+		_, ok := t.Lookup(ch)
+		return ok
+	})
+}
+
+// IsOutside reports whether any channel reads the field exclusively from an
+// external transport mechanism (header, cookie, or flag).
+func IsOutside(t reflect.StructTag) bool {
+	return slices.ContainsFunc(Names, func(ch string) bool {
+		kind, _, _ := Tag(t, ch)
+		return kind == "header" || kind == "cookie" || kind == "flag"
+	})
+}
+
+var (
+	nameRule = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	flagRule = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+)
+
+// Check validates channel tags on a struct field against the permitted usage
+// context, regardless of which channels are configured on the App.
+func Check(t reflect.StructTag, use Use) error {
+	for _, kind := range []string{"path", "query", "header", "cookie", "status", "body", "flag"} {
+		if v, ok := t.Lookup(kind); ok {
+			return fmt.Errorf("%s:%q has no channel: write it as http:\"%s=...\", or cli:\"flag=...\"", kind, v, kind)
+		}
+	}
+	for _, ch := range Names {
+		tag, ok := t.Lookup(ch)
+		if !ok {
+			continue
+		}
+		kind, value, hasEq := strings.Cut(tag, "=")
+		allowed, known := kinds[ch][kind]
+		switch {
+		case !known:
+			return fmt.Errorf("%s:%q: %s has no %q", ch, tag, ch, kind)
+		case allowed&use == 0:
+			return fmt.Errorf("%s:%q can't be here", ch, tag)
+		case kind == "status":
+			var seen [8]int
+			seenCount := 0
+			for s := range strings.SplitSeq(value, ",") {
+				n, err := strconv.Atoi(s)
+				if err != nil || n < 200 || n > 599 || (use == ErrorStatus) != (n >= 400) || (use == ErrorStatus && s != value) {
+					return fmt.Errorf("%s:%q: wrong status %q", ch, tag, s)
+				}
+				if slices.Contains(seen[:seenCount], n) {
+					return fmt.Errorf("%s:%q: duplicate status %d", ch, tag, n)
+				}
+				if seenCount < len(seen) {
+					seen[seenCount] = n
+					seenCount++
+				}
+			}
+		case kind == "body" && hasEq:
+			return fmt.Errorf("%s:%q: body has no name: use the json tag", ch, tag)
+		case hasEq && value == "":
+			return fmt.Errorf("%s:%q needs a non-empty name after '='", ch, tag)
+		case kind == "flag" && !flagRule.MatchString(value):
+			return fmt.Errorf("%s:%q needs a valid flag name starting with a letter", ch, tag)
+		case value == "" && (kind == "header" || kind == "cookie"),
+			value != "" && kind != "flag" && !nameRule.MatchString(value):
+			return fmt.Errorf("%s:%q needs a valid name", ch, tag)
+		}
+	}
+	return nil
+}
+
+var jsonOpts = json.JoinOptions(
+	json.WithMarshalers(json.MarshalToFunc(func(enc *jsontext.Encoder, d time.Duration) error {
+		return enc.WriteToken(jsontext.String(d.String()))
+	})),
+	json.WithUnmarshalers(json.UnmarshalFromFunc(func(dec *jsontext.Decoder, d *time.Duration) error {
+		switch dec.PeekKind() {
+		case 'n':
+			if _, err := dec.ReadToken(); err != nil {
+				return err
+			}
+			*d = 0
+			return nil
+		case '"':
+			tok, err := dec.ReadToken()
+			if err != nil {
+				return err
+			}
+			parsed, err := time.ParseDuration(tok.String())
+			if err != nil {
+				return err
+			}
+			*d = parsed
+			return nil
+		default:
+			if err := dec.SkipValue(); err != nil {
+				return err
+			}
+			return errors.New("duration must be a JSON string")
+		}
+	})),
+)
+
+// JSONOptions returns the shared encoding/json/v2 options used across core and
+// all channels (notably adding Go duration string support for time.Duration).
+func JSONOptions() json.Options {
+	return jsonOpts
+}
+
+func withJSONOpts(opts []json.Options) []json.Options {
+	all := make([]json.Options, 1+len(opts))
+	all[0] = jsonOpts
+	copy(all[1:], opts)
+	return all
+}
+
+// MarshalJSON encodes v using encoding/json/v2 with shared framework JSONOptions.
+func MarshalJSON(v any, opts ...json.Options) ([]byte, error) {
+	if len(opts) == 0 {
+		return json.Marshal(v, jsonOpts)
+	}
+	return json.Marshal(v, withJSONOpts(opts)...)
+}
+
+// MarshalJSONWrite encodes v to w using encoding/json/v2 with shared framework JSONOptions.
+func MarshalJSONWrite(w io.Writer, v any, opts ...json.Options) error {
+	if len(opts) == 0 {
+		return json.MarshalWrite(w, v, jsonOpts)
+	}
+	return json.MarshalWrite(w, v, withJSONOpts(opts)...)
+}
+
+// MarshalJSONEncode encodes v to enc using encoding/json/v2 with shared framework JSONOptions.
+func MarshalJSONEncode(enc *jsontext.Encoder, v any, opts ...json.Options) error {
+	if len(opts) == 0 {
+		return json.MarshalEncode(enc, v, jsonOpts)
+	}
+	return json.MarshalEncode(enc, v, withJSONOpts(opts)...)
+}
+
+// UnmarshalJSON decodes data into dst using encoding/json/v2 with shared framework JSONOptions.
+func UnmarshalJSON(data []byte, dst any, opts ...json.Options) error {
+	if len(opts) == 0 {
+		return json.Unmarshal(data, dst, jsonOpts)
+	}
+	return json.Unmarshal(data, dst, withJSONOpts(opts)...)
+}
