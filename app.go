@@ -229,12 +229,22 @@ func (s *shared) caller() string {
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		f, more := frames.Next()
-		inside := strings.HasPrefix(f.Function, pkgPath+".") || strings.HasPrefix(f.Function, pkgPath+"/") ||
-			slices.ContainsFunc(s.skip, func(p string) bool { return strings.HasPrefix(f.Function, p) })
-		if !inside || strings.HasSuffix(f.File, "_test.go") || !more {
+		if !s.isInsideFrame(f.Function) || strings.HasSuffix(f.File, "_test.go") || !more {
 			return fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
 		}
 	}
+}
+
+func (s *shared) isInsideFrame(fn string) bool {
+	if strings.HasPrefix(fn, pkgPath+".") ||
+		strings.HasPrefix(fn, pkgPath+"/internal/") ||
+		strings.HasPrefix(fn, pkgPath+"/web.") ||
+		strings.HasPrefix(fn, pkgPath+"/cli.") ||
+		strings.HasPrefix(fn, pkgPath+"/mcp.") ||
+		strings.HasPrefix(fn, pkgPath+"/openapi.") {
+		return true
+	}
+	return slices.ContainsFunc(s.skip, func(p string) bool { return strings.HasPrefix(fn, p) })
 }
 
 // change stops everything after Build.
