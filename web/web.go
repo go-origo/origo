@@ -44,6 +44,7 @@ type Config struct {
 	ShutdownTimeout   time.Duration // default 10s
 	OpenAPIPath       string        // default "/openapi.json"; "-" registers no route
 	DisableOpenAPI    bool          // registers no OpenAPI route; Spec still works
+	Docs              *DocsConfig   // optional interactive OpenAPI UI or custom renderer
 
 	// Middleware wraps the whole mux. Middleware[0] is the outermost.
 	Middleware []func(http.Handler) http.Handler
@@ -186,6 +187,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		}
 		s.paths[p] = "OpenAPI"
 	}
+	if err := s.attachDocs(); err != nil {
+		return err
+	}
 	var h http.Handler = s.mux
 	for _, mw := range slices.Backward(s.cfg.Middleware) { // [0] ends up outermost
 		if mw != nil {
@@ -193,6 +197,55 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		}
 	}
 	s.handler = s.track(h)
+	return nil
+}
+
+func (s *Server) attachDocs() error {
+	if s.cfg.Docs == nil {
+		return nil
+	}
+	docsPath := s.cfg.Docs.Path
+	if docsPath == "" {
+		docsPath = defaultDocsPath
+	}
+	if !strings.HasPrefix(docsPath, "/") {
+		return fmt.Errorf("web: Docs.Path %q must start with /", docsPath)
+	}
+	if at, taken := s.paths[docsPath]; taken {
+		return fmt.Errorf("web: Docs.Path %q is already used at %s", docsPath, at)
+	}
+	var specURL string
+	if !s.cfg.DisableOpenAPI && s.cfg.OpenAPIPath != "-" {
+		specURL = s.cfg.OpenAPIPath
+	}
+	if s.cfg.Docs.Renderer == nil && specURL == "" {
+		return errors.New("web: Docs with default SwaggerUI requires an active OpenAPI route")
+	}
+	renderer := s.cfg.Docs.Renderer
+	if renderer == nil {
+		renderer = SwaggerUI()
+	}
+	title := s.cfg.Title
+	if title == "" {
+		title = defaultDocsTitle
+	}
+	info := DocsInfo{
+		Title:   title,
+		SpecURL: specURL,
+		Spec:    slices.Clone(s.spec),
+	}
+	h := renderer(info)
+	if h == nil {
+		return errors.New("web: Docs.Renderer returned a nil handler")
+	}
+	pattern := "GET " + docsPath
+	if strings.HasSuffix(docsPath, "/") {
+		pattern += "{$}"
+	}
+	if err := s.handle("OpenAPI Docs", pattern, h); err != nil {
+		return err
+	}
+	s.paths[docsPath] = "OpenAPI Docs"
 	return nil
 }
 
