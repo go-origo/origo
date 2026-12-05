@@ -37,6 +37,7 @@ mux.Handle("/socket", h)
 | `WriteTimeout` | `10s` | Per-frame write deadline |
 | `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
 | `Compression` | `false` | Negotiate `permessage-deflate` when the client offers it |
+| `DisableMethods` | `false` | Turns off the reserved `$methods` discovery call |
 
 ## Messages
 
@@ -88,6 +89,12 @@ The reserved method `$methods` lists every method, sorted by name, with JSON Sch
 ```
 
 The list is built once, when the app builds. `outputSchema` is left out for commands with no output, and header or cookie inputs never appear in `inputSchema`.
+
+Discovery answers before any middleware runs, so every client that can open the socket can read the list. To hide it, set `DisableMethods: true`: the list is not built, and `$methods` is then an unknown method like any other.
+
+```go
+ws.New(ws.Config{DisableMethods: true})
+```
 
 ## Authentication: Headers and Cookies
 

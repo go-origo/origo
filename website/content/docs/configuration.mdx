@@ -10,13 +10,14 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Addr` | `":8080"` | Listen address |
-| `Title`, `Version`, `Description` | `""` | OpenAPI `info` block and startup banner title |
-| `MaxBodyBytes` | `1 MiB` | Request body limit |
+| `Title`, `Version` | `"API"`, `"0.0.0"` in OpenAPI | OpenAPI `info` block and startup banner title |
+| `Description` | `""` | OpenAPI `info.description` |
+| `MaxBodyBytes` | `1 MiB` | JSON command body limit; raw `Handler`s read their own body and must cap it themselves |
 | `ReadHeaderTimeout` | `5s` | `http.Server` setting |
 | `ReadTimeout` | `30s` | `http.Server` setting |
 | `IdleTimeout` | `60s` | `http.Server` setting |
 | `ShutdownTimeout` | `10s` | Drain window before in-flight contexts are cancelled |
-| `OpenAPIPath` | `"/openapi.json"` | `"-"` registers no route |
+| `OpenAPIPath` | `"/openapi.json"` | Public route serving the spec; `"-"` registers no route |
 | `DisableOpenAPI` | `false` | No OpenAPI route; `web.Spec` still works |
 | `Docs` | `nil` | `&web.DocsConfig{}` serves Swagger UI at `/docs` |
 | `DisableStartupMessage` | `false` | Skip the startup banner and log one `slog` line instead |
@@ -31,6 +32,7 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | `In`, `Out`, `Err` | `os.Stdin`, `os.Stdout`, `os.Stderr` | Streams |
 | `Yes` | `false` | Auto-accept every `cli.Confirm` prompt |
 | `NoColor` | `false` | Plain help output even on a TTY |
+| `Name` | `"gowuwu CLI"` | Title of the styled help overview |
 | `ColorScheme` | `nil` | `func(cli.LightDarkFunc) cli.ColorScheme` theme override, see [Help & Theming](/docs/channels/cli-styling) |
 
 ## MCP (`mcp.Config`)
@@ -57,12 +59,14 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | `WriteTimeout` | `10s` | Per-frame write deadline |
 | `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
 | `Compression` | `false` | Negotiate `permessage-deflate` when the client offers it |
+| `DisableMethods` | `false` | Turn off the reserved `$methods` discovery call |
 
 ## gRPC (`grpc.Config`)
 
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Addr` | `":9090"` | TCP listen address |
+| `AllowUnknownFields` | `false` | Ignore unknown request fields (nested too) instead of failing with `InvalidArgument` |
 | `MaxRecvMsgSize` | grpc-go default | Maximum incoming message size in bytes |
 | `MaxSendMsgSize` | grpc-go default | Maximum outgoing message size in bytes |
 | `ShutdownTimeout` | `10s` | Drain window before the server cancels active RPCs |
@@ -76,5 +80,5 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | Field | Default | Purpose |
 | --- | --- | --- |
 | `Location` | `time.UTC` | Timezone for 5-field expressions |
-| `Overlap` | `false` | Allow a job to start while its previous run is still going |
+| `Overlap` | `false` | Allow a job to start while its previous run is still going; when `false`, `cron.Trigger` returns `cron.ErrJobRunning` for a busy job |
 | `OnError` | `slog.ErrorContext` | Failed-run handler |

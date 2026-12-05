@@ -35,14 +35,14 @@ Common [`Justfile`](Justfile) recipes:
 - `just fuzz`: run short (`3s`) fuzz sweeps across all discovered `Fuzz*` targets (`just fuzz 15s` to extend)
 - `just build`: compile all packages and `examples/todoapp` without errors
 - `just check`: fast local check (`fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands`)
-- `just ci`: full local CI suite
+- `just ci`: full local CI suite (`check` gates without the plain `test` run, then `test-cover` as the single race-enabled run, `build`, and non-optimized `TestErrorIdentity`)
 - `just release-check`: check `.golangci.yml` and `.goreleaser.yml`
 
 ## Coding Conventions
 
 - **Zero external runtime dependencies**: Keep `go.mod` free of third-party dependencies.
 - **Respect package boundaries**:
-  - Core (`core`) never imports transport packages (`web`, `cli`, `mcp`).
+  - Core (`core`) never imports channel packages (`web`, `cli`, `mcp`, `cron`, `ws`, `grpc`).
   - Transport-only contracts live in `internal/channel` and are gated by `channel.Key`.
   - Shared OpenAPI/JSON Schema types live in `openapi`.
 - **Precompile during `Build()`**: Avoid runtime reflection, regex compilation, or struct-tag parsing on per-request hot paths.

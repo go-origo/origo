@@ -8,10 +8,10 @@ Quality checks and load tests run through [`Justfile`](https://github.com/gowuwu
 ## Daily Verification Commands
 
 ```bash
-just check                 # gofmt check, staticcheck, golangci-lint (v2), go vet, go test
-just check-commands        # cmd/gowuwu-check analyzer (unregistered commands + unclosed chains)
+just check                 # gofmt check, staticcheck, golangci-lint (v2), go vet, go test, gowuwu-check
+just check-commands        # cmd/gowuwu-check: unregistered commands, unclosed chains, discarded .Branch(), Go 1.27.4 Result returns
 just openapi-codegen-check # OpenAPI 3.1.0 + openapi-typescript + tsc --noEmit verification
-just ci                    # full CI suite: check + -race + coverage.html + build + TestErrorIdentity
+just ci                    # full CI suite: check gates, one -race run with coverage.html, build, TestErrorIdentity
 just release-check         # validates .golangci.yml and .goreleaser.yml
 ```
 
@@ -22,6 +22,22 @@ Run the non-optimized identity check after any edit to `core/app.go`, `core/comm
 ```bash
 go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 ```
+
+`just check-commands` also flags the risky form statically: a generic `return f(ctx, in)` whose `core.Result` result is returned as `error`. Bind it first (`out, failed := f(ctx, in); return out, failed`).
+
+### Analyzer Opt-Outs
+
+`cmd/gowuwu-check` reads two comments, on the flagged line or alone on the line above it:
+
+```go
+//gowuwu:ignore unregistered: registered by a plugin at runtime
+func Export(ctx context.Context, in Query) (Report, core.NoErrors) { ... }
+
+//gowuwu:ignore unclosed: closed by the caller
+app.HTTP("/v2").WithAuth()
+```
+
+`unclosed` also covers a discarded `.Branch()` result.
 
 ### Interactive HTML Coverage
 
@@ -45,7 +61,7 @@ just fuzz 15s   # custom duration per target
 
 <Tabs items={['Go Microbenchmarks', 'oha Stress (Max Throughput)', 'oha Load (Constant QPS)']}>
   <Tab value="Go Microbenchmarks">
-    Measures in-process pipeline dispatch, validation, JSON decoding/encoding, and HTTP/MCP handlers with allocation counts:
+    Measures in-process pipeline dispatch, validation, JSON decoding/encoding, HTTP/MCP handlers (serial and `RunParallel`, with a reusable discard `ResponseWriter` so `httptest` allocations stay out of the numbers), and CLI parsing and execution, with allocation counts:
 
     ```bash
     just bench

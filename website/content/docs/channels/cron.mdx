@@ -50,3 +50,14 @@ if err := cron.Trigger(ctx, app, cronInfo); err != nil {
 	t.Fatal(err)
 }
 ```
+
+`Trigger` follows the same overlap rule as the schedule. With `Overlap: false`, it returns `cron.ErrJobRunning` without running the command when the job is already running, from a tick or another `Trigger`:
+
+```go
+switch err := cron.Trigger(ctx, app, cronInfo); {
+case errors.Is(err, cron.ErrJobRunning):
+	// a run is in progress: retry later or report "busy"
+case err != nil:
+	return err
+}
+```

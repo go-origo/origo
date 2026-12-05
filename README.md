@@ -6,9 +6,9 @@
 
 ## Why gowuwu?
 
-Services end up wiring the same domain logic across multiple surfaces: REST routes with OpenAPI docs, an operator CLI, an MCP server for AI tools, scheduled jobs, and background workers running in-process. Write your domain commands once. Keep them in plain Go packages, separate from `web`, `cli`, `mcp`, and `cron`.
+Services end up wiring the same domain logic across multiple surfaces: REST routes with OpenAPI docs, an operator CLI, an MCP server for AI tools, scheduled jobs, and background workers running in-process. Write your domain commands once. Keep them in plain Go packages, separate from `web`, `cli`, `mcp`, `cron`, `ws`, and `grpc`.
 
-- **One execution pipeline**: Middleware, resolvers, `InTransform`, validation, and typed failures behave identically on HTTP, CLI, MCP, Cron, and typed Go `Call`.
+- **One execution pipeline**: Middleware, resolvers, `InTransform`, validation, and typed failures behave identically on HTTP, CLI, MCP, WebSocket, gRPC, Cron, and typed Go `Call`.
 - **Zero external runtime dependencies in the root module**: Built on the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`, `iter`, `slices`, `maps`).
 - **Compiled once at `Build()`**: Struct tags, resolver graphs, 41-rule validation trees, cron schedules, HTTP routes, OpenAPI 3.1.0 specs, and MCP tool schemas are checked and prebuilt when `Build()` runs.
 - **Fail-closed defaults**: Clients can never supply `ext:"..."` fields. JSON-accepting endpoints and tools reject unknown keys, while commands without JSON body fields and `NoInput` tools skip body decoding. Undeclared errors turn into safe `500` responses, mixed tagged and untagged outputs fail `Build()`, and extensions enforce global build rules with `Set` and `OnBuild`.
@@ -123,7 +123,7 @@ func main() {
 }
 ```
 
-Run the example across all three channels:
+Run the example over HTTP, CLI, and MCP:
 
 ```bash
 # Start HTTP server (serves /v1/..., /openapi.json, and mounted Streamable HTTP MCP at /mcp)
@@ -136,6 +136,8 @@ go run ./examples/todoapp --help
 # Run MCP over stdio
 go run ./examples/todoapp mcp
 ```
+
+The demo accepts two tokens, `ada` (user) and `root` (admin); any other token gets `401 invalid_token`. They are for local runs only: set `TODOAPP_USER_TOKEN` and `TODOAPP_ADMIN_TOKEN` to secrets anywhere else.
 
 ## Feature & API Overview (v0.4)
 
@@ -175,7 +177,7 @@ go run ./examples/todoapp mcp
   - Strings & formats: `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains`, `excludes`, `ip`, `ipv4`, `ipv6`, `cidr`, `hostname`, `fqdn`, `datetime`, `e164`, `semver`, `hexcolor`, `lowercase`, `uppercase`, `regexp`
   - Collections & cross-field: `unique`, `eqfield`, `nefield`, `gtfield`, `gtefield`, `ltfield`, `ltefield`
 - **Cross-field validation**: Implement `Validate(context.Context) error` returning `core.FieldError` or `core.ValidationErrors(...)`. Reported field names map straight to channel-visible parameter or flag names.
-- **`time.Duration` support**: Encoded and decoded as Go duration strings (e.g., `"1m30s"`) across HTTP, CLI, and MCP via shared `encoding/json/v2` options, validated with Go duration bounds (`validate:"min=1s"`), and documented with a duration regex pattern in OpenAPI/MCP schemas.
+- **`time.Duration` support**: Encoded and decoded as Go duration strings (e.g., `"1m30s"`) across HTTP, CLI, MCP, and WebSocket via shared `encoding/json/v2` options, validated with Go duration bounds (`validate:"min=1s"`), and documented with a duration regex pattern in OpenAPI/MCP schemas.
 
 ### Typed Errors & Categories
 
@@ -198,18 +200,18 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
 
 ### Channels & Lifecycle
 
-- **HTTP & OpenAPI 3.1.0 (`web`)**: `web.New(web.Config{...})`, `web.Handler(app)`, `web.Spec(app)`, and raw `app.HTTP(...).Handler(h)` pass-through routes (omitted from OpenAPI). Serves RFC 9457 `application/problem+json` errors, fixed-order OpenAPI 3.1.0 JSON at `OpenAPIPath` (default `"/openapi.json"`), optional API docs via `Docs: &web.DocsConfig{...}` (classic `web.SwaggerUI` by default, or any custom `web.DocsRenderer` reading `web.DocsInfo`), `OperationID` on `core.Doc`, raw `string`/`[]byte` payloads when `Content-Type` is tagged on output structs, middleware response headers via `core.SetResponseHeader`/`AddResponseHeader`, cookies (`http:"cookie=..."`, `http:"header=Set-Cookie"`), `net/http` middleware wrapping, `OnReady(addr)` callback, and drain-then-cancel shutdown (`ShutdownTimeout`, returning `web.ErrShutdownTimeout` if handlers stay open past grace plus cancel wait).
-- **CLI (`cli`)**: `cli.New(cli.Config{In, Out, Err, Yes})`. Supports named flags (`--title Milk`, `--title=Milk`, boolean flags), positional fallback for non-outside fields, `--` end-of-flags separator, built-in `help` / `--help` / `-h` for root, prefixes, and commands, interactive confirmation prompts via `Set(cli.Confirm, "prompt")` or `CLIConfirm(context.Context) string` (adding `--yes` and returning `CategoryInvalid` with exit code `2` on decline), custom output formatting via `CLIFormat(io.Writer) error`, plus indented JSON output.
+- **HTTP & OpenAPI 3.1.0 (`web`)**: `web.New(web.Config{...})`, `web.Handler(app)`, `web.Spec(app)`, and raw `app.HTTP(...).Handler(h)` pass-through routes (omitted from OpenAPI). Serves RFC 9457 `application/problem+json` errors (unmatched routes too: `404 not_found`, `405 method_not_allowed` with `Allow`), fixed-order OpenAPI 3.1.0 JSON at the public route `OpenAPIPath` (default `"/openapi.json"`; `info` defaults to `"API"` / `"0.0.0"`), optional API docs via `Docs: &web.DocsConfig{...}` (classic `web.SwaggerUI` by default, or any custom `web.DocsRenderer` reading `web.DocsInfo`), `OperationID` on `core.Doc`, raw `string`/`[]byte` payloads when `Content-Type` is tagged on output structs, middleware response headers via `core.SetResponseHeader`/`AddResponseHeader`, cookies (`http:"cookie=..."`, `http:"header=Set-Cookie"`), `net/http` middleware wrapping, `OnReady(addr)` callback, and drain-then-cancel shutdown (`ShutdownTimeout`, returning `web.ErrShutdownTimeout` if handlers stay open past grace plus cancel wait).
+- **CLI (`cli`)**: `cli.New(cli.Config{In, Out, Err, Yes, NoColor, Name, ColorScheme})`. Supports named flags (`--title Milk`, `--title=Milk`, boolean flags), positional fallback for non-outside fields, `--` end-of-flags separator, built-in `help` / `--help` / `-h` for root, prefixes, and commands, "did you mean" suggestions for mistyped commands and flags (plain-text error messages), interactive confirmation prompts via `Set(cli.Confirm, "prompt")` or `CLIConfirm(context.Context) string` (adding `--yes` and returning `CategoryInvalid` with exit code `2` on decline), custom output formatting via `CLIFormat(io.Writer) error`, plus indented JSON output.
 - **MCP (`mcp`)**: `mcp.New(mcp.Config{...})`, `mcp.Handler(app)`. Implements MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`) over stdio (`<app> mcp`) and Streamable HTTP (`POST` + `DELETE`, JSON-RPC batch arrays up to 64 requests, HTTP `202 Accepted` on client responses). Emits `outputSchema` and `structuredContent` for object-typed tool results, checks `Origin` against localhost/loopback plus `AllowedOrigins`, tracks `Mcp-Session-Id` sessions, optionally requires `RequireInitialize`, and mounts onto `web` when `Config.Path` is set.
-- **Cron (`cron`)**: `cron.New(cron.Config{Location, Overlap, OnError})`, `cron.ParseSchedule(spec)`, and `cron.Trigger(ctx, app, info)`. Schedules `.Cron(spec)` commands using standard 5-field expressions or `@every` / `@hourly` / `@daily` / `@midnight` / `@weekly` / `@monthly` / `@yearly` / `@annually`, with DST/leap-year-safe tick calculation, overlap control, fail-closed `Attach` checks, and coordinated shutdown alongside `web` in `Exec`.
-- **WebSocket (`ws`)**: Mounts on `web` at `/ws` by default. Clients can multiplex JSON calls and discover methods with `$methods`. The channel supports binary frames, subprotocols, compression, and graceful drain.
+- **Cron (`cron`)**: `cron.New(cron.Config{Location, Overlap, OnError})`, `cron.ParseSchedule(spec)`, and `cron.Trigger(ctx, app, info)` (`cron.ErrJobRunning` when the job is busy and `Overlap` is off). Schedules `.Cron(spec)` commands using standard 5-field expressions or `@every` / `@hourly` / `@daily` / `@midnight` / `@weekly` / `@monthly` / `@yearly` / `@annually`, with DST/leap-year-safe tick calculation, overlap control, fail-closed `Attach` checks, and coordinated shutdown alongside `web` in `Exec`.
+- **WebSocket (`ws`)**: Mounts on `web` at `/ws` by default. Clients can multiplex JSON calls and discover methods with `$methods` (`DisableMethods` turns it off). The channel supports binary frames, subprotocols, compression, and graceful drain.
 
   ```go
   app := core.New(core.App{}, web.New(web.Config{}), ws.New(ws.Config{}))
   app.WS("todo.list").Command(listTodos)
   ```
 
-- **gRPC (`grpc`)**: Exposes unary commands with generated protobuf descriptors, metadata, optional reflection and health checks, TLS, and gzip. Install the separate module with `go get github.com/gowuwu/gowuwu/grpc`.
+- **gRPC (`grpc`)**: Exposes unary commands with generated protobuf descriptors, metadata, optional reflection and health checks, TLS, and gzip. Unknown request fields fail with `InvalidArgument` unless `AllowUnknownFields` is set. Install the separate module with `go get github.com/gowuwu/gowuwu/grpc`.
 
   ```go
   app := core.New(core.App{}, grpc.New(grpc.Config{Reflection: true}))
@@ -223,10 +225,10 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
 Development tasks run via [`Justfile`](Justfile):
 
 ```bash
-just check                # gofmt check, staticcheck, golangci-lint, go test
-just check-commands       # zero-dep cmd/gowuwu-check analyzer for unregistered commands and unclosed chains
+just check                # gofmt check, staticcheck, golangci-lint, go vet, go test, gowuwu-check
+just check-commands       # zero-dep cmd/gowuwu-check: unregistered commands, unclosed chains, discarded .Branch(), Go 1.27.4 Result returns
 just openapi-codegen-check # dumps example OpenAPI spec and verifies openapi-typescript + tsc --noEmit
-just ci                   # full local CI parity including -race, coverage (+ coverage.html), and non-optimized error identity test
+just ci                   # full local CI parity: check gates, one -race run with coverage (+ coverage.html), build, non-optimized error identity test
 just bench                # measures command dispatch, input decoding, validation, and HTTP/CLI/MCP throughput & allocations
 just stress               # HTTP & mounted MCP saturation stress test with oha
 just load                 # constant-QPS HTTP & mounted MCP load test with latency correction (oha)

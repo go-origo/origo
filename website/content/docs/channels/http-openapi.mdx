@@ -10,9 +10,9 @@ The `web` package (`github.com/gowuwu/gowuwu/web`) compiles each command's HTTP 
 ```go
 srv := web.New(web.Config{
 	Addr:              ":8080",
-	Title:             "My API",
-	Version:           "0.4.0",
-	MaxBodyBytes:      1 << 20,          // default 1 MiB
+	Title:             "My API",         // default "API"
+	Version:           "0.4.0",          // default "0.0.0"
+	MaxBodyBytes:      1 << 20,          // default 1 MiB, JSON command bodies only
 	ReadHeaderTimeout: 5 * time.Second,  // default 5s
 	ReadTimeout:       30 * time.Second, // default 30s
 	IdleTimeout:       60 * time.Second, // default 60s
@@ -24,9 +24,21 @@ srv := web.New(web.Config{
 - `web.Handler(app)` builds the app and returns the `http.Handler` without opening a socket (handy for tests or mounting inside an outer router).
 - `web.Spec(app)` returns the prebuilt, deterministically ordered OpenAPI 3.1.0 JSON bytes (`core.Doc.OperationID` sets `operationId`, and `just openapi-codegen-check` validates TypeScript codegen via `openapi-typescript` and `tsc --noEmit`).
 - `Config.Middleware` wraps the entire mux (`Middleware[0]` outermost) for CORS, logging, or security headers.
-- Inside middleware or commands, call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)` to attach per-response headers across JSON, error, and raw responses.
-- Close an `.HTTP("GET /healthz")` chain with `.Handler(h)` to mount a raw `http.Handler` escape hatch that still runs attached HTTP middleware while staying omitted from OpenAPI specs.
+- Inside middleware or commands, call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)` to attach per-response headers across JSON, error, and raw responses. See [Response Headers](#response-headers).
+- Close an `.HTTP("GET /healthz")` chain with `.Handler(h)` to mount a raw `http.Handler` escape hatch that still runs attached HTTP middleware while staying omitted from OpenAPI specs. See [Raw Handlers](#raw-handlers).
 - `Config.OnReady(addr)` fires once the listener binds.
+
+### The OpenAPI Route (`/openapi.json`)
+
+By default every `web.Server` serves its OpenAPI 3.1.0 document at `GET /openapi.json`. The route is public: it runs inside `Config.Middleware` and `CrossOrigin`, but no command middleware or auth extension guards it, so anyone who reaches the server can read every documented path, parameter, and error code.
+
+- `OpenAPIPath: "/internal/openapi.json"` moves it. `OpenAPIPath: "-"` or `DisableOpenAPI: true` removes it, and `web.Spec(app)` still returns the document for codegen or tests.
+- To keep it but restrict it, check the path in a `Config.Middleware` (for example, require an internal network or a header).
+- `info.title` and `info.version` are required by OpenAPI 3.1.0. When `Config.Title` or `Config.Version` is empty, the document says `"API"` and `"0.0.0"`.
+
+<Callout type="warn">
+`web.Spec`, `web.Handler`, `Commands()`, and `Build()` all wait for the app's single `Build`. Never call them from an `OnBuild` or `OnOpenAPI` hook of the same app: the hook runs inside that `Build`, so the call waits for itself and deadlocks. A hook already gets what it needs as its argument (`*core.Info` or `*openapi.Document`).
+</Callout>
 
 ### Startup Banner
 
@@ -53,6 +65,33 @@ On `SIGINT` or `SIGTERM`:
 - **JSON bodies**: Commands with body fields require `Content-Type: application/json`, enforce `MaxBodyBytes`, and reject unknown keys.
 - **Custom outputs**: Tag output fields with `http:"status=201"` or `http:"status=200,201"`, `http:"header=Location"`, `http:"header=Set-Cookie"` (`*http.Cookie`), `http:"header=Content-Type" default:"text/csv"`, and `result:"*"`. Mixed tagged and untagged output fields fail `Build()`.
 
+## Response Headers
+
+Output fields tagged `http:"header=..."` are written only when they are non-zero, so an `int` 0 or a `false` sends no header. To send an explicit zero, use a pointer field:
+
+```go
+type Page struct {
+	Remaining *int  `http:"header=X-Remaining"` // &zero sends "X-Remaining: 0"; nil sends nothing
+	Partial   *bool `http:"header=X-Partial"`   // &no sends "X-Partial: false"
+	Items     []Item `result:"*"`
+}
+```
+
+A nil pointer falls back to the field's `default:"..."` tag, if any.
+
+Headers set with `core.SetResponseHeader` and `core.AddResponseHeader` reach every reply: success, `4xx`, and `5xx`. On an error reply they are applied first and the error's own header fields after, so a header the error declares wins. For example, a middleware that sets `Retry-After: 999` still sends `Retry-After: 60` when it returns:
+
+```go
+type TooManyCalls struct {
+	core.Limited[TooManyCalls]
+	RetryAfter int `http:"header=Retry-After"`
+}
+```
+
+## Raw Handlers
+
+`.Handler(h)` hands the request to `h` untouched after the chain's HTTP middleware runs. `web` reads no body for it, so `MaxBodyBytes` does **not** apply: a raw handler that reads `r.Body` must cap it itself, for example with `http.MaxBytesReader(w, r.Body, 1<<20)`. Middleware and resolver inputs on a raw handler must come from the query, headers, or cookies; a body field fails `Build()` because it would consume the body.
+
 ## RFC 9457 Problem Details (`application/problem+json`)
 
 Errors serialize via pooled `bytes.Buffer` and `*jsontext.Encoder` instances into RFC 9457 responses:
@@ -66,6 +105,8 @@ Errors serialize via pooled `bytes.Buffer` and `*jsontext.Encoder` instances int
   "errors": [{ "field": "title", "message": "is required" }]
 }
 ```
+
+Requests that match no route also get problem details. The mux's own `404` has `"code": "not_found"`, and its `405` has `"code": "method_not_allowed"` plus the `Allow` header. A `HEAD` request gets the status and headers without a body. What a command, a raw handler, or a mounted channel (MCP, WebSocket) writes is never rewritten.
 
 ## Interactive Docs (`SwaggerUI` & Custom Renderers)
 

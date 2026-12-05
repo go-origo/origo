@@ -36,7 +36,7 @@ Look at `todoapp --help`. If `main()` connects to a database eagerly before `app
 
 ### Context
 
-Commands run over HTTP, CLI, MCP, and in-process `Call`. Hardcoding HTTP status codes like `404` or `409` into domain errors couples business packages to `net/http`, forcing edits across every error type whenever another transport joins.
+Commands run over HTTP, CLI, MCP, WebSocket, gRPC, Cron, and in-process `Call`. Hardcoding HTTP status codes like `404` or `409` into domain errors couples business packages to `net/http`, forcing edits across every error type whenever another transport joins.
 
 ### Decision
 
@@ -60,7 +60,7 @@ Commands run over HTTP, CLI, MCP, and in-process `Call`. Hardcoding HTTP status 
 
 ### Context
 
-`gowuwu` ships three built-in channels (`web`, `cli`, `mcp`) while preventing external packages from forging half-wired custom transports that skip tag checks, schema generation, or security rules.
+`gowuwu` ships first-party channels (`web`, `cli`, `mcp`, `cron`, `ws`, and the nested-module `grpc`) while preventing external packages from forging half-wired custom transports that skip tag checks, schema generation, or security rules.
 
 ### Decision
 
@@ -162,6 +162,7 @@ Middleware and commands can declare the same `json` field name, such as `teamId`
   - Outside fields (`header`, `cookie`, `flag`) in middleware or resolvers **cannot also carry a `json` tag**, blocking untrusted body or MCP arguments from spoofing credentials or headers.
   - **Shared-field + `InTransform` guard**: If two different input types share a `json` field name and **either** type implements `InTransform(context.Context) error`, `Build()` fails and directs the developer to use a `Resolver` instead.
 - Inside `call.fill`, `ext` resolver values are written both before and after `InTransform` so `InTransform` can never forge or erase trusted resolver outputs.
+- **Same input type in middleware and command** (INFO-01): the guard above only compares *different* types, so one type may serve both. Its `InTransform` then runs once per fill: with the context the middleware receives, and again with the context the middleware passes to `next`. `InTransform` must therefore be deterministic and must not read context values a middleware can add or replace; otherwise the middleware checks one value and the command runs on another. Caller-dependent values belong in a `Resolver`. This is documented, not enforced: `Build()` cannot see what `InTransform` reads.
 
 ### Rationale & Alternatives
 
@@ -175,20 +176,26 @@ Middleware and commands can declare the same `json` field name, such as `teamId`
 
 ### Context
 
-Signatures carry declared failures at compile time through `type Result[L failures] interface{ error }`. That choice hits a Go 1.27.4 compiler quirk. Returning a `Result[L]` generic call straight from a wrapper returning `error` (e.g., `return f(ctx, in)`) can break interface identity, causing `==`, `errors.Is`, `errors.AsType`, or type assertions to fail under non-optimized compilation (`-gcflags="all=-N -l"`).
+Signatures carry declared failures at compile time through `type Result[L failures] interface{ error }`. That choice hits a Go 1.27.4 compiler bug, isolated in [`docs/reproducers/go127-result-identity`](reproducers/go127-result-identity/README.md):
+
+- Inside a **generic** function, an `N:1` conversion of a multi-value call (`return f(ctx, in)` from a function returning `(O, error)`, or the named-result form `out, err = f(ctx, in); return`) leaves the `Result[L]` itab in the returned `error` when `L` involves a type parameter. `multiExpr` in `cmd/compile/internal/noder/reader.go` keeps an `OCONVNOP` where `exprConv` would emit `OCONVIFACE`.
+- The `error` then fails `==`, `errors.Is`, direct type assertions, and `errors.AsType` against the original value, while `%T`, `reflect.TypeOf`, and `errors.As` still look right. `nil` is unaffected.
+- In the isolated reproducer, the bug shows with default optimization and with `-gcflags="all=-N -l"`. Single-value forwarding (`return m(in)`) and non-generic multi-value forwarding are not affected.
 
 ### Decision
 
-- Every framework call site that invokes a generic function returning `Result[L]` and returns `error` (`core/app.go` middleware wrapper, `core/app.go` resolver wrapper, `core/command.go` command wrapper) **must assign the result to a local variable before returning**:
+- Every framework call site that forwards a generic `(O, Result[L])` call as `(O, error)` (`core/app.go` middleware and resolver wrappers, `core/command.go` command wrapper) **must bind the results with a short declaration first**, so the return takes the `N:N` path that emits `runtime.typeAssert`:
   ```go
   out, failed := f(ctx, in)
   return out, failed
   ```
-- [`core/error_identity_test.go`](../core/error_identity_test.go) (`TestErrorIdentity`) tests `nil`, value failures, wrapped pointer failures, and untyped sentinel errors across commands, resolvers, `With`, `WithHTTP`, `WithCLI`, and `WithMCP`.
-- Both `Justfile` (`just ci`) and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) run:
+- [`core/error_identity_test.go`](../core/error_identity_test.go) (`TestErrorIdentity`) tests `nil`, value failures, wrapped pointer failures, and untyped sentinel errors across commands, resolvers, `With`, and every channel's per-channel middleware. `examples/todoapp`, `examples/grpcapp`, and `grpc/` have their own `TestErrorIdentity`.
+- Both `Justfile` (`just ci`) and GitHub Actions (`.github/workflows/ci.yml`, `.github/workflows/release.yml`) run, in each module:
   ```bash
   go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
   ```
+- `cmd/gowuwu-check` (`just check-commands`) flags the direct `return f(...)` form wherever the returned `Result` mentions a type parameter and the function returns `error` in that position. It does not flag the named-result assignment form; `TestErrorIdentity` covers that.
+- The reproducer's `TestDirectReturnIdentityMismatch` asserts the broken behavior, so it starts failing on a fixed toolchain. That is the signal to drop this rule.
 
 ### Rationale & Alternatives
 

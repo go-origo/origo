@@ -40,7 +40,7 @@ Did you mean:
   todo list   List todos
 ```
 
-The process exits with `2` (`CategoryInvalid`).
+The process exits with `2` (`CategoryInvalid`). The list is part of the returned error, so it is plain text even on a TTY: what prints the error decides how it looks. An unknown flag gets the same treatment: `unknown flag --titel (did you mean --title?)`.
 
 ## Custom Color Schemes
 
@@ -80,7 +80,7 @@ Raw escapes must be a single SGR sequence (`ESC [` digits and `;`, ending in `m`
 | `Required` | `required` markers and confirmation prompts |
 | `Muted` | Descriptions and hints |
 | `Border` | Box borders |
-| `SuggestHead` | "Did you mean" heading |
-| `SuggestCmd` | Suggested commands |
+| `SuggestHead` | Kept for compatibility; suggestions are plain text in the error |
+| `SuggestCmd` | Kept for compatibility; suggestions are plain text in the error |
 
 To tweak a copy of the built-in palette, start from `cli.DefaultColorScheme(ld)`.

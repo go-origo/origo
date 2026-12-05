@@ -58,6 +58,14 @@ type CreateInput struct {
 
 Use explicit numbers for published APIs. Without tags, fields receive numbers in declaration order starting at 1. Adding a field before an existing field or reordering fields can break wire compatibility. Keep each published number with its field and avoid reusing removed numbers.
 
+### Unknown fields
+
+Requests with fields the message doesn't define fail with `InvalidArgument` (`unknown protobuf fields`), in nested messages too, the same way HTTP and MCP reject unknown JSON keys. A client built from a newer `.proto` must not get its new fields silently dropped. If you roll out schema changes client-first and want old servers to ignore new fields, opt in:
+
+```go
+grpc.New(grpc.Config{AllowUnknownFields: true})
+```
+
 Each message must use either all explicit numbers or all implicit numbers. The app rejects duplicate numbers and the reserved range 19000–19999. Request messages include JSON fields from the command, its gRPC middleware, and its resolvers. Header-bound fields are excluded from numbering.
 
 ## Go and protobuf types

@@ -38,6 +38,8 @@ For every invocation, `core` prepares inputs in this fixed order:
   <code>Resolver</code> instead.
 </Callout>
 
+The guard doesn't apply when middleware and the command use the **same** input type. Then `InTransform` runs once per input: first for the middleware, with the context the middleware receives, and again for the command, with the context the middleware passed to `next`. Keep it deterministic: derive fields only from the input itself, never from context values a middleware may add or replace (the user, a tenant, a clock). Otherwise the middleware checks one value and the command runs on another. Anything that depends on the caller belongs in a `Resolver`.
+
 ## Built-in Validation Rules (41)
 
 All 41 built-in rules compile during `Build()` and traverse nested structs, pointers, slices, and arrays with pointer and slice cycle protection:

@@ -23,11 +23,13 @@ For an address like `.CLI("todo create")`:
 
 - **Named flags**: `--title Milk`, `--title=Milk`, boolean `--dry-run`, repeatable slice flags (`--tags a --tags b`), and Go durations (`--wait 1m30s`). Slice types that implement `encoding.TextUnmarshaler` take a single value instead of repeating.
 - **Single-dash tokens**: `-title Milk` works like `--title Milk`. Any `-<letter>...` token is a flag, so a typo like `-titel` fails with `unknown flag` instead of becoming a value. Tokens starting with a digit or `.` (`-5`, `-.5`, `-1h`) stay positional values.
+- **Typo suggestions**: An unknown flag close to a real one (case-insensitive, up to two edits) names it: `unknown flag --titel (did you mean --title?)`.
 - **Positional fallback**: Arguments without `--` fill non-outside normal fields in order. **Command-own struct fields always precede middleware-only fields** so adding a logging or environment flag in middleware never shifts a command's positional parameters.
 - **`--` separator**: Everything after `--` is treated strictly as positional argument values, even if starting with `--`.
 - **Outside flags** (`http:"header=..."`, `cli:"flag=..."` when marked outside, or non-JSON fields): Accepted only via their explicit `--flag` name, never positionally.
 - **Case-insensitive conflict guard**: Duplicate flag names (case-insensitive) or user flags named `--help` / `-h` fail `Build()`.
 - **Reserved commands**: Top-level `"help"` is always reserved. Top-level `"mcp"` is reserved whenever the `mcp` channel is attached.
+- **Every problem at once**: `Build()` reports all of these CLI errors together (joined with `errors.Join`), each with its `file:line`, instead of stopping at the first.
 
 ## Confirmation Prompts & Custom Formatting
 
@@ -36,7 +38,9 @@ For an address like `.CLI("todo create")`:
 
 ## Help Output & Exit Codes
 
-Built-in help responds to `help`, `--help`, `-h`, `-help`, `todo --help`, and `todo create --help` without running commands or opening network connections. Styling, typo suggestions, and color themes are covered in [Help & Theming](/docs/channels/cli-styling).
+Built-in help responds to `help`, `--help`, `-h`, `-help`, `todo --help`, and `todo create --help` without running commands or opening network connections. `help --help` (or `help -h`) shows the app help, and `help todo create --help` is the same as `help todo create`. Styling, typo suggestions, and color themes are covered in [Help & Theming](/docs/channels/cli-styling).
+
+Error messages from the CLI channel (`unknown command`, `unknown flag`, `invalid_args`) are plain text: they never carry ANSI color, even on a TTY, so logs and `err.Error()` stay clean. Arguments echoed back in them have escape sequences and control characters stripped.
 
 Map returned errors to process exit statuses with `core.ExitCode(err)`:
 

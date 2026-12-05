@@ -36,7 +36,7 @@ Call `Build()` once. It inspects struct tags and compiles input plans, dependenc
 
 ## Design Pillars
 
-- **Single Execution Pipeline**: Resolvers, `InTransform`, validation, `Validate()`, and typed failures behave identically over HTTP, CLI, MCP, and programmatic `Command.Call`.
+- **Single Execution Pipeline**: Resolvers, `InTransform`, validation, `Validate()`, and typed failures behave identically over HTTP, CLI, MCP, WebSocket, gRPC, Cron, and programmatic `Command.Call`.
 - **Fail-Closed Defaults**: Clients can never pass `ext:"..."` values. JSON-accepting endpoints and tools reject unknown keys, undeclared errors turn into safe `500` internal errors, and `Set` + `OnBuild` enforce build-time rules.
 - **Commands and Transports Only**: `gowuwu` runs commands and channels while databases, mailers, and queues stay plain Go structs passed to your services.
 - **Build-Time Compilation, Fast Hot Paths**: Tag parsing, validation trees, OpenAPI specs, and MCP tool schemas build once during `Build()`.
