@@ -17,6 +17,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
 	reflectionv1 "google.golang.org/grpc/reflection/grpc_reflection_v1"
@@ -79,25 +80,31 @@ func echoApp(cfg Config) (*testApp, *Server) {
 
 func connect(t *testing.T, app *testApp, s *Server) *grpc.ClientConn {
 	t.Helper()
+	return connectWithCredentials(t, app, s, insecure.NewCredentials())
+}
+
+func connectWithCredentials(t *testing.T, app *testApp, s *Server, creds credentials.TransportCredentials, opts ...grpc.DialOption) *grpc.ClientConn {
+	t.Helper()
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}
 	listener := bufconn.Listen(1 << 20)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- s.serve(ctx, listener) }()
+	go func() { done <- s.ServeListener(ctx, listener) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Error(err)
 		}
 	})
-	cc, err := grpc.NewClient("passthrough:///test",
+	opts = append(opts,
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return listener.DialContext(ctx)
 		}),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(creds),
 	)
+	cc, err := grpc.NewClient("passthrough:///test", opts...)
 	if err != nil {
 		t.Fatal(err)
 	}

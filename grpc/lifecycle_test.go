@@ -44,7 +44,7 @@ func TestShutdown(t *testing.T) {
 			}
 			listener := bufconn.Listen(1 << 20)
 			served := make(chan error, 1)
-			go func() { served <- s.serve(serverCtx, listener) }()
+			go func() { served <- s.ServeListener(serverCtx, listener) }()
 			cc, err := grpc.NewClient("passthrough:///test",
 				grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 					return listener.DialContext(ctx)
