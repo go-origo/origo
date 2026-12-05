@@ -3,10 +3,49 @@
 @import 'fumadocs-ui/css/preset.css';
 
 html {
-  scrollbar-gutter: stable;
+    scrollbar-gutter: stable;
 }
 
-html > body[data-scroll-locked] {
-  margin-right: 0px !important;
-  --removed-body-scroll-bar-size: 0px !important;
+html>body[data-scroll-locked] {
+    margin-right: 0px !important;
+    --removed-body-scroll-bar-size: 0px !important;
+}
+
+.docs-content {
+    font-size: 0.975rem;
+    line-height: 1.7;
+}
+
+.docs-content h2 {
+    margin-block-start: 2rem;
+    padding-block-start: 0.9rem;
+    border-block-start: 1px solid var(--color-fd-border);
+    letter-spacing: -0.025em;
+}
+
+.docs-content :where(p, li, td) a:not([class]) {
+    color: var(--color-fd-primary);
+    text-underline-offset: 0.2em;
+}
+
+.docs-content table {
+    width: 100%;
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.5;
+}
+
+.docs-content :is(th, td) {
+    padding: 0.7rem 0.8rem;
+    vertical-align: top;
+}
+
+.docs-content :is(thead, tbody tr:nth-child(even)) {
+    background: var(--color-fd-card);
+}
+
+.docs-content>h2:first-child {
+    margin-block-start: 0.8rem;
+    padding-block-start: 0;
+    border-block-start: 0;
 }

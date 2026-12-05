@@ -3,20 +3,35 @@ title: Model Context Protocol (mcp)
 description: Expose commands, resources, and prompts over MCP 2025-03-26 JSON-RPC 2.0 on stdio and Streamable HTTP with batches, structured outputs, Origin checks, and TTL/LRU sessions.
 ---
 
-The `mcp` package (`github.com/gowuwu/gowuwu/mcp`) implements **MCP `2025-03-26`** JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`) across both stdio (`<app> mcp`) and Streamable HTTP.
+## Register a tool
 
 ```go
-mcp.New(mcp.Config{
-	Path:              "/mcp",           // mounts onto web's mux during Build(), "" skips mounting
-	Name:              "my-service",     // reported in initialize serverInfo
-	Version:           "0.4.0",
-	AllowedOrigins:    []string{"https://app.example.com"},
-	RequireInitialize: true,             // requires Mcp-Session-Id after initialize
-	SessionTTL:        30 * time.Minute, // idle expiration for HTTP sessions
-	Resources:         resources,        // exposed via resources/list and resources/read
-	Prompts:           prompts,          // exposed via prompts/list and prompts/get
-})
+app := core.New(App{},
+	web.New(web.Config{}),
+	mcp.New(mcp.Config{Path: "/mcp", Name: "todos"}),
+)
+
+app.MCP("todo_create").
+	Doc(core.Doc{Summary: "Create a todo"}).
+	Command(createTodo)
 ```
+
+On an app built as `./todos`, list tools over stdio.
+
+```bash
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | ./todos mcp
+```
+
+Or start `./todos` and send the same request over Streamable HTTP.
+
+```bash
+curl -sS http://localhost:8080/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+These examples use the default `RequireInitialize: false`. See [MCP configuration](/docs/configuration#mcp-mcpconfig) for sessions, resources, and prompts.
 
 ## Two Transports, One Tool Graph
 

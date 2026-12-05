@@ -25,12 +25,26 @@ func (a *Auth[S]) Public() *S { return a.Set(publicKey{}, true) }
 
 ## Resolvers (`ext:"name"`)
 
-Resolvers inject server-trusted values derived from request inputs, outside headers/cookies/flags, or other resolvers:
+Register a constant with `Decorate` and request it with an `ext` tag.
 
-- **Per-call memoization**: Even if multiple middlewares and the command depend on the same `ext:"auth"` field, the resolver runs at most once per call.
-- **Cycle rejection**: Circular resolver dependencies are detected and rejected during `Build()`.
-- **Non-forgeable**: Client inputs cannot supply `ext` fields. Nested non-`ext` structs also cannot embed types registered only as resolvers.
-- **Static decoration (`Decorate`)**: Call `app.Decorate("build_info", BuildInfo{...})` in `Setup` (or on `App`) as a shorthand for constant resolvers. Use a distinct named Go struct type rather than bare primitives like `string` or `int`, because the anti-forging rule rejects client fields that share a registered resolver output type.
+```go
+type BuildInfo struct{ Revision string }
+
+type VersionInput struct {
+	Build BuildInfo `ext:"build_info"`
+}
+
+func Version(_ context.Context, in VersionInput) (string, core.NoErrors) {
+	return in.Build.Revision, nil
+}
+```
+
+```go
+app.Decorate("build_info", BuildInfo{Revision: "abc123"})
+app.CLI("version").Command(Version)
+```
+
+Use a distinct named type for each injected value. Client input cannot supply a registered resolver type, even inside another struct. Use `Resolver` when you need to compute the value per invocation. Each resolver runs at most once per call, and `Build()` rejects dependency cycles.
 
 ## Response Headers & Lazy Startup
 

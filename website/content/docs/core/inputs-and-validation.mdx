@@ -3,20 +3,40 @@ title: Inputs & Validation
 description: Strict field binding, InTransform guards, 41 built-in recursive validation rules, Validate hooks, and time.Duration support.
 ---
 
-## Strict Input Field Rules
+## Bind input fields
 
-Every exported field on an input struct (commands, middleware, and resolvers) must declare where its value comes from:
+```go
+type CreateTodo struct {
+	Title string `json:"title" validate:"required,max=100"`
+	Team  int    `http:"path=team"`
+}
+```
 
-- `json:"name"`: JSON payload, MCP argument, or CLI flag (`omitempty` optional)
-- `http:"path|query|body|header=...|cookie=..."`: HTTP-specific source (`omitempty` rules apply to optional text fields)
-- `cli:"flag=..."`: custom CLI flag name
-- `mcp:"header=..."`: HTTP header on Streamable HTTP MCP requests
-- `ws:"header=..."` or `ws:"cookie=..."`: WebSocket handshake header or cookie
-- `grpc:"field=N"` or `grpc:"header=..."`: protobuf field number or incoming gRPC metadata
-- `ext:"resolverName"`: server-side resolver value (never accepted from clients)
-- `json:"-"`: internal field computed by `InTransform` or methods (never exposed to clients)
+Every exported input field needs a source tag. The same rule applies to commands, middleware, and resolvers.
+
+| Source | Example | Reads from |
+| --- | --- | --- |
+| Shared input | `json:"title"` | JSON body, MCP arguments, CLI flags |
+| HTTP | `http:"path=team"` | Path, query, body, header, or cookie |
+| CLI | `cli:"flag=task-title"` | Named flag |
+| MCP | `mcp:"header=Authorization"` | Streamable HTTP header |
+| WebSocket | `ws:"cookie=session"` | Handshake header or cookie |
+| gRPC | `grpc:"field=1"` | Protobuf field, or metadata with `header=...` |
+| Resolver | `ext:"viewer"` | Server-side value |
+| Internal | `json:"-"` | Go code, such as an input transform |
 
 Missing tags, malformed tags (even for unattached channels), duplicate case-insensitive names, or placing `ext:"..."` inside nested structs fail `Build()`.
+
+## Normalize before validation
+
+```go
+func (in *CreateTodo) InTransform(context.Context) error {
+	in.Title = strings.TrimSpace(in.Title)
+	return nil
+}
+```
+
+With this transform, `"  "` becomes an empty title and fails `required`.
 
 ## Execution Order Per Call
 
@@ -53,9 +73,14 @@ All 41 built-in rules compile during `Build()` and traverse nested structs, poin
 
 ## Cross-Field Validation (`Validate`)
 
-Implement `Validate(context.Context) error` to validate relationships across fields:
+Implement `Validate(context.Context) error` for checks that need more than a tag.
 
 ```go
+type WindowInput struct {
+	Start time.Duration `json:"start" validate:"gte=0s"`
+	End   time.Duration `json:"end" validate:"gt=0s"`
+}
+
 func (in *WindowInput) Validate(context.Context) error {
 	if in.End <= in.Start {
 		return core.ValidationErrors(core.FieldError{

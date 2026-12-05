@@ -12,14 +12,18 @@ type App struct {
 	core.Core[App]
 }
 
-app := core.New(App{}, web.New(...), cli.New(...), mcp.New(...))
+app := core.New(App{}, web.New(web.Config{}))
 ```
 
-Every chain starts from the app or a branch and **must close** with `.Command(fn)`, `.Branch()`, or raw `.Handler(h)`:
+Start from the app or a branch. Close the chain with `Command`, `Branch`, or `Handler`.
 
-- **Immutable chain nodes**: Methods like `.HTTP(...)`, `.CLI(...)`, `.MCP(...)`, `.Cron(...)`, `.WS(...)`, `.GRPC(...)`, `.With(...)`, `.WithHTTP(...)`, `.WithCLI(...)`, `.WithMCP(...)`, `.WithCron(...)`, `.WithWS(...)`, `.WithGRPC(...)`, `.Doc(...)`, and `.Set(...)` return a derived node.
-- **Closed by `Branch()`, `Command(fn)`, or `Handler(h)`**: Reusing a chain node twice or leaving a chain/branch unclosed fails `Build()` with exact source `file:line` diagnostics. `.Doc` supports `Summary`, `Description`, and `OperationID`.
-- **Frozen after `Build()`**: Attempting to add commands, middleware, resolvers, or hooks after `Build()` panics with the caller site.
+```go
+api := app.HTTP("/v1").Branch()
+api.HTTP("GET /todos/{id}").Command(readTodo)
+api.HTTP("POST /todos").Command(createTodo)
+```
+
+Each registration method returns a new chain node. `Build()` reports the source line for a reused node or an unclosed chain. Finish registering commands, resolvers, and hooks before calling `Build()`.
 
 <Callout type="warn">
   Channel-scoped middleware (<code>.WithHTTP</code>, <code>.WithCLI</code>, <code>.WithMCP</code>,{' '}
@@ -42,11 +46,15 @@ Every chain starts from the app or a branch and **must close** with `.Command(fn
 Inside middleware, call `next(ctx)` at most once per step. Sequential retries after failures are allowed, while concurrent `next(ctx)` calls fail closed:
 
 ```go
-app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
-	// before command
-	err := next(ctx)
-	return err
-})
+func logCall(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	start := time.Now()
+	defer func() { slog.InfoContext(ctx, "command finished", "elapsed", time.Since(start)) }()
+	return next(ctx)
+}
+```
+
+```go
+app.HTTP("GET /todos/{id}").WithHTTP(logCall).Command(readTodo)
 ```
 
 To inspect which channel and command are running inside middleware or resolvers, call `cur := core.Current(ctx)`; check `cur.Command != nil` before using it, since it is nil outside a running command.

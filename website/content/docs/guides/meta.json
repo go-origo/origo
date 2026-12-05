@@ -1,7 +1,6 @@
 {
   "title": "Guides & Reference",
   "pages": [
-    "testing-and-benchmarks",
-    "architecture-decisions"
+    "testing-and-benchmarks"
   ]
 }

@@ -1,128 +1,128 @@
 ---
-title: Quick Start
-description: Install gowuwu and build a single command graph exposed over HTTP, CLI, MCP, and direct Go Call.
+title: Quickstart
+description: Run the same Go command from HTTP, the terminal, MCP, and a typed Go call.
 ---
 
-<Steps>
-  <Step>
-    ### Install gowuwu (Go 1.27+)
+## Create a module
+
+```bash
+mkdir hello-gowuwu
+cd hello-gowuwu
+go mod init example.com/hello
+go get github.com/gowuwu/gowuwu
+```
+
+## Register a command
+
+Save this as `main.go`. The `json` tag names the HTTP body field, CLI flag, and MCP argument.
+
+```go title="main.go"
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+
+	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/core"
+	"github.com/gowuwu/gowuwu/mcp"
+	"github.com/gowuwu/gowuwu/web"
+)
+
+type App struct{ core.Core[App] }
+
+type GreetInput struct {
+	Name string `json:"name" validate:"required,max=40"`
+}
+
+type Greeting struct {
+	Message string `json:"message"`
+}
+
+func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
+	return Greeting{Message: "Hello, " + in.Name + "!"}, nil
+}
+
+func main() {
+	app := core.New(App{},
+		web.New(web.Config{Addr: ":8080", Title: "Greetings"}),
+		cli.New(cli.Config{}),
+		mcp.New(mcp.Config{Name: "greetings"}),
+	)
+
+	app.HTTP("POST /greet").CLI("greet").MCP("greet").
+		Doc(core.Doc{Summary: "Greet someone by name"}).
+		Command(Greet)
+
+	if err := app.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(core.ExitCode(err))
+	}
+}
+```
+
+## Run it
+
+<Tabs items={['HTTP', 'CLI', 'MCP']}>
+  <Tab value="HTTP">
+    Start the server.
 
     ```bash
-    go get github.com/gowuwu/gowuwu
+    go run .
     ```
-  </Step>
 
-  <Step>
-    ### Declare Your App Struct
+    From a second terminal, call the route and fetch its OpenAPI document.
 
-    Embed `core.Core[App]` (and any custom extensions embedding `core.Ext[S]`):
-
-    ```go
-    package app
-
-    import (
-    	"github.com/gowuwu/gowuwu/core"
-    	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
-    )
-
-    type App struct {
-    	core.Core[App]
-    	auth.Auth[App] // adds .WithAuth(), .WithRole(), .Public(), ext:"auth"
-    }
-
-    func New(authCfg auth.Config, channels ...core.Channel) *App {
-    	return core.New(App{Auth: auth.New[App](authCfg)}, channels...)
-    }
-    ```
-  </Step>
-
-  <Step>
-    ### Write Transport-Agnostic Commands
-
-    Domain structs declare sources with `json`, `ext`, or channel tags, and errors in the return type:
-
-    ```go
-    type NewTodo struct {
-    	Title string    `json:"title" validate:"required,max=100"`
-    	User  auth.User `ext:"auth"` // populated by resolver, never from client input
-    }
-
-    func (in *NewTodo) InTransform(context.Context) error {
-    	in.Title = strings.TrimSpace(in.Title)
-    	return nil
-    }
-
-    type Created struct {
-    	Status   int    `http:"status=201"`
-    	Location string `http:"header=Location"`
-    	Todo     `result:"*"`
-    }
-
-    type NameTaken struct {
-    	core.Conflict[NameTaken] `code:"title_taken"`
-    	Name                     string `json:"name"`
-    }
-
-    func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err[NameTaken]) {
-    	// plain Go business logic
-    }
-    ```
-  </Step>
-
-  <Step>
-    ### Attach Channels and Run
-
-    ```go
-    func main() {
-    	a := app.New(
-    		auth.Config{FindUser: findUser},
-    		web.New(web.Config{Addr: ":8080", Title: "Todos", Version: "0.4.0"}),
-    		cli.New(cli.Config{}),
-    		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "0.4.0"}),
-    	)
-
-    	todo := &todos.Service{}
-    	v1 := a.HTTP("/v1").Branch()
-
-    	create := v1.HTTP("POST /todos").CLI("todo create").MCP("todo_create").
-    		Doc(core.Doc{Summary: "Create a todo"}).
-    		Command(todo.Create)
-
-    	// In-process call without going through any transport:
-    	// out, err := create.Call(auth.WithUser(ctx, user), todos.NewTodo{Title: "Milk"})
-    	_ = create
-
-    	if err := a.Run(); err != nil {
-    		fmt.Fprintln(os.Stderr, "error:", err)
-    		os.Exit(core.ExitCode(err))
-    	}
-    }
-    ```
-  </Step>
-</Steps>
-
-## Running the Reference `todoapp`
-
-See [`examples/todoapp`](https://github.com/gowuwu/gowuwu/tree/main/examples/todoapp) for the full multi-channel example:
-
-<Tabs items={['HTTP + OpenAPI', 'CLI', 'MCP (stdio)']}>
-  <Tab value="HTTP + OpenAPI">
     ```bash
-    # Starts HTTP server on :8080, OpenAPI 3.1 at /openapi.json, and MCP HTTP at /mcp
-    go run ./examples/todoapp
+    curl -sS http://localhost:8080/greet \
+      -H 'Content-Type: application/json' \
+      -d '{"name":"Ada"}'
+
+    curl -sS http://localhost:8080/openapi.json
     ```
   </Tab>
   <Tab value="CLI">
     ```bash
-    go run ./examples/todoapp --help
-    go run ./examples/todoapp todo create Milk --authorization ada
+    go run . greet --name Ada
+    go run . greet --help
     ```
   </Tab>
-  <Tab value="MCP (stdio)">
+  <Tab value="MCP">
+    Invoke the tool over stdio. The default configuration permits calls before initialization.
+
     ```bash
-    go run ./examples/todoapp mcp
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}' \
+      | go run . mcp
     ```
   </Tab>
 </Tabs>
 
-The demo accepts two tokens, `ada` (user) and `root` (admin); any other token gets `401 invalid_token`. They are for local runs only: set `TODOAPP_USER_TOKEN` and `TODOAPP_ADMIN_TOKEN` to secrets anywhere else.
+HTTP and CLI return this object. MCP includes it in `structuredContent`.
+
+```json
+{"message":"Hello, Ada!"}
+```
+
+<Callout type="info" title="Try an empty name">
+  Send <code>{"{}"}</code> over HTTP or run <code>go run . greet</code>. The same
+  <code>required</code> rule rejects both calls before <code>Greet</code> runs.
+</Callout>
+
+## Call it from Go
+
+Keep the command handle by assigning the registration chain to `greet`. After registering all commands, call `Build()` before invoking a command directly from a test or another Go function. `Run()` already builds the app for channel calls.
+
+```go
+if err := app.Build(); err != nil {
+	return err
+}
+
+out, err := greet.Call(ctx, GreetInput{Name: "Ada"})
+if err != nil {
+	return err
+}
+fmt.Println(out.Message)
+```
+
+See [composition](/docs/core/composition) for middleware and branches, or browse the [todo app](https://github.com/gowuwu/gowuwu/tree/main/examples/todoapp) for a larger application with auth, persistence, and scheduled jobs.

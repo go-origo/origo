@@ -3,7 +3,20 @@ title: Configuration
 description: Every channel option in one place, with defaults.
 ---
 
-Each channel takes a plain `Config` struct. Zero values select the defaults, so you only set what you change.
+Pass a `Config` when you attach each channel. Omitted fields use the defaults below.
+
+```go
+app := core.New(App{},
+	web.New(web.Config{
+		Addr:  ":9000",
+		Title: "Todos",
+		Docs:  &web.DocsConfig{},
+	}),
+	cli.New(cli.Config{Name: "Todos"}),
+)
+```
+
+This serves HTTP at `localhost:9000`, publishes the OpenAPI document at `/openapi.json`, and opens Swagger UI at `/docs`.
 
 ## HTTP (`web.Config`)
 

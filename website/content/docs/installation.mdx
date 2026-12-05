@@ -5,10 +5,14 @@ description: Requirements, module setup, and the optional tooling used by the re
 
 ## Requirements
 
-- **Go 1.27+**. gowuwu relies on `encoding/json/v2`, `errors.AsType`, `reflect.TypeFor`, and iterator APIs.
-- **Standard library only for the root module.** The optional gRPC channel adds grpc-go through a separate module.
+Check that you have Go 1.27 or later.
 
-## Add the Module
+```bash
+go version
+```
+The root module uses the standard library. The optional gRPC channel adds grpc-go through a separate module.
+
+## Add the module
 
 ```bash
 go mod init example.com/myapp
@@ -28,7 +32,7 @@ Import only the channels you use:
 
 For unary gRPC, install the separate module with `go get github.com/gowuwu/gowuwu/grpc`.
 
-## Static Checker
+## Check command registrations
 
 `gowuwu-check` flags exported command functions that are never registered and chain builders left unclosed:
 
@@ -38,6 +42,6 @@ go run github.com/gowuwu/gowuwu/cmd/gowuwu-check ./...
 
 Silence a deliberate case with `//gowuwu:ignore unregistered`.
 
-## Contributor Tooling (optional)
+## Contributor tools
 
 The repository's [`Justfile`](https://github.com/gowuwu/gowuwu/blob/main/Justfile) wraps the daily commands. `just check` needs [`just`](https://github.com/casey/just), `staticcheck`, and `golangci-lint` v2. See [Testing & Benchmarks](/docs/guides/testing-and-benchmarks).

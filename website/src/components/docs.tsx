@@ -34,14 +34,15 @@ export function Docs({
   ...props
 }: DocsProps) {
   const data = useFumadocsLoader({ tree });
+  const { links, ...layout } = baseOptions();
 
   return (
     <Provider {...props}>
-      <DocsLayout {...baseOptions()} tree={data.tree}>
+      <DocsLayout {...layout} tree={data.tree} links={links?.filter((link) => "external" in link && link.external)}>
         <DocsPage toc={toc}>
-          <DocsTitle>{title}</DocsTitle>
-          <DocsDescription>{description}</DocsDescription>
-          <div className="flex flex-row gap-2 items-center border-b -mt-4 pb-6">
+          <DocsTitle className="text-4xl font-bold tracking-tight sm:text-5xl">{title}</DocsTitle>
+          <DocsDescription className="mb-4 max-w-[62ch] text-base leading-relaxed sm:text-lg">{description}</DocsDescription>
+          <div className="flex flex-wrap items-center gap-2 border-b pb-4">
             <MarkdownCopyButton markdownUrl={markdownUrl} />
             <ViewOptionsPopover markdownUrl={markdownUrl} githubUrl={githubUrl} />
           </div>

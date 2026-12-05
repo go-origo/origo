@@ -3,23 +3,38 @@ title: HTTP & OpenAPI 3.1.0 (web)
 description: Serve typed commands over net/http with RFC 9457 errors, OpenAPI 3.1.0 generation, custom outputs, and graceful shutdown.
 ---
 
-The `web` package (`github.com/gowuwu/gowuwu/web`) compiles each command's HTTP view into a `net/http` handler and generates a fixed-order OpenAPI 3.1.0 specification.
+## Register an HTTP route
+
+```go
+type ReadTodo struct {
+	ID int `http:"path=id" validate:"gte=1"`
+}
+
+type Todo struct {
+	ID    int    `json:"id"`
+	Title string `json:"title"`
+}
+
+func Read(_ context.Context, in ReadTodo) (Todo, core.NoErrors) {
+	return Todo{ID: in.ID, Title: "Buy milk"}, nil
+}
+```
+
+```go
+app := core.New(App{}, web.New(web.Config{Title: "Todos"}))
+app.HTTP("GET /todos/{id}").Command(Read)
+```
+
+With the app running on the default port, try a valid ID and one that fails validation.
+
+```bash
+curl -i http://localhost:8080/todos/42
+curl -i http://localhost:8080/todos/0
+```
 
 ## Configuration & Server Lifecycle
 
-```go
-srv := web.New(web.Config{
-	Addr:              ":8080",
-	Title:             "My API",         // default "API"
-	Version:           "0.4.0",          // default "0.0.0"
-	MaxBodyBytes:      1 << 20,          // default 1 MiB, JSON command bodies only
-	ReadHeaderTimeout: 5 * time.Second,  // default 5s
-	ReadTimeout:       30 * time.Second, // default 30s
-	IdleTimeout:       60 * time.Second, // default 60s
-	ShutdownTimeout:   10 * time.Second, // default 10s
-	OpenAPIPath:       "/openapi.json",  // "-" disables the route, while web.Spec(app) still works
-})
-```
+See [web.Config](/docs/configuration#http-webconfig) for defaults, body limits, and timeouts.
 
 - `web.Handler(app)` builds the app and returns the `http.Handler` without opening a socket (handy for tests or mounting inside an outer router).
 - `web.Spec(app)` returns the prebuilt, deterministically ordered OpenAPI 3.1.0 JSON bytes (`core.Doc.OperationID` sets `operationId`, and `just openapi-codegen-check` validates TypeScript codegen via `openapi-typescript` and `tsc --noEmit`).

@@ -5,7 +5,7 @@ description: Transport-agnostic failure categories, Result[L] signatures, HTTP/C
 
 ## Embedding Failure Categories
 
-Define public errors as structs embedding one of 8 category types from `core`:
+Define public errors as structs embedding one of the domain error categories from `core`:
 
 ```go
 type TodoNotFound struct {
@@ -41,7 +41,12 @@ func (e NameTaken) Error() string { return fmt.Sprintf("%q is taken", e.Name) }
 Commands, middleware, and resolvers declare their public errors in the function signature using `core.NoErrors` or `core.Err[A]` through `core.Err8[A, ..., H]`:
 
 ```go
-func (s *Service) Create(ctx context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken])
+func (s *Service) Create(ctx context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken]) {
+	if s.titleExists(in.Title) {
+		return Created{}, NameTaken{Name: in.Title}
+	}
+	return s.save(ctx, in), nil
+}
 ```
 
 - Returning an undeclared error, a typed-nil failure, or a panic logs via `slog` and reaches external transports as `core.Internal`.

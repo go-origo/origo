@@ -3,19 +3,25 @@ title: Command Line (cli)
 description: Expose commands with named flags, positional fallback, -- handling, built-in help, indented JSON output, and deterministic exit codes.
 ---
 
-The `cli` package (`github.com/gowuwu/gowuwu/cli`) turns `.CLI(...)` addresses into subcommands parsed directly from `os.Args[1:]`.
+## Register a subcommand
 
 ```go
-cli.New(cli.Config{
-	In:  os.Stdin,  // default: os.Stdin
-	Out: os.Stdout, // default: os.Stdout
-	Err: os.Stderr, // default: os.Stderr
-	Yes: false,     // set true to skip interactive confirmations globally
-	NoColor: false, // force plain help output
-	Name: "",       // help overview title; default "gowuwu CLI"
-	ColorScheme: nil, // custom theme, see Help & Theming
-})
+type CreateTodo struct {
+	Title string   `json:"title" validate:"required"`
+	Tags  []string `json:"tags,omitempty"`
+}
+
+app := core.New(App{}, cli.New(cli.Config{Name: "Todos"}))
+app.CLI("todo create").Command(createTodo)
 ```
+
+| To pass… | Run |
+| --- | --- |
+| A named flag | `./todos todo create --title Milk` |
+| A positional title | `./todos todo create Milk` |
+| Multiple tags | `./todos todo create Milk --tags errands --tags home` |
+| A title that starts with dashes | `./todos todo create -- --draft` |
+| Help for the command | `./todos todo create --help` |
 
 ## Parsing Rules & Flag Priority
 
@@ -33,8 +39,28 @@ For an address like `.CLI("todo create")`:
 
 ## Confirmation Prompts & Custom Formatting
 
-- **Confirmation prompts (`cli.Confirm` / `CLIConfirm`)**: Attach a static prompt on a branch or command via `Set(cli.Confirm, "Delete all todos?")`, or implement `CLIConfirm(context.Context) string` on an input type (returning `""` skips the prompt unless a `cli.Confirm` prompt is set: a branch or command `cli.Confirm` acts as a minimum safety floor, so its static prompt still runs when `CLIConfirm` returns `""`). Prompts run after authentication and validation, automatically add a `--yes` flag (also controllable via `cli.Config{Yes: true}`; an explicit `--yes=false` overrides `Config.Yes` and prompts), fail `Build()` if a field already claims `yes`, and abort with `CategoryInvalid` (`core.ExitCode` `2`) when declined. Prompts always end in ` [y/N]: `, have escape sequences and control characters stripped, read at most 1 KiB of input, and return the context error if the context is canceled while waiting.
-- **Custom output (`CLIFormat`)**: Output types (or `result:"*"` payloads) implementing `CLIFormat(io.Writer) error` write custom terminal formatting instead of indented JSON, while typed nil pointers fall back to JSON `"null"`.
+Ask for confirmation after authentication and validation.
+
+```go
+app.CLI("todo clear").
+	Set(cli.Confirm, "Delete all todos?").
+	Command(clearTodos)
+```
+
+```bash
+./todos todo clear
+./todos todo clear --yes
+```
+
+| To… | Use |
+| --- | --- |
+| Build a prompt from input | `CLIConfirm(context.Context) string` |
+| Keep a fallback prompt | `Set(cli.Confirm, "...")` supplies it when `CLIConfirm` returns an empty string |
+| Auto-accept | `--yes` or `cli.Config{Yes: true}` |
+| Force a prompt despite the config | `--yes=false` |
+| Format output yourself | `CLIFormat(io.Writer) error` on the output or its `result:"*"` payload |
+
+A declined prompt exits with status `2`. Prompts reserve the `yes` flag, strip control characters, and read up to 1 KiB. Cancellation returns the context error. A typed nil output still renders as JSON `null`.
 
 ## Help Output & Exit Codes
 

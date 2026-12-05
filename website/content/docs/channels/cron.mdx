@@ -32,8 +32,14 @@ A single command can expose `.HTTP(...)`, `.CLI(...)`, `.MCP(...)`, and `.Cron(.
 
 `cron.ParseSchedule(spec)` supports two formats:
 
-- **Standard 5-field expressions** (`minute hour day-of-month month day-of-week`): supports ranges (`1-5`), steps (`*/15`, `0-30/10`), comma lists (`1,15`), and day-of-week `0` or `7` for Sunday. `Next()` handles leap years and daylight-saving transitions safely in `Config.Location`.
-- **Macros**: `@every <duration>` (positive Go durations parsed by `time.ParseDuration`), `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, and `@annually`.
+| Schedule | Runs |
+| --- | --- |
+| `@every 15m` | Every 15 minutes by elapsed time |
+| `0 9 * * 1-5` | Weekdays at 09:00 in `Config.Location` |
+| `*/15 * * * *` | At minutes 00, 15, 30, and 45 |
+| `@daily` or `@midnight` | At midnight in `Config.Location` |
+
+Five-field expressions use `minute hour day-of-month month day-of-week`. Use `0` or `7` for Sunday. The parser also accepts `@hourly`, `@weekly`, `@monthly`, `@yearly`, and `@annually`.
 
 ## Fail-Closed Build Rules & Coordinated Shutdown
 
