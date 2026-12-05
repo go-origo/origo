@@ -22,14 +22,20 @@ test-race:
 [doc("Run tests with race detection and atomic coverage reporting (text + coverage.html).")]
 [group("Testing")]
 test-cover:
-    go test -race -coverprofile=coverage.out -covermode=atomic ./...
-    go tool cover -func=coverage.out
-    go tool cover -html=coverage.out -o coverage.html
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for module in . grpc examples/grpcapp; do
+        go -C "$module" test -race -coverprofile=coverage.out -covermode=atomic ./...
+        go -C "$module" tool cover -func=coverage.out
+        go -C "$module" tool cover -html=coverage.out -o coverage.html
+    done
 
 [doc("Run all benchmarks with memory allocation stats.")]
 [group("Testing")]
 bench:
     go test -run='^$' -bench=. -benchmem ./...
+    go -C grpc test -run='^$' -bench=. -benchmem ./...
+    go -C examples/grpcapp test -run='^$' -bench=. -benchmem ./...
 
 [doc("Run HTTP/MCP stress tests against bench/stress using oha (max throughput).")]
 [group("Testing")]
@@ -111,12 +117,15 @@ fuzz fuzztime="3s":
     #!/usr/bin/env bash
     set -euo pipefail
     found=0
-    for pkg in $(go list ./...); do
-        targets=$(go test -list='^Fuzz' "$pkg" | grep '^Fuzz' || true)
-        for fn in $targets; do
-            found=1
-            echo "==> Fuzzing ${pkg} :: ${fn} ({{ fuzztime }})"
-            go test -run='^$' -fuzz="^${fn}$" -fuzztime="{{ fuzztime }}" "$pkg"
+    for module in . grpc examples/grpcapp; do
+        packages=$(go -C "$module" list ./...)
+        for pkg in $packages; do
+            targets=$(go -C "$module" test -list='^Fuzz' "$pkg")
+            for fn in $(printf '%s\n' "$targets" | grep '^Fuzz' || true); do
+                found=1
+                echo "==> Fuzzing ${pkg} :: ${fn} ({{ fuzztime }})"
+                go -C "$module" test -run='^$' -fuzz="^${fn}$" -fuzztime="{{ fuzztime }}" "$pkg"
+            done
         done
     done
     if [ "$found" -eq 0 ]; then
@@ -171,11 +180,15 @@ check: fmt-check staticcheck lint vet test
 build:
     go build ./...
     go build -o /dev/null ./examples/todoapp
+    go -C grpc build ./...
+    go -C examples/grpcapp build -o /dev/null ./...
 
 [doc("Run the full CI verification pipeline locally.")]
 [group("Build")]
 ci: fmt-check staticcheck lint vet test test-race test-cover build
     go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
+    go -C grpc test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
+    go -C examples/grpcapp test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
 [doc("Run gowuwu static command and chain analyzer across all packages.")]
 [group("Quality")]
