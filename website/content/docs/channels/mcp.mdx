@@ -38,7 +38,7 @@ mcp.New(mcp.Config{
 
 ## Structured Outputs, Resources & Prompts
 
-- **Tool `outputSchema` & `structuredContent`**: Tools whose output schema has root `type: "object"` advertise `outputSchema` in `tools/list` and return parsed JSON in `structuredContent` alongside the serialized `content` item on success.
+- **Tool `outputSchema` & `structuredContent`**: Tools whose output schema resolves to an object advertise `outputSchema` in `tools/list` and return parsed JSON in `structuredContent` alongside the serialized `content` item on success.
 - **Resources & Prompts**: Configure `Config.Resources` and `Config.Prompts` to serve `resources/list`, `resources/read`, `prompts/list`, and `prompts/get` (also gated by `RequireInitialize` when enabled).
 
 ## Security & Execution Semantics

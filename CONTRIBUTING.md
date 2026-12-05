@@ -84,3 +84,10 @@ Before opening a pull request, verify:
 - [ ] No unintended changes to `go.mod` or untracked artifacts (`coverage.out`, compiled binaries)
 - [ ] Documentation (`README.md`, `ROADMAP.md`, `docs/ARCHITECTURE_DECISIONS.md`) updated for any public API or behavioral change
 - [ ] Commit messages follow Conventional Commits
+
+
+## Releasing the Go modules
+
+1. Tag the root module as `vX.Y.Z`. The release workflow tests the modules and runs GoReleaser for the root tag.
+2. Update the root requirement in `grpc/go.mod` and `examples/grpcapp/go.mod` to the published root version. The channel currently requires a pseudo-version. The example uses a `v0.0.0` placeholder and local replacements. Run `go mod tidy` in both modules and commit the updates.
+3. Tag the gRPC channel as `grpc/vX.Y.Z` from the commit with the updated requirements. The release workflow verifies the prefixed tag. The Go module proxy resolves it as a gRPC module version. The example is a checkout-only module and needs no release tag.

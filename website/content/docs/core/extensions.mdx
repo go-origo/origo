@@ -34,7 +34,7 @@ Resolvers inject server-trusted values derived from request inputs, outside head
 
 ## Response Headers & Lazy Startup
 
-- **Middleware response headers**: Call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)` inside HTTP middleware or handlers (invalid control characters or whitespace fail-closed, and calls outside HTTP are safe no-ops).
+- **Middleware response headers**: Call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)` to set HTTP response headers or outgoing gRPC metadata. The helpers ignore invalid names or values and calls on channels without response-header support.
 - **Lazy resource handles (`Lazy[T]`)**: Wrap database pools or clients in `core.NewLazy(init, closeFn)` so `--help` and `web.Spec(app)` skip connecting until the first `Get(ctx)` invocation, retrying automatically if initialization fails and skipping `closeFn` in `Close()` if never opened.
 
 ## Fail-Closed Policies via `Set` + `OnBuild`

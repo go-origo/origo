@@ -23,7 +23,7 @@ Every chain starts from the app or a branch and **must close** with `.Command(fn
 
 <Callout type="warn">
   Channel-scoped middleware (<code>.WithHTTP</code>, <code>.WithCLI</code>, <code>.WithMCP</code>,{' '}
-  <code>.WithCron</code>) must match at least one command exposed on that channel, or{' '}
+  <code>.WithCron</code>, <code>.WithWS</code>, and <code>.WithGRPC</code>) must match at least one command exposed on that channel, or{' '}
   <code>Build()</code> fails.
 </Callout>
 
@@ -73,7 +73,7 @@ out, err := create.Call(ctx, NewTodo{Title: "Write docs"})
 ## Process Lifecycle: `Run()` vs `Exec()`, and `Lazy[T]`
 
 - `app.Run() error` listens for `SIGINT` and `SIGTERM` via `signal.NotifyContext`, resets signal handling with `context.AfterFunc(ctx, stop)`, hands `os.Args[1:]` to `Exec`, and returns `nil` when cancellation alone stopped execution. It **never calls `os.Exit`**, allowing `defer` cleanups in `main` to finish.
-- `app.Exec(ctx, args...) error` runs `Build()`, checks `Help`, CLI, and MCP subcommands when arguments are present, or starts all registered server channels (`web` and `cron`) concurrently when `args` is empty.
+- `app.Exec(ctx, args...) error` runs `Build()`, checks `Help`, CLI, and MCP subcommands when arguments are present, or starts all registered server channels (`web`, `cron`, and `grpc`) concurrently when `args` is empty.
 - `core.NewLazy(init, closeFn)` returns `*core.Lazy[T]` so expensive resources initialize only on the first `Get(ctx)` call instead of during `app --help` or `web.Spec(app)`, and `Close()` is a safe no-op when never initialized.
 
 ## Addresses per Channel
