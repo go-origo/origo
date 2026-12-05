@@ -4,7 +4,7 @@ This guide merges the core practices from Effective Go, Uber's Go Style Guide, a
 
 ## Core Principles
 - Prefer clarity and simplicity over cleverness; make the code obvious to future readers.
-- Let the compiler and tools help: run `gofmt`, `goimports`, `go vet`, and linters.
+- Let the compiler and tools help: run `gofmt`, `goimports`, `staticcheck`, and linters.
 - Lean on zero values, short declarations, and the standard library instead of reinventing utilities.
 - Avoid premature abstractions; add interfaces or patterns only when they clarify behavior.
 

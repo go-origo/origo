@@ -8,7 +8,7 @@ Quality checks and load tests run through [`Justfile`](https://github.com/gowuwu
 ## Daily Verification Commands
 
 ```bash
-just check          # gofmt check, go vet, golangci-lint (v2), go test
+just check          # gofmt check, staticcheck, golangci-lint (v2), go test
 just ci             # full CI suite: check + -race + coverage.html + build + TestErrorIdentity
 just release-check  # validates .golangci.yml and .goreleaser.yml
 ```

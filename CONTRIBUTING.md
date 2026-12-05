@@ -8,6 +8,7 @@ Participation in this project follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 - **Go 1.27.4+** (matching [`go.mod`](go.mod))
 - [`just`](https://github.com/casey/just) task runner
+- [`staticcheck`](https://staticcheck.dev/) (`honnef.co/go/tools/cmd/staticcheck@v0.8.2`, configured in [`staticcheck.conf`](staticcheck.conf))
 - [`golangci-lint`](https://golangci-lint.run/) v2.15+ (configured in [`.golangci.yml`](.golangci.yml))
 - [`goreleaser`](https://goreleaser.com/) v2.20+ (optional, for `just release-check`)
 
@@ -25,7 +26,7 @@ Common [`Justfile`](Justfile) recipes:
 
 - `just fmt`: format Go files with `gofmt -w .`
 - `just fmt-check`: check formatting without modifying files
-- `just vet`: run `go vet ./...`
+- `just staticcheck`: run `staticcheck ./...` using `staticcheck.conf`
 - `just lint`: run `golangci-lint run ./...`
 - `just test`: run `go test ./...`
 - `just test-race`: run `go test -race -count=1 ./...`
@@ -33,7 +34,7 @@ Common [`Justfile`](Justfile) recipes:
 - `just bench`: run benchmarks with allocation reporting (`-benchmem`)
 - `just fuzz`: run short (`3s`) fuzz sweeps across all discovered `Fuzz*` targets (`just fuzz 15s` to extend)
 - `just build`: compile all packages and `examples/todoapp` without errors
-- `just check`: fast local check (`fmt-check`, `vet`, `lint`, `test`)
+- `just check`: fast local check (`fmt-check`, `staticcheck`, `lint`, `test`)
 - `just ci`: full local CI suite
 - `just release-check`: check `.golangci.yml` and `.goreleaser.yml`
 

@@ -142,14 +142,14 @@ fmt-check:
         exit 1
     fi
 
-[doc("Run go vet across all packages.")]
+[doc("Run staticcheck static analysis across all packages.")]
 [group("Quality")]
-vet:
-    go vet ./...
+staticcheck:
+    staticcheck ./...
 
-[doc("Run fast local quality checks (format, vet, lint, test).")]
+[doc("Run fast local quality checks (format, staticcheck, lint, test).")]
 [group("Quality")]
-check: fmt-check vet lint test
+check: fmt-check staticcheck lint test
 
 [doc("Build all packages and verify the todoapp example binary compiles cleanly.")]
 [group("Build")]
@@ -159,7 +159,7 @@ build:
 
 [doc("Run the full CI verification pipeline locally.")]
 [group("Build")]
-ci: fmt-check vet lint test test-race test-cover build
+ci: fmt-check staticcheck lint test test-race test-cover build
     go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
 [doc("Verify release and linter configuration files.")]

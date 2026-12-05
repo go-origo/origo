@@ -204,7 +204,7 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
 Development tasks run via [`Justfile`](Justfile):
 
 ```bash
-just check          # gofmt check, go vet, golangci-lint, go test
+just check          # gofmt check, staticcheck, golangci-lint, go test
 just ci             # full local CI parity including -race, coverage (+ coverage.html), and non-optimized error identity test
 just bench          # measures command dispatch, input decoding, validation, and HTTP/CLI/MCP throughput & allocations
 just stress         # HTTP & mounted MCP saturation stress test with oha

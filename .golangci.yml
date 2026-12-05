@@ -31,10 +31,70 @@ linters:
       allowed-errors:
         - err: context.Canceled
           fun: context.Cause
-    govet:
-      enable-all: false
-      disable:
-        - fieldalignment
+    staticcheck:
+      checks:
+        - "all"
+        - "ST1000"
+        - "ST1003"
+        - "ST1013"
+        - "ST1016"
+        - "ST1020"
+        - "ST1021"
+        - "ST1022"
+        - "ST1023"
+        - "QF*"
+      dot-import-whitelist: []
+      initialisms:
+        - "ACL"
+        - "API"
+        - "ASCII"
+        - "CLI"
+        - "CPU"
+        - "CSS"
+        - "CSV"
+        - "DNS"
+        - "EOF"
+        - "GUID"
+        - "HTML"
+        - "HTTP"
+        - "HTTPS"
+        - "ID"
+        - "IP"
+        - "JSON"
+        - "LHS"
+        - "LRU"
+        - "MCP"
+        - "QPS"
+        - "RAM"
+        - "RFC"
+        - "RHS"
+        - "RPC"
+        - "SLA"
+        - "SMTP"
+        - "SQL"
+        - "SSE"
+        - "SSH"
+        - "TCP"
+        - "TLS"
+        - "TTL"
+        - "UDP"
+        - "UI"
+        - "GID"
+        - "UID"
+        - "UUID"
+        - "URI"
+        - "URL"
+        - "UTF8"
+        - "VM"
+        - "XML"
+        - "XMPP"
+        - "XSRF"
+        - "XSS"
+        - "SIP"
+        - "RTP"
+        - "AMQP"
+        - "DB"
+        - "TS"
     gocritic:
       enabled-tags:
         - diagnostic
@@ -49,6 +109,11 @@ linters:
         - rangeValCopy
         - regexpSimplify
         - unnamedResult
+    govet:
+      disable-all: true
+      enable:
+        - copylocks
+        - lostcancel
     revive:
       rules:
         - name: blank-imports

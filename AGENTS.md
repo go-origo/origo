@@ -29,11 +29,11 @@ All standard developer tasks are defined in [`Justfile`](Justfile):
 | `just bench` | Run all benchmarks with `-benchmem` |
 | `just fuzz` | Discover and run short (`3s`) fuzz sweeps across all `Fuzz*` targets (`just fuzz 10s` for longer runs) |
 | `just fmt` / `just fmt-check` | Format Go files with `gofmt` or fail with a diff if unformatted |
-| `just vet` | Run `go vet ./...` |
+| `just staticcheck` | Run `staticcheck ./...` using `staticcheck.conf` |
 | `just lint` | Run `golangci-lint run ./...` using `.golangci.yml` (v2 schema) |
-| `just check` | Fast local gate: `fmt-check`, `vet`, `lint`, `test` |
+| `just check` | Fast local gate: `fmt-check`, `staticcheck`, `lint`, `test` |
 | `just build` | Verify `go build ./...` and `go build -o /dev/null ./examples/todoapp` |
-| `just ci` | Full local CI parity (`fmt-check`, `vet`, `lint`, `test`, `test-race`, `test-cover`, non-optimized `TestErrorIdentity`, `build`) |
+| `just ci` | Full local CI parity (`fmt-check`, `staticcheck`, `lint`, `test`, `test-race`, `test-cover`, non-optimized `TestErrorIdentity`, `build`) |
 | `just release-check` | Validate `.golangci.yml` (`golangci-lint config verify`) and `.goreleaser.yml` (`goreleaser check`) |
 
 ## Coding Conventions
