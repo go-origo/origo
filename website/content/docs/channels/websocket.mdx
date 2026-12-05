@@ -1,6 +1,6 @@
 ---
 title: WebSocket (ws)
-description: Call commands over one persistent RFC 6455 connection, with concurrent calls, cookie or header auth, and typed errors.
+description: Call commands over one persistent RFC 6455 connection, with concurrent calls, method discovery, compression, graceful shutdown, and typed errors.
 ---
 
 The `ws` package (`github.com/gowuwu/gowuwu/ws`) exposes every command with a `.WS(...)` address as a method on a single WebSocket connection. It is a zero-dependency RFC 6455 implementation and reuses the same pipeline as every other channel: middleware, resolvers, validation, and typed failures behave exactly as over HTTP.
@@ -31,14 +31,16 @@ mux.Handle("/socket", h)
 | --- | --- | --- |
 | `Path` | `"/ws"` | Route on the `web` server; `"-"` mounts nothing |
 | `AllowedOrigins` | `nil` | Origins accepted besides localhost, `127.0.0.1`, `::1` |
-| `MaxMessageBytes` | `1 MiB` | Largest message, counted across fragments |
+| `MaxMessageBytes` | `1 MiB` | Largest message, counted across fragments and after decompression |
 | `MaxInFlight` | `16` | Concurrent calls per connection; the reader waits when full |
 | `IdleTimeout` | `60s` | Closes a silent connection; the server pings every half |
 | `WriteTimeout` | `10s` | Per-frame write deadline |
+| `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
+| `Compression` | `false` | Negotiate `permessage-deflate` when the client offers it |
 
 ## Messages
 
-Each text message is one call. `id` is a string or number you choose and is echoed back, so responses can arrive in any order:
+Each text or binary message is one call, and the reply uses the same frame type as the request. Binary frames carry the same JSON. `id` is a string or number you choose and is echoed back, so responses can arrive in any order:
 
 ```json
 → {"id": 1, "method": "todo.create", "input": {"title": "Milk"}}
@@ -66,8 +68,25 @@ Typed failures with payload fields put them under `data`:
 | --- | --- | --- |
 | Message isn't `{"id", "method", "input"}` | `invalid` | `bad_request` |
 | No command has that method | `not_found` | `unknown_method` |
+| The server is draining for shutdown | `unavailable` | `shutting_down` |
 | Unknown or invalid input field | `invalid` | `invalid_input` |
 | Unexpected error | `internal` | `internal` |
+
+## Method Discovery
+
+The reserved method `$methods` lists every method, sorted by name, with JSON Schemas for its input and output. Addresses can't contain `$`, so it never shadows a command:
+
+```json
+→ {"id": 1, "method": "$methods"}
+← {"id": 1, "output": [
+    {"method": "todo.create", "summary": "Create a todo",
+     "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]},
+     "outputSchema": {"$ref": "#/$defs/Todo", "$defs": {"Todo": {"type": "object", ...}}}},
+    {"method": "todo.list", ...}
+  ]}
+```
+
+The list is built once, when the app builds. `outputSchema` is left out for commands with no output, and header or cookie inputs never appear in `inputSchema`.
 
 ## Authentication: Headers and Cookies
 
@@ -92,13 +111,49 @@ A branch prefix and a command name are joined with `.`:
 
 Use `.WithWS(mw)` for middleware that runs only on WebSocket calls.
 
+## Subprotocols
+
+```go
+ws.New(ws.Config{Subprotocols: []string{"v2.todo", "v1.todo"}})
+```
+
+```js
+new WebSocket("ws://localhost:8080/ws", ["v1.todo", "v2.todo"]) // gets "v2.todo"
+```
+
+The server picks the first of its own `Subprotocols` that the client offers and echoes it in `Sec-WebSocket-Protocol`. If the client offers protocols and none match, the handshake still succeeds without the header, as RFC 6455 says, and the client decides whether to go on.
+
+## Compression
+
+```go
+ws.New(ws.Config{Compression: true})
+```
+
+With `Compression` on, clients that offer `permessage-deflate` (RFC 7692; every browser does) get it. The server always answers with `server_no_context_takeover` and `client_no_context_takeover`, so each message is compressed on its own and a connection keeps no compressor state between messages. Replies of 256 bytes or more are compressed; smaller ones go out as they are.
+
+`MaxMessageBytes` is checked on the decompressed size as it inflates, so a small compressed message that expands past the limit closes the connection with `1009` before the memory is spent.
+
+## Graceful Shutdown
+
+```go
+web.New(web.Config{ShutdownTimeout: 30 * time.Second})
+```
+
+When the `web` server stops, every WebSocket connection it serves drains:
+
+1. New calls on open connections get `unavailable` / `shutting_down`, and new handshakes get `503`.
+2. Calls already running finish with a live context, and their replies are sent.
+3. The connection closes with `1001` as soon as it has no call running. Idle connections close at once.
+4. Calls still running when `ShutdownTimeout` expires see their context cancelled, reply, and the connection closes with `1001`.
+
+Clients should reconnect on `1001` and retry calls that got `shutting_down`. A handler from `ws.Handler` on your own mux doesn't drain: it closes with `1001` and cancels its calls when its request context ends.
+
 ## Connection Lifecycle
 
-- **Handshake**: `GET` with `Upgrade: websocket`, `Sec-WebSocket-Version: 13`, and a valid key. Anything else gets `426`, `400`, `405`, or `403` for a foreign `Origin`. HTTP/2 requests get `505`.
-- **Close codes**: binary messages → `1003`, too big → `1009`, invalid UTF-8 → `1007`, protocol violations → `1002`, idle timeout or server shutdown → `1001`. A client close is echoed.
-- **Shutdown**: when the `web` server stops, open connections are closed with `1001` and calls still running are cancelled. Clients should reconnect and retry.
+- **Handshake**: `GET` with `Upgrade: websocket`, `Sec-WebSocket-Version: 13`, and a valid key. Anything else gets `426`, `400`, `405`, or `403` for a foreign `Origin`. HTTP/2 requests get `505`, and a draining server answers `503`.
+- **Close codes**: too big → `1009`, invalid UTF-8 in a text message or corrupt compressed data → `1007`, protocol violations (including RSV1 without negotiated compression) → `1002`, idle timeout or server shutdown → `1001`. A client close is echoed.
 
-Not supported yet: binary messages, compression (`permessage-deflate`), subprotocols, and server push. Streaming commands are on the [roadmap](https://github.com/gowuwu/gowuwu/blob/main/ROADMAP.md).
+Not supported yet: server push and compression context takeover. Streaming commands are on the [roadmap](https://github.com/gowuwu/gowuwu/blob/main/ROADMAP.md).
 
 ## Testing
 

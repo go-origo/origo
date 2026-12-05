@@ -2,22 +2,29 @@
 // over one RFC 6455 connection. It mounts on the web server (Config.Path, default "/ws") or
 // serves through Handler.
 //
-// Each text message is a call, and calls on one connection run concurrently:
+// Each text or binary message is a call, and calls on one connection run concurrently.
+// Replies use the frame type of the request:
 //
 //	→ {"id": 1, "method": "todo.create", "input": {"title": "Milk"}}
 //	← {"id": 1, "output": {"id": 7, "title": "Milk"}}
 //	← {"id": 2, "error": {"category": "invalid", "code": "invalid_input", "message": "...", "errors": [...]}}
 //
+// The reserved method "$methods" lists every method with its JSON Schemas.
+//
 // Inputs tagged ws:"header=..." or ws:"cookie=..." are read from the handshake request, so
 // browsers can authenticate with a cookie.
+//
+// When mounted on the web channel, shutdown drains: connections refuse new calls with
+// "shutting_down", let running ones finish, then close with 1001. Calls still running when
+// web's ShutdownTimeout expires see their context canceled.
 package ws
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,6 +32,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,12 +49,20 @@ type Config struct {
 	MaxInFlight     int           // concurrent calls per connection; default 16
 	IdleTimeout     time.Duration // closes a silent connection; default 60s, pings every half
 	WriteTimeout    time.Duration // default 10s
+	Subprotocols    []string      // accepted Sec-WebSocket-Protocol values, most preferred first
+	Compression     bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
 }
+
+// methodsMethod lists the methods. Addresses can't contain '$', so it never shadows a command.
+const methodsMethod = "$methods"
 
 // Server is the channel. Pass it to core.New.
 type Server struct {
-	cfg     Config
-	methods map[string]*method
+	cfg       Config
+	methods   map[string]*method
+	list      []byte // the $methods output, encoded once in Attach
+	drain     chan struct{}
+	drainOnce sync.Once
 }
 
 type method struct {
@@ -71,7 +87,7 @@ func New(cfg Config) *Server {
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = 10 * time.Second
 	}
-	return &Server{cfg: cfg}
+	return &Server{cfg: cfg, drain: make(chan struct{})}
 }
 
 // Name returns "ws".
@@ -103,9 +119,32 @@ func (s *Server) MountHTTP(channel.Key) (string, http.Handler) {
 	return s.cfg.Path, s
 }
 
+// DrainHTTP starts a graceful shutdown: web calls it once, when it stops serving.
+func (s *Server) DrainHTTP(channel.Key) {
+	s.drainOnce.Do(func() { close(s.drain) })
+}
+
+func (s *Server) draining() bool {
+	select {
+	case <-s.drain:
+		return true
+	default:
+		return false
+	}
+}
+
+type methodInfo struct {
+	Method       string       `json:"method"`
+	Summary      string       `json:"summary,omitzero"`
+	Description  string       `json:"description,omitzero"`
+	InputSchema  *core.Schema `json:"inputSchema"`
+	OutputSchema *core.Schema `json:"outputSchema,omitzero"`
+}
+
 // Attach plans every method. The core calls it once, at the end of Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	s.methods = map[string]*method{}
+	infos := []methodInfo{}
 	var errs []error
 	for _, cmd := range b.Commands {
 		view, ok := cmd.For("ws")
@@ -124,7 +163,27 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			continue
 		}
 		s.methods[name] = &method{cmd: cmd, fieldSet: core.NewFieldSet(fields)}
+		in := b.Schemas("#/$defs/")
+		info := methodInfo{Method: name, Summary: cmd.Doc.Summary, Description: cmd.Doc.Description, InputSchema: in.Object(fields)}
+		if defs := in.Named(); len(defs) > 0 {
+			info.InputSchema.Defs = defs
+		}
+		if t := cmd.Output().Result; t != nil {
+			out := b.Schemas("#/$defs/")
+			schema := *out.Type(t)
+			if defs := out.Named(); len(defs) > 0 {
+				schema.Defs = defs
+			}
+			info.OutputSchema = &schema
+		}
+		infos = append(infos, info)
 	}
+	slices.SortFunc(infos, func(a, b methodInfo) int { return strings.Compare(a.Method, b.Method) })
+	list, err := channel.MarshalJSON(infos, json.Deterministic(true))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("ws: %s: %w", methodsMethod, err))
+	}
+	s.list = list
 	return errors.Join(errs...)
 }
 
@@ -151,30 +210,129 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid Sec-WebSocket-Key", http.StatusBadRequest)
 		return
 	}
+	if s.draining() {
+		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
+		return
+	}
 	nc, brw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		http.Error(w, "websocket requires HTTP/1.1", http.StatusHTTPVersionNotSupported)
 		return
 	}
-	_, _ = brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
-		acceptKey(key) + "\r\n\r\n")
+	resp := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + acceptKey(key) + "\r\n"
+	if p := s.subprotocol(r.Header); p != "" {
+		resp += "Sec-WebSocket-Protocol: " + p + "\r\n"
+	}
+	ext, compress := "", false
+	if s.cfg.Compression {
+		ext, compress = deflateResponse(r.Header)
+	}
+	if compress {
+		resp += "Sec-WebSocket-Extensions: " + ext + "\r\n"
+	}
+	_, _ = brw.WriteString(resp + "\r\n")
 	if err := brw.Flush(); err != nil {
 		_ = nc.Close()
 		return
 	}
-	s.serve(r, nc, brw.Reader)
+	s.serve(r, &conn{br: brw.Reader, nc: nc, maxMessage: s.cfg.MaxMessageBytes, idleTimeout: s.cfg.IdleTimeout,
+		writeTimeout: s.cfg.WriteTimeout, deflate: compress})
 }
 
-func (s *Server) serve(r *http.Request, nc net.Conn, br *bufio.Reader) {
-	defer nc.Close()
-	c := &conn{br: br, nc: nc, maxMessage: s.cfg.MaxMessageBytes, idleTimeout: s.cfg.IdleTimeout, writeTimeout: s.cfg.WriteTimeout}
+// subprotocol picks the first of Config.Subprotocols the client offers (RFC 6455 section 4.2.2).
+func (s *Server) subprotocol(h http.Header) string {
+	for _, p := range s.cfg.Subprotocols {
+		for _, v := range h.Values("Sec-WebSocket-Protocol") {
+			for offered := range strings.SplitSeq(v, ",") {
+				if strings.TrimSpace(offered) == p {
+					return p
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// deflateResponse accepts the first permessage-deflate offer the server can honour. Both
+// sides drop the compression context after every message, so a connection holds no
+// compressor state between messages.
+func deflateResponse(h http.Header) (string, bool) {
+	for _, v := range h.Values("Sec-WebSocket-Extensions") {
+		for offer := range strings.SplitSeq(v, ",") {
+			name, params, _ := strings.Cut(offer, ";")
+			if strings.TrimSpace(name) != "permessage-deflate" {
+				continue
+			}
+			if resp, ok := deflateParams(params); ok {
+				return resp, true
+			}
+		}
+	}
+	return "", false
+}
+
+func deflateParams(params string) (string, bool) {
+	resp := "permessage-deflate; server_no_context_takeover; client_no_context_takeover"
+	seen := map[string]bool{}
+	for p := range strings.SplitSeq(params, ";") {
+		k, v, hasValue := strings.Cut(strings.TrimSpace(p), "=")
+		k, v = strings.TrimSpace(k), strings.Trim(strings.TrimSpace(v), `"`)
+		if k == "" && !hasValue {
+			continue
+		}
+		if seen[k] {
+			return "", false
+		}
+		seen[k] = true
+		switch k {
+		case "server_no_context_takeover", "client_no_context_takeover":
+			if hasValue {
+				return "", false
+			}
+		case "server_max_window_bits":
+			// compress/flate always uses a 32 KiB window, which is 15 bits.
+			if v != "15" {
+				return "", false
+			}
+			resp += "; server_max_window_bits=15"
+		case "client_max_window_bits":
+			if n, err := strconv.Atoi(v); hasValue && (err != nil || n < 8 || n > 15) {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	return resp, true
+}
+
+func (s *Server) serve(r *http.Request, c *conn) {
+	defer c.nc.Close()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// ponytail: shutdown cancels in-flight calls and closes with 1001; drain them first if
-	// clients can't retry.
+	// On drain, stop reading once no call is running; calls still answer until ctx ends.
+	var (
+		mu       sync.Mutex
+		active   int
+		draining bool
+		idle     = make(chan struct{})
+	)
 	go func() {
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-s.drain:
+			mu.Lock()
+			draining = true
+			if active == 0 {
+				close(idle)
+			}
+			mu.Unlock()
+			select {
+			case <-idle:
+			case <-ctx.Done():
+			}
+		}
 		c.stop()
 	}()
 	go func() {
@@ -196,10 +354,24 @@ func (s *Server) serve(r *http.Request, nc net.Conn, br *bufio.Reader) {
 	sem := make(chan struct{}, s.cfg.MaxInFlight)
 	var readErr error
 	for {
-		msg, err := c.readMessage()
+		op, msg, err := c.readMessage()
 		if err != nil {
 			readErr = err
 			break
+		}
+		req, err := parseRequest(msg)
+		if err != nil {
+			_ = c.writeMessage(op, encodeError(req.ID, err))
+			continue
+		}
+		if req.Method == methodsMethod {
+			_ = c.writeMessage(op, reply(req.ID, "output", s.list))
+			continue
+		}
+		m := s.methods[req.Method]
+		if m == nil {
+			_ = c.writeMessage(op, encodeError(req.ID, errUnknownMethod))
+			continue
 		}
 		select {
 		case sem <- struct{}{}:
@@ -208,12 +380,27 @@ func (s *Server) serve(r *http.Request, nc net.Conn, br *bufio.Reader) {
 		if ctx.Err() != nil {
 			break
 		}
+		mu.Lock()
+		if draining {
+			mu.Unlock()
+			<-sem
+			_ = c.writeMessage(op, encodeError(req.ID, errShuttingDown))
+			continue
+		}
+		active++
+		mu.Unlock()
 		wg.Go(func() {
-			defer func() { <-sem }()
-			_ = c.write(opText, s.dispatch(ctx, r, msg))
+			_ = c.writeMessage(op, s.call(ctx, r, m, req))
+			<-sem
+			mu.Lock()
+			active--
+			if draining && active == 0 {
+				close(idle)
+			}
+			mu.Unlock()
 		})
 	}
-	shutdown := r.Context().Err() != nil
+	shutdown := r.Context().Err() != nil || s.draining()
 	cancel()
 	wg.Wait()
 
@@ -243,23 +430,25 @@ type request struct {
 var (
 	errBadRequest    = core.ChannelError(channel.Key{}, core.CategoryInvalid, "bad_request", `a message is {"id": string or number, "method": string, "input": object}`)
 	errUnknownMethod = core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_method", "unknown method")
+	errShuttingDown  = core.ChannelError(channel.Key{}, core.CategoryUnavailable, "shutting_down", "the server is shutting down")
 )
 
-func (s *Server) dispatch(ctx context.Context, r *http.Request, msg []byte) []byte {
+// parseRequest decodes a call. On error, the returned request still carries a valid ID when it had one.
+func parseRequest(msg []byte) (request, error) {
 	var req request
 	if err := channel.UnmarshalJSON(msg, &req); err != nil {
-		return encodeError(nil, errBadRequest)
+		return request{}, errBadRequest
 	}
 	if k := req.ID.Kind(); len(req.ID) > 0 && k != '"' && k != '0' {
-		return encodeError(nil, errBadRequest)
+		return request{}, errBadRequest
 	}
 	if req.Method == "" {
-		return encodeError(req.ID, errBadRequest)
+		return req, errBadRequest
 	}
-	m := s.methods[req.Method]
-	if m == nil {
-		return encodeError(req.ID, errUnknownMethod)
-	}
+	return req, nil
+}
+
+func (s *Server) call(ctx context.Context, r *http.Request, m *method, req request) []byte {
 	var (
 		read     func(string) (channel.Raw, bool, error)
 		readErr  error
