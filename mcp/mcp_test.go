@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gowuwu/gowuwu/core"
@@ -49,7 +49,7 @@ func noop(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 	return core.NoOutput{}, nil
 }
 
-func newApp(t *testing.T, cfg mcp.Config) (*core.App, *mcp.Server) {
+func newApp(t testing.TB, cfg mcp.Config) (*core.App, *mcp.Server) {
 	t.Helper()
 	srv := mcp.New(cfg)
 	app := core.New(core.App{}, srv)
@@ -62,7 +62,7 @@ func newApp(t *testing.T, cfg mcp.Config) (*core.App, *mcp.Server) {
 	return app, srv
 }
 
-func httpServer(t *testing.T, cfg mcp.Config) http.Handler {
+func httpServer(t testing.TB, cfg mcp.Config) http.Handler {
 	t.Helper()
 	app, _ := newApp(t, cfg)
 	h, err := mcp.Handler(app)
@@ -194,7 +194,7 @@ func TestNotificationsAreSilent(t *testing.T) {
 	h := httpServer(t, mcp.Config{})
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		`{"method":"anything/at/all"}`,
+		`{"jsonrpc":"2.0","method":"anything/at/all"}`,
 	} {
 		if w := post(h, body); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
 			t.Fatalf("%s: %d %q", body, w.Code, w.Body)
@@ -329,6 +329,11 @@ func TestJSONRPCErrors(t *testing.T) {
 		{`{not json`, -32700},
 		{``, -32700},
 		{`{"jsonrpc":"1.0","id":1,"method":"ping"}`, -32600},
+		{`{"id":7,"method":"ping"}`, -32600},
+		{`{"jsonrpc":"","id":1,"method":"ping"}`, -32600},
+		{`{"jsonrpc":"2.0","id":null,"method":"ping"}`, -32600},
+		{`{"jsonrpc":"2.0","id":1.5,"method":"ping"}`, -32600},
+		{`{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-32600,"message":"invalid"}}`, -32600},
 		{`{"jsonrpc":"1.0","method":"ping"}`, -32600},
 		{`{"jsonrpc":"2.0","id":1}`, -32600},
 		{`{"jsonrpc":"2.0","id":{},"method":"ping"}`, -32600},
@@ -352,10 +357,7 @@ func TestJSONRPCErrors(t *testing.T) {
 			t.Fatalf("%s: id = %s, err = %+v, want id=null and error", body, r.ID, r.Error)
 		}
 	}
-	if r := parse(t, post(h, `{"id":7,"method":"ping"}`).Body.Bytes()); string(r.ID) != "7" || r.Error != nil {
-		t.Fatalf("no jsonrpc: %+v", r)
-	}
-	out := stdio(t, mcp.Config{}, `{bad`, `{"jsonrpc":"3","id":1,"method":"ping"}`, `{"id":1,"method":"nope"}`)
+	out := stdio(t, mcp.Config{}, `{bad`, `{"jsonrpc":"3","id":1,"method":"ping"}`, `{"jsonrpc":"2.0","id":1,"method":"nope"}`)
 	if len(out) != 3 {
 		t.Fatalf("stdio output = %q", out)
 	}
@@ -395,10 +397,16 @@ func TestSessionLifecycle(t *testing.T) {
 
 func TestRequireInitialize(t *testing.T) {
 	h := httpServer(t, mcp.Config{RequireInitialize: true})
+	ping := `{"jsonrpc":"2.0","id":9,"method":"ping"}`
+	if w := post(h, ping); w.Code != http.StatusOK || parse(t, w.Body.Bytes()).Error != nil {
+		t.Fatalf("ping before initialize = %d, %s", w.Code, w.Body)
+	}
 	for _, body := range []string{listReq, callReq("zeta_noop", `{}`)} {
-		if w := post(h, body); w.Code != http.StatusBadRequest {
+		w := post(h, body)
+		if w.Code != http.StatusOK {
 			t.Fatalf("%s without session = %d", body, w.Code)
 		}
+		wantCode(t, w.Body.Bytes(), -32002)
 	}
 	w := post(h, initReq)
 	sid := w.Header().Get("Mcp-Session-Id")
@@ -420,7 +428,7 @@ func TestRequireInitialize(t *testing.T) {
 			t.Fatalf("after initialize: %s", line)
 		}
 	}
-	out = stdio(t, mcp.Config{RequireInitialize: true}, `{"id":1,"method":"ping"}`)
+	out = stdio(t, mcp.Config{RequireInitialize: true}, `{"jsonrpc":"2.0","id":1,"method":"ping"}`)
 	if parse(t, []byte(out[0])).Error != nil {
 		t.Fatalf("ping = %q", out)
 	}
@@ -451,7 +459,7 @@ func TestOrigin(t *testing.T) {
 		if origin != "" {
 			hdr = append(hdr, "Origin", origin)
 		}
-		if w := post(h, `{"id":1,"method":"ping"}`, hdr...); w.Code != want {
+		if w := post(h, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, hdr...); w.Code != want {
 			t.Errorf("Origin %q = %d, want %d", origin, w.Code, want)
 		}
 	}
@@ -459,7 +467,7 @@ func TestOrigin(t *testing.T) {
 		"http://localhost:3000":   http.StatusForbidden,
 		"https://API.EXAMPLE.COM": http.StatusOK,
 	} {
-		w := post(h, `{"id":1,"method":"ping"}`, "Host", "api.example.com", "Origin", origin)
+		w := post(h, `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "Host", "api.example.com", "Origin", origin)
 		if w.Code != want {
 			t.Errorf("Origin %q on api.example.com = %d, want %d", origin, w.Code, want)
 		}
@@ -481,7 +489,7 @@ func TestMethodNotAllowed(t *testing.T) {
 
 func TestBodyLimit(t *testing.T) {
 	h := httpServer(t, mcp.Config{})
-	big := `{"id":1,"method":"ping","params":{"x":"` + strings.Repeat("a", 1<<20) + `"}}`
+	big := `{"jsonrpc":"2.0","id":1,"method":"ping","params":{"x":"` + strings.Repeat("a", 1<<20) + `"}}`
 	if w := post(h, big); w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("big body = %d", w.Code)
 	}
@@ -533,21 +541,14 @@ func TestMainIgnoresOtherArguments(t *testing.T) {
 	}
 }
 
-type syncBuf struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
+type signalWriter chan struct{}
 
-func (b *syncBuf) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuf) len() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Len()
+func (w signalWriter) Write(p []byte) (int, error) {
+	select {
+	case w <- struct{}{}:
+	default:
+	}
+	return len(p), nil
 }
 
 type signalReader struct {
@@ -566,7 +567,7 @@ func (s *signalReader) Read(p []byte) (int, error) {
 func TestStdioShutdownOnCancel(t *testing.T) {
 	pr, pw := io.Pipe()
 	in := &signalReader{r: pr, done: make(chan struct{})}
-	out := &syncBuf{}
+	out := make(signalWriter, 1)
 	_, srv := newApp(t, mcp.Config{In: in, Out: out})
 	ctx, cancel := context.WithCancel(context.Background())
 	type result struct {
@@ -578,16 +579,13 @@ func TestStdioShutdownOnCancel(t *testing.T) {
 		d, err := srv.Main(channel.Key{}, ctx, []string{"mcp"})
 		res <- result{d, err}
 	}()
-	if _, err := pw.Write([]byte(`{"id":1,"method":"ping"}` + "\n")); err != nil {
+	if _, err := pw.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n")); err != nil {
 		t.Fatal(err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("no answer")
-		}
-		if out.len() > 0 {
-			break
-		}
+	select {
+	case <-out:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no answer")
 	}
 	cancel() // the pipe is still open and blocked in Read
 	select {
@@ -694,16 +692,18 @@ func TestStdioOversizedLineRecovers(t *testing.T) {
 }
 
 func TestSessionTTLConfig(t *testing.T) {
-	h := httpServer(t, mcp.Config{SessionTTL: 25 * time.Millisecond})
-	w := post(h, initReq)
-	sid := w.Header().Get("Mcp-Session-Id")
-	if w.Code != http.StatusOK || sid == "" {
-		t.Fatalf("initialize = %d %q", w.Code, sid)
-	}
-	time.Sleep(45 * time.Millisecond)
-	if w := post(h, `{"jsonrpc":"2.0","id":2,"method":"ping"}`, "Mcp-Session-Id", sid); w.Code != http.StatusNotFound {
-		t.Fatalf("after TTL = %d, want 404", w.Code)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := httpServer(t, mcp.Config{SessionTTL: 25 * time.Millisecond})
+		w := post(h, initReq)
+		sid := w.Header().Get("Mcp-Session-Id")
+		if w.Code != http.StatusOK || sid == "" {
+			t.Fatalf("initialize = %d %q", w.Code, sid)
+		}
+		time.Sleep(25*time.Millisecond + time.Nanosecond)
+		if w := post(h, `{"jsonrpc":"2.0","id":2,"method":"ping"}`, "Mcp-Session-Id", sid); w.Code != http.StatusNotFound {
+			t.Fatalf("after TTL = %d, want 404", w.Code)
+		}
+	})
 }
 
 func TestContentType(t *testing.T) {
@@ -714,7 +714,7 @@ func TestContentType(t *testing.T) {
 		"application/json; charset=utf-8": http.StatusOK,
 		"application/vnd.example+json":    http.StatusOK,
 	} {
-		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"id":1,"method":"ping"}`))
+		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 		if contentType != "" {
 			r.Header.Set("Content-Type", contentType)
 		}

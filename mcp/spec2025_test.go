@@ -35,8 +35,8 @@ func TestJSONRPCBatchesHTTPAndStdio(t *testing.T) {
 		{`[]`, -32600},
 		{`  [  ]  `, -32600},
 		{`[`, -32700},
-		{`[{"id":1,"method":"ping"}`, -32700},
-		{`[{"id":1,"method":"ping"}] {}`, -32700},
+		{`[{"jsonrpc":"2.0","id":1,"method":"ping"}`, -32700},
+		{`[{"jsonrpc":"2.0","id":1,"method":"ping"}] {}`, -32700},
 	} {
 		w := post(h, tc.body)
 		if w.Code != http.StatusOK {
@@ -153,7 +153,7 @@ func TestClientResponsesAccepted(t *testing.T) {
 		`{"jsonrpc":"2.0","id":1,"result":{}}`,
 		`{"jsonrpc":"2.0","id":"req-1","result":{"roots":[]}}`,
 		`{"jsonrpc":"2.0","id":2,"result":null}`,
-		`{"id":3,"result":true}`,
+		`{"jsonrpc":"2.0","id":3,"result":true}`,
 		`{"jsonrpc":"2.0","id":4,"error":{"code":-32601,"message":"not found"}}`,
 		`{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`,
 		`[{"jsonrpc":"2.0","id":5,"result":{}},{"jsonrpc":"2.0","id":6,"error":{"code":-1,"message":"err"}}]`,
@@ -254,12 +254,12 @@ func TestStructuredToolOutput(t *testing.T) {
 		schemasByTool[tl.Name] = tl.OutputSchema
 	}
 
-	for _, name := range []string{"text_scalar", "slice_out", "empty_out"} {
+	for _, name := range []string{"text_scalar", "slice_out", "empty_out", "tree_obj"} {
 		if len(schemasByTool[name]) != 0 {
 			t.Fatalf("%s unexpectedly has outputSchema: %s", name, schemasByTool[name])
 		}
 	}
-	for _, name := range []string{"echo_obj", "tree_obj", "anon_obj", "map_obj"} {
+	for _, name := range []string{"echo_obj", "anon_obj", "map_obj"} {
 		var s struct {
 			Type       string                     `json:"type"`
 			Properties map[string]json.RawMessage `json:"properties"`
@@ -267,9 +267,6 @@ func TestStructuredToolOutput(t *testing.T) {
 		}
 		if err := json.Unmarshal(schemasByTool[name], &s); err != nil || s.Type != "object" {
 			t.Fatalf("%s outputSchema = %s (%v), want type=object", name, schemasByTool[name], err)
-		}
-		if name == "tree_obj" && (s.Defs["recursiveOut"] == nil || s.Defs["nestedItem"] == nil) {
-			t.Fatalf("tree_obj missing expected $defs: %s", schemasByTool[name])
 		}
 		if name == "echo_obj" && s.Defs != nil {
 			t.Fatalf("echo_obj should omit unused $defs: %s", schemasByTool[name])
@@ -310,6 +307,11 @@ func TestStructuredToolOutput(t *testing.T) {
 	mapCall := decodeCall(post(h, callReq("map_obj", `{}`)).Body.Bytes())
 	if mapCall.IsError || string(mapCall.StructuredContent) != `{"x":7}` {
 		t.Fatalf("map_obj call = %+v", mapCall)
+	}
+
+	treeCall := decodeCall(post(h, callReq("tree_obj", `{}`)).Body.Bytes())
+	if treeCall.IsError || !strings.Contains(string(treeCall.StructuredContent), `"name":"root"`) {
+		t.Fatalf("non-nil pointer result = %+v", treeCall)
 	}
 
 	// Failure, nil pointer output, scalar output, and NoOutput must omit structuredContent.
@@ -588,16 +590,18 @@ func TestRequireInitializeBatchesResourcesAndPrompts(t *testing.T) {
 	}
 	h := httpServer(t, cfg)
 
-	// Single requests without session fail with 400 Bad Request.
+	// Single requests without a session return the same JSON-RPC error as batch requests.
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":1,"method":"resources/list"}`,
 		`{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"mem://doc"}}`,
 		`{"jsonrpc":"2.0","id":3,"method":"prompts/list"}`,
 		`{"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"p"}}`,
 	} {
-		if w := post(h, body); w.Code != http.StatusBadRequest {
-			t.Fatalf("%s without session = %d, want %d", body, w.Code, http.StatusBadRequest)
+		w := post(h, body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s without session = %d", body, w.Code)
 		}
+		wantCode(t, w.Body.Bytes(), -32002)
 	}
 
 	// Uninitialized batch without initialize returns -32002 per guarded item and no session header.
@@ -703,13 +707,13 @@ func TestCallbackFailureKeepsServing(t *testing.T) {
 		},
 	}
 	batch := `[
-        {"id":1,"method":"resources/read","params":{"uri":"mem://panic"}},
-        {"id":2,"method":"resources/read","params":{"uri":"mem://error"}},
-        {"id":3,"method":"prompts/get","params":{"name":"panic"}},
-        {"id":4,"method":"prompts/get","params":{"name":"error"}},
-        {"id":5,"method":"ping"}
+        {"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"mem://panic"}},
+        {"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"mem://error"}},
+        {"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"panic"}},
+        {"jsonrpc":"2.0","id":4,"method":"prompts/get","params":{"name":"error"}},
+        {"jsonrpc":"2.0","id":5,"method":"ping"}
     ]`
-	ping := `{"id":6,"method":"ping"}`
+	ping := `{"jsonrpc":"2.0","id":6,"method":"ping"}`
 	h := httpServer(t, cfg)
 	lines := stdio(t, cfg, strings.ReplaceAll(batch, "\n", ""), ping)
 	if len(lines) != 2 || parse(t, []byte(lines[1])).Error != nil {

@@ -140,11 +140,11 @@ func (s *Server) MountHTTP(channel.Key) (string, http.Handler) {
 }
 
 type tool struct {
-	cmd          *core.Info
-	name         string
-	fieldSet     *core.FieldSet
-	schema       *core.Schema
-	outputSchema *core.Schema
+	cmd        *core.Info
+	name       string
+	fieldSet   *core.FieldSet
+	schema     *core.Schema
+	structured bool
 }
 
 // Attach plans every tool, resource, and prompt. The core calls it once, at the end of Build.
@@ -174,14 +174,19 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		if defs := schemas.Named(); len(defs) > 0 {
 			t.schema.Defs = defs
 		}
-		t.outputSchema = resolveObjectOutputSchema(b, cmd.Output().Result)
+		typ := cmd.Output().Result
+		outputSchema := resolveObjectOutputSchema(b, typ)
+		t.structured = outputSchema != nil
+		if typ != nil && typ.Kind() == reflect.Pointer {
+			outputSchema = nil
+		}
 		s.tools[t.name] = t
 		desc := strings.TrimSpace(cmd.Doc.Summary + "\n\n" + cmd.Doc.Description)
 		infos = append(infos, toolInfo{
 			Name:         t.name,
 			Description:  desc,
 			InputSchema:  t.schema,
-			OutputSchema: t.outputSchema,
+			OutputSchema: outputSchema,
 		})
 	}
 	slices.SortFunc(infos, func(a, b toolInfo) int { return strings.Compare(a.Name, b.Name) })
@@ -337,18 +342,19 @@ func decodeMessage(body []byte) (request, messageKind, *rpcError) {
 	if err := channel.UnmarshalJSON(trimmed, &req); err != nil {
 		return request{}, msgInvalid, errInvalidRequest
 	}
-	if !validID(req.ID) {
+	nullErrorID := req.Method == "" && bytes.Equal(req.ID, []byte("null")) && len(req.Error) != 0
+	if !validID(req.ID) && !nullErrorID {
 		req.ID = nil
 		return req, msgInvalid, errInvalidRequest
 	}
-	if req.Version != "" && req.Version != "2.0" {
+	if req.Version != "2.0" {
 		return req, msgInvalid, errInvalidRequest
 	}
 	if req.Method == "" {
 		hasID := len(bytes.TrimSpace(req.ID)) > 0
 		hasResult := len(bytes.TrimSpace(req.Result)) > 0
 		hasError := len(bytes.TrimSpace(req.Error)) > 0
-		if hasID && (hasResult || hasError) {
+		if hasID && hasResult != hasError {
 			return req, msgResponse, nil
 		}
 		return req, msgInvalid, errInvalidRequest
@@ -367,7 +373,7 @@ func validID(id jsontext.Value) bool {
 	if !id.IsValid() {
 		return false
 	}
-	return id[0] == '"' || id[0] == '-' || id[0] >= '0' && id[0] <= '9' || string(id) == "null"
+	return id[0] == '"' || (id[0] == '-' || id[0] >= '0' && id[0] <= '9') && !bytes.ContainsAny(id, ".eE")
 }
 
 func isNotification(req request) bool { return len(bytes.TrimSpace(req.ID)) == 0 }
@@ -489,7 +495,7 @@ func (s *Server) handleBatch(ctx context.Context, trimmed []byte, header func(st
 		switch {
 		case rerr != nil:
 			resps = append(resps, encode(req.ID, nil, rerr))
-		case req.Method == "initialize":
+		case kind == msgRequest && req.Method == "initialize":
 			resps = append(resps, encode(req.ID, nil, errInvalidRequest))
 		case kind == msgRequest:
 			itemResp, _ := s.reply(ctx, req, header, ready)
@@ -597,7 +603,7 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 		return text(core.Internal.Message, true), nil
 	}
 	res := text(string(b), false)
-	if t.outputSchema != nil && bytes.HasPrefix(bytes.TrimSpace(b), []byte("{")) {
+	if t.structured && bytes.HasPrefix(bytes.TrimSpace(b), []byte("{")) {
 		res.StructuredContent = jsontext.Value(b)
 	}
 	return res, nil
@@ -733,10 +739,6 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	req, kind, rerr := decodeMessage(trimmed)
 	if rerr != nil {
 		writeJSON(w, encode(req.ID, nil, rerr))
-		return
-	}
-	if s.cfg.RequireInitialize && req.Method != "initialize" && sid == "" {
-		http.Error(w, "initialize first: "+sessionHeader+" is missing", http.StatusBadRequest)
 		return
 	}
 	if kind != msgRequest {
