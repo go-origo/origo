@@ -3,6 +3,7 @@
   "pages": [
     "http-openapi",
     "cli",
+    "cli-styling",
     "mcp",
     "cron"
   ]

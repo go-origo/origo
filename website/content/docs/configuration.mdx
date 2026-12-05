@@ -1,0 +1,54 @@
+---
+title: Configuration
+description: Every channel option in one place, with defaults.
+---
+
+Each channel takes a plain `Config` struct. Zero values select the defaults, so you only set what you change.
+
+## HTTP (`web.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Addr` | `":8080"` | Listen address |
+| `Title`, `Version`, `Description` | `""` | OpenAPI `info` block and startup banner title |
+| `MaxBodyBytes` | `1 MiB` | Request body limit |
+| `ReadHeaderTimeout` | `5s` | `http.Server` setting |
+| `ReadTimeout` | `30s` | `http.Server` setting |
+| `IdleTimeout` | `60s` | `http.Server` setting |
+| `ShutdownTimeout` | `10s` | Drain window before in-flight contexts are cancelled |
+| `OpenAPIPath` | `"/openapi.json"` | `"-"` registers no route |
+| `DisableOpenAPI` | `false` | No OpenAPI route; `web.Spec` still works |
+| `Docs` | `nil` | `&web.DocsConfig{}` serves Swagger UI at `/docs` |
+| `DisableStartupMessage` | `false` | Skip the startup banner and log one `slog` line instead |
+| `StartupOutput` | `os.Stderr` | Where the startup banner is written |
+| `Middleware` | `nil` | `[]func(http.Handler) http.Handler`, `[0]` outermost |
+| `OnReady` | `nil` | Called with the bound address once listening |
+
+## Command Line (`cli.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `In`, `Out`, `Err` | `os.Stdin`, `os.Stdout`, `os.Stderr` | Streams |
+| `Yes` | `false` | Auto-accept every `cli.Confirm` prompt |
+| `NoColor` | `false` | Plain help output even on a TTY |
+| `ColorScheme` | `nil` | `func(cli.LightDarkFunc) cli.ColorScheme` theme override, see [Help & Theming](/docs/channels/cli-styling) |
+
+## MCP (`mcp.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `In`, `Out` | `os.Stdin`, `os.Stdout` | stdio transport streams |
+| `Path` | `""` | Mount Streamable HTTP on the `web` mux (e.g. `"/mcp"`) |
+| `Name`, `Version` | `"gowuwu"`, `"0.4.0"` | `serverInfo` |
+| `AllowedOrigins` | `nil` | Extra origins besides localhost |
+| `RequireInitialize` | `false` | Reject calls before `initialize` |
+| `SessionTTL` | `30m` | Idle HTTP session expiry |
+| `Resources`, `Prompts` | `nil` | Static resources and prompt templates |
+
+## Cron (`cron.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Location` | `time.UTC` | Timezone for 5-field expressions |
+| `Overlap` | `false` | Allow a job to start while its previous run is still going |
+| `OnError` | `slog.ErrorContext` | Failed-run handler |

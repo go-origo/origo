@@ -28,6 +28,17 @@ srv := web.New(web.Config{
 - Close an `.HTTP("GET /healthz")` chain with `.Handler(h)` to mount a raw `http.Handler` escape hatch that still runs attached HTTP middleware while staying omitted from OpenAPI specs.
 - `Config.OnReady(addr)` fires once the listener binds.
 
+### Startup Banner
+
+When `Serve` binds, it prints a short banner to `os.Stderr`: the URL, OpenAPI and docs routes, mounted handlers such as MCP, active channels, and the Go runtime. It is colored on a TTY and plain otherwise.
+
+```go
+web.New(web.Config{
+	StartupOutput:         os.Stdout, // default os.Stderr
+	DisableStartupMessage: true,      // log one slog "listening" line instead
+})
+```
+
 ### Drain-then-Cancel Graceful Shutdown
 
 On `SIGINT` or `SIGTERM`:

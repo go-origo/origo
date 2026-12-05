@@ -11,6 +11,8 @@ cli.New(cli.Config{
 	Out: os.Stdout, // default: os.Stdout
 	Err: os.Stderr, // default: os.Stderr
 	Yes: false,     // set true to skip interactive confirmations globally
+	NoColor: false, // force plain help output
+	ColorScheme: nil, // custom theme, see Help & Theming
 })
 ```
 
@@ -32,7 +34,7 @@ For an address like `.CLI("todo create")`:
 
 ## Help Output & Exit Codes
 
-Built-in help responds to `help`, `--help`, `-h`, `todo --help`, and `todo create --help` without running commands or opening network connections.
+Built-in help responds to `help`, `--help`, `-h`, `-help`, `todo --help`, and `todo create --help` without running commands or opening network connections. Styling, typo suggestions, and color themes are covered in [Help & Theming](/docs/channels/cli-styling).
 
 Map returned errors to process exit statuses with `core.ExitCode(err)`:
 
