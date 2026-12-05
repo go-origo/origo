@@ -193,7 +193,8 @@ func replyTags(t reflect.Type, deep bool, seen map[reflect.Type]bool) bool {
 	}
 	for f := range t.Fields() {
 		_, isResult := f.Tag.Lookup("result")
-		if isResult || channel.Tagged(f.Tag) || channel.Check(f.Tag, channel.Output) != nil ||
+		_, _, isHTTP := channel.Tag(f.Tag, "http")
+		if isResult || isHTTP || channel.Check(f.Tag, channel.Output) != nil ||
 			(deep || f.Anonymous) && replyTags(f.Type, deep, seen) {
 			return true
 		}

@@ -27,10 +27,12 @@ type Key struct{}
 
 // Raw carries a single input field value as received by a channel:
 // either raw JSON bytes (JSON body / MCP arguments / CLI non-textual flag)
-// or one or more plain text strings (query, path, header, cookie, CLI args).
+// one or more plain text strings (query, path, header, cookie, CLI args),
+// or a value already decoded into the declared Go field type.
 type Raw struct {
-	JSON []byte
-	Text []string
+	JSON  []byte
+	Text  []string
+	Value reflect.Value
 }
 
 // Request supplies input values and transport hooks for a single command invocation from a channel.
@@ -86,7 +88,7 @@ var kinds = map[string]map[string]Use{
 	"mcp":  {"header": Input},
 	"cron": {},
 	"ws":   {},
-	"grpc": {"field": Input | Output | Error},
+	"grpc": {"field": Input | Output | Error, "header": Input},
 }
 
 // Names lists every built-in channel name.
@@ -118,8 +120,9 @@ func IsOutside(t reflect.StructTag) bool {
 }
 
 var (
-	nameRule = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	flagRule = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
+	nameRule       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	grpcHeaderRule = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+	flagRule       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 )
 
 // Check validates channel tags on a struct field against the permitted usage
@@ -167,6 +170,10 @@ func Check(t reflect.StructTag, use Use) error {
 			n, err := strconv.Atoi(value)
 			if err != nil || n < 1 || n > 1<<29-1 || (n >= 19000 && n <= 19999) {
 				return fmt.Errorf("%s:%q needs a protobuf field number (1 to 536870911, not 19000-19999)", ch, tag)
+			}
+		case ch == "grpc" && kind == "header":
+			if !grpcHeaderRule.MatchString(value) {
+				return fmt.Errorf("%s:%q needs a valid gRPC metadata name", ch, tag)
 			}
 		case kind == "flag" && !flagRule.MatchString(value):
 			return fmt.Errorf("%s:%q needs a valid flag name starting with a letter", ch, tag)
