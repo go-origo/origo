@@ -1,0 +1,250 @@
+package ws
+
+import (
+	"bufio"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"io"
+	"net"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	opContinuation = 0x0
+	opText         = 0x1
+	opBinary       = 0x2
+	opClose        = 0x8
+	opPing         = 0x9
+	opPong         = 0xA
+
+	closeGoingAway   = 1001
+	closeProtocol    = 1002
+	closeUnsupported = 1003
+	closeNoStatus    = 1005
+	closeInvalidData = 1007
+	closeTooBig      = 1009
+
+	maxControlPayload = 125
+	acceptGUID        = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+)
+
+func acceptKey(key string) string {
+	h := sha1.Sum([]byte(key + acceptGUID))
+	return base64.StdEncoding.EncodeToString(h[:])
+}
+
+// closeError ends the connection with a close frame carrying code and reason.
+type closeError struct {
+	code   uint16
+	reason string
+}
+
+func (e *closeError) Error() string { return e.reason }
+
+var errPeerClosed = errors.New("ws: the peer closed the connection")
+
+type conn struct {
+	br           *bufio.Reader
+	nc           net.Conn
+	maxMessage   int64
+	idleTimeout  time.Duration
+	writeTimeout time.Duration
+
+	wmu    sync.Mutex
+	closed bool
+
+	dmu     sync.Mutex
+	stopped bool
+}
+
+// stop makes the pending and every later read fail at once.
+func (c *conn) stop() {
+	c.dmu.Lock()
+	defer c.dmu.Unlock()
+	c.stopped = true
+	_ = c.nc.SetReadDeadline(time.Now())
+}
+
+// readMessage returns the next complete text message. It answers pings and the close handshake.
+func (c *conn) readMessage() ([]byte, error) {
+	var msg []byte
+	started := false
+	for {
+		fin, op, payload, err := c.readFrame(c.maxMessage - int64(len(msg)))
+		if err != nil {
+			return nil, err
+		}
+		switch op {
+		case opPing:
+			if err := c.write(opPong, payload); err != nil {
+				return nil, err
+			}
+			continue
+		case opPong:
+			continue
+		case opClose:
+			return nil, c.answerClose(payload)
+		case opText, opBinary:
+			if started {
+				return nil, &closeError{closeProtocol, "expected a continuation frame"}
+			}
+			if op == opBinary {
+				return nil, &closeError{closeUnsupported, "binary messages are not supported"}
+			}
+			started = true
+			msg = payload
+		case opContinuation:
+			if !started {
+				return nil, &closeError{closeProtocol, "unexpected continuation frame"}
+			}
+			msg = append(msg, payload...)
+		default:
+			return nil, &closeError{closeProtocol, "unknown opcode"}
+		}
+		if fin {
+			if !utf8.Valid(msg) {
+				return nil, &closeError{closeInvalidData, "text message is not valid UTF-8"}
+			}
+			return msg, nil
+		}
+	}
+}
+
+// readFrame reads one client frame. limit bounds data frame payloads.
+func (c *conn) readFrame(limit int64) (fin bool, op byte, payload []byte, err error) {
+	c.dmu.Lock()
+	if !c.stopped && c.idleTimeout > 0 {
+		_ = c.nc.SetReadDeadline(time.Now().Add(c.idleTimeout))
+	}
+	c.dmu.Unlock()
+	var h [8]byte
+	if _, err := io.ReadFull(c.br, h[:2]); err != nil {
+		return false, 0, nil, err
+	}
+	fin, op = h[0]&0x80 != 0, h[0]&0x0F
+	if h[0]&0x70 != 0 {
+		return false, 0, nil, &closeError{closeProtocol, "reserved bits are set"}
+	}
+	if h[1]&0x80 == 0 {
+		return false, 0, nil, &closeError{closeProtocol, "client frames must be masked"}
+	}
+	n := uint64(h[1] & 0x7F)
+	switch n {
+	case 126:
+		if _, err := io.ReadFull(c.br, h[:2]); err != nil {
+			return false, 0, nil, err
+		}
+		n = uint64(binary.BigEndian.Uint16(h[:2]))
+	case 127:
+		if _, err := io.ReadFull(c.br, h[:8]); err != nil {
+			return false, 0, nil, err
+		}
+		n = binary.BigEndian.Uint64(h[:8])
+		if n>>63 != 0 {
+			return false, 0, nil, &closeError{closeProtocol, "invalid payload length"}
+		}
+	}
+	if op >= opClose {
+		if !fin || n > maxControlPayload {
+			return false, 0, nil, &closeError{closeProtocol, "invalid control frame"}
+		}
+	} else if limit < 0 || n > uint64(limit) {
+		return false, 0, nil, &closeError{closeTooBig, "message too big"}
+	}
+	var key [4]byte
+	if _, err := io.ReadFull(c.br, key[:]); err != nil {
+		return false, 0, nil, err
+	}
+	payload = make([]byte, n)
+	if _, err := io.ReadFull(c.br, payload); err != nil {
+		return false, 0, nil, err
+	}
+	for i := range payload {
+		payload[i] ^= key[i&3]
+	}
+	return fin, op, payload, nil
+}
+
+// answerClose echoes the peer's close frame, as RFC 6455 section 5.5.1 requires.
+func (c *conn) answerClose(payload []byte) error {
+	if len(payload) == 0 {
+		_ = c.close(closeNoStatus, "")
+		return errPeerClosed
+	}
+	if len(payload) == 1 {
+		return &closeError{closeProtocol, "invalid close payload"}
+	}
+	code := binary.BigEndian.Uint16(payload)
+	if !validCloseCode(code) || !utf8.Valid(payload[2:]) {
+		return &closeError{closeProtocol, "invalid close payload"}
+	}
+	_ = c.close(code, "")
+	return errPeerClosed
+}
+
+func validCloseCode(code uint16) bool {
+	switch {
+	case code >= 3000 && code <= 4999:
+		return true
+	case code < 1000 || code > 1014:
+		return false
+	}
+	return code != 1004 && code != closeNoStatus && code != 1006
+}
+
+// write sends one unmasked, unfragmented frame.
+func (c *conn) write(op byte, payload []byte) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.closed {
+		return net.ErrClosed
+	}
+	return c.writeLocked(op, payload)
+}
+
+func (c *conn) writeLocked(op byte, payload []byte) error {
+	var h [10]byte
+	h[0] = 0x80 | op
+	n := 2
+	switch l := len(payload); {
+	case l < 126:
+		h[1] = byte(l)
+	case l <= 0xFFFF:
+		h[1] = 126
+		binary.BigEndian.PutUint16(h[2:], uint16(l))
+		n = 4
+	default:
+		h[1] = 127
+		binary.BigEndian.PutUint64(h[2:], uint64(l))
+		n = 10
+	}
+	if c.writeTimeout > 0 {
+		_ = c.nc.SetWriteDeadline(time.Now().Add(c.writeTimeout))
+	}
+	bufs := net.Buffers{h[:n], payload}
+	_, err := bufs.WriteTo(c.nc)
+	return err
+}
+
+// close sends a close frame once. Later writes fail. closeNoStatus sends an empty payload.
+func (c *conn) close(code uint16, reason string) error {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	if c.closed {
+		return nil
+	}
+	c.closed = true
+	var payload []byte
+	if code != closeNoStatus {
+		if len(reason) > maxControlPayload-2 {
+			reason = reason[:maxControlPayload-2]
+		}
+		payload = binary.BigEndian.AppendUint16(nil, code)
+		payload = append(payload, reason...)
+	}
+	return c.writeLocked(opClose, payload)
+}

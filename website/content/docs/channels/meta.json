@@ -5,6 +5,7 @@
     "cli",
     "cli-styling",
     "mcp",
+    "websocket",
     "cron"
   ]
 }

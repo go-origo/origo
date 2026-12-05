@@ -1,0 +1,109 @@
+---
+title: WebSocket (ws)
+description: Call commands over one persistent RFC 6455 connection, with concurrent calls, cookie or header auth, and typed errors.
+---
+
+The `ws` package (`github.com/gowuwu/gowuwu/ws`) exposes every command with a `.WS(...)` address as a method on a single WebSocket connection. It is a zero-dependency RFC 6455 implementation and reuses the same pipeline as every other channel: middleware, resolvers, validation, and typed failures behave exactly as over HTTP.
+
+## Setup
+
+```go
+app := core.New(core.App{},
+	web.New(web.Config{Addr: ":8080"}),
+	ws.New(ws.Config{}), // mounted on the web server at /ws
+)
+
+todos := app.WS("todo").Branch()
+todos.WS("create").Command(todos.Create) // method "todo.create"
+todos.WS("list").Command(todos.List)     // method "todo.list"
+```
+
+`ws` mounts itself on the `web` server, so it needs the `web` channel or a mux of your own:
+
+```go
+h, err := ws.Handler(app) // build the app and get the http.Handler
+mux.Handle("/socket", h)
+```
+
+## Configuration
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Path` | `"/ws"` | Route on the `web` server; `"-"` mounts nothing |
+| `AllowedOrigins` | `nil` | Origins accepted besides localhost, `127.0.0.1`, `::1` |
+| `MaxMessageBytes` | `1 MiB` | Largest message, counted across fragments |
+| `MaxInFlight` | `16` | Concurrent calls per connection; the reader waits when full |
+| `IdleTimeout` | `60s` | Closes a silent connection; the server pings every half |
+| `WriteTimeout` | `10s` | Per-frame write deadline |
+
+## Messages
+
+Each text message is one call. `id` is a string or number you choose and is echoed back, so responses can arrive in any order:
+
+```json
+→ {"id": 1, "method": "todo.create", "input": {"title": "Milk"}}
+← {"id": 1, "output": {"id": 7, "title": "Milk", "done": false}}
+```
+
+Commands with no output reply with `"output": null`. Failures use the same categories and codes as every other channel:
+
+```json
+← {"id": 2, "error": {
+    "category": "invalid",
+    "code": "invalid_input",
+    "message": "the input is not valid",
+    "errors": [{"field": "title", "message": "is required"}]
+  }}
+```
+
+Typed failures with payload fields put them under `data`:
+
+```json
+← {"id": 3, "error": {"category": "not_found", "code": "todo_not_found", "message": "todo not found", "data": {"id": 42}}}
+```
+
+| Situation | `category` | `code` |
+| --- | --- | --- |
+| Message isn't `{"id", "method", "input"}` | `invalid` | `bad_request` |
+| No command has that method | `not_found` | `unknown_method` |
+| Unknown or invalid input field | `invalid` | `invalid_input` |
+| Unexpected error | `internal` | `internal` |
+
+## Authentication: Headers and Cookies
+
+Browsers can't set headers on a WebSocket, but they send cookies. Inputs tagged `ws:"header=..."` or `ws:"cookie=..."` read from the handshake request, so one middleware can protect every channel:
+
+```go
+type Session struct {
+	Token string `http:"header=Authorization" mcp:"header=Authorization" ws:"cookie=session"`
+}
+```
+
+The values are fixed for the life of the connection.
+
+## Addresses
+
+A branch prefix and a command name are joined with `.`:
+
+| Chain | Method |
+| --- | --- |
+| `app.WS("ping")` | `ping` |
+| `app.WS("todo").Branch().WS("create")` | `todo.create` |
+
+Use `.WithWS(mw)` for middleware that runs only on WebSocket calls.
+
+## Connection Lifecycle
+
+- **Handshake**: `GET` with `Upgrade: websocket`, `Sec-WebSocket-Version: 13`, and a valid key. Anything else gets `426`, `400`, `405`, or `403` for a foreign `Origin`. HTTP/2 requests get `505`.
+- **Close codes**: binary messages → `1003`, too big → `1009`, invalid UTF-8 → `1007`, protocol violations → `1002`, idle timeout or server shutdown → `1001`. A client close is echoed.
+- **Shutdown**: when the `web` server stops, open connections are closed with `1001` and calls still running are cancelled. Clients should reconnect and retry.
+
+Not supported yet: binary messages, compression (`permessage-deflate`), subprotocols, and server push. Streaming commands are on the [roadmap](https://github.com/gowuwu/gowuwu/blob/main/ROADMAP.md).
+
+## Testing
+
+Any WebSocket client works. With [`websocat`](https://github.com/vi/websocat):
+
+```bash
+echo '{"id":1,"method":"todo.list"}' | websocat ws://localhost:8080/ws
+```

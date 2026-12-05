@@ -85,7 +85,7 @@ var kinds = map[string]map[string]Use{
 	"cli":  {"flag": Input},
 	"mcp":  {"header": Input},
 	"cron": {},
-	"ws":   {},
+	"ws":   {"header": Input, "cookie": Input},
 	"grpc": {"field": Input | Output | Error},
 }
 

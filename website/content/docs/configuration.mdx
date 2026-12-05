@@ -45,6 +45,17 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | `SessionTTL` | `30m` | Idle HTTP session expiry |
 | `Resources`, `Prompts` | `nil` | Static resources and prompt templates |
 
+## WebSocket (`ws.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Path` | `"/ws"` | Route on the `web` server; `"-"` mounts nothing |
+| `AllowedOrigins` | `nil` | Extra origins besides localhost |
+| `MaxMessageBytes` | `1 MiB` | Largest message across fragments |
+| `MaxInFlight` | `16` | Concurrent calls per connection |
+| `IdleTimeout` | `60s` | Close silent connections; ping every half |
+| `WriteTimeout` | `10s` | Per-frame write deadline |
+
 ## Cron (`cron.Config`)
 
 | Field | Default | Purpose |
