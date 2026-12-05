@@ -24,7 +24,7 @@ type Config struct {
 	Location *time.Location
 	// Overlap permits concurrent runs of the same job when a prior tick is still running.
 	Overlap bool
-	// OnError handles failed job executions (default: logs via slog.ErrorContext).
+	// OnError receives the original execution error (default: logs via slog.ErrorContext).
 	OnError func(cmd *core.Info, err error)
 }
 
@@ -78,10 +78,7 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		if spec == "" {
 			continue
 		}
-		view, ok := cmd.For("cron")
-		if !ok {
-			continue
-		}
+
 		var failed bool
 		sched, err := ParseSchedule(spec)
 		if err != nil {
@@ -94,11 +91,9 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 				failed = true
 			}
 		}
-		for _, f := range view.Fields {
-			if f.Required && f.Normal("cron") {
-				errs = append(errs, fmt.Errorf("%s: cron command cannot require input field %q", cmd.At, f.Name))
-				failed = true
-			}
+		if err := cmd.CheckZeroInput(channel.Key{}, "cron"); err != nil {
+			errs = append(errs, fmt.Errorf("%s: cron command cannot run without input: %w", cmd.At, err))
+			failed = true
 		}
 		if failed {
 			continue
@@ -209,10 +204,9 @@ func Trigger(ctx context.Context, app App, info *core.Info) error {
 }
 
 func (s *Scheduler) runJob(ctx context.Context, j *job) error {
-	_, err := j.cmd.Run(channel.Key{}, ctx, "cron", channel.Request{})
-	if err != nil {
-		s.reportError(ctx, j.cmd, err)
-	}
+	_, err := j.cmd.Run(channel.Key{}, ctx, "cron", channel.Request{
+		OnRawError: func(err error) { s.reportError(ctx, j.cmd, err) },
+	})
 	return err
 }
 

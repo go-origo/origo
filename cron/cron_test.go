@@ -358,7 +358,7 @@ func TestAttachFailClosed(t *testing.T) {
 		})
 		err := app.Build()
 		requireErrContains(t, err, "cron_test.go:")
-		requireErrContains(t, err, `"target"`)
+		requireErrContains(t, err, "target: is required")
 	})
 
 	t.Run("required normal input in WithCron middleware rejected", func(t *testing.T) {
@@ -370,7 +370,7 @@ func TestAttachFailClosed(t *testing.T) {
 			return next(ctx)
 		}).Cron("@hourly").Command(emptyCmd)
 		err := app.Build()
-		requireErrContains(t, err, `"tenant"`)
+		requireErrContains(t, err, "tenant: is required")
 	})
 
 	t.Run("cron on branch rejected cleanly", func(t *testing.T) {
@@ -483,8 +483,8 @@ func TestWithCronAndErrorIdentity(t *testing.T) {
 			if !ok || pubTrig.Code != tc.wantCode {
 				t.Fatalf("Trigger err = %#v, want code %q", trigErr, tc.wantCode)
 			}
-			if onCmd != cmd.Info() || onErr != trigErr {
-				t.Fatalf("OnError got (%v, %v), want (%v, %v)", onCmd, onErr, cmd.Info(), trigErr)
+			if onCmd != cmd.Info() || onErr != tc.err {
+				t.Fatalf("OnError got (%v, %v), want (%v, %v)", onCmd, onErr, cmd.Info(), tc.err)
 			}
 		})
 	}
@@ -730,7 +730,7 @@ func TestServeOnErrorAndDefaultLogger(t *testing.T) {
 		if gotCmd != cmd.Info() {
 			t.Fatalf("OnError cmd = %v, want %v", gotCmd, cmd.Info())
 		}
-		if e, ok := errors.AsType[*core.Error](gotErr); !ok || e.Code != "cron_failure" {
+		if e, ok := errors.AsType[cronFailure](gotErr); !ok || e.Detail != "bad" {
 			t.Fatalf("OnError err = %#v, want cron_failure", gotErr)
 		}
 	})
@@ -743,12 +743,12 @@ func TestServeOnErrorAndDefaultLogger(t *testing.T) {
 
 		app := core.New(core.App{}, cron.New(cron.Config{}))
 		cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
-			return core.NoOutput{}, cronFailure{Detail: "offline"}
+			return core.NoOutput{}, errors.New("offline")
 		})
 		if err := cron.Trigger(t.Context(), app, cmd.Info()); err == nil {
 			t.Fatal("expected error from Trigger")
 		}
-		if !strings.Contains(buf.String(), "cron job failed") {
+		if strings.Count(buf.String(), "\n") != 1 || !strings.Contains(buf.String(), "cron job failed") || !strings.Contains(buf.String(), "offline") {
 			t.Fatalf("expected slog output, got %q", buf.String())
 		}
 	})
@@ -972,4 +972,49 @@ func TestOnErrorPanicRecovered(t *testing.T) {
 	if out := buf.String(); !strings.Contains(out, "cron OnError panicked") || !strings.Contains(out, "boom") {
 		t.Fatalf("slog output = %q", out)
 	}
+}
+
+type transformedCronInput struct {
+	Count int `json:"count" validate:"min=1"`
+}
+
+func (in *transformedCronInput) InTransform(context.Context) error {
+	in.Count = 1
+	return nil
+}
+
+func TestCronZeroInputValidation(t *testing.T) {
+	t.Run("builtin rules", func(t *testing.T) {
+		type input struct {
+			Count int `json:"count" validate:"min=1"`
+		}
+		app := core.New(core.App{}, cron.New(cron.Config{}))
+		app.Cron("@daily").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+		requireErrContains(t, app.Build(), "count:")
+	})
+	t.Run("input transform can populate a field", func(t *testing.T) {
+		app := core.New(core.App{}, cron.New(cron.Config{}))
+		cmd := app.Cron("@daily").Command(func(context.Context, transformedCronInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+		if err := cron.Trigger(t.Context(), app, cmd.Info()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("cross-field rule can depend on a resolver", func(t *testing.T) {
+		type input struct {
+			Limit int `ext:"limit"`
+			Count int `json:"count" validate:"ltfield=Limit"`
+		}
+		app := core.New(core.App{}, cron.New(cron.Config{}))
+		app.Decorate("limit", 1)
+		cmd := app.Cron("@daily").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+		if err := cron.Trigger(t.Context(), app, cmd.Info()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
