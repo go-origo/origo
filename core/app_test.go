@@ -381,3 +381,13 @@ func TestWSAndGRPCBuildErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestWSAndGRPCWithExtensions(t *testing.T) {
+	type extApp struct {
+		Core[extApp]
+		OtherExtension[extApp]
+	}
+	app := New(extApp{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
+	app.WS("x").GRPC("x.v1.X/Y").WithWS(passThrough).WithGRPC(passThrough).Command(emptyCommand)
+	requireBuild(t, app)
+}

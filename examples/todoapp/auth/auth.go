@@ -70,7 +70,7 @@ func (a *Auth[S]) Setup(app *core.App) error {
 }
 
 type credentials struct {
-	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization"`
+	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization" ws:"header=Authorization"`
 }
 
 func (a *Auth[S]) findUser(ctx context.Context, in credentials) (OptionalUser, core.NoErrors) {

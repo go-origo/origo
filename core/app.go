@@ -604,6 +604,12 @@ func (c *Core[S]) MCP(name string) *S { return c.Ext.MCP(name) }
 // Cron sets the cron schedule expression.
 func (c *Core[S]) Cron(spec string) *S { return c.Ext.Cron(spec) }
 
+// WS sets the WebSocket method name or prefix.
+func (c *Core[S]) WS(name string) *S { return c.Ext.WS(name) }
+
+// GRPC sets the gRPC method or service prefix.
+func (c *Core[S]) GRPC(method string) *S { return c.Ext.GRPC(method) }
+
 // Doc describes the command.
 func (c *Core[S]) Doc(d Doc) *S { return c.Ext.Doc(d) }
 
@@ -639,6 +645,16 @@ func (c *Core[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Re
 // WithCron adds Cron middleware.
 func (c *Core[S]) WithCron[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithCron(m)
+}
+
+// WithWS adds WebSocket middleware.
+func (c *Core[S]) WithWS[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithWS(m)
+}
+
+// WithGRPC adds gRPC middleware.
+func (c *Core[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithGRPC(m)
 }
 
 // Command closes the chain with a typed command.

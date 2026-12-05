@@ -15,6 +15,7 @@ import (
 	"github.com/gowuwu/gowuwu/examples/todoapp/todos"
 	"github.com/gowuwu/gowuwu/mcp"
 	"github.com/gowuwu/gowuwu/web"
+	"github.com/gowuwu/gowuwu/ws"
 )
 
 func TestPlaygroundUI(t *testing.T) {
@@ -29,6 +30,7 @@ func TestPlaygroundUI(t *testing.T) {
 		cli.New(cli.Config{Out: io.Discard}),
 		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
 		cron.New(cron.Config{}),
+		ws.New(ws.Config{}),
 	)
 	routes(a, &todos.Service{})
 

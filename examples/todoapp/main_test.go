@@ -26,6 +26,7 @@ import (
 	"github.com/gowuwu/gowuwu/examples/todoapp/todos"
 	"github.com/gowuwu/gowuwu/mcp"
 	"github.com/gowuwu/gowuwu/web"
+	"github.com/gowuwu/gowuwu/ws"
 )
 
 func init() { slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil))) }
@@ -54,6 +55,7 @@ func newTestApp(t *testing.T) *testApp {
 		cli.New(cli.Config{Out: x.out}),
 		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
 		cron.New(cron.Config{}),
+		ws.New(ws.Config{}),
 	)
 	return x
 }
@@ -219,6 +221,7 @@ func TestForgedUser(t *testing.T) {
 		cli.New(cli.Config{Out: io.Discard}),
 		mcp.New(mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out}),
 		cron.New(cron.Config{}),
+		ws.New(ws.Config{}),
 	)
 	routes(stdio, &todos.Service{})
 	if err := stdio.Exec(context.Background(), "mcp"); err != nil {
@@ -488,6 +491,7 @@ func TestMCPStops(t *testing.T) {
 		cli.New(cli.Config{Out: io.Discard}),
 		mcp.New(mcp.Config{In: in, Out: io.Discard}),
 		cron.New(cron.Config{}),
+		ws.New(ws.Config{}),
 	)
 	routes(a, &todos.Service{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -665,6 +669,7 @@ func TestLazyStartupSkippedOnHelpAndSpec(t *testing.T) {
 		cli.New(cli.Config{Out: &out}),
 		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
 		cron.New(cron.Config{}),
+		ws.New(ws.Config{}),
 	)
 	routes(a, svc)
 
@@ -709,6 +714,7 @@ func TestNewFeaturesShowcase(t *testing.T) {
 			Prompts:   mcpPrompts(),
 		}),
 		cron.New(cron.Config{}),
+		ws.New(ws.Config{}),
 	)
 	routes(a, svc)
 

@@ -19,6 +19,7 @@ import (
 	"github.com/gowuwu/gowuwu/examples/todoapp/todos"
 	"github.com/gowuwu/gowuwu/mcp"
 	"github.com/gowuwu/gowuwu/web"
+	"github.com/gowuwu/gowuwu/ws"
 )
 
 func findUser(_ context.Context, token string) (auth.User, error) {
@@ -49,13 +50,13 @@ func routes(a *app.App, todo *todos.Service) Queue {
 
 	v1 := a.HTTP("/v1").WithLog().Branch()
 
-	create := v1.HTTP("POST /todos").CLI("todo create").MCP("todo_create").
+	create := v1.HTTP("POST /todos").CLI("todo create").MCP("todo_create").WS("todo.create").
 		Doc(core.Doc{Summary: "Create a todo"}).
 		Command(todo.Create)
-	v1.HTTP("GET /todos").CLI("todo list").MCP("todo_list").
+	v1.HTTP("GET /todos").CLI("todo list").MCP("todo_list").WS("todo.list").
 		Doc(core.Doc{Summary: "List todos"}).
 		Command(todo.List)
-	v1.HTTP("GET /todos/summary").CLI("todo summary").MCP("todo_summary").
+	v1.HTTP("GET /todos/summary").CLI("todo summary").MCP("todo_summary").WS("todo.summary").
 		Doc(core.Doc{Summary: "Summarize todos", OperationID: "summarizeTodos"}).
 		Public().
 		Command(todo.Summarize)
@@ -63,7 +64,7 @@ func routes(a *app.App, todo *todos.Service) Queue {
 		Doc(core.Doc{Summary: "Export todos as CSV"}).
 		Public().
 		Command(todo.Export)
-	v1.HTTP("GET /todos/{id}").CLI("todo get").MCP("todo_get").
+	v1.HTTP("GET /todos/{id}").CLI("todo get").MCP("todo_get").WS("todo.get").
 		Doc(core.Doc{Summary: "Get a todo by ID"}).
 		Public().
 		Command(todo.Get)
@@ -224,6 +225,7 @@ func run() error {
 			Prompts:   mcpPrompts(),
 		}),
 		cron.New(cron.Config{}),
+		ws.New(ws.Config{}),
 	)
 	routes(a, todo)
 	return a.Run()
