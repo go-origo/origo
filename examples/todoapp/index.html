@@ -335,9 +335,10 @@
         <div class="section">
           <div class="row">
             <div class="row grow">
-              <span class="endpoint">GET /v1/todos/{id}</span>
+              <span class="endpoint">/v1/todos/{id}</span>
               <input id="get-id" style="width: 72px;" type="text" value="1" placeholder="id">
               <button type="button" onclick="getTodo()">Get</button>
+              <button type="button" class="danger" onclick="deleteTodo()">Delete</button>
             </div>
             <button type="button" class="secondary" onclick="request('GET', '/v1/todos/summary', {omitAuth: true})">Summary</button>
             <button type="button" class="secondary" onclick="exportTodos()">Export CSV</button>
@@ -382,15 +383,57 @@
         </div>
       </section>
 
+      <section class="card">
+        <h2>Ops, Cron &amp; Lazy <span>Handler, Decorate, Trigger</span></h2>
+        <div class="endpoint">Raw /healthz, GET /v1/ops/status, POST /v1/admin/sweep</div>
+        <div class="row">
+          <button type="button" class="secondary" onclick="request('GET', '/healthz', {omitAuth: true})">GET /healthz</button>
+          <button type="button" onclick="request('GET', '/v1/ops/status', {omitAuth: true})">Ops Status</button>
+          <button type="button" onclick="request('POST', '/v1/admin/sweep')">Trigger Sweep (root)</button>
+        </div>
+      </section>
+
       <section class="card wide">
-        <h2>Mounted MCP <span>POST /mcp (JSON-RPC 2.0)</span></h2>
+        <h2>41-Rule Validation <span>POST /v1/release</span></h2>
+        <div class="endpoint">semver, eqfield, oneof, lowercase, excludes, regexp, hexcolor, hostname, ipv4, cidr, datetime, e164, unique, gtefield</div>
+        <div class="row">
+          <input id="rel-ver" style="width: 105px;" type="text" value="1.2.3" placeholder="version">
+          <input id="rel-confirm" style="width: 105px;" type="text" value="1.2.3" placeholder="confirmVersion">
+          <input id="rel-channel" style="width: 90px;" type="text" value="stable" placeholder="channel">
+          <input id="rel-slug" style="width: 120px;" type="text" value="v1-launch" placeholder="slug">
+          <input id="rel-color" style="width: 90px;" type="text" value="#38bdf8" placeholder="color">
+          <input id="rel-host" style="width: 140px;" type="text" value="api.example.com" placeholder="host">
+        </div>
+        <div class="row">
+          <input id="rel-ip" style="width: 110px;" type="text" value="127.0.0.1" placeholder="bindIp">
+          <input id="rel-cidr" style="width: 115px;" type="text" value="10.0.0.0/8" placeholder="network">
+          <input id="rel-at" class="grow" type="text" value="2026-12-05T12:00:00Z" placeholder="releaseAt">
+          <input id="rel-phone" style="width: 130px;" type="text" value="+14155552671" placeholder="contactPhone">
+          <input id="rel-tags" style="width: 110px;" type="text" value="go,api" placeholder="tags (csv)">
+          <input id="rel-min" style="width: 58px;" type="number" value="2" placeholder="min">
+          <input id="rel-max" style="width: 58px;" type="number" value="4" placeholder="max">
+          <button type="button" onclick="checkRelease()">Check Release</button>
+        </div>
+        <div class="row">
+          <button type="button" class="chip" onclick="releasePreset('valid')">Valid preset (200)</button>
+          <button type="button" class="chip" onclick="releasePreset('mismatch')">Version mismatch + dupe tag (400)</button>
+          <button type="button" class="chip" onclick="releasePreset('network')">Bad IP / hex / e164 (400)</button>
+        </div>
+      </section>
+
+      <section class="card wide">
+        <h2>Mounted MCP <span>POST / DELETE /mcp (JSON-RPC 2.0 + 2025-03-26)</span></h2>
         <div class="row">
           <button type="button" onclick="mcpInitialize()">initialize</button>
           <button type="button" class="secondary" onclick="mcpListTools()">tools/list</button>
           <button type="button" class="secondary" onclick="mcpRPC('resources/list', {})">resources/list</button>
-          <button type="button" class="secondary" onclick="mcpRPC('resources/read', {uri:'todo://summary'})">resources/read</button>
+          <button type="button" class="secondary" onclick="mcpRPC('resources/read', {uri:'todo://summary'})">read summary</button>
+          <button type="button" class="secondary" onclick="mcpRPC('resources/read', {uri:'todo://status'})">read status</button>
           <button type="button" class="secondary" onclick="mcpRPC('prompts/list', {})">prompts/list</button>
           <button type="button" class="secondary" onclick="mcpRPC('prompts/get', {name:'plan_todos', arguments:{focus:'all'}})">prompts/get</button>
+          <button type="button" class="secondary" onclick="mcpBatch()">Batch (2)</button>
+          <button type="button" class="secondary" onclick="mcpNotify()">Notify (202)</button>
+          <button type="button" class="danger" onclick="mcpCloseSession()">DELETE /mcp</button>
           <span id="mcp-session-badge" class="session-pill" title="Captured Mcp-Session-Id">Mcp-Session-Id: (none)</span>
         </div>
         <div class="row">
@@ -398,11 +441,27 @@
           <button type="button" onclick="mcpCallTool()">tools/call</button>
           <button type="button" class="chip" onclick="mcpPreset('todo_list', '{&quot;query&quot;:&quot;&quot;}')">todo_list</button>
           <button type="button" class="chip" onclick="mcpPreset('todo_create', '{&quot;title&quot;:&quot;FromMCP&quot;}')">todo_create</button>
-          <button type="button" class="chip" onclick="mcpPreset('me', '{}')">me</button>
-          <button type="button" class="chip" onclick="mcpPreset('pay', '{&quot;amount&quot;:&quot;10.50&quot;}')">pay</button>
+          <button type="button" class="chip" onclick="mcpPreset('todo_summary', '{}')">todo_summary</button>
+          <button type="button" class="chip" onclick="mcpPreset('todo_delete', '{&quot;id&quot;:1}')">todo_delete</button>
+          <button type="button" class="chip" onclick="mcpPreset('ops_status', '{}')">ops_status</button>
+          <button type="button" class="chip" onclick="mcpPreset('release_check', '{&quot;version&quot;:&quot;1.2.3&quot;,&quot;confirmVersion&quot;:&quot;1.2.3&quot;,&quot;tags&quot;:[&quot;go&quot;,&quot;api&quot;]}')">release_check</button>
+          <button type="button" class="chip" onclick="mcpPreset('admin_sweep', '{}')">admin_sweep</button>
           <button type="button" class="chip" onclick="mcpPreset('admin_delete_all', '{}')">admin_delete_all</button>
         </div>
         <textarea id="mcp-args" spellcheck="false">{"query":""}</textarea>
+      </section>
+
+      <section class="card wide">
+        <h2>CLI Quick Reference <span>Shares TODOAPP_DB with HTTP</span></h2>
+        <div class="endpoint">
+          <code>go run ./examples/todoapp --help</code> ·
+          <code>todo create Milk -authorization ada</code> ·
+          <code>todo delete 1 --authorization ada --yes</code> ·
+          <code>todo export</code> ·
+          <code>ops status</code> ·
+          <code>admin sweep --authorization root</code> ·
+          <code>mcp</code>
+        </div>
       </section>
     </div>
 
@@ -414,6 +473,8 @@
       <div class="headers-box">
         <span class="hk">Content-Type</span><span id="hdr-ct" class="hv">—</span>
         <span class="hk">Location</span><span id="hdr-loc" class="hv">—</span>
+        <span class="hk">X-Command</span><span id="hdr-xcmd" class="hv">—</span>
+        <span class="hk">X-Channel</span><span id="hdr-xch" class="hv">—</span>
         <span class="hk">Mcp-Session-Id</span><span id="hdr-mcp" class="hv">—</span>
       </div>
       <pre id="resp-body">Response output will appear here.</pre>
@@ -446,6 +507,8 @@
 
     document.getElementById("hdr-ct").textContent = headers.contentType || "—";
     document.getElementById("hdr-loc").textContent = headers.location || "—";
+    document.getElementById("hdr-xcmd").textContent = headers.xCommand || "—";
+    document.getElementById("hdr-xch").textContent = headers.xChannel || "—";
     document.getElementById("hdr-mcp").textContent = headers.mcpSessionId || "—";
 
     const bodyEl = document.getElementById("resp-body");
@@ -490,6 +553,8 @@
       const respHeaders = {
         contentType: res.headers.get("Content-Type"),
         location: res.headers.get("Location"),
+        xCommand: res.headers.get("X-Command"),
+        xChannel: res.headers.get("X-Channel"),
         mcpSessionId: res.headers.get("Mcp-Session-Id"),
       };
       renderResponse(method + " " + path, res.status, res.statusText, respHeaders, text);
@@ -543,6 +608,92 @@
   function getTodo() {
     const id = document.getElementById("get-id").value.trim();
     return request("GET", "/v1/todos/" + encodeURIComponent(id));
+  }
+
+  function deleteTodo() {
+    const id = document.getElementById("get-id").value.trim();
+    return request("DELETE", "/v1/todos/" + encodeURIComponent(id));
+  }
+
+  function checkRelease() {
+    const tags = document.getElementById("rel-tags").value
+      .split(",")
+      .map(s => s.trim())
+      .filter(Boolean);
+    return request("POST", "/v1/release", {
+      json: {
+        version: document.getElementById("rel-ver").value.trim(),
+        confirmVersion: document.getElementById("rel-confirm").value.trim(),
+        channel: document.getElementById("rel-channel").value.trim(),
+        slug: document.getElementById("rel-slug").value.trim(),
+        color: document.getElementById("rel-color").value.trim(),
+        host: document.getElementById("rel-host").value.trim(),
+        bindIp: document.getElementById("rel-ip").value.trim(),
+        network: document.getElementById("rel-cidr").value.trim(),
+        releaseAt: document.getElementById("rel-at").value.trim(),
+        contactPhone: document.getElementById("rel-phone").value.trim(),
+        tags,
+        minReplicas: Number(document.getElementById("rel-min").value || 0),
+        maxReplicas: Number(document.getElementById("rel-max").value || 0),
+      },
+    });
+  }
+
+  function releasePreset(kind) {
+    if (kind === "valid") {
+      document.getElementById("rel-ver").value = "1.2.3";
+      document.getElementById("rel-confirm").value = "1.2.3";
+      document.getElementById("rel-channel").value = "stable";
+      document.getElementById("rel-slug").value = "v1-launch";
+      document.getElementById("rel-color").value = "#38bdf8";
+      document.getElementById("rel-host").value = "api.example.com";
+      document.getElementById("rel-ip").value = "127.0.0.1";
+      document.getElementById("rel-cidr").value = "10.0.0.0/8";
+      document.getElementById("rel-at").value = "2026-12-05T12:00:00Z";
+      document.getElementById("rel-phone").value = "+14155552671";
+      document.getElementById("rel-tags").value = "go,api";
+      document.getElementById("rel-min").value = "2";
+      document.getElementById("rel-max").value = "4";
+    } else if (kind === "mismatch") {
+      document.getElementById("rel-ver").value = "1.2.3";
+      document.getElementById("rel-confirm").value = "1.2.4";
+      document.getElementById("rel-tags").value = "go,go";
+      document.getElementById("rel-min").value = "5";
+      document.getElementById("rel-max").value = "2";
+    } else if (kind === "network") {
+      document.getElementById("rel-ver").value = "1.2.3";
+      document.getElementById("rel-confirm").value = "1.2.3";
+      document.getElementById("rel-color").value = "blue";
+      document.getElementById("rel-ip").value = "not-an-ip";
+      document.getElementById("rel-phone").value = "01234";
+    }
+    return checkRelease();
+  }
+
+  function mcpBatch() {
+    return request("POST", "/mcp", {
+      headers: mcpHeaders(),
+      json: [
+        { jsonrpc: "2.0", id: rpcId++, method: "ping" },
+        { jsonrpc: "2.0", id: rpcId++, method: "resources/read", params: { uri: "todo://status" } },
+      ],
+    });
+  }
+
+  function mcpNotify() {
+    return request("POST", "/mcp", {
+      headers: mcpHeaders(),
+      json: { jsonrpc: "2.0", method: "notifications/initialized" },
+    });
+  }
+
+  async function mcpCloseSession() {
+    const out = await request("DELETE", "/mcp", { headers: mcpHeaders() });
+    if (out && out.res.ok) {
+      mcpSessionId = "";
+      updateMCPSessionBadge();
+    }
+    return out;
   }
 
   function exportTodos() {

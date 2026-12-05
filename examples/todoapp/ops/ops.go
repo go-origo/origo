@@ -22,8 +22,16 @@ type TooManyCalls struct {
 func logMiddleware(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 	call := core.Current(ctx)
 	core.SetResponseHeader(ctx, "X-Command", call.Command.String())
+	core.AddResponseHeader(ctx, "X-Channel", call.Channel)
 	err := next(ctx)
 	slog.Info("call", "command", call.Command.String(), "channel", call.Channel, "err", err)
+	return err
+}
+
+func cronLogMiddleware(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	call := core.Current(ctx)
+	err := next(ctx)
+	slog.Info("cron", "schedule", call.Command.Address("cron"), "err", err)
 	return err
 }
 
@@ -39,6 +47,9 @@ func limitMiddleware(maxCalls int) func(context.Context, core.NoInput, core.Next
 
 // WithLog adds structured command call logging middleware.
 func (o *Ops[S]) WithLog() *S { return o.With(logMiddleware) }
+
+// WithCronLog adds cron-scoped execution logging middleware.
+func (o *Ops[S]) WithCronLog() *S { return o.WithCron(cronLogMiddleware) }
 
 // WithLimit adds call-count limiting middleware.
 func (o *Ops[S]) WithLimit(maxCalls int) *S { return o.With(limitMiddleware(maxCalls)) }

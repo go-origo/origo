@@ -47,7 +47,7 @@ func TestPlaygroundUI(t *testing.T) {
 			t.Fatalf("Content-Type = %q, want text/html prefix", ct)
 		}
 		body := rec.Body.String()
-		for _, want := range []string{"/v1/todos", "/mcp", "/openapi.json"} {
+		for _, want := range []string{"/v1/todos", "/v1/release", "/v1/ops/status", "/v1/admin/sweep", "/mcp", "/openapi.json", "X-Command", "X-Channel"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("GET / body missing %q", want)
 			}

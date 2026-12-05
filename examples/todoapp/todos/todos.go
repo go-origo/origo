@@ -3,9 +3,12 @@ package todos
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -42,10 +45,79 @@ func (e NameTaken) Error() string { return fmt.Sprintf("%q is taken", e.Name) }
 
 // Service holds application-scoped todo state.
 type Service struct {
-	Audit  *core.Lazy[string]
-	mu     sync.Mutex
-	todos  []Todo
-	sweeps atomic.Int64
+	Audit      *core.Lazy[string]
+	StorePath  string
+	mu         sync.Mutex
+	nextID     int
+	todos      []Todo
+	sweeps     atomic.Int64
+	auditReady atomic.Bool
+}
+
+type persistedState struct {
+	NextID int    `json:"nextId"`
+	Todos  []Todo `json:"todos"`
+	Sweeps int64  `json:"sweeps"`
+}
+
+func (s *Service) loadLocked() error {
+	if s.StorePath == "" {
+		return nil
+	}
+	data, err := os.ReadFile(s.StorePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var st persistedState
+	if err := json.Unmarshal(data, &st); err != nil {
+		return err
+	}
+	maxID := st.NextID
+	for _, t := range st.Todos {
+		if t.ID > maxID {
+			maxID = t.ID
+		}
+	}
+	s.nextID = maxID
+	s.todos = st.Todos
+	s.sweeps.Store(st.Sweeps)
+	return nil
+}
+
+func (s *Service) saveLocked() error {
+	if s.StorePath == "" {
+		return nil
+	}
+	dir := filepath.Dir(s.StorePath)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return err
+	}
+	data, err := json.Marshal(persistedState{
+		NextID: s.nextID,
+		Todos:  s.todos,
+		Sweeps: s.sweeps.Load(),
+	})
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".todoapp-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return os.Rename(tmpName, s.StorePath)
 }
 
 // NewTodo is the input for creating a todo.
@@ -73,9 +145,13 @@ func (s *Service) Create(ctx context.Context, in NewTodo) (Created, core.Err2[No
 		if _, err := s.Audit.Get(ctx); err != nil {
 			return Created{}, err
 		}
+		s.auditReady.Store(true)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return Created{}, err
+	}
 	if in.Title == "paid" {
 		return Created{}, NoCredit{}
 	}
@@ -84,8 +160,12 @@ func (s *Service) Create(ctx context.Context, in NewTodo) (Created, core.Err2[No
 			return Created{}, NameTaken{Name: in.Title}
 		}
 	}
-	todo := Todo{ID: len(s.todos) + 1, Title: in.Title, By: in.User.Name}
+	s.nextID++
+	todo := Todo{ID: s.nextID, Title: in.Title, By: in.User.Name}
 	s.todos = append(s.todos, todo)
+	if err := s.saveLocked(); err != nil {
+		return Created{}, err
+	}
 	return Created{Location: fmt.Sprintf("/v1/todos/%d", todo.ID), Todo: todo}, nil
 }
 
@@ -98,10 +178,48 @@ type TodoID struct {
 func (s *Service) Get(_ context.Context, in TodoID) (Todo, core.Err[TodoNotFound]) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if in.ID < 1 || in.ID > len(s.todos) {
-		return Todo{}, fmt.Errorf("todo %d: %w", in.ID, TodoNotFound{})
+	if err := s.loadLocked(); err != nil {
+		return Todo{}, err
 	}
-	return s.todos[in.ID-1], nil
+	for _, t := range s.todos {
+		if t.ID == in.ID {
+			return t, nil
+		}
+	}
+	return Todo{}, fmt.Errorf("todo %d: %w", in.ID, TodoNotFound{})
+}
+
+// DeleteTodo identifies a todo to remove with dynamic CLI confirmation.
+type DeleteTodo struct {
+	ID   int       `json:"id" validate:"required,min=1"`
+	User auth.User `ext:"auth"`
+}
+
+// CLIConfirm asks for interactive confirmation before deleting the target todo.
+func (in DeleteTodo) CLIConfirm(context.Context) string {
+	if in.ID <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("Delete todo #%d?", in.ID)
+}
+
+// Delete removes a single todo by ID and returns the deleted item.
+func (s *Service) Delete(_ context.Context, in DeleteTodo) (Todo, core.Err[TodoNotFound]) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return Todo{}, err
+	}
+	for i, t := range s.todos {
+		if t.ID == in.ID {
+			s.todos = append(s.todos[:i], s.todos[i+1:]...)
+			if err := s.saveLocked(); err != nil {
+				return Todo{}, err
+			}
+			return t, nil
+		}
+	}
+	return Todo{}, fmt.Errorf("todo %d: %w", in.ID, TodoNotFound{})
 }
 
 // Search queries todos with optional authentication and an outside trace header/flag.
@@ -122,6 +240,9 @@ type Page struct {
 func (s *Service) List(_ context.Context, in Search) (Page, core.NoErrors) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return Page{}, err
+	}
 	page := Page{For: "everybody", Trace: in.Trace, Todos: []Todo{}}
 	if u, ok := in.User.User(); ok {
 		page.For = u.Name
@@ -138,8 +259,12 @@ func (s *Service) List(_ context.Context, in Search) (Page, core.NoErrors) {
 func (s *Service) DeleteAll(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return core.NoOutput{}, err
+	}
 	s.todos = nil
-	return core.NoOutput{}, nil
+	s.nextID = 0
+	return core.NoOutput{}, s.saveLocked()
 }
 
 // Payment is the input for Pay.
@@ -159,16 +284,25 @@ func Pay(_ context.Context, in Payment) (Receipt, core.NoErrors) {
 	return Receipt{By: in.User.Name, Amount: in.Amount}, nil
 }
 
-// CSVExport returns todos formatted as CSV on HTTP and raw text on CLI/MCP.
+// CSVExport returns todos formatted as CSV on HTTP and raw text on CLI.
 type CSVExport struct {
 	ContentType string `http:"header=Content-Type" default:"text/csv"`
 	Body        string `result:"*"`
+}
+
+// CLIFormat writes raw CSV directly to stdout on CLI invocations.
+func (e CSVExport) CLIFormat(w io.Writer) error {
+	_, err := io.WriteString(w, e.Body)
+	return err
 }
 
 // Export renders all todos as CSV.
 func (s *Service) Export(context.Context, core.NoInput) (CSVExport, core.NoErrors) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return CSVExport{}, err
+	}
 	var b strings.Builder
 	b.WriteString("id,title,by\n")
 	for _, t := range s.todos {
@@ -251,16 +385,135 @@ func (s Summary) CLIFormat(w io.Writer) error {
 // Summarize returns the current todo count and application build version.
 func (s *Service) Summarize(_ context.Context, in SummaryInput) (Summary, core.NoErrors) {
 	s.mu.Lock()
-	count := len(s.todos)
-	s.mu.Unlock()
-	return Summary{Version: in.Build.Version, Count: count}, nil
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return Summary{}, err
+	}
+	return Summary{Version: in.Build.Version, Count: len(s.todos)}, nil
 }
 
 // PurgeExpired executes scheduled todo housekeeping and increments SweepCount.
 func (s *Service) PurgeExpired(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return core.NoOutput{}, err
+	}
 	s.sweeps.Add(1)
-	return core.NoOutput{}, nil
+	return core.NoOutput{}, s.saveLocked()
 }
 
 // SweepCount returns the number of completed scheduled housekeeping runs.
 func (s *Service) SweepCount() int64 { return s.sweeps.Load() }
+
+// AuditInitialized reports whether the lazy audit dependency has been initialized.
+func (s *Service) AuditInitialized() bool { return s.auditReady.Load() }
+
+// StoreLabel returns the active persistence backend description.
+func (s *Service) StoreLabel() string {
+	if s.StorePath == "" {
+		return "memory"
+	}
+	return s.StorePath
+}
+
+// OpsStatusInput injects static build metadata for runtime diagnostics.
+type OpsStatusInput struct {
+	Build BuildInfo `ext:"build_info"`
+}
+
+// OpsStatus reports build, store, cron sweep, and lazy initialization status.
+type OpsStatus struct {
+	Version          string `json:"version"`
+	Todos            int    `json:"todos"`
+	Sweeps           int64  `json:"sweeps"`
+	AuditInitialized bool   `json:"auditInitialized"`
+	Store            string `json:"store"`
+}
+
+// CLIFormat renders runtime status as aligned text for CLI callers.
+func (o OpsStatus) CLIFormat(w io.Writer) error {
+	_, err := fmt.Fprintf(
+		w,
+		"Version:           %s\nTodos:             %d\nSweeps:            %d\nAudit initialized: %t\nStore:             %s\n",
+		o.Version, o.Todos, o.Sweeps, o.AuditInitialized, o.Store,
+	)
+	return err
+}
+
+// OpsStatus returns runtime diagnostics without eagerly initializing Lazy dependencies.
+func (s *Service) OpsStatus(_ context.Context, in OpsStatusInput) (OpsStatus, core.NoErrors) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.loadLocked(); err != nil {
+		return OpsStatus{}, err
+	}
+	return OpsStatus{
+		Version:          in.Build.Version,
+		Todos:            len(s.todos),
+		Sweeps:           s.sweeps.Load(),
+		AuditInitialized: s.AuditInitialized(),
+		Store:            s.StoreLabel(),
+	}, nil
+}
+
+// SweepResult reports the sweep counter after manually triggering the cron job.
+type SweepResult struct {
+	Sweeps int64 `json:"sweeps"`
+}
+
+// ReleaseCheck showcases the expanded 41-rule validator and cross-field comparisons.
+type ReleaseCheck struct {
+	Version        string    `json:"version" validate:"required,semver"`
+	ConfirmVersion string    `json:"confirmVersion" validate:"omitempty,eqfield=Version"`
+	Channel        string    `json:"channel" validate:"omitempty,oneof=canary beta stable"`
+	Slug           string    `json:"slug" validate:"omitempty,lowercase,excludes=admin,regexp=^[a-z0-9-]+$"`
+	Color          string    `json:"color" validate:"omitempty,hexcolor"`
+	Host           string    `json:"host" validate:"omitempty,hostname"`
+	BindIP         string    `json:"bindIp" validate:"omitempty,ipv4"`
+	Network        string    `json:"network" validate:"omitempty,cidr"`
+	ReleaseAt      string    `json:"releaseAt" validate:"omitempty,datetime=RFC3339"`
+	ContactPhone   string    `json:"contactPhone" validate:"omitempty,e164"`
+	Tags           []string  `json:"tags" validate:"omitempty,unique"`
+	MinReplicas    int       `json:"minReplicas" validate:"omitempty,gte=1"`
+	MaxReplicas    int       `json:"maxReplicas" validate:"omitempty,gtefield=MinReplicas"`
+	User           auth.User `ext:"auth"`
+}
+
+// ReleaseReport echoes validated release metadata back to the caller.
+type ReleaseReport struct {
+	By             string   `json:"by"`
+	Version        string   `json:"version"`
+	ConfirmVersion string   `json:"confirmVersion,omitzero"`
+	Channel        string   `json:"channel,omitzero"`
+	Slug           string   `json:"slug,omitzero"`
+	Color          string   `json:"color,omitzero"`
+	Host           string   `json:"host,omitzero"`
+	BindIP         string   `json:"bindIp,omitzero"`
+	Network        string   `json:"network,omitzero"`
+	ReleaseAt      string   `json:"releaseAt,omitzero"`
+	ContactPhone   string   `json:"contactPhone,omitzero"`
+	Tags           []string `json:"tags,omitzero"`
+	MinReplicas    int      `json:"minReplicas,omitzero"`
+	MaxReplicas    int      `json:"maxReplicas,omitzero"`
+}
+
+// CheckRelease validates release readiness inputs across all channels.
+func CheckRelease(_ context.Context, in ReleaseCheck) (ReleaseReport, core.NoErrors) {
+	return ReleaseReport{
+		By:             in.User.Name,
+		Version:        in.Version,
+		ConfirmVersion: in.ConfirmVersion,
+		Channel:        in.Channel,
+		Slug:           in.Slug,
+		Color:          in.Color,
+		Host:           in.Host,
+		BindIP:         in.BindIP,
+		Network:        in.Network,
+		ReleaseAt:      in.ReleaseAt,
+		ContactPhone:   in.ContactPhone,
+		Tags:           in.Tags,
+		MinReplicas:    in.MinReplicas,
+		MaxReplicas:    in.MaxReplicas,
+	}, nil
+}

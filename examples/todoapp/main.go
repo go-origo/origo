@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 
 	"github.com/gowuwu/gowuwu/cli"
 	"github.com/gowuwu/gowuwu/core"
@@ -41,25 +43,54 @@ func healthHandler() http.Handler {
 func routes(a *app.App, todo *todos.Service) Queue {
 	a.Decorate("build_info", todos.BuildInfo{Version: "0.4.0"})
 	a.Public().HTTP("GET /healthz").Handler(healthHandler())
-	a.Public().Cron("@every 1h").Command(todo.PurgeExpired)
+	purge := a.Public().WithCronLog().Cron("@every 1h").
+		Doc(core.Doc{Summary: "Purge expired todos"}).
+		Command(todo.PurgeExpired)
 
 	v1 := a.HTTP("/v1").WithLog().Branch()
 
 	create := v1.HTTP("POST /todos").CLI("todo create").MCP("todo_create").
 		Doc(core.Doc{Summary: "Create a todo"}).
 		Command(todo.Create)
-	v1.HTTP("GET /todos").CLI("todo list").MCP("todo_list").Command(todo.List)
+	v1.HTTP("GET /todos").CLI("todo list").MCP("todo_list").
+		Doc(core.Doc{Summary: "List todos"}).
+		Command(todo.List)
 	v1.HTTP("GET /todos/summary").CLI("todo summary").MCP("todo_summary").
 		Doc(core.Doc{Summary: "Summarize todos", OperationID: "summarizeTodos"}).
 		Public().
 		Command(todo.Summarize)
-	v1.HTTP("GET /todos/export").CLI("todo export").MCP("todo_export").Public().Command(todo.Export)
-	v1.HTTP("GET /todos/{id}").CLI("todo get").MCP("todo_get").Public().Command(todo.Get)
-	v1.HTTP("POST /payments").CLI("pay").MCP("pay").Command(todos.Pay)
-	v1.HTTP("POST /windows").CLI("window").MCP("window").Command(todos.ScheduleWindow)
+	v1.HTTP("GET /todos/export").CLI("todo export").MCP("todo_export").
+		Doc(core.Doc{Summary: "Export todos as CSV"}).
+		Public().
+		Command(todo.Export)
+	v1.HTTP("GET /todos/{id}").CLI("todo get").MCP("todo_get").
+		Doc(core.Doc{Summary: "Get a todo by ID"}).
+		Public().
+		Command(todo.Get)
+	v1.HTTP("DELETE /todos/{id}").CLI("todo delete").MCP("todo_delete").
+		Doc(core.Doc{
+			Summary:     "Delete a todo by ID",
+			Description: "Prompts interactively on CLI unless --yes is passed.",
+		}).
+		Command(todo.Delete)
+	v1.HTTP("POST /payments").CLI("pay").MCP("pay").
+		Doc(core.Doc{Summary: "Submit a payment"}).
+		Command(todos.Pay)
+	v1.HTTP("POST /windows").CLI("window").MCP("window").
+		Doc(core.Doc{Summary: "Schedule a time window"}).
+		Command(todos.ScheduleWindow)
+	v1.HTTP("POST /release").CLI("release check").MCP("release_check").
+		Doc(core.Doc{Summary: "Validate release metadata"}).
+		Command(todos.CheckRelease)
+	v1.HTTP("GET /ops/status").CLI("ops status").MCP("ops_status").
+		Doc(core.Doc{Summary: "Inspect runtime, cron, and lazy store status", OperationID: "getOpsStatus"}).
+		Public().
+		Command(todo.OpsStatus)
 	v1.HTTP("POST /session").Command(todos.IssueSession)
 	v1.HTTP("GET /session").Public().Command(todos.ReadSession)
-	v1.HTTP("GET /me").CLI("whoami").MCP("me").Command(auth.Me)
+	v1.HTTP("GET /me").CLI("whoami").MCP("me").
+		Doc(core.Doc{Summary: "Show the current caller"}).
+		Command(auth.Me)
 
 	v1.HTTP("POST /todos/clone").Command(func(ctx context.Context, in todos.NewTodo) (todos.Created, core.Err2[todos.NoCredit, todos.NameTaken]) {
 		// Nested Command.Call runs with caller's auth user and ignores outer WithInput.
@@ -68,26 +99,61 @@ func routes(a *app.App, todo *todos.Service) Queue {
 	})
 
 	admin := v1.HTTP("/admin").CLI("admin").MCP("admin").WithRole("admin").Branch()
-	admin.Set(cli.Confirm, "Delete all todos?").HTTP("DELETE /todos").CLI("delete-all").MCP("delete_all").Command(todo.DeleteAll)
+	admin.Set(cli.Confirm, "Delete all todos?").
+		HTTP("DELETE /todos").CLI("delete-all").MCP("delete_all").
+		Doc(core.Doc{Summary: "Delete all todos"}).
+		Command(todo.DeleteAll)
+	admin.HTTP("POST /sweep").CLI("sweep").MCP("sweep").
+		Doc(core.Doc{Summary: "Trigger the cron housekeeping job now"}).
+		Command(func(ctx context.Context, _ core.NoInput) (todos.SweepResult, core.NoErrors) {
+			err := cron.Trigger(ctx, a, purge.Info())
+			return todos.SweepResult{Sweeps: todo.SweepCount()}, err
+		})
 
 	return Queue{Create: create.Call}
 }
 
 func mcpResources(todo *todos.Service) []mcp.Resource {
-	return []mcp.Resource{{
-		URI:         "todo://summary",
-		Name:        "Todo Summary",
-		Description: "Live count of todos stored in todoapp.",
-		MIMEType:    "application/json",
-		Read: func(context.Context) ([]mcp.ResourceContent, error) {
-			sum, _ := todo.Summarize(context.Background(), todos.SummaryInput{Build: todos.BuildInfo{Version: "0.4.0"}})
-			return []mcp.ResourceContent{{
-				URI:      "todo://summary",
-				MIMEType: "application/json",
-				Text:     fmt.Sprintf(`{"version":%q,"count":%d}`, sum.Version, sum.Count),
-			}}, nil
+	return []mcp.Resource{
+		{
+			URI:         "todo://summary",
+			Name:        "Todo Summary",
+			Description: "Live count of todos stored in todoapp.",
+			MIMEType:    "application/json",
+			Read: func(context.Context) ([]mcp.ResourceContent, error) {
+				sum, err := todo.Summarize(context.Background(), todos.SummaryInput{Build: todos.BuildInfo{Version: "0.4.0"}})
+				if err != nil {
+					return nil, err
+				}
+				return []mcp.ResourceContent{{
+					URI:      "todo://summary",
+					MIMEType: "application/json",
+					Text:     fmt.Sprintf(`{"version":%q,"count":%d}`, sum.Version, sum.Count),
+				}}, nil
+			},
 		},
-	}}
+		{
+			URI:         "todo://status",
+			Name:        "Runtime Status",
+			Description: "Build metadata, store backend, sweep count, and lazy init state.",
+			MIMEType:    "application/json",
+			Read: func(context.Context) ([]mcp.ResourceContent, error) {
+				st, err := todo.OpsStatus(context.Background(), todos.OpsStatusInput{Build: todos.BuildInfo{Version: "0.4.0"}})
+				if err != nil {
+					return nil, err
+				}
+				raw, err := json.Marshal(st)
+				if err != nil {
+					return nil, err
+				}
+				return []mcp.ResourceContent{{
+					URI:      "todo://status",
+					MIMEType: "application/json",
+					Text:     string(raw),
+				}}, nil
+			},
+		},
+	}
 }
 
 func mcpPrompts() []mcp.Prompt {
@@ -118,17 +184,32 @@ func main() {
 	}
 }
 
+func resolveStorePath() string {
+	switch v := os.Getenv("TODOAPP_DB"); v {
+	case "":
+		return filepath.Join(os.TempDir(), "gowuwu-todoapp.json")
+	case "memory":
+		return ""
+	default:
+		return v
+	}
+}
+
 func run() error {
 	audit := core.NewLazy(func(context.Context) (string, error) {
 		return "audit-ready", nil
 	}, nil)
 	defer func() { _ = audit.Close() }()
 
-	todo := &todos.Service{Audit: audit}
+	addr := os.Getenv("TODOAPP_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+	todo := &todos.Service{Audit: audit, StorePath: resolveStorePath()}
 	a := app.New(
 		auth.Config{FindUser: findUser},
 		web.New(web.Config{
-			Addr:       ":8080",
+			Addr:       addr,
 			Title:      "Todos",
 			Version:    "0.4.0",
 			Docs:       &web.DocsConfig{},

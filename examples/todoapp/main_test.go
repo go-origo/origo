@@ -765,8 +765,26 @@ func TestNewFeaturesShowcase(t *testing.T) {
 	sumTool := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"todo_summary","arguments":{}}}`).Body.String()
 	has(t, sumTool, `"structuredContent":{"version":"0.4.0","count":0}`)
 
+	statusRes := serve(h, "GET", "/v1/ops/status", "", "").Body.String()
+	has(t, statusRes, `"version":"0.4.0"`, `"sweeps":1`, `"auditInitialized":false`)
+
+	sweepRes := serve(h, "POST", "/v1/admin/sweep", "root", `{}`).Body.String()
+	has(t, sweepRes, `"sweeps":2`)
+
+	relBad := serve(h, "POST", "/v1/release", "ada", `{"version":"1.2.3","confirmVersion":"1.2.4","tags":["a","a"]}`)
+	if relBad.Code != http.StatusBadRequest {
+		t.Fatalf("invalid release status = %d: %s", relBad.Code, relBad.Body.String())
+	}
+	relOK := serve(h, "POST", "/v1/release", "ada", `{"version":"1.2.3","confirmVersion":"1.2.3","channel":"stable","slug":"v1-launch","color":"#38bdf8","host":"api.example.com","bindIp":"127.0.0.1","network":"10.0.0.0/8","releaseAt":"2026-12-05T12:00:00Z","contactPhone":"+14155552671","tags":["go","api"],"minReplicas":2,"maxReplicas":4}`)
+	if relOK.Code != http.StatusOK {
+		t.Fatalf("valid release status = %d: %s", relOK.Code, relOK.Body.String())
+	}
+
 	resRead := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"todo://summary"}}`).Body.String()
 	has(t, resRead, `"uri":"todo://summary"`, `\"version\":\"0.4.0\"`)
+
+	statusRead := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"todo://status"}}`).Body.String()
+	has(t, statusRead, `"uri":"todo://status"`, `\"sweeps\":2`)
 
 	promptGet := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"plan_todos","arguments":{"focus":"urgent"}}}`).Body.String()
 	has(t, promptGet, "urgent")
