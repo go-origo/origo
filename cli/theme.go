@@ -9,7 +9,9 @@ type Color string
 // LightDarkFunc selects a light- or dark-background color based on the active terminal.
 type LightDarkFunc func(light, dark Color) Color
 
-// ColorScheme configures the colors used to render CLI help, flags, prompts, and suggestions.
+// ColorScheme configures the colors used to render CLI help, flags, and prompts.
+// SuggestHead and SuggestCmd are kept for compatibility: "Did you mean" suggestions are
+// part of the returned error, whose message is always plain text.
 type ColorScheme struct {
 	Title       Color
 	Subtitle    Color

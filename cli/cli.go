@@ -136,6 +136,7 @@ func newFlag(f core.Field, name string, outside bool) flag {
 func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 	hasMCP := b.HasChannel(channel.Key{}, "mcp")
 	var cmds []*command
+	var errs []error
 	for _, info := range b.Commands {
 		view, ok := info.For("cli")
 		words := strings.Fields(info.Address("cli"))
@@ -143,10 +144,12 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 			continue
 		}
 		if words[0] == "help" {
-			return fmt.Errorf("%s: %q is reserved", info.At, "help")
+			errs = append(errs, fmt.Errorf("%s: %q is reserved", info.At, "help"))
+			continue
 		}
 		if words[0] == "mcp" && hasMCP {
-			return fmt.Errorf("%s: %q is reserved when the MCP channel is attached", info.At, "mcp")
+			errs = append(errs, fmt.Errorf("%s: %q is reserved when the MCP channel is attached", info.At, "mcp"))
+			continue
 		}
 		own := map[string]int{}
 		collectOwnFields(info.In, own)
@@ -155,7 +158,8 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 			var isStr bool
 			staticPrompt, isStr = rawPrompt.(string)
 			if !isStr {
-				return fmt.Errorf("%s: cli.Confirm requires a string prompt, got %T", info.At, rawPrompt)
+				errs = append(errs, fmt.Errorf("%s: cli.Confirm requires a string prompt, got %T", info.At, rawPrompt))
+				continue
 			}
 		}
 		hasDynamicConfirmer := info.In != nil && (info.In.Implements(cliConfirmerT) || reflect.PointerTo(info.In).Implements(cliConfirmerT))
@@ -198,11 +202,14 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 		for _, f := range cmd.flags {
 			key := strings.ToLower(f.name)
 			if seen[key] {
-				return fmt.Errorf("%s: the flag --%s has two meanings, or is reserved: rename it", info.At, f.name)
+				errs = append(errs, fmt.Errorf("%s: the flag --%s has two meanings, or is reserved: rename it", info.At, f.name))
 			}
 			seen[key] = true
 		}
 		cmds = append(cmds, cmd)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
 	}
 	c.hasMCP = hasMCP
 	c.cmds = cmds
@@ -241,7 +248,7 @@ func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 	)
 	switch {
 	case len(args) > 0 && args[0] == "help":
-		prefix = args[1:]
+		prefix = slices.DeleteFunc(slices.Clone(args[1:]), isHelp) // "help --help" is "help"
 		switch {
 		case len(prefix) == 0:
 			show = slices.Clone(c.cmds)
@@ -359,6 +366,19 @@ func (cmd *command) lookup(name string) *flag {
 	return nil
 }
 
+// nearestFlag returns the flag a typo most likely meant, or "".
+func (cmd *command) nearestFlag(name string) string {
+	name = strings.ToLower(name)
+	best, bestDist := "", -1
+	for _, f := range cmd.flags {
+		d := editDistance(name, strings.ToLower(f.name))
+		if withinEditBudget(name, f.name, d) && (bestDist < 0 || d < bestDist) {
+			best, bestDist = f.name, d
+		}
+	}
+	return best
+}
+
 func (cmd *command) usage() string {
 	words, parts := cmd.helpParts(false)
 	return formatUsageLine(words, parts, false, resolvedTheme{})
@@ -381,17 +401,15 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 	}
 	cmd, rest := c.find(args)
 	if cmd == nil {
-		errColor := c.useColor(c.errOut)
+		// Error messages stay plain text: whoever prints them decides on color.
+		msg := "unknown command: " + term.Sanitize(strings.Join(args, " "))
 		if show := c.withPrefix(args); len(show) > 0 {
-			prefixHelp := strings.TrimSuffix(formatHelp(c.name, args, show, false, false, errColor, c.theme), "\n")
-			msg := fmt.Sprintf("unknown command: %s\n%s", term.Sanitize(strings.Join(args, " ")), prefixHelp)
-			return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)
+			msg += "\n" + strings.TrimSuffix(formatHelp(c.name, args, show, false, false, false, c.theme), "\n")
+		} else if sugs := c.suggest(args); len(sugs) > 0 {
+			msg = formatSuggestionsError(args, sugs, false, c.theme)
 		}
-		if sugs := c.suggest(args); len(sugs) > 0 {
-			msg := formatSuggestionsError(args, sugs, errColor, c.theme)
-			return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)
-		}
-		return false, nil
+		// Answered here rather than by core's fallback, which would echo the raw arguments.
+		return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)
 	}
 	normal, outside, yesVal, yesProvided, err := cmd.parse(rest)
 	if err != nil {
@@ -545,7 +563,11 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 		f := cmd.lookup(name)
 		switch {
 		case f == nil:
-			return nil, nil, false, false, cmd.invalid("unknown flag --%s", term.Sanitize(name))
+			msg := "unknown flag --" + term.Sanitize(name)
+			if near := cmd.nearestFlag(name); near != "" {
+				msg += " (did you mean --" + near + "?)"
+			}
+			return nil, nil, false, false, cmd.invalid("%s", msg)
 		case has:
 		case f.isBool:
 			value = "true"
