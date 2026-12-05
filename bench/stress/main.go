@@ -47,10 +47,11 @@ func newStressApp(addr string, onReady func(string)) *stressApp {
 	app := core.New(
 		stressApp{},
 		web.New(web.Config{
-			Addr:    addr,
-			Title:   "gowuwu Stress",
-			Version: "0.4.0",
-			OnReady: onReady,
+			Addr:                  addr,
+			Title:                 "gowuwu Stress",
+			Version:               "0.4.0",
+			DisableStartupMessage: true,
+			OnReady:               onReady,
 		}),
 		mcp.New(mcp.Config{
 			Path:    "/mcp",

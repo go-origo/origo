@@ -8,8 +8,27 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func runCLIBinary(t *testing.T, bin, dbPath, stdin string, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
@@ -47,7 +66,8 @@ func TestTodoAppCLIE2E(t *testing.T) {
 			if code != 0 || errOut != "" {
 				t.Fatalf("%v: code=%d stderr=%q", args, code, errOut)
 			}
-			has(t, out, "todo create", "todo delete", "release check", "ops status", "admin delete-all", "admin sweep", "mcp")
+			has(t, out, "todo create", "todo delete", "release check --version ... [+", "ops status", "admin delete-all", "admin sweep", "mcp")
+			hasNot(t, out, "--confirmVersion")
 		}
 		for _, args := range [][]string{{"help", "mcp"}, {"mcp", "--help"}, {"mcp", "-h"}, {"mcp", "-help"}} {
 			out, errOut, code := runCLIBinary(t, bin, dbPath, "", args...)
@@ -55,11 +75,34 @@ func TestTodoAppCLIE2E(t *testing.T) {
 				t.Fatalf("%v: code=%d out=%q err=%q", args, code, out, errOut)
 			}
 		}
-		out, errOut, code := runCLIBinary(t, bin, dbPath, "", "todo", "delete", "--help")
+		out, errOut, code := runCLIBinary(t, bin, dbPath, "", "release", "check", "--help")
+		if code != 0 || errOut != "" {
+			t.Fatalf("release check --help: code=%d stderr=%q", code, errOut)
+		}
+		has(t, out, "--confirmVersion", "--contactPhone", "--tags")
+		out, errOut, code = runCLIBinary(t, bin, dbPath, "", "todo", "delete", "--help")
 		if code != 0 || errOut != "" {
 			t.Fatalf("todo delete --help: code=%d stderr=%q", code, errOut)
 		}
 		has(t, out, "todo delete", "--yes", "Prompts interactively on CLI unless --yes is passed.")
+	})
+
+	t.Run("suffix and typo suggestions", func(t *testing.T) {
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"summary"}, "todo summary"},
+			{[]string{"list", "--authorization", "ada"}, "todo list"},
+			{[]string{"export"}, "todo export"},
+			{[]string{"todo", "creat"}, "todo create"},
+		} {
+			out, errOut, code := runCLIBinary(t, bin, dbPath, "", tc.args...)
+			if code != 2 || out != "" {
+				t.Fatalf("%v: code=%d out=%q err=%q", tc.args, code, out, errOut)
+			}
+			has(t, errOut, "unknown command:", "Did you mean:", tc.want)
+		}
 	})
 
 	t.Run("prefix commands suggest valid subcommands", func(t *testing.T) {
@@ -241,5 +284,30 @@ func TestTodoAppCLIE2E(t *testing.T) {
 			t.Fatalf("mcp batch = %s (%v)", lines[1], err)
 		}
 		has(t, lines[1], "todo://status", `\"sweeps\":1`)
+	})
+
+	t.Run("startup banner printed on serve", func(t *testing.T) {
+		var errBuf syncBuffer
+		cmd := exec.CommandContext(t.Context(), bin)
+		cmd.Env = append(os.Environ(), "TODOAPP_DB="+dbPath, "TODOAPP_ADDR=127.0.0.1:0")
+		cmd.Stderr = &errBuf
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start server: %v", err)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if strings.Contains(errBuf.String(), "╰") {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := cmd.Process.Signal(os.Interrupt); err != nil {
+			t.Fatalf("signal interrupt: %v", err)
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("server exit: %v\n%s", err, errBuf.String())
+		}
+		banner := errBuf.String()
+		has(t, banner, "╭", "╰", "gowuwu", "Todos", "v0.4.0", "http://127.0.0.1:", "/openapi.json", "/docs", "MCP", "/mcp", "http, cli, mcp, cron")
 	})
 }

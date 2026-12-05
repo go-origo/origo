@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/gowuwu/gowuwu/internal/term"
 )
 
 // ErrShutdownTimeout is returned by Serve when handlers are still running after
@@ -33,18 +35,20 @@ var ErrShutdownTimeout = errors.New("web: shutdown timed out with requests still
 
 // Config configures the HTTP channel. Zero values select the defaults.
 type Config struct {
-	Addr              string        // default ":8080"
-	Title             string        // of the OpenAPI document
-	Version           string        // of the OpenAPI document
-	Description       string        // of the OpenAPI document
-	MaxBodyBytes      int64         // default 1 MiB
-	ReadHeaderTimeout time.Duration // default 5s
-	ReadTimeout       time.Duration // default 30s
-	IdleTimeout       time.Duration // default 60s
-	ShutdownTimeout   time.Duration // default 10s
-	OpenAPIPath       string        // default "/openapi.json"; "-" registers no route
-	DisableOpenAPI    bool          // registers no OpenAPI route; Spec still works
-	Docs              *DocsConfig   // optional interactive OpenAPI UI or custom renderer
+	Addr                  string        // default ":8080"
+	Title                 string        // of the OpenAPI document
+	Version               string        // of the OpenAPI document
+	Description           string        // of the OpenAPI document
+	MaxBodyBytes          int64         // default 1 MiB
+	ReadHeaderTimeout     time.Duration // default 5s
+	ReadTimeout           time.Duration // default 30s
+	IdleTimeout           time.Duration // default 60s
+	ShutdownTimeout       time.Duration // default 10s
+	OpenAPIPath           string        // default "/openapi.json"; "-" registers no route
+	DisableOpenAPI        bool          // registers no OpenAPI route; Spec still works
+	Docs                  *DocsConfig   // optional interactive OpenAPI UI or custom renderer
+	DisableStartupMessage bool          // suppress the startup banner printed when Serve starts
+	StartupOutput         io.Writer     // startup banner destination (default: os.Stderr)
 
 	// Middleware wraps the whole mux. Middleware[0] is the outermost.
 	Middleware []func(http.Handler) http.Handler
@@ -52,14 +56,24 @@ type Config struct {
 	OnReady func(addr string)
 }
 
+type mountedRoute struct {
+	label string
+	path  string
+}
+
 // Server is the HTTP channel. Pass it to core.New.
 type Server struct {
-	cfg      Config
-	mux      *http.ServeMux
-	handler  http.Handler
-	spec     []byte
-	paths    map[string]string
-	inFlight atomic.Int64
+	cfg          Config
+	mux          *http.ServeMux
+	handler      http.Handler
+	spec         []byte
+	paths        map[string]string
+	inFlight     atomic.Int64
+	routeCount   int
+	openAPIRoute string
+	docsRoute    string
+	mounts       []mountedRoute
+	channels     []string
 }
 
 // New returns the HTTP channel.
@@ -143,6 +157,15 @@ func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	s.mux = http.NewServeMux()
 	s.paths = map[string]string{}
+	s.mounts = nil
+	s.openAPIRoute = ""
+	s.docsRoute = ""
+	s.channels = nil
+	for _, chName := range channel.Names {
+		if b.HasChannel(channel.Key{}, chName) {
+			s.channels = append(s.channels, chName)
+		}
+	}
 	var errs []error
 	var endpoints []*endpoint
 	for _, cmd := range b.Commands {
@@ -161,6 +184,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
+	s.routeCount = len(b.Commands)
 	spec, err := s.document(b, endpoints)
 	if err != nil {
 		return err
@@ -177,6 +201,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		if err := s.registerRoute("OpenAPI", routePattern("GET", p), p, h); err != nil {
 			return err
 		}
+		s.openAPIRoute = p
 	}
 	if err := s.attachDocs(); err != nil {
 		return err
@@ -257,7 +282,11 @@ func (s *Server) attachDocs() error {
 	if h == nil {
 		return errors.New("web: Docs.Renderer returned a nil handler")
 	}
-	return s.registerRoute("OpenAPI Docs", routePattern("GET", docsPath), docsPath, h)
+	if err := s.registerRoute("OpenAPI Docs", routePattern("GET", docsPath), docsPath, h); err != nil {
+		return err
+	}
+	s.docsRoute = docsPath
+	return nil
 }
 
 // Mount adds the handlers of other channels, such as MCP, after every Attach.
@@ -278,7 +307,13 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 		}
 		if err := s.registerRoute(at, path, path, h); err != nil {
 			errs = append(errs, err)
+			continue
 		}
+		label := "Mount"
+		if named, ok := m.(interface{ Name() string }); ok && named.Name() != "" {
+			label = strings.ToUpper(named.Name())
+		}
+		s.mounts = append(s.mounts, mountedRoute{label: label, path: path})
 	}
 	return errors.Join(errs...)
 }
@@ -302,8 +337,16 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	boundAddr := ln.Addr().String()
 	if s.cfg.OnReady != nil {
-		s.cfg.OnReady(ln.Addr().String())
+		s.cfg.OnReady(boundAddr)
+	}
+	if !s.cfg.DisableStartupMessage {
+		out := s.cfg.StartupOutput
+		if out == nil {
+			out = os.Stderr
+		}
+		_, _ = io.WriteString(out, s.startupBanner(boundAddr, term.ColorEnabled(out)))
 	}
 	reqCtx, cancelReqs := context.WithCancel(context.Background())
 	defer cancelReqs()
@@ -316,7 +359,9 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	}
 	failed := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", ln.Addr().String())
+		if s.cfg.DisableStartupMessage {
+			slog.Info("listening", "addr", boundAddr)
+		}
 		failed <- srv.Serve(ln)
 	}()
 	select {

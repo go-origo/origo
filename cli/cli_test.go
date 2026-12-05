@@ -522,3 +522,75 @@ func TestHelpIncludesMCPAndPrefixSuggestsSubcommands(t *testing.T) {
 		t.Fatalf("prefix err = %v", err)
 	}
 }
+
+func TestCompactHelpSuggestionsAndStyledFormatting(t *testing.T) {
+	type bigInput struct {
+		Alpha   string `json:"alpha" validate:"required"`
+		Bravo   string `json:"bravo"`
+		Charlie string `json:"charlie"`
+		Delta   string `json:"delta"`
+		Echo    string `json:"echo"`
+		Foxtrot string `json:"foxtrot"`
+		Golf    string `json:"golf"`
+	}
+	buf := &bytes.Buffer{}
+	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}), mcp.New(mcp.Config{}))
+	app.CLI("todo create").Doc(core.Doc{Summary: "Create a todo"}).
+		Command(func(_ context.Context, in createIn) (createOut, core.NoErrors) {
+			return createOut(in), nil
+		})
+	app.CLI("todo summary").Doc(core.Doc{Summary: "Summarize todos"}).
+		Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+	app.CLI("release check").Doc(core.Doc{
+		Summary:     "Validate release metadata",
+		Description: "Checks semver, hosts, and bounds.",
+	}).Command(func(context.Context, bigInput) (core.NoOutput, core.NoErrors) {
+		return core.NoOutput{}, nil
+	})
+
+	// Multi-command --help collapses long optional flag lists.
+	if err := app.Exec(t.Context(), "--help"); err != nil {
+		t.Fatalf("--help: %v", err)
+	}
+	multiHelp := buf.String()
+	if !strings.Contains(multiHelp, "release check --alpha ... [+6 flags]") {
+		t.Fatalf("expected compact release check usage in --help:\n%s", multiHelp)
+	}
+	if strings.Contains(multiHelp, "--foxtrot") {
+		t.Fatalf("multi-command --help unexpectedly expanded optional flags:\n%s", multiHelp)
+	}
+
+	// Single-command --help expands all flags and includes Doc.Description.
+	buf.Reset()
+	if err := app.Exec(t.Context(), "release", "check", "--help"); err != nil {
+		t.Fatalf("release check --help: %v", err)
+	}
+	singleHelp := buf.String()
+	if !strings.Contains(singleHelp, "--foxtrot") || !strings.Contains(singleHelp, "Checks semver, hosts, and bounds.") {
+		t.Fatalf("single command --help missing full flags/description:\n%s", singleHelp)
+	}
+
+	// Suffix and typo suggestions.
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"summary"}, "todo summary"},
+		{[]string{"check", "--alpha", "x"}, "release check"},
+		{[]string{"todo", "creat"}, "todo create"},
+		{[]string{"todo", "summry"}, "todo summary"},
+	} {
+		err := app.Exec(t.Context(), tc.args...)
+		if core.ExitCode(err) != 2 || !strings.Contains(err.Error(), "Did you mean:") || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%v err = %v, want suggestion %q", tc.args, err, tc.want)
+		}
+	}
+
+	// Unrelated unknown command gives no spurious Did you mean block.
+	err := app.Exec(t.Context(), "nope")
+	if core.ExitCode(err) != 2 || strings.Contains(err.Error(), "Did you mean:") {
+		t.Fatalf("unrelated unknown err = %v", err)
+	}
+}

@@ -19,14 +19,18 @@ import (
 
 	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/gowuwu/gowuwu/internal/term"
 )
 
 // Config configures the command line channel.
 type Config struct {
-	In  io.Reader // default: os.Stdin
-	Out io.Writer // default: os.Stdout
-	Err io.Writer // default: os.Stderr
-	Yes bool      // skip interactive confirmation prompts
+	In      io.Reader // default: os.Stdin
+	Out     io.Writer // default: os.Stdout
+	Err     io.Writer // default: os.Stderr
+	Yes     bool      // skip interactive confirmation prompts
+	NoColor bool      // disable ANSI styling even on interactive terminals
+	// ColorScheme overrides the default help colors; return only the fields to change.
+	ColorScheme func(LightDarkFunc) ColorScheme
 }
 
 // ConfirmKey identifies the chain metadata key used with Set to require CLI confirmation.
@@ -50,12 +54,14 @@ var (
 
 // CommandLine is the channel. Pass it to core.New.
 type CommandLine struct {
-	in     io.Reader
-	out    io.Writer
-	errOut io.Writer
-	yes    bool
-	hasMCP bool
-	cmds   []*command
+	in      io.Reader
+	out     io.Writer
+	errOut  io.Writer
+	yes     bool
+	noColor bool
+	theme   resolvedTheme
+	hasMCP  bool
+	cmds    []*command
 }
 
 // New creates the command line channel.
@@ -70,11 +76,17 @@ func New(cfg Config) *CommandLine {
 		cfg.Err = os.Stderr
 	}
 	return &CommandLine{
-		in:     cfg.In,
-		out:    cfg.Out,
-		errOut: cfg.Err,
-		yes:    cfg.Yes,
+		in:      cfg.In,
+		out:     cfg.Out,
+		errOut:  cfg.Err,
+		yes:     cfg.Yes,
+		noColor: cfg.NoColor,
+		theme:   resolveTheme(cfg),
 	}
+}
+
+func (c *CommandLine) useColor(w io.Writer) bool {
+	return !c.noColor && term.ColorEnabled(w)
 }
 
 // Name returns "cli".
@@ -205,30 +217,36 @@ func collectOwnFields(t reflect.Type, order map[string]int) {
 	}
 }
 
-const mcpHelpSummary = "Run the MCP JSON-RPC 2.0 server over stdio"
-
 // Help answers "help", "--help", "-help" and "-h" for the app, for "todo" or for "todo create".
 // It returns false when the arguments are not a help request, or name nothing known.
 func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 	var (
+		prefix     []string
 		show       []*command
 		includeMCP bool
+		single     bool
 	)
 	switch {
 	case len(args) > 0 && args[0] == "help":
-		prefix := args[1:]
+		prefix = args[1:]
 		switch {
 		case len(prefix) == 0:
 			show = slices.Clone(c.cmds)
 			includeMCP = c.hasMCP
 		case c.hasMCP && len(prefix) == 1 && prefix[0] == "mcp":
 			includeMCP = true
+			single = true
 		default:
 			show = c.withPrefix(prefix)
+			if len(show) == 1 && slices.Equal(show[0].words, prefix) {
+				single = true
+			}
 		}
 	default:
 		if c.hasMCP && len(args) >= 2 && args[0] == "mcp" && hasHelpArg(args[1:]) {
+			prefix = []string{"mcp"}
 			includeMCP = true
+			single = true
 			break
 		}
 		cmd, rest := c.find(args)
@@ -236,14 +254,16 @@ func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 			if cmd.helpAt(rest) < 0 {
 				return false
 			}
+			prefix = cmd.words
 			show = []*command{cmd}
+			single = true
 			break
 		}
 		at := slices.IndexFunc(args, func(a string) bool { return a == "--" || isHelp(a) })
 		if at < 0 || !isHelp(args[at]) {
 			return false
 		}
-		prefix := args[:at]
+		prefix = args[:at]
 		show = c.withPrefix(prefix)
 		if len(prefix) == 0 {
 			includeMCP = c.hasMCP
@@ -252,37 +272,9 @@ func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 	if len(show) == 0 && !includeMCP {
 		return false
 	}
-	_, _ = io.WriteString(c.out, formatHelp(show, includeMCP)) // Help can only say true or false: a broken pipe is not a reason to run the command
+	out := formatHelp(prefix, show, includeMCP, single, c.useColor(c.out), c.theme)
+	_, _ = io.WriteString(c.out, out) // Help can only say true or false: a broken pipe is not a reason to run the command
 	return true
-}
-
-func formatHelp(show []*command, includeMCP bool) string {
-	usages := make([]string, len(show))
-	summaries := make([]string, len(show))
-	width := 0
-	for i, cmd := range show {
-		usages[i] = cmd.usage()
-		summaries[i] = cmd.Doc.Summary
-		width = max(width, len(usages[i]))
-	}
-	if includeMCP {
-		usages = append(usages, "mcp")
-		summaries = append(summaries, mcpHelpSummary)
-		width = max(width, len("mcp"))
-	}
-	var b strings.Builder
-	b.WriteString("Commands:\n")
-	for i, usage := range usages {
-		if summaries[i] != "" {
-			fmt.Fprintf(&b, "  %-*s  %s\n", width, usage, summaries[i])
-		} else {
-			fmt.Fprintf(&b, "  %s\n", usage)
-		}
-	}
-	if len(show) == 1 && !includeMCP && show[0].Doc.Description != "" {
-		fmt.Fprintf(&b, "\n  %s\n", show[0].Doc.Description)
-	}
-	return b.String()
 }
 
 func isHelp(a string) bool { return a == "--help" || a == "-h" || a == "-help" }
@@ -352,16 +344,8 @@ func (cmd *command) lookup(name string) *flag {
 }
 
 func (cmd *command) usage() string {
-	var s strings.Builder
-	s.WriteString(strings.Join(cmd.words, " "))
-	for _, f := range cmd.flags {
-		if f.Required {
-			s.WriteString(" --" + f.name + " ...")
-		} else {
-			s.WriteString(" [--" + f.name + "]")
-		}
-	}
-	return s.String()
+	words, parts := cmd.helpParts(false)
+	return formatUsageLine(words, parts, false, resolvedTheme{})
 }
 
 func (c *CommandLine) find(args []string) (found *command, rest []string) {
@@ -376,10 +360,19 @@ func (c *CommandLine) find(args []string) (found *command, rest []string) {
 
 // Main runs a command. It returns false for what it doesn't know.
 func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (bool, error) {
+	if c.hasMCP && len(args) > 0 && args[0] == "mcp" {
+		return false, nil
+	}
 	cmd, rest := c.find(args)
 	if cmd == nil {
+		errColor := c.useColor(c.errOut)
 		if show := c.withPrefix(args); len(show) > 0 {
-			msg := fmt.Sprintf("unknown command: %s\n%s", strings.Join(args, " "), strings.TrimSuffix(formatHelp(show, false), "\n"))
+			prefixHelp := strings.TrimSuffix(formatHelp(args, show, false, false, errColor, c.theme), "\n")
+			msg := fmt.Sprintf("unknown command: %s\n%s", strings.Join(args, " "), prefixHelp)
+			return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)
+		}
+		if sugs := c.suggest(args); len(sugs) > 0 {
+			msg := formatSuggestionsError(args, sugs, errColor, c.theme)
 			return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)
 		}
 		return false, nil
@@ -418,8 +411,13 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 }
 
 func (c *CommandLine) askConfirm(prompt string) error {
+	color := c.useColor(c.errOut)
 	msg := prompt
-	if !strings.HasSuffix(msg, " ") {
+	if color {
+		msg = term.Paint(true, term.Bold+c.theme.required, "? ") +
+			term.Paint(true, term.Bold, strings.TrimSpace(prompt)) +
+			term.Paint(true, c.theme.muted, " [y/N]: ")
+	} else if !strings.HasSuffix(msg, " ") {
 		msg += " [y/N]: "
 	}
 	if _, err := io.WriteString(c.errOut, msg); err != nil {
