@@ -24,7 +24,9 @@ jobs:
         with:
           go-version: "1.27.4"
           cache: true
-          cache-dependency-path: grpc/go.sum
+          cache-dependency-path: |
+            grpc/go.sum
+            examples/grpcapp/go.sum
 
       - name: Check formatting
         run: |
@@ -54,6 +56,19 @@ jobs:
 
       - name: Test gRPC
         working-directory: grpc
+        run: |
+          staticcheck ./...
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Run golangci-lint for the gRPC example
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.15.0
+          working-directory: examples/grpcapp
+
+      - name: Test the gRPC example
+        working-directory: examples/grpcapp
         run: |
           staticcheck ./...
           go vet ./...
