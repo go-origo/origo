@@ -31,6 +31,7 @@ See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the r
 - **HTTP & OpenAPI (`web`)**: `net/http` routing, RFC 9457 `application/problem+json` errors, fixed-order OpenAPI 3.1.0 spec (`web.Spec`, `OpenAPIPath`, `OperationID`), optional Docs UI, raw `http.Handler` routes via `Handler`, custom status/header/cookie outputs, middleware response headers, raw `string`/`[]byte` responses when `Content-Type` is set, `net/http` middleware wrapping, `OnReady`, drain-then-cancel graceful shutdown (`ErrShutdownTimeout`), and `HTTPReceiver` mounting
 - **CLI (`cli`)**: named flags, positional arguments, `--` separator, built-in `help`/`--help`/`-h` (root, prefix, and command), interactive confirmation prompts (`cli.Confirm` / `CLIConfirm` with automatic `--yes` and exit code `2` on decline), custom formatting via `CLIFormat`, and indented JSON output
 - **MCP (`mcp`)**: MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, JSON-RPC batch arrays up to 64 items, HTTP `202` on client responses, `Origin` checks, TTL/LRU `Mcp-Session-Id` sessions, `RequireInitialize`, `outputSchema` + `structuredContent`, `Config.Path` mounting on `web`)
+- **gRPC (`grpc`)**: unary RPCs, dynamic protobuf schemas, metadata, optional server reflection, and `grpc.Proto` export. The nested Go module keeps gRPC dependencies out of the root module.
 - **Cron (`cron`)**: scheduled job execution via `cron.New`, 5-field expressions and macros (`@every`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`), DST/leap-year-safe next-tick calculation, overlap control, `cron.Trigger`, and fail-closed `Attach` checks
 
 ### Example, Tooling & DX
@@ -41,9 +42,8 @@ See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the r
 
 ## Deferred Past v0.4
 
-Only transports and semantics that require external dependencies or streaming lifecycles remain deferred (see [ADR-009](docs/ARCHITECTURE_DECISIONS.md#adr-009-deferred-features)):
+Streaming lifecycles remain deferred (see [ADR-009](docs/ARCHITECTURE_DECISIONS.md#adr-009-deferred-features)).
 
-- **gRPC transport** (would live in a separate Go module to keep root `go.mod` dependency-free, and needs `api.proto` field-number stability plus CI checks)
 - **Streaming & WebSockets** (server-sent events including MCP SSE response streams, bidirectional streams, and WebSocket upgrades alongside the unary request/response pipeline)
 
 ## Open Architectural Questions

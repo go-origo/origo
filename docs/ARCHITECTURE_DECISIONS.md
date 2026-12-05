@@ -198,7 +198,7 @@ Signatures carry declared failures at compile time through `type Result[L failur
 
 ## ADR-009: Deferred Features
 
-**Status**: Partially Superseded (only gRPC and Streaming/WebSockets remain deferred)
+**Status**: Partially superseded (unary gRPC is implemented)
 
 ### Context
 
@@ -208,11 +208,12 @@ In the follow-up feature pass, `cron` scheduling (with multi-server coordination
 
 ### Decision
 
-Only streaming and external-dependency transports stay **deferred**:
+Unary gRPC lives in the nested `github.com/gowuwu/gowuwu/grpc` Go module. Its grpc-go and protobuf dependencies stay out of the root module. The channel builds protobuf descriptors when the app builds and uses explicit field numbers for stable schemas. The root and nested modules run in CI.
+
+Streaming lifecycles remain deferred.
 
 | Deferred Feature | Rationale for Deferral | Current Workaround / Alternative |
 | --- | --- | --- |
-| **gRPC transport** | Would add heavy external dependencies (`google.golang.org/grpc`, `protobuf`) and break the zero-dependency root module. Also needs durable `api.proto` field-number rules. | Separate module once core stabilizes. |
 | **Streaming & WebSockets** | Command signatures are unary `(I) -> (O, Result[L])`. Streaming (including SSE, MCP SSE streams, and WebSockets) needs separate lifecycle, backpressure, and OpenAPI/MCP semantics. | Use `app.HTTP(...).Handler(h)` or compose custom handlers alongside `web.Handler(app)` on an outer `http.ServeMux`. |
 
 ### Rationale & Alternatives

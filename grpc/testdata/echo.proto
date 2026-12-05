@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package demo.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+message Echo_PingRequest {
+}
+
+message Echo_PingResponse {
+}
+
+message Echo_RoundTripRequest {
+  message Nested1_item {
+    int32 id = 2;
+    repeated string tags = 5;
+    .demo.v1.Echo_RoundTripRequest.Nested1_item next = 8;
+  }
+  bool active = 1;
+  int32 count = 2;
+  uint64 size = 3;
+  float ratio = 4;
+  string name = 5;
+  bytes blob = 6;
+  repeated .demo.v1.Echo_RoundTripRequest.Nested1_item items = 7;
+  map<int32, .demo.v1.Echo_RoundTripRequest.Nested1_item> by_id = 8;
+  optional int64 optional_value = 9;
+  .google.protobuf.Timestamp when = 10;
+  .google.protobuf.Duration delay = 11;
+}
+
+message Echo_RoundTripResponse {
+  message Nested1_item {
+    int32 id = 2;
+    repeated string tags = 5;
+    .demo.v1.Echo_RoundTripResponse.Nested1_item next = 8;
+  }
+  bool active = 1;
+  int32 count = 2;
+  uint64 size = 3;
+  float ratio = 4;
+  string name = 5;
+  bytes blob = 6;
+  repeated .demo.v1.Echo_RoundTripResponse.Nested1_item items = 7;
+  map<int32, .demo.v1.Echo_RoundTripResponse.Nested1_item> by_id = 8;
+  optional int64 optional_value = 9;
+  .google.protobuf.Timestamp when = 10;
+  .google.protobuf.Duration delay = 11;
+}
+
+service Echo {
+  rpc Ping (.demo.v1.Echo_PingRequest) returns (.demo.v1.Echo_PingResponse);
+  rpc RoundTrip (.demo.v1.Echo_RoundTripRequest) returns (.demo.v1.Echo_RoundTripResponse);
+}

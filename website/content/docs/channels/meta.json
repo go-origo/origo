@@ -5,6 +5,7 @@
     "cli",
     "cli-styling",
     "mcp",
+    "grpc",
     "cron"
   ]
 }
