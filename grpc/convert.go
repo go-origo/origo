@@ -14,17 +14,17 @@ import (
 
 const maxMessageDepth = 100
 
-func decodeMessage(dst reflect.Value, msg protoreflect.Message, plan *messagePlan, depth int) error {
+func decodeMessage(dst reflect.Value, msg protoreflect.Message, plan *messagePlan, depth int, allowUnknown bool) error {
 	if depth > maxMessageDepth {
 		return fmt.Errorf("protobuf message nesting exceeds %d", maxMessageDepth)
 	}
-	if len(msg.GetUnknown()) != 0 {
+	if !allowUnknown && len(msg.GetUnknown()) != 0 {
 		return fmt.Errorf("unknown protobuf fields")
 	}
 	for _, f := range plan.fields {
-		fd := msg.Descriptor().Fields().ByNumber(f.number)
+		fd := f.fd
 		if msg.Has(fd) {
-			if err := decodeValue(dst.FieldByIndex(f.index), msg.Get(fd), f.value, depth); err != nil {
+			if err := decodeValue(dst.FieldByIndex(f.index), msg.Get(fd), f.value, depth, allowUnknown); err != nil {
 				return fmt.Errorf("%s: %w", f.name, err)
 			}
 		}
@@ -32,7 +32,7 @@ func decodeMessage(dst reflect.Value, msg protoreflect.Message, plan *messagePla
 	return nil
 }
 
-func decodeValue(dst reflect.Value, src protoreflect.Value, plan *valuePlan, depth int) error {
+func decodeValue(dst reflect.Value, src protoreflect.Value, plan *valuePlan, depth int, allowUnknown bool) error {
 	if plan.pointer {
 		dst.Set(reflect.New(dst.Type().Elem()))
 		dst = dst.Elem()
@@ -44,10 +44,10 @@ func decodeValue(dst reflect.Value, src protoreflect.Value, plan *valuePlan, dep
 		for k, v := range m.Range {
 			key := reflect.New(dst.Type().Key()).Elem()
 			elem := reflect.New(dst.Type().Elem()).Elem()
-			if err := decodeValue(key, k.Value(), plan.key, depth); err != nil {
+			if err := decodeValue(key, k.Value(), plan.key, depth, allowUnknown); err != nil {
 				return err
 			}
-			if err := decodeValue(elem, v, plan.elem, depth); err != nil {
+			if err := decodeValue(elem, v, plan.elem, depth, allowUnknown); err != nil {
 				return err
 			}
 			dst.SetMapIndex(key, elem)
@@ -56,24 +56,24 @@ func decodeValue(dst reflect.Value, src protoreflect.Value, plan *valuePlan, dep
 		l := src.List()
 		dst.Set(reflect.MakeSlice(dst.Type(), l.Len(), l.Len()))
 		for i := 0; i < l.Len(); i++ {
-			if err := decodeValue(dst.Index(i), l.Get(i), plan.elem, depth); err != nil {
+			if err := decodeValue(dst.Index(i), l.Get(i), plan.elem, depth, allowUnknown); err != nil {
 				return fmt.Errorf("item %d: %w", i, err)
 			}
 		}
 	default:
-		return decodeSingular(dst, src, plan, depth)
+		return decodeSingular(dst, src, plan, depth, allowUnknown)
 	}
 	return nil
 }
 
-func decodeSingular(dst reflect.Value, src protoreflect.Value, plan *valuePlan, depth int) error {
+func decodeSingular(dst reflect.Value, src protoreflect.Value, plan *valuePlan, depth int, allowUnknown bool) error {
 	switch plan.kind {
 	case protoreflect.MessageKind:
 		msg := src.Message()
 		if plan.message != nil {
-			return decodeMessage(dst, msg, plan.message, depth+1)
+			return decodeMessage(dst, msg, plan.message, depth+1, allowUnknown)
 		}
-		if len(msg.GetUnknown()) != 0 {
+		if !allowUnknown && len(msg.GetUnknown()) != 0 {
 			return fmt.Errorf("unknown protobuf fields")
 		}
 		fields := msg.Descriptor().Fields()
@@ -91,7 +91,7 @@ func decodeSingular(dst reflect.Value, src protoreflect.Value, plan *valuePlan, 
 			return err
 		}
 		value := d.AsDuration()
-		if roundTrip := durationpb.New(value); roundTrip.Seconds != seconds || roundTrip.Nanos != nanos {
+		if int64(value/time.Second) != seconds || value%time.Second != time.Duration(nanos) {
 			return fmt.Errorf("duration overflows time.Duration")
 		}
 		dst.SetInt(int64(value))
@@ -131,7 +131,7 @@ func encodeMessage(msg protoreflect.Message, plan *messagePlan, src reflect.Valu
 		if f.value.pointer && value.IsNil() {
 			continue
 		}
-		fd := msg.Descriptor().Fields().ByNumber(f.number)
+		fd := f.fd
 		if err := encodeField(msg, fd, value, f.value, depth); err != nil {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}

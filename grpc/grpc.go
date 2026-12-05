@@ -42,6 +42,8 @@ import (
 
 // Config configures a unary gRPC server.
 type Config struct {
+	// AllowUnknownFields ignores unknown request fields, including nested messages.
+	AllowUnknownFields   bool
 	Addr                 string        // defaults to ":9090"
 	MaxRecvMsgSize       int           // bytes, zero uses the grpc-go default
 	MaxSendMsgSize       int           // bytes, zero uses the grpc-go default
@@ -128,8 +130,9 @@ type method struct {
 	service, name     string
 	input, output     *messagePlan
 	request, response protoreflect.MessageDescriptor
-	fields            map[string]fieldPlan
+	fields            map[string]*fieldPlan
 	unwrapOutput      bool
+	allowUnknown      bool
 }
 
 type filePlan struct {
@@ -157,6 +160,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
 			continue
 		}
+		m.allowUnknown = s.cfg.AllowUnknownFields
 		if s.cfg.Health && m.service == healthpb.Health_ServiceDesc.ServiceName {
 			errs = append(errs, fmt.Errorf("%s: gRPC service name %q is reserved for health", cmd.At, m.service))
 			continue
@@ -252,8 +256,9 @@ func compileMethod(cmd *core.Info) (*method, string, error) {
 	if err := errors.Join(inErr, outErr); err != nil {
 		return nil, "", err
 	}
-	fields := make(map[string]fieldPlan, len(in.fields))
-	for _, f := range in.fields {
+	fields := make(map[string]*fieldPlan, len(in.fields))
+	for i := range in.fields {
+		f := &in.fields[i]
 		fields[f.name] = f
 	}
 	unwrap := t != nil && t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Struct && t.Elem() != timeType
@@ -303,6 +308,8 @@ func (f *filePlan) build(resolver descriptorResolver) (protoreflect.FileDescript
 		for _, m := range methods {
 			m.request = fd.Messages().ByName(protoreflect.Name(m.input.desc.GetName()))
 			m.response = fd.Messages().ByName(protoreflect.Name(m.output.desc.GetName()))
+			m.input.bind(m.request)
+			m.output.bind(m.response)
 		}
 	}
 	return fd, nil
@@ -416,7 +423,7 @@ func validMetadata(name, value string) bool {
 }
 
 func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
-	if len(in.GetUnknown()) != 0 {
+	if !m.allowUnknown && len(in.GetUnknown()) != 0 {
 		return nil, status.Error(codes.InvalidArgument, "unknown protobuf fields")
 	}
 	incoming, _ := metadata.FromIncomingContext(ctx)
@@ -428,12 +435,12 @@ func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
 			if !ok {
 				return channel.Raw{}, false, nil
 			}
-			fd := m.request.Fields().ByNumber(f.number)
+			fd := f.fd
 			if !in.Has(fd) {
 				return channel.Raw{}, false, nil
 			}
 			value := reflect.New(f.value.typ).Elem()
-			if err := decodeValue(value, in.Get(fd), f.value, 0); err != nil {
+			if err := decodeValue(value, in.Get(fd), f.value, 0, m.allowUnknown); err != nil {
 				return channel.Raw{}, false, core.ValidationErrors(core.FieldError{Field: name, Message: err.Error()})
 			}
 			return channel.Raw{Value: value}, true, nil

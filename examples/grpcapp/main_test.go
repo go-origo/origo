@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/durationpb"
 
+	"github.com/gowuwu/gowuwu/core"
 	channelgrpc "github.com/gowuwu/gowuwu/grpc"
 )
 
@@ -91,5 +94,26 @@ func TestScheduleWindow(t *testing.T) {
 	}
 	if span := desc.Output().Fields().ByNumber(1); span.Message().FullName() != durationpb.File_google_protobuf_duration_proto.Messages().Get(0).FullName() {
 		t.Errorf("field 1 = %v, want protobuf Duration", span)
+	}
+}
+
+func TestErrorIdentity(t *testing.T) {
+	app := newApp(channelgrpc.New(channelgrpc.Config{}))
+	want := errors.New("schedule backend unavailable")
+	wrapped := fmt.Errorf("schedule window: %w", want)
+	cmd := app.GRPC("todo.v1.Todos/Fail").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+		got := next(ctx)
+		if got != wrapped {
+			t.Errorf("middleware received %v, want original error %v", got, wrapped)
+		}
+		return got
+	}).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		return core.NoOutput{}, wrapped
+	})
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+	if _, got := cmd.Call(t.Context(), core.NoInput{}); got != wrapped || !errors.Is(got, want) {
+		t.Fatalf("Call = %v, want original wrapped error %v", got, wrapped)
 	}
 }

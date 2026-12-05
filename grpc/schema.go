@@ -40,6 +40,7 @@ var (
 type fieldPlan struct {
 	name   string
 	number protoreflect.FieldNumber
+	fd     protoreflect.FieldDescriptor
 	index  []int
 	value  *valuePlan
 }
@@ -56,7 +57,29 @@ type valuePlan struct {
 type messagePlan struct {
 	fields []fieldPlan
 	desc   *pb.DescriptorProto
+	bound  bool
 	name   string
+}
+
+func (m *messagePlan) bind(desc protoreflect.MessageDescriptor) {
+	if m.bound {
+		return
+	}
+	m.bound = true
+	for i := range m.fields {
+		f := &m.fields[i]
+		f.fd = desc.Fields().ByNumber(f.number)
+		v, fd := f.value, f.fd
+		switch {
+		case v.key != nil:
+			v, fd = v.elem, fd.MapValue()
+		case v.elem != nil:
+			v = v.elem
+		}
+		if v.message != nil {
+			v.message.bind(fd.Message())
+		}
+	}
 }
 
 type schemaBuilder struct {
@@ -74,6 +97,12 @@ type goField struct {
 }
 
 func requestSchema(name string, view core.View) (*messagePlan, error) {
+	for _, outside := range view.Outside {
+		t := outside.Field.Type
+		if outside.Channel == "grpc" && channel.GRPCBinaryHeader(outside.Field.Tag) && (t.Kind() != reflect.Slice || t.Elem().Kind() != reflect.Uint8) {
+			return nil, fmt.Errorf("binary gRPC metadata %q needs a byte slice", outside.Name)
+		}
+	}
 	var fields []goField
 	for _, f := range view.Fields {
 		kind, _, _ := channel.Tag(f.Tag, "grpc")
@@ -163,6 +192,9 @@ func structFields(typ reflect.Type, prefix []int, input bool) ([]goField, error)
 			return nil, fmt.Errorf("%s: grpc fields must be exported", f.Name)
 		}
 		if name == "" {
+			if kind == "field" {
+				return nil, fmt.Errorf("%s: grpc field number needs a json name", f.Name)
+			}
 			name = f.Name
 		}
 		fields = append(fields, goField{name, f.Type, f.Tag, index})
@@ -265,7 +297,7 @@ func (b *schemaBuilder) compile(m *messagePlan, fields []goField) error {
 			m.desc.OneofDecl = append(m.desc.OneofDecl, &pb.OneofDescriptorProto{Name: proto.String(oneof)})
 		}
 		m.desc.Field = append(m.desc.Field, d)
-		m.fields = append(m.fields, fieldPlan{f.name, protoreflect.FieldNumber(number), f.index, v})
+		m.fields = append(m.fields, fieldPlan{name: f.name, number: protoreflect.FieldNumber(number), index: f.index, value: v})
 	}
 	if tagged != 0 && tagged != len(fields) {
 		return fmt.Errorf("%s mixes tagged and untagged protobuf fields", m.name)

@@ -284,11 +284,11 @@ func TestBuildRejects(t *testing.T) {
 	}{
 		{"missing service", "Service/Method", registerResponseAt[core.NoOutput]("Get")},
 		{"duplicate", "duplicate protobuf field number 2", registerResponseAt[struct {
-			A int `grpc:"field=2"`
-			B int `grpc:"field=2"`
+			A int `json:"a" grpc:"field=2"`
+			B int `json:"b" grpc:"field=2"`
 		}]("test.Service/Get")},
 		{"mix", "mixes tagged and untagged", registerResponseAt[struct {
-			A int `grpc:"field=3"`
+			A int `json:"a" grpc:"field=3"`
 			B int
 		}]("test.Service/Get")},
 		{"reserved", "protobuf field number", registerResponseAt[struct {
@@ -430,7 +430,7 @@ func FuzzConversion(f *testing.F) {
 			t.Fatal(err)
 		}
 		var got payload
-		if err := decodeMessage(reflect.ValueOf(&got).Elem(), gotMessage, m.output, 0); err != nil {
+		if err := decodeMessage(reflect.ValueOf(&got).Elem(), gotMessage, m.output, 0, false); err != nil {
 			t.Fatal(err)
 		}
 		if math.Float32bits(got.Ratio) != math.Float32bits(want.Ratio) && !(got.Ratio == 0 && want.Ratio == 0) {

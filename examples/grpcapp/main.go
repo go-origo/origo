@@ -6,6 +6,8 @@ import (
 	"flag"
 	"log"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/gowuwu/gowuwu/core"
@@ -59,7 +61,11 @@ func main() {
 		}
 		return
 	}
-	if err := app.Run(); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	context.AfterFunc(ctx, stop)
+	err := app.Exec(ctx, flag.Args()...)
+	stop()
+	if err != nil {
 		log.Fatal(err)
 	}
 }
