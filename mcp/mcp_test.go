@@ -326,7 +326,7 @@ func TestJSONRPCErrors(t *testing.T) {
 		{`{"jsonrpc":"2.0","id":1}`, -32600},
 		{`{"jsonrpc":"2.0","id":{},"method":"ping"}`, -32600},
 		{`{"jsonrpc":"2.0","id":1,"method":5}`, -32600},
-		{`[1]`, -32600},
+		{`[]`, -32600},
 		{`5`, -32600},
 		{`{"jsonrpc":"2.0","id":1,"method":"nope"}`, -32601},
 	} {

@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ const (
 	protocolVersion    = "2025-03-26"
 	sessionHeader      = "Mcp-Session-Id"
 	maxBody            = 1 << 20
+	maxBatchSize       = 64
 	defaultSessionTTL  = 30 * time.Minute
 	defaultMaxSessions = 1 << 16
 )
@@ -48,10 +50,14 @@ type Config struct {
 	// AllowedOrigins are accepted in addition to localhost, 127.0.0.1 and ::1 when an HTTP
 	// request has an Origin header.
 	AllowedOrigins []string
-	// RequireInitialize rejects tools/list and tools/call until initialize has completed.
+	// RequireInitialize rejects tools/list, tools/call, resources/*, and prompts/* until initialize has completed.
 	RequireInitialize bool
 	// SessionTTL sets idle session expiration for HTTP sessions (default: 30m).
 	SessionTTL time.Duration
+	// Resources lists MCP resources exposed via resources/list and resources/read.
+	Resources []Resource
+	// Prompts lists MCP prompt templates exposed via prompts/list and prompts/get.
+	Prompts []Prompt
 }
 
 type session struct {
@@ -61,9 +67,13 @@ type session struct {
 
 // Server is the channel. Pass it to core.New.
 type Server struct {
-	cfg   Config
-	tools map[string]*tool
-	list  jsontext.Value
+	cfg           Config
+	tools         map[string]*tool
+	list          jsontext.Value
+	resources     map[string]Resource
+	resourcesList jsontext.Value
+	prompts       map[string]Prompt
+	promptsList   jsontext.Value
 
 	mu          sync.Mutex
 	sessions    map[string]*list.Element
@@ -128,13 +138,14 @@ func (s *Server) MountHTTP(channel.Key) (string, http.Handler) {
 }
 
 type tool struct {
-	cmd      *core.Info
-	name     string
-	fieldSet *core.FieldSet
-	schema   *core.Schema
+	cmd          *core.Info
+	name         string
+	fieldSet     *core.FieldSet
+	schema       *core.Schema
+	outputSchema *core.Schema
 }
 
-// Attach plans every tool. The core calls it once, at the end of Build.
+// Attach plans every tool, resource, and prompt. The core calls it once, at the end of Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	s.tools = make(map[string]*tool, len(b.Commands))
 	infos := make([]toolInfo, 0, len(b.Commands))
@@ -158,9 +169,15 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		if defs := schemas.Named(); len(defs) > 0 {
 			t.schema.Defs = defs
 		}
+		t.outputSchema = resolveObjectOutputSchema(b, cmd.Output().Result)
 		s.tools[t.name] = t
 		desc := strings.TrimSpace(cmd.Doc.Summary + "\n\n" + cmd.Doc.Description)
-		infos = append(infos, toolInfo{Name: t.name, Description: desc, InputSchema: t.schema})
+		infos = append(infos, toolInfo{
+			Name:         t.name,
+			Description:  desc,
+			InputSchema:  t.schema,
+			OutputSchema: t.outputSchema,
+		})
 	}
 	slices.SortFunc(infos, func(a, b toolInfo) int { return strings.Compare(a.Name, b.Name) })
 	encoded, err := channel.MarshalJSON(toolList{Tools: infos}, json.Deterministic(true))
@@ -168,8 +185,88 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return fmt.Errorf("mcp: tools/list: %w", err)
 	}
 	s.list = encoded
-	return nil
+	return s.attachResourcesAndPrompts()
 }
+
+func resolveObjectOutputSchema(b *core.Built, t reflect.Type) *core.Schema {
+	if t == nil {
+		return nil
+	}
+	schemas := b.Schemas("#/$defs/")
+	out := schemas.Type(t)
+	if out == nil {
+		return nil
+	}
+	defs := schemas.Named()
+	// core.Schemas.Type emits $ref for named structs; promote top-level object definitions
+	// because MCP outputSchema requires a root "type": "object" schema.
+	if out.Type == "" && strings.HasPrefix(out.Ref, "#/$defs/") {
+		name := strings.TrimPrefix(out.Ref, "#/$defs/")
+		if def := defs[name]; def != nil && def.Type == "object" {
+			out = def
+			ref := "#/$defs/" + name
+			if !schemaUsesRef(def, ref, map[*core.Schema]bool{}) && !defsUseRef(defs, name, ref, map[*core.Schema]bool{}) {
+				delete(defs, name)
+			}
+		}
+	}
+	if out.Type != "object" {
+		return nil
+	}
+	if len(defs) > 0 {
+		cp := *out
+		cp.Defs = defs
+		out = &cp
+	}
+	return out
+}
+
+func schemaUsesRef(s *core.Schema, ref string, seen map[*core.Schema]bool) bool {
+	if s == nil || seen[s] {
+		return false
+	}
+	seen[s] = true
+	if s.Ref == ref {
+		return true
+	}
+	if schemaUsesRef(s.Items, ref, seen) || schemaUsesRef(s.AdditionalProperties, ref, seen) {
+		return true
+	}
+	for _, prop := range s.Properties {
+		if schemaUsesRef(prop, ref, seen) {
+			return true
+		}
+	}
+	for _, sub := range s.OneOf {
+		if schemaUsesRef(sub, ref, seen) {
+			return true
+		}
+	}
+	for _, def := range s.Defs {
+		if schemaUsesRef(def, ref, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+func defsUseRef(defs map[string]*core.Schema, skip, ref string, seen map[*core.Schema]bool) bool {
+	for k, v := range defs {
+		if k != skip && schemaUsesRef(v, ref, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+type messageKind int
+
+const (
+	msgInvalid messageKind = iota
+	msgRequest
+	msgNotification
+	msgResponse
+)
 
 type (
 	request struct {
@@ -177,6 +274,8 @@ type (
 		ID      jsontext.Value `json:"id"`
 		Method  string         `json:"method"`
 		Params  jsontext.Value `json:"params"`
+		Result  jsontext.Value `json:"result"`
+		Error   jsontext.Value `json:"error"`
 	}
 	response struct {
 		Version string         `json:"jsonrpc"`
@@ -192,13 +291,15 @@ type (
 		Tools []toolInfo `json:"tools"`
 	}
 	toolInfo struct {
-		Name        string       `json:"name"`
-		Description string       `json:"description,omitzero"`
-		InputSchema *core.Schema `json:"inputSchema"`
+		Name         string       `json:"name"`
+		Description  string       `json:"description,omitzero"`
+		InputSchema  *core.Schema `json:"inputSchema"`
+		OutputSchema *core.Schema `json:"outputSchema,omitzero"`
 	}
 	toolResult struct {
-		IsError bool      `json:"isError"`
-		Content []content `json:"content"`
+		IsError           bool           `json:"isError"`
+		Content           []content      `json:"content"`
+		StructuredContent jsontext.Value `json:"structuredContent,omitzero"`
 	}
 	content struct {
 		Type string `json:"type"`
@@ -219,22 +320,38 @@ var (
 	errNotInitialized  = &rpcError{-32002, "server not initialized"}
 )
 
-func decode(body []byte) (request, *rpcError) {
+func decodeMessage(body []byte) (request, messageKind, *rpcError) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || !jsontext.Value(trimmed).IsValid() {
+		return request{}, msgInvalid, errParse
+	}
+	if trimmed[0] != '{' {
+		return request{}, msgInvalid, errInvalidRequest
+	}
 	var req request
-	if err := channel.UnmarshalJSON(body, &req); err != nil {
-		if jsontext.Value(body).IsValid() {
-			return request{}, errInvalidRequest
-		}
-		return request{}, errParse
+	if err := channel.UnmarshalJSON(trimmed, &req); err != nil {
+		return request{}, msgInvalid, errInvalidRequest
 	}
 	if !validID(req.ID) {
 		req.ID = nil
-		return req, errInvalidRequest
+		return req, msgInvalid, errInvalidRequest
 	}
-	if (req.Version != "" && req.Version != "2.0") || req.Method == "" {
-		return req, errInvalidRequest
+	if req.Version != "" && req.Version != "2.0" {
+		return req, msgInvalid, errInvalidRequest
 	}
-	return req, nil
+	if req.Method == "" {
+		hasID := len(bytes.TrimSpace(req.ID)) > 0
+		hasResult := len(bytes.TrimSpace(req.Result)) > 0
+		hasError := len(bytes.TrimSpace(req.Error)) > 0
+		if hasID && (hasResult || hasError) {
+			return req, msgResponse, nil
+		}
+		return req, msgInvalid, errInvalidRequest
+	}
+	if isNotification(req) {
+		return req, msgNotification, nil
+	}
+	return req, msgRequest, nil
 }
 
 func validID(id jsontext.Value) bool {
@@ -275,31 +392,129 @@ func (s *Server) reply(ctx context.Context, req request, header func(string) []s
 	}
 	switch req.Method {
 	case "initialize":
+		caps := map[string]any{"tools": map[string]any{}}
+		if len(s.resources) > 0 {
+			caps["resources"] = map[string]any{}
+		}
+		if len(s.prompts) > 0 {
+			caps["prompts"] = map[string]any{}
+		}
 		return encode(req.ID, marshalResult(map[string]any{
 			"protocolVersion": protocolVersion,
-			"capabilities":    map[string]any{"tools": map[string]any{}},
+			"capabilities":    caps,
 			"serverInfo":      serverInfo{s.cfg.Name, s.cfg.Version},
 		}), nil), true
 	case "ping":
 		return encode(req.ID, jsontext.Value("{}"), nil), false
-	case "tools/list", "tools/call":
+	case "tools/list", "tools/call", "resources/list", "resources/read", "prompts/list", "prompts/get":
 		if s.cfg.RequireInitialize && !ready {
 			return encode(req.ID, nil, errNotInitialized), false
 		}
-		if req.Method == "tools/list" {
+		switch req.Method {
+		case "tools/list":
 			toolsList := s.list
 			if toolsList == nil {
 				toolsList = jsontext.Value(`{"tools":[]}`)
 			}
 			return encode(req.ID, toolsList, nil), false
+		case "tools/call":
+			res, rerr := s.call(ctx, req.Params, header)
+			if rerr != nil {
+				return encode(req.ID, nil, rerr), false
+			}
+			return encode(req.ID, marshalResult(res), nil), false
+		case "resources/list":
+			resList := s.resourcesList
+			if resList == nil {
+				resList = jsontext.Value(`{"resources":[]}`)
+			}
+			return encode(req.ID, resList, nil), false
+		case "resources/read":
+			res, rerr := s.readResource(ctx, req.Params)
+			if rerr != nil {
+				return encode(req.ID, nil, rerr), false
+			}
+			return encode(req.ID, res, nil), false
+		case "prompts/list":
+			prList := s.promptsList
+			if prList == nil {
+				prList = jsontext.Value(`{"prompts":[]}`)
+			}
+			return encode(req.ID, prList, nil), false
+		case "prompts/get":
+			res, rerr := s.getPrompt(ctx, req.Params)
+			if rerr != nil {
+				return encode(req.ID, nil, rerr), false
+			}
+			return encode(req.ID, res, nil), false
 		}
-		res, rerr := s.call(ctx, req.Params, header)
-		if rerr != nil {
-			return encode(req.ID, nil, rerr), false
-		}
-		return encode(req.ID, marshalResult(res), nil), false
 	}
 	return encode(req.ID, nil, errUnknownMethod), false
+}
+
+func (s *Server) handleBatch(ctx context.Context, trimmed []byte, header func(string) []string, ready bool) (resp []byte, initialized bool) {
+	var items []jsontext.Value
+	if err := channel.UnmarshalJSON(trimmed, &items); err != nil {
+		return encode(nil, nil, errParse), false
+	}
+	if len(items) == 0 || len(items) > maxBatchSize {
+		return encode(nil, nil, errInvalidRequest), false
+	}
+	resps := make([][]byte, 0, len(items))
+	batchInit := false
+	for _, raw := range items {
+		req, kind, rerr := decodeMessage(raw)
+		if rerr != nil {
+			resps = append(resps, encode(req.ID, nil, rerr))
+			continue
+		}
+		if kind != msgRequest {
+			continue
+		}
+		itemResp, itemInit := s.reply(ctx, req, header, ready || batchInit)
+		if itemInit {
+			batchInit = true
+		}
+		if itemResp != nil {
+			resps = append(resps, itemResp)
+		}
+	}
+	if len(resps) == 0 {
+		return nil, batchInit
+	}
+	return encodeBatch(resps), batchInit
+}
+
+func encodeBatch(resps [][]byte) []byte {
+	size := 2 + len(resps) - 1
+	for _, r := range resps {
+		size += len(r)
+	}
+	buf := make([]byte, 0, size)
+	buf = append(buf, '[')
+	for i, r := range resps {
+		if i > 0 {
+			buf = append(buf, ',')
+		}
+		buf = append(buf, r...)
+	}
+	buf = append(buf, ']')
+	return buf
+}
+
+func (s *Server) handleLine(ctx context.Context, line []byte, ready bool) (resp []byte, initialized bool) {
+	trimmed := bytes.TrimSpace(line)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		return s.handleBatch(ctx, trimmed, nil, ready)
+	}
+	req, kind, rerr := decodeMessage(trimmed)
+	if rerr != nil {
+		return encode(req.ID, nil, rerr), false
+	}
+	if kind != msgRequest {
+		return nil, false
+	}
+	return s.reply(ctx, req, nil, ready)
 }
 
 func text(s string, isError bool) toolResult {
@@ -357,7 +572,11 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	if err != nil {
 		return text(core.Internal.Message, true), nil
 	}
-	return text(string(b), false), nil
+	res := text(string(b), false)
+	if t.outputSchema != nil && bytes.HasPrefix(bytes.TrimSpace(b), []byte("{")) {
+		res.StructuredContent = jsontext.Value(b)
+	}
+	return res, nil
 }
 
 func (s *Server) httpHandler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
@@ -430,6 +649,24 @@ func (s *Server) hasSession(id string) bool {
 	return true
 }
 
+func (s *Server) issueSession(w http.ResponseWriter) {
+	id := rand.Text()
+	now := s.now()
+	s.mu.Lock()
+	s.evictExpiredLocked(now)
+	for s.order.Len() >= s.maxSessions {
+		tail := s.order.Back()
+		if tail == nil {
+			break
+		}
+		delete(s.sessions, tail.Value.(*session).id)
+		s.order.Remove(tail)
+	}
+	s.sessions[id] = s.order.PushFront(&session{id: id, lastUsed: now})
+	s.mu.Unlock()
+	w.Header().Set(sessionHeader, id)
+}
+
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	sid := r.Header.Get(sessionHeader)
 	if sid != "" && !s.hasSession(sid) {
@@ -445,7 +682,20 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	req, rerr := decode(body)
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		resp, initialized := s.handleBatch(r.Context(), trimmed, r.Header.Values, sid != "")
+		if initialized {
+			s.issueSession(w)
+		}
+		if resp == nil {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		writeJSON(w, resp)
+		return
+	}
+	req, kind, rerr := decodeMessage(trimmed)
 	if rerr != nil {
 		writeJSON(w, encode(req.ID, nil, rerr))
 		return
@@ -454,23 +704,13 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "initialize first: "+sessionHeader+" is missing", http.StatusBadRequest)
 		return
 	}
+	if kind != msgRequest {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
 	resp, initialized := s.reply(r.Context(), req, r.Header.Values, sid != "")
 	if initialized {
-		id := rand.Text()
-		now := s.now()
-		s.mu.Lock()
-		s.evictExpiredLocked(now)
-		for s.order.Len() >= s.maxSessions {
-			tail := s.order.Back()
-			if tail == nil {
-				break
-			}
-			delete(s.sessions, tail.Value.(*session).id)
-			s.order.Remove(tail)
-		}
-		s.sessions[id] = s.order.PushFront(&session{id: id, lastUsed: now})
-		s.mu.Unlock()
-		w.Header().Set(sessionHeader, id)
+		s.issueSession(w)
 	}
 	if resp == nil {
 		w.WriteHeader(http.StatusAccepted)
@@ -584,14 +824,8 @@ func (s *Server) Main(_ channel.Key, ctx context.Context, args []string) (bool, 
 			if len(bytes.TrimSpace(line)) == 0 {
 				continue
 			}
-			var resp []byte
-			if req, rerr := decode(line); rerr != nil {
-				resp = encode(req.ID, nil, rerr)
-			} else {
-				var initialized bool
-				resp, initialized = s.reply(ctx, req, nil, ready)
-				ready = ready || initialized
-			}
+			resp, initialized := s.handleLine(ctx, line, ready)
+			ready = ready || initialized
 			if resp == nil {
 				continue
 			}
