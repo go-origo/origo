@@ -4,14 +4,17 @@
 package cli
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gowuwu/gowuwu/core"
@@ -20,21 +23,57 @@ import (
 
 // Config configures the command line channel.
 type Config struct {
+	In  io.Reader // default: os.Stdin
 	Out io.Writer // default: os.Stdout
+	Err io.Writer // default: os.Stderr
+	Yes bool      // skip interactive confirmation prompts
 }
+
+// ConfirmKey identifies the chain metadata key used with Set to require CLI confirmation.
+type ConfirmKey struct{}
+
+// Confirm attaches an interactive confirmation prompt to a CLI command via Set(cli.Confirm, "prompt").
+var Confirm = ConfirmKey{}
+
+type cliConfirmer interface {
+	CLIConfirm(context.Context) string
+}
+
+type cliFormatter interface {
+	CLIFormat(io.Writer) error
+}
+
+var (
+	cliConfirmerT = reflect.TypeFor[cliConfirmer]()
+	cliFormatterT = reflect.TypeFor[cliFormatter]()
+)
 
 // CommandLine is the channel. Pass it to core.New.
 type CommandLine struct {
-	out  io.Writer
-	cmds []*command
+	in     io.Reader
+	out    io.Writer
+	errOut io.Writer
+	yes    bool
+	cmds   []*command
 }
 
 // New creates the command line channel.
 func New(cfg Config) *CommandLine {
+	if cfg.In == nil {
+		cfg.In = os.Stdin
+	}
 	if cfg.Out == nil {
 		cfg.Out = os.Stdout
 	}
-	return &CommandLine{out: cfg.Out}
+	if cfg.Err == nil {
+		cfg.Err = os.Stderr
+	}
+	return &CommandLine{
+		in:     cfg.In,
+		out:    cfg.Out,
+		errOut: cfg.Err,
+		yes:    cfg.Yes,
+	}
 }
 
 // Name returns "cli".
@@ -42,8 +81,10 @@ func (*CommandLine) Name() string { return "cli" }
 
 type command struct {
 	*core.Info
-	words []string
-	flags []flag
+	words         []string
+	flags         []flag
+	needsConfirm  bool
+	confirmPrompt string
 }
 
 type flag struct {
@@ -83,7 +124,21 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 		}
 		own := map[string]int{}
 		collectOwnFields(info.In, own)
-		cmd := &command{Info: info, words: words}
+		var staticPrompt string
+		if rawPrompt, hasConfirm := info.Value(Confirm); hasConfirm {
+			var isStr bool
+			staticPrompt, isStr = rawPrompt.(string)
+			if !isStr {
+				return fmt.Errorf("%s: cli.Confirm requires a string prompt, got %T", info.At, rawPrompt)
+			}
+		}
+		hasDynamicConfirmer := info.In != nil && (info.In.Implements(cliConfirmerT) || reflect.PointerTo(info.In).Implements(cliConfirmerT))
+		cmd := &command{
+			Info:          info,
+			words:         words,
+			needsConfirm:  staticPrompt != "" || hasDynamicConfirmer,
+			confirmPrompt: staticPrompt,
+		}
 		var ownFlags, mwFlags []flag
 		for _, f := range view.Fields {
 			if !f.Normal("cli") {
@@ -104,6 +159,14 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 			if o.Channel == "cli" {
 				cmd.flags = append(cmd.flags, newFlag(o.Field, o.Name, true))
 			}
+		}
+		if cmd.needsConfirm {
+			cmd.flags = append(cmd.flags, flag{
+				Field:   core.Field{Type: reflect.TypeFor[bool]()},
+				name:    "yes",
+				outside: true,
+				isBool:  true,
+			})
 		}
 		seen := map[string]bool{"help": true, "h": true}
 		for _, f := range cmd.flags {
@@ -246,11 +309,11 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 	if cmd == nil {
 		return false, nil
 	}
-	normal, outside, err := cmd.parse(rest)
+	normal, outside, yesSet, err := cmd.parse(rest)
 	if err != nil {
 		return true, err
 	}
-	out, err := cmd.Run(channel.Key{}, ctx, "cli", channel.Request{
+	req := channel.Request{
 		Outside: func(_, name string) ([]string, bool) {
 			v, ok := outside[name]
 			return v, ok
@@ -259,23 +322,90 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 			v, ok := normal[field]
 			return v, ok, nil
 		},
-	})
+	}
+	if cmd.needsConfirm {
+		skipConfirm := c.yes || yesSet
+		req.Confirm = func(prompt string) error {
+			if prompt == "" {
+				prompt = cmd.confirmPrompt
+			}
+			if prompt == "" || skipConfirm {
+				return nil
+			}
+			return c.askConfirm(prompt)
+		}
+	}
+	out, err := cmd.Run(channel.Key{}, ctx, "cli", req)
 	if err != nil {
 		return true, err
 	}
+	return true, c.writeOutput(cmd, out)
+}
+
+func (c *CommandLine) askConfirm(prompt string) error {
+	msg := prompt
+	if !strings.HasSuffix(msg, " ") {
+		msg += " [y/N]: "
+	}
+	if _, err := io.WriteString(c.errOut, msg); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(c.in).ReadString('\n')
+	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
+		return core.ChannelError(channel.Key{}, core.CategoryInvalid, "aborted", "command aborted")
+	}
+	answer := strings.TrimSpace(line)
+	if strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
+		return nil
+	}
+	return core.ChannelError(channel.Key{}, core.CategoryInvalid, "aborted", "command aborted")
+}
+
+func (c *CommandLine) writeOutput(cmd *command, out any) error {
 	info := cmd.Output()
 	if info.Result == nil {
-		return true, nil
+		if fmtter, ok := asCLIFormatter(out); ok {
+			return fmtter.CLIFormat(c.out)
+		}
+		return nil
 	}
-	b, err := channel.MarshalJSON(info.Of(out))
+	val := info.Of(out)
+	if fmtter, ok := asCLIFormatter(val); ok {
+		return fmtter.CLIFormat(c.out)
+	}
+	if cmd.Out != info.Result {
+		if fmtter, ok := asCLIFormatter(out); ok {
+			return fmtter.CLIFormat(c.out)
+		}
+	}
+	b, err := channel.MarshalJSON(val)
 	if err != nil {
-		return true, err
+		return err
 	}
 	if text := jsontext.Value(b); text.Indent() == nil {
 		b = text
 	}
 	_, err = fmt.Fprintln(c.out, string(b))
-	return true, err
+	return err
+}
+
+func asCLIFormatter(v any) (cliFormatter, bool) {
+	if v == nil {
+		return nil, false
+	}
+	rv := reflect.ValueOf(v)
+	if rv.Kind() == reflect.Pointer && rv.IsNil() {
+		return nil, false
+	}
+	if fmtter, ok := v.(cliFormatter); ok {
+		return fmtter, true
+	}
+	if rv.Kind() != reflect.Pointer && reflect.PointerTo(rv.Type()).Implements(cliFormatterT) {
+		ptr := reflect.New(rv.Type())
+		ptr.Elem().Set(rv)
+		return ptr.Interface().(cliFormatter), true
+	}
+	return nil, false
 }
 
 func (cmd *command) invalid(format string, a ...any) error {
@@ -283,7 +413,7 @@ func (cmd *command) invalid(format string, a ...any) error {
 	return core.ChannelError(channel.Key{}, core.CategoryInvalid, "invalid_args", msg)
 }
 
-func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside map[string][]string, err error) {
+func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside map[string][]string, yesSet bool, err error) {
 	values := map[string][]string{}
 	var plain []string
 	for len(args) > 0 {
@@ -302,17 +432,17 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 		f := cmd.lookup(name)
 		switch {
 		case f == nil:
-			return nil, nil, cmd.invalid("unknown flag --%s", name)
+			return nil, nil, false, cmd.invalid("unknown flag --%s", name)
 		case has:
 		case f.isBool:
 			value = "true"
 		case len(args) == 0:
-			return nil, nil, cmd.invalid("--%s needs a value", name)
+			return nil, nil, false, cmd.invalid("--%s needs a value", name)
 		default:
 			value, args = args[0], args[1:]
 		}
 		if _, dup := values[name]; dup && (!f.isSlice || !f.Textual()) {
-			return nil, nil, cmd.invalid("--%s specified more than once", name)
+			return nil, nil, false, cmd.invalid("--%s specified more than once", name)
 		}
 		values[name] = append(values[name], value)
 	}
@@ -324,6 +454,12 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 		}
 		switch {
 		case v == nil:
+		case cmd.needsConfirm && f.name == "yes":
+			yes, parseErr := strconv.ParseBool(v[0])
+			if parseErr != nil {
+				return nil, nil, false, cmd.invalid("--yes must be true or false")
+			}
+			yesSet = yes
 		case f.outside:
 			outside[f.name] = v
 		case f.Textual():
@@ -333,7 +469,7 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 		}
 	}
 	if len(plain) > 0 {
-		return nil, nil, cmd.invalid("unexpected argument %q", plain[0])
+		return nil, nil, false, cmd.invalid("unexpected argument %q", plain[0])
 	}
-	return normal, outside, nil
+	return normal, outside, yesSet, nil
 }
