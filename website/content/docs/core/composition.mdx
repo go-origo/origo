@@ -17,7 +17,7 @@ app := core.New(App{}, web.New(...), cli.New(...), mcp.New(...))
 
 Every chain starts from the app or a branch and **must close** with `.Command(fn)`, `.Branch()`, or raw `.Handler(h)`:
 
-- **Immutable chain nodes**: Methods like `.HTTP(...)`, `.CLI(...)`, `.MCP(...)`, `.Cron(...)`, `.With(...)`, `.WithHTTP(...)`, `.WithCLI(...)`, `.WithMCP(...)`, `.WithCron(...)`, `.Doc(...)`, and `.Set(...)` return a derived node.
+- **Immutable chain nodes**: Methods like `.HTTP(...)`, `.CLI(...)`, `.MCP(...)`, `.Cron(...)`, `.WS(...)`, `.GRPC(...)`, `.With(...)`, `.WithHTTP(...)`, `.WithCLI(...)`, `.WithMCP(...)`, `.WithCron(...)`, `.WithWS(...)`, `.WithGRPC(...)`, `.Doc(...)`, and `.Set(...)` return a derived node.
 - **Closed by `Branch()`, `Command(fn)`, or `Handler(h)`**: Reusing a chain node twice or leaving a chain/branch unclosed fails `Build()` with exact source `file:line` diagnostics. `.Doc` supports `Summary`, `Description`, and `OperationID`.
 - **Frozen after `Build()`**: Attempting to add commands, middleware, resolvers, or hooks after `Build()` panics with the caller site.
 
@@ -36,6 +36,8 @@ Every chain starts from the app or a branch and **must close** with `.Command(fn
 | `.WithCLI(mw)` | CLI executions only | `cli` view & help/flags only |
 | `.WithMCP(mw)` | MCP tool calls only | `mcp` view & tool `inputSchema` only |
 | `.WithCron(mw)` | Cron triggers only | `cron` view only |
+| `.WithWS(mw)` | WebSocket calls only | `ws` view only |
+| `.WithGRPC(mw)` | gRPC calls only | `grpc` view only |
 
 Inside middleware, call `next(ctx)` at most once per step. Sequential retries after failures are allowed, while concurrent `next(ctx)` calls fail closed:
 
@@ -73,3 +75,16 @@ out, err := create.Call(ctx, NewTodo{Title: "Write docs"})
 - `app.Run() error` listens for `SIGINT` and `SIGTERM` via `signal.NotifyContext`, resets signal handling with `context.AfterFunc(ctx, stop)`, hands `os.Args[1:]` to `Exec`, and returns `nil` when cancellation alone stopped execution. It **never calls `os.Exit`**, allowing `defer` cleanups in `main` to finish.
 - `app.Exec(ctx, args...) error` runs `Build()`, checks `Help`, CLI, and MCP subcommands when arguments are present, or starts all registered server channels (`web` and `cron`) concurrently when `args` is empty.
 - `core.NewLazy(init, closeFn)` returns `*core.Lazy[T]` so expensive resources initialize only on the first `Get(ctx)` call instead of during `app --help` or `web.Spec(app)`, and `Close()` is a safe no-op when never initialized.
+
+## Addresses per Channel
+
+| Method | Command address | Branch prefix | Joined |
+| --- | --- | --- | --- |
+| `.HTTP` | `"POST /todos"` | `"/admin"` | `/admin/todos` |
+| `.CLI` | `"todo create"` | `"admin"` | `admin todo create` |
+| `.MCP` | `"todo_create"` | `"admin"` | `admin_todo_create` |
+| `.Cron` | `"@every 1m"` | not allowed | |
+| `.WS` | `"create"` | `"todo"` | `todo.create` |
+| `.GRPC` | `"Create"` or `"todo.v1.Todos/Create"` | `"todo.v1.Todos"` | `todo.v1.Todos/Create` |
+
+gRPC field numbers are pinned with `grpc:"field=N"` (1 to 536870911, excluding the protobuf-reserved 19000 to 19999); `Build()` rejects anything else.

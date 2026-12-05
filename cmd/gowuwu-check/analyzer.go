@@ -32,6 +32,8 @@ var registrationMethods = map[string]bool{
 	"WithCLI":  true,
 	"WithMCP":  true,
 	"WithCron": true,
+	"WithWS":   true,
+	"WithGRPC": true,
 }
 
 var chainBuilderMethods = map[string]bool{
@@ -39,6 +41,8 @@ var chainBuilderMethods = map[string]bool{
 	"CLI":      true,
 	"MCP":      true,
 	"Cron":     true,
+	"WS":       true,
+	"GRPC":     true,
 	"Doc":      true,
 	"Set":      true,
 	"With":     true,
@@ -46,6 +50,8 @@ var chainBuilderMethods = map[string]bool{
 	"WithCLI":  true,
 	"WithMCP":  true,
 	"WithCron": true,
+	"WithWS":   true,
+	"WithGRPC": true,
 	"Chain":    true,
 }
 

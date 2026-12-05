@@ -338,3 +338,46 @@ func TestHTTPPlanRejections(t *testing.T) {
 		requireError(t, err, want)
 	}
 }
+
+func TestWSAndGRPCAddresses(t *testing.T) {
+	type in struct {
+		ID int `json:"id" grpc:"field=1"`
+	}
+	cmd := func(context.Context, in) (NoOutput, NoErrors) { return NoOutput{}, nil }
+	app := New(App{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
+	todos := app.WS("todo").GRPC("todo.v1.Todos").Branch()
+	c := todos.WS("get").GRPC("Get").Command(cmd)
+	app.WS("ping").GRPC("health.v1.Health/Check").Command(cmd)
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Info().Address("ws"); got != "todo.get" {
+		t.Fatalf("ws address = %q", got)
+	}
+	if got := c.Info().Address("grpc"); got != "todo.v1.Todos/Get" {
+		t.Fatalf("grpc address = %q", got)
+	}
+}
+
+func TestWSAndGRPCBuildErrors(t *testing.T) {
+	cmd := func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil }
+	for name, f := range map[string]func(*App){
+		"ws address":   func(a *App) { a.WS("bad name").Command(cmd) },
+		"grpc address": func(a *App) { a.GRPC("todo.v1.Todos/Get/x").Command(cmd) },
+		"grpc prefix":  func(a *App) { a.GRPC("todo/v1").Branch().GRPC("Get").Command(cmd) },
+		"handler ws":   func(a *App) { a.HTTP("GET /x").WS("x").Handler(http.NotFoundHandler()) },
+		"field number": func(a *App) {
+			a.WS("x").Command(func(context.Context, struct {
+				A int `json:"a" grpc:"field=19500"`
+			}) (NoOutput, NoErrors) {
+				return NoOutput{}, nil
+			})
+		},
+	} {
+		app := New(App{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"}, &testChannel{name: "http"})
+		f(app)
+		if err := app.Build(); err == nil {
+			t.Errorf("%s: Build succeeded, want error", name)
+		}
+	}
+}

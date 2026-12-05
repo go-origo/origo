@@ -146,6 +146,8 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 				"cli":  `"todo create"`,
 				"mcp":  `"todo_create"`,
 				"cron": `"@every 1m"`,
+				"ws":   `"todo.create"`,
+				"grpc": `"todo.v1.Todos/Create"`,
 			}[ch]
 			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}

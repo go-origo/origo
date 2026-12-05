@@ -85,10 +85,12 @@ var kinds = map[string]map[string]Use{
 	"cli":  {"flag": Input},
 	"mcp":  {"header": Input},
 	"cron": {},
+	"ws":   {},
+	"grpc": {"field": Input | Output | Error},
 }
 
 // Names lists every built-in channel name.
-var Names = []string{"http", "cli", "mcp", "cron"}
+var Names = []string{"http", "cli", "mcp", "cron", "ws", "grpc"}
 
 // Tag parses a channel tag such as `http:"header=Location"` into its kind and
 // optional target name.
@@ -160,6 +162,12 @@ func Check(t reflect.StructTag, use Use) error {
 			return fmt.Errorf("%s:%q: body has no name: use the json tag", ch, tag)
 		case hasEq && value == "":
 			return fmt.Errorf("%s:%q needs a non-empty name after '='", ch, tag)
+		case kind == "field":
+			// Protobuf field numbers: 1..2^29-1, excluding the 19000-19999 range reserved by protobuf.
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 || n > 1<<29-1 || (n >= 19000 && n <= 19999) {
+				return fmt.Errorf("%s:%q needs a protobuf field number (1 to 536870911, not 19000-19999)", ch, tag)
+			}
 		case kind == "flag" && !flagRule.MatchString(value):
 			return fmt.Errorf("%s:%q needs a valid flag name starting with a letter", ch, tag)
 		case value == "" && (kind == "header" || kind == "cookie"),

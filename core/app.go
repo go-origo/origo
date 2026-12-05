@@ -298,6 +298,13 @@ func (e *Ext[S]) MCP(name string) *S { return e.connect("mcp", name) }
 // Cron sets the schedule expression for a cron job, such as "@every 1m".
 func (e *Ext[S]) Cron(spec string) *S { return e.connect("cron", spec) }
 
+// WS is a WebSocket method name, such as "todo.create". Before Branch it is a prefix joined with ".".
+func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name) }
+
+// GRPC is a full method, such as "todo.v1.Todos/Create". Before Branch it is the service, such as
+// "todo.v1.Todos", and commands in the branch name only the method: GRPC("Create").
+func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method) }
+
 // Doc describes the command.
 func (e *Ext[S]) Doc(d Doc) *S {
 	x := e.open()
@@ -363,6 +370,16 @@ func (e *Ext[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Res
 // WithCron adds a middleware that runs, and adds inputs and errors, only on Cron.
 func (e *Ext[S]) WithCron[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "cron", m)
+}
+
+// WithWS adds a middleware that runs, and adds inputs and errors, only on WebSocket.
+func (e *Ext[S]) WithWS[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "ws", m)
+}
+
+// WithGRPC adds a middleware that runs, and adds inputs and errors, only on gRPC.
+func (e *Ext[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "grpc", m)
 }
 
 // Set attaches metadata to the chain, inherited by commands in a branch. Extensions use it with OnBuild.
@@ -431,15 +448,19 @@ var (
 		"http": regexp.MustCompile(`^(/[^/\s]+)+$`),
 		"cli":  regexp.MustCompile(`^[^\s-]\S*( [^\s-]\S*)*$`),
 		"mcp":  regexp.MustCompile(`^[A-Za-z0-9_-]+$`),
+		"ws":   regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`),
+		"grpc": regexp.MustCompile(`^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$`),
 	}
 	addresses = map[string]*regexp.Regexp{
 		"http": regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`),
 		"cli":  prefixes["cli"],
 		"mcp":  prefixes["mcp"],
 		"cron": regexp.MustCompile(`^\S.*$`),
+		"ws":   prefixes["ws"],
+		"grpc": regexp.MustCompile(`^([A-Za-z_]\w*(\.[A-Za-z_]\w*)*/)?[A-Za-z_]\w*$`),
 	}
-	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`, "cron": `"@every 1m"`}
-	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_", "cron": ""}
+	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`, "cron": `"@every 1m"`, "ws": `"admin"`, "grpc": `"admin.v1.Admin"`}
+	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_", "cron": "", "ws": ".", "grpc": "/"}
 )
 
 type resolverKey struct {
@@ -498,7 +519,7 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	if isNil(h) {
 		n.fail("the handler is nil")
 	}
-	for _, ch := range []string{"cli", "mcp", "cron"} {
+	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc"} {
 		if _, ok := n.address[ch]; ok {
 			n.fail("Handler only supports HTTP, not %s", strings.ToUpper(ch))
 		}
