@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"mime"
 	"net"
 	"net/http"
@@ -37,8 +38,8 @@ var ErrShutdownTimeout = errors.New("web: shutdown timed out with requests still
 // Config configures the HTTP channel. Zero values select the defaults.
 type Config struct {
 	Addr                  string        // default ":8080"
-	Title                 string        // of the OpenAPI document
-	Version               string        // of the OpenAPI document
+	Title                 string        // of the OpenAPI document (default "API")
+	Version               string        // of the OpenAPI document (default "0.0.0")
 	Description           string        // of the OpenAPI document
 	MaxBodyBytes          int64         // default 1 MiB
 	ReadHeaderTimeout     time.Duration // default 5s
@@ -118,6 +119,18 @@ type App interface {
 }
 
 // Handler builds the app and returns its routes. It opens no port.
+//
+// Unmatched requests get the mux's 404 or 405 as application/problem+json (codes
+// "not_found" and "method_not_allowed"); a 405 keeps its Allow header and a HEAD gets
+// no body. Routes, raw Handlers and mounted channels answer for themselves.
+//
+// Output fields tagged http:"header=..." are written only when non-zero, so an int 0
+// or a false sends nothing. Use a pointer field (*int, *bool, ...) to send an explicit
+// zero: a nil pointer sends nothing (or the default:"..." tag), a non-nil one always
+// sends its value. Headers set with core.SetResponseHeader or core.AddResponseHeader
+// are written on success and on every error reply (4xx and 5xx) alike; on errors they
+// are applied first, so a header declared on the returned error, such as Retry-After,
+// wins over a SetResponseHeader of the same name.
 func Handler(app App) (http.Handler, error) {
 	s, err := server(app)
 	if err != nil {
@@ -127,6 +140,11 @@ func Handler(app App) (http.Handler, error) {
 }
 
 // Spec builds the app and returns a copy of its OpenAPI document.
+//
+// Spec, Handler, Commands and Build all wait for the app's single Build. Never call
+// them from an OnBuild or OnOpenAPI hook of the same app: the hook runs inside that
+// Build, so the call waits for itself and deadlocks. A hook gets everything it needs
+// as its argument (*core.Info or *openapi.Document).
 func Spec(app App) ([]byte, error) {
 	s, err := server(app)
 	if err != nil {
@@ -216,7 +234,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if err := s.attachDocs(); err != nil {
 		return err
 	}
-	var h http.Handler = s.mux
+	var h http.Handler = http.HandlerFunc(s.route)
 	for _, mw := range slices.Backward(s.cfg.Middleware) { // [0] ends up outermost
 		if mw != nil {
 			h = mw(h)
@@ -227,6 +245,66 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	s.handler = s.track(h)
 	return nil
+}
+
+// route serves the mux, but answers the mux's own 404 and 405 as problem+json.
+// Matched routes, raw Handlers and mounted channels are served untouched.
+// Matches twice per request (Handler, then ServeHTTP); ~100ns overhead, profile before adding caching.
+func (s *Server) route(w http.ResponseWriter, r *http.Request) {
+	if r.RequestURI != "*" {
+		if h, pattern := s.mux.Handler(r); pattern == "" {
+			unrouted(w, r, h)
+			return
+		}
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+// unrouted runs the mux's fallback, which may also be a redirect to a cleaned path, and rewrites 404/405.
+func unrouted(w http.ResponseWriter, r *http.Request, h http.Handler) {
+	rec := &fallbackWriter{header: http.Header{}}
+	h.ServeHTTP(rec, r)
+	var code, detail string
+	switch rec.code {
+	case http.StatusNotFound:
+		code, detail = "not_found", "no route matches the request"
+	case http.StatusMethodNotAllowed:
+		code, detail = "method_not_allowed", "the method is not allowed for this path"
+		w.Header().Set("Allow", rec.header.Get("Allow"))
+	default:
+		maps.Copy(w.Header(), rec.header)
+		w.WriteHeader(rec.code)
+		_, _ = w.Write(rec.body.Bytes())
+		return
+	}
+	buf := getBuffer()
+	defer putBuffer(buf)
+	_ = encodeProblem(buf, rec.code, code, detail, nil, false)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(rec.code)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(buf.Bytes())
+	}
+}
+
+type fallbackWriter struct {
+	header http.Header
+	code   int
+	body   bytes.Buffer
+}
+
+func (w *fallbackWriter) Header() http.Header { return w.header }
+
+func (w *fallbackWriter) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+}
+
+func (w *fallbackWriter) Write(p []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return w.body.Write(p)
 }
 
 func routePattern(method, path string) string {

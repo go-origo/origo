@@ -3,6 +3,7 @@ package web_test
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -434,5 +435,84 @@ func TestResponseHeaderConcurrentSafety(t *testing.T) {
 	close(errs)
 	for msg := range errs {
 		t.Fatal(msg)
+	}
+}
+
+type rhLimited struct {
+	core.Limited[rhLimited]
+	RetryAfter int `http:"header=Retry-After"`
+}
+
+// SetResponseHeader applies to 4xx and 5xx replies too, but a header the error declares wins.
+func TestResponseHeaderOnErrorReplies(t *testing.T) {
+	type modeIn struct {
+		Mode string `json:"mode" http:"query=mode"`
+		N    int    `json:"n" http:"query=n"`
+	}
+	app := core.New(core.App{}, web.New(web.Config{}))
+	app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+		core.SetResponseHeader(ctx, "X-Request-Id", "r-1")
+		core.SetResponseHeader(ctx, "Retry-After", "999")
+		return next(ctx)
+	}).HTTP("GET /work").Command(func(_ context.Context, in modeIn) (string, core.Err[rhLimited]) {
+		switch in.Mode {
+		case "limited":
+			return "", rhLimited{RetryAfter: 60}
+		case "broken":
+			return "", errors.New("private failure")
+		}
+		return "ok", nil
+	})
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode       string
+		status     int
+		retryAfter string
+	}{
+		{"", http.StatusOK, "999"},
+		{"limited", http.StatusTooManyRequests, "60"},
+		{"broken", http.StatusInternalServerError, "999"},
+		{"&n=abc", http.StatusBadRequest, "999"},
+	} {
+		rec := doReq(h, http.MethodGet, "/work?mode="+tc.mode, "")
+		if rec.Code != tc.status {
+			t.Fatalf("mode %q: status = %d, want %d", tc.mode, rec.Code, tc.status)
+		}
+		if got := rec.Header().Get("X-Request-Id"); got != "r-1" {
+			t.Errorf("mode %q: X-Request-Id = %q", tc.mode, got)
+		}
+		if got := rec.Header().Values("Retry-After"); !slices.Equal(got, []string{tc.retryAfter}) {
+			t.Errorf("mode %q: Retry-After = %v, want [%s]", tc.mode, got, tc.retryAfter)
+		}
+	}
+}
+
+// Zero scalars are left out of headers unless the field is a pointer.
+func TestResponseHeaderPointerZero(t *testing.T) {
+	type out struct {
+		Count    int    `http:"header=X-Count"`
+		CountPtr *int   `http:"header=X-Count-Ptr"`
+		Flag     bool   `http:"header=X-Flag"`
+		FlagPtr  *bool  `http:"header=X-Flag-Ptr"`
+		Unset    *int   `http:"header=X-Unset"`
+		Body     string `result:"*"`
+	}
+	app := core.New(core.App{}, web.New(web.Config{}))
+	app.HTTP("GET /zero").Command(func(context.Context, core.NoInput) (out, core.NoErrors) {
+		zero, no := 0, false
+		return out{CountPtr: &zero, FlagPtr: &no, Body: "ok"}, nil
+	})
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doReq(h, http.MethodGet, "/zero", "")
+	for name, want := range map[string]string{"X-Count": "", "X-Flag": "", "X-Unset": "", "X-Count-Ptr": "0", "X-Flag-Ptr": "false"} {
+		if got := rec.Header().Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
 	}
 }

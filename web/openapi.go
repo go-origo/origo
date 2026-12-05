@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -18,8 +19,9 @@ func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) 
 	schemas := b.Schemas("#/components/schemas/")
 	doc := &openapi.Document{
 		OpenAPI: "3.1.0",
-		Info:    openapi.Info{Title: s.cfg.Title, Version: s.cfg.Version, Description: s.cfg.Description},
-		Paths:   map[string]map[string]*openapi.Operation{},
+		// title and version are required by OpenAPI 3.1.0 §4.8.2.
+		Info:  openapi.Info{Title: cmp.Or(s.cfg.Title, "API"), Version: cmp.Or(s.cfg.Version, "0.0.0"), Description: s.cfg.Description},
+		Paths: map[string]map[string]*openapi.Operation{},
 	}
 	var errs []error
 	at := map[[2]string]string{}
@@ -39,7 +41,7 @@ func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) 
 		return nil, err
 	}
 	doc.Components.Schemas = schemas.Named()
-	b.EditOpenAPI(doc)
+	b.EditOpenAPI(doc)    // hooks run inside Build: one that calls Spec, Handler or Build deadlocks
 	if doc.Paths == nil { // a hook may have cleared it
 		doc.Paths = map[string]map[string]*openapi.Operation{}
 	}

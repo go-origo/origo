@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -665,17 +666,26 @@ func (s *served) wait(t *testing.T) error {
 }
 
 func TestServeDrains(t *testing.T) {
-	started := make(chan struct{})
+	started, release := make(chan struct{}), make(chan struct{})
 	s := serve(t, Config{}, func(app *API) {
 		app.HTTP("GET /slow").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 			close(started)
-			time.Sleep(150 * time.Millisecond)
+			<-release
 			return "done", nil
 		})
 	})
 	status, failed := s.get("/slow")
 	<-started
 	s.cancel()
+	// Shutdown closes the listener first: once a dial fails, /slow is still running and must drain.
+	for {
+		conn, err := net.Dial("tcp", s.addr)
+		if err != nil {
+			break
+		}
+		_ = conn.Close()
+	}
+	close(release)
 	if err := s.wait(t); err != nil {
 		t.Fatalf("Serve() = %v, want nil", err)
 	}
@@ -840,4 +850,84 @@ func TestBuiltinErrorIgnoresCustomErrStatus(t *testing.T) {
 	rec := httptest.NewRecorder()
 	e.writeError(rec, core.ValidationErrors(core.FieldError{Field: "x", Message: "bad"}))
 	wantStatus(t, rec, http.StatusBadRequest)
+}
+
+func TestUnroutedProblems(t *testing.T) {
+	m := &mockMount{"/mcp", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "mounted says no", http.StatusMethodNotAllowed)
+	})}
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /ping").Command(ok)
+		app.HTTP("POST /ping").Command(ok)
+		app.HTTP("GET /raw").Handler(http.NotFoundHandler())
+	}, m)
+	h := handler(t, app)
+
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		code, allow  string
+	}{
+		{"GET", "/nope", 404, "not_found", ""},
+		{"DELETE", "/ping", 405, "method_not_allowed", "GET, HEAD, POST"},
+	} {
+		rec := do(h, tc.method, tc.path, "")
+		wantStatus(t, rec, tc.status)
+		if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
+			t.Errorf("%s %s: Content-Type = %q", tc.method, tc.path, ct)
+		}
+		if p := decode(t, rec); p["code"] != tc.code || p["status"] != float64(tc.status) || p["title"] != http.StatusText(tc.status) {
+			t.Errorf("%s %s: problem = %v", tc.method, tc.path, p)
+		}
+		if got := rec.Header().Get("Allow"); got != tc.allow {
+			t.Errorf("%s %s: Allow = %q, want %q", tc.method, tc.path, got, tc.allow)
+		}
+	}
+
+	head := do(h, "HEAD", "/nope", "")
+	wantStatus(t, head, 404)
+	if head.Body.Len() != 0 || head.Header().Get("Content-Type") != "application/problem+json" {
+		t.Errorf("HEAD 404 = %q %q, want a problem type and no body", head.Header().Get("Content-Type"), head.Body)
+	}
+	wantStatus(t, do(h, "HEAD", "/ping", ""), 200)
+
+	for _, target := range []string{"/ping", "/nope"} { // the mux redirects either way, matched or not
+		redirect := do(h, "GET", "/a/.."+target, "")
+		if redirect.Code/100 != 3 || redirect.Header().Get("Location") != target {
+			t.Errorf("cleaned %s = %d %q, want a redirect", target, redirect.Code, redirect.Header().Get("Location"))
+		}
+	}
+
+	// What a route, raw Handler or mounted channel writes is theirs.
+	for _, path := range []string{"/raw", "/mcp"} {
+		rec := do(h, "GET", path, "")
+		if strings.Contains(rec.Header().Get("Content-Type"), "problem") {
+			t.Errorf("GET %s was rewritten: %d %q", path, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestUnroutedProblemsPassMiddleware(t *testing.T) {
+	var seen []string
+	mw := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen = append(seen, r.URL.Path)
+			w.Header().Set("X-MW", "1")
+			next.ServeHTTP(w, r)
+		})
+	}
+	app, _ := build(t, Config{Middleware: []func(http.Handler) http.Handler{mw}}, func(app *API) { app.HTTP("GET /ping").Command(ok) })
+	rec := do(handler(t, app), "GET", "/nope", "")
+	wantStatus(t, rec, 404)
+	if rec.Header().Get("X-MW") != "1" || !slices.Equal(seen, []string{"/nope"}) {
+		t.Errorf("middleware did not see the 404: %v %v", seen, rec.Header())
+	}
+}
+
+func TestDefaultOpenAPIInfo(t *testing.T) {
+	app, _ := build(t, Config{}, func(app *API) { app.HTTP("GET /ping").Command(ok) })
+	spec := specOf(t, app)
+	if at(t, spec, "info", "title") != "API" || at(t, spec, "info", "version") != "0.0.0" {
+		t.Errorf("info = %v", spec["info"])
+	}
 }

@@ -37,9 +37,58 @@ type httpBenchmarkMissing struct {
 	ID int `json:"id"`
 }
 
-func runHTTPBenchmark(b *testing.B, app *core.App, method, target, payload string, status int, mediaType, bodyFragment string) {
+// discardWriter is a reusable http.ResponseWriter, so the loop measures the handler and not httptest.
+type discardWriter struct {
+	header http.Header
+	code   int
+}
+
+func (w *discardWriter) Header() http.Header { return w.header }
+
+func (w *discardWriter) WriteHeader(code int) {
+	if w.code == 0 {
+		w.code = code
+	}
+}
+
+func (w *discardWriter) Write(p []byte) (int, error) {
+	w.WriteHeader(http.StatusOK)
+	return len(p), nil
+}
+
+func (w *discardWriter) reset() {
+	clear(w.header)
+	w.code = 0
+}
+
+type httpBenchmarkCase struct {
+	method, target, payload string
+	status                  int
+	mediaType, bodyFragment string
+}
+
+func (c httpBenchmarkCase) request(ctx context.Context) (*http.Request, *strings.Reader) {
+	reader := strings.NewReader(c.payload)
+	req := httptest.NewRequestWithContext(ctx, c.method, c.target, reader)
+	if c.payload != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	return req, reader
+}
+
+// serve replays req and reports the status. Only the body reader is rewound between runs.
+func (c httpBenchmarkCase) serve(handler http.Handler, w *discardWriter, req *http.Request, reader *strings.Reader) int {
+	if c.payload != "" {
+		reader.Reset(c.payload)
+		req.Body = io.NopCloser(reader)
+	}
+	w.reset()
+	handler.ServeHTTP(w, req)
+	return w.code
+}
+
+func runHTTPBenchmark(b *testing.B, app *core.App, c httpBenchmarkCase) {
 	b.Helper()
-	b.ReportAllocs()
 	logger := slog.Default()
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	b.Cleanup(func() { slog.SetDefault(logger) })
@@ -48,29 +97,38 @@ func runHTTPBenchmark(b *testing.B, app *core.App, method, target, payload strin
 	if err != nil {
 		b.Fatal(err)
 	}
-	reader := strings.NewReader(payload)
-	req := httptest.NewRequestWithContext(b.Context(), method, target, reader)
-	if payload != "" {
-		req.Header.Set("Content-Type", "application/json")
-	}
+	// Check the full response once, outside the measured loops.
+	req, _ := c.request(b.Context())
 	check := httptest.NewRecorder()
 	handler.ServeHTTP(check, req)
 	gotType, _, err := mime.ParseMediaType(check.Header().Get("Content-Type"))
-	if check.Code != status || err != nil || gotType != mediaType || !bytes.Contains(check.Body.Bytes(), []byte(bodyFragment)) {
+	if check.Code != c.status || err != nil || gotType != c.mediaType || !bytes.Contains(check.Body.Bytes(), []byte(c.bodyFragment)) {
 		b.Fatalf("response = %d %q %s", check.Code, gotType, check.Body)
 	}
 
-	for b.Loop() {
-		if payload != "" {
-			reader.Reset(payload)
-			req.Body = io.NopCloser(reader)
+	b.Run("serial", func(b *testing.B) {
+		b.ReportAllocs()
+		req, reader := c.request(b.Context())
+		w := &discardWriter{header: http.Header{}}
+		for b.Loop() {
+			if got := c.serve(handler, w, req, reader); got != c.status {
+				b.Fatalf("status = %d, want %d", got, c.status)
+			}
 		}
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != status {
-			b.Fatalf("response = %d %s", rec.Code, rec.Body)
-		}
-	}
+	})
+	b.Run("parallel", func(b *testing.B) {
+		b.ReportAllocs()
+		b.RunParallel(func(pb *testing.PB) {
+			req, reader := c.request(b.Context())
+			w := &discardWriter{header: http.Header{}}
+			for pb.Next() {
+				if got := c.serve(handler, w, req, reader); got != c.status {
+					b.Errorf("status = %d, want %d", got, c.status)
+					return
+				}
+			}
+		})
+	})
 }
 
 func BenchmarkHTTP_Get(b *testing.B) {
@@ -78,7 +136,7 @@ func BenchmarkHTTP_Get(b *testing.B) {
 	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (httpBenchmarkPage, core.NoErrors) {
 		return httpBenchmarkPage(in), nil
 	})
-	runHTTPBenchmark(b, app, http.MethodGet, "/jobs/123?limit=10", "", http.StatusOK, "application/json", `"id":123`)
+	runHTTPBenchmark(b, app, httpBenchmarkCase{http.MethodGet, "/jobs/123?limit=10", "", http.StatusOK, "application/json", `"id":123`})
 }
 
 func BenchmarkHTTP_PostJSON(b *testing.B) {
@@ -87,7 +145,7 @@ func BenchmarkHTTP_PostJSON(b *testing.B) {
 		in.Delay *= 2
 		return in, nil
 	})
-	runHTTPBenchmark(b, app, http.MethodPost, "/jobs", `{"name":"nightly","delay":"100ms"}`, http.StatusOK, "application/json", `"delay":"200ms"`)
+	runHTTPBenchmark(b, app, httpBenchmarkCase{http.MethodPost, "/jobs", `{"name":"nightly","delay":"100ms"}`, http.StatusOK, "application/json", `"delay":"200ms"`})
 }
 
 func BenchmarkHTTP_Error(b *testing.B) {
@@ -95,7 +153,7 @@ func BenchmarkHTTP_Error(b *testing.B) {
 	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (core.NoOutput, core.Err[httpBenchmarkMissing]) {
 		return core.NoOutput{}, httpBenchmarkMissing{ID: in.ID}
 	})
-	runHTTPBenchmark(b, app, http.MethodGet, "/jobs/123?limit=10", "", http.StatusNotFound, "application/problem+json", `"id":123`)
+	runHTTPBenchmark(b, app, httpBenchmarkCase{http.MethodGet, "/jobs/123?limit=10", "", http.StatusNotFound, "application/problem+json", `"id":123`})
 }
 
 func BenchmarkHTTP_MountedMCP(b *testing.B) {
@@ -104,7 +162,7 @@ func BenchmarkHTTP_MountedMCP(b *testing.B) {
 		in.Delay *= 2
 		return in, nil
 	})
-	runHTTPBenchmark(b, app, http.MethodPost, "/mcp",
+	runHTTPBenchmark(b, app, httpBenchmarkCase{http.MethodPost, "/mcp",
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"job_create","arguments":{"name":"nightly","delay":"100ms"}}}`,
-		http.StatusOK, "application/json", `\"delay\":\"200ms\"`)
+		http.StatusOK, "application/json", `\"delay\":\"200ms\"`})
 }
