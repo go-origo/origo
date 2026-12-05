@@ -151,16 +151,11 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
 			continue
 		}
-		endpoints = append(endpoints, e)
-		pattern := e.method + " " + e.path
-		if strings.HasSuffix(e.path, "/") {
-			pattern += "{$}" // only its own path, not the whole subtree
+		if e.raw == nil {
+			endpoints = append(endpoints, e)
 		}
-		if err := s.handle(cmd.At, pattern, e); err != nil {
+		if err := s.registerRoute(cmd.At, routePattern(e.method, e.path), e.path, e); err != nil {
 			errs = append(errs, err)
-		}
-		if _, taken := s.paths[e.path]; !taken {
-			s.paths[e.path] = cmd.At
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -172,20 +167,16 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	s.spec = spec
 	if p := s.cfg.OpenAPIPath; !s.cfg.DisableOpenAPI && p != "-" {
-		if !strings.HasPrefix(p, "/") {
-			return fmt.Errorf("web: OpenAPIPath %q must start with /", p)
-		}
-		if at, taken := s.paths[p]; taken {
-			return fmt.Errorf("web: OpenAPIPath %q is already used at %s", p, at)
+		if err := s.checkExclusivePath(p, "web: OpenAPIPath"); err != nil {
+			return err
 		}
 		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write(s.spec)
 		})
-		if err := s.handle("OpenAPI", "GET "+p, h); err != nil {
+		if err := s.registerRoute("OpenAPI", routePattern("GET", p), p, h); err != nil {
 			return err
 		}
-		s.paths[p] = "OpenAPI"
 	}
 	if err := s.attachDocs(); err != nil {
 		return err
@@ -200,6 +191,37 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	return nil
 }
 
+func routePattern(method, path string) string {
+	pattern := path
+	if method != "" {
+		pattern = method + " " + path
+	}
+	if strings.HasSuffix(path, "/") {
+		pattern += "{$}" // only its own path, not the whole subtree
+	}
+	return pattern
+}
+
+func (s *Server) checkExclusivePath(path, label string) error {
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("%s %q must start with /", label, path)
+	}
+	if prev, taken := s.paths[path]; taken {
+		return fmt.Errorf("%s %q is already used at %s", label, path, prev)
+	}
+	return nil
+}
+
+func (s *Server) registerRoute(at, pattern, path string, h http.Handler) error {
+	if err := s.handle(at, pattern, h); err != nil {
+		return err
+	}
+	if _, taken := s.paths[path]; !taken {
+		s.paths[path] = at
+	}
+	return nil
+}
+
 func (s *Server) attachDocs() error {
 	if s.cfg.Docs == nil {
 		return nil
@@ -208,11 +230,8 @@ func (s *Server) attachDocs() error {
 	if docsPath == "" {
 		docsPath = defaultDocsPath
 	}
-	if !strings.HasPrefix(docsPath, "/") {
-		return fmt.Errorf("web: Docs.Path %q must start with /", docsPath)
-	}
-	if at, taken := s.paths[docsPath]; taken {
-		return fmt.Errorf("web: Docs.Path %q is already used at %s", docsPath, at)
+	if err := s.checkExclusivePath(docsPath, "web: Docs.Path"); err != nil {
+		return err
 	}
 	var specURL string
 	if !s.cfg.DisableOpenAPI && s.cfg.OpenAPIPath != "-" {
@@ -238,15 +257,7 @@ func (s *Server) attachDocs() error {
 	if h == nil {
 		return errors.New("web: Docs.Renderer returned a nil handler")
 	}
-	pattern := "GET " + docsPath
-	if strings.HasSuffix(docsPath, "/") {
-		pattern += "{$}"
-	}
-	if err := s.handle("OpenAPI Docs", pattern, h); err != nil {
-		return err
-	}
-	s.paths[docsPath] = "OpenAPI Docs"
-	return nil
+	return s.registerRoute("OpenAPI Docs", routePattern("GET", docsPath), docsPath, h)
 }
 
 // Mount adds the handlers of other channels, such as MCP, after every Attach.
@@ -261,17 +272,12 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 			continue
 		}
 		at := fmt.Sprintf("mount %T", m)
-		switch prev, taken := s.paths[path]; {
-		case !strings.HasPrefix(path, "/"):
-			errs = append(errs, fmt.Errorf("%s: path %q must start with /", at, path))
-		case taken:
-			errs = append(errs, fmt.Errorf("%s: path %q is already used at %s", at, path, prev))
-		default:
-			if err := s.handle(at, path, h); err != nil {
-				errs = append(errs, err)
-			} else {
-				s.paths[path] = at
-			}
+		if err := s.checkExclusivePath(path, at+": path"); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if err := s.registerRoute(at, path, path, h); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -340,6 +346,7 @@ type endpoint struct {
 	cmd          *core.Info
 	view         core.View
 	out          *core.Output
+	raw          http.Handler
 	method, path string
 	params       []param
 	source       map[string]param
@@ -364,7 +371,7 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 		return nil, errors.New("the command has no HTTP view")
 	}
 	e := &endpoint{
-		cmd: cmd, view: view, out: cmd.Output(), maxBody: maxBody,
+		cmd: cmd, view: view, out: cmd.Output(), raw: cmd.RawHTTPHandler(channel.Key{}), maxBody: maxBody,
 		method: cmd.Method("http"), path: cmd.Address("http"),
 		source: map[string]param{}, errStatus: map[string]int{},
 	}
@@ -414,43 +421,91 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	for _, x := range view.Errors {
 		e.errStatus[x.Code] = statusOf(x)
 	}
-	e.contentType = slices.ContainsFunc(e.out.Headers, isContentType)
-	switch {
-	case e.out.Statuses != nil:
-		e.status = e.out.Statuses[0]
-	case e.out.Result == nil:
-		e.status = http.StatusNoContent
-	default:
-		e.status = http.StatusOK
+	if e.raw == nil {
+		e.contentType = slices.ContainsFunc(e.out.Headers, isContentType)
+		switch {
+		case e.out.Statuses != nil:
+			e.status = e.out.Statuses[0]
+		case e.out.Result == nil:
+			e.status = http.StatusNoContent
+		default:
+			e.status = http.StatusOK
+		}
 	}
 	return e, errors.Join(errs...)
 }
 
+type respHeader struct {
+	name, value string
+	add         bool
+}
+
 type request struct {
-	e        *endpoint
-	w        http.ResponseWriter
-	r        *http.Request
-	query    map[string][]string
-	body     func(string) (channel.Raw, bool, error)
-	bodyErr  error
-	bodyRead bool
+	e           *endpoint
+	w           http.ResponseWriter
+	r           *http.Request
+	query       map[string][]string
+	body        func(string) (channel.Raw, bool, error)
+	bodyErr     error
+	bodyRead    bool
+	mu          sync.Mutex
+	respHeaders []respHeader
+}
+
+func (q *request) channelRequest() channel.Request {
+	req := channel.Request{ResponseHeader: q.recordResponseHeader}
+	if q.e.hasPath || q.e.hasQuery || q.e.hasBody {
+		req.Read = q.read
+	}
+	if q.e.hasOutside {
+		req.Outside = q.outside
+	}
+	return req
+}
+
+func (q *request) recordResponseHeader(name, value string, add bool) {
+	q.mu.Lock()
+	q.respHeaders = append(q.respHeaders, respHeader{name: name, value: value, add: add})
+	q.mu.Unlock()
+}
+
+func (q *request) snapshotResponseHeaders() []respHeader {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.respHeaders)
+}
+
+func applyResponseHeaders(w http.ResponseWriter, hdrs []respHeader) {
+	for _, h := range hdrs {
+		if h.add {
+			w.Header().Add(h.name, h.value)
+		} else {
+			w.Header().Set(h.name, h.value)
+		}
+	}
 }
 
 func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := &request{e: e, w: w, r: r}
-	var req channel.Request
-	if e.hasPath || e.hasQuery || e.hasBody {
-		req.Read = q.read
-	}
-	if e.hasOutside {
-		req.Outside = q.outside
+	req := q.channelRequest()
+	if e.raw != nil {
+		ran := false
+		err := e.cmd.RunRaw(channel.Key{}, r.Context(), "http", req, func(ctx context.Context) {
+			applyResponseHeaders(w, q.snapshotResponseHeaders())
+			ran = true
+			e.raw.ServeHTTP(w, r.WithContext(ctx))
+		})
+		if err != nil && !ran {
+			e.writeErrorWithHeaders(w, err, q.snapshotResponseHeaders())
+		}
+		return
 	}
 	out, err := e.cmd.Run(channel.Key{}, r.Context(), "http", req)
 	if err == nil {
-		err = e.reply(w, out)
+		err = e.reply(w, out, q.snapshotResponseHeaders())
 	}
 	if err != nil {
-		e.writeError(w, err)
+		e.writeErrorWithHeaders(w, err, q.snapshotResponseHeaders())
 	}
 }
 
@@ -523,7 +578,7 @@ func putBuffer(b *bytes.Buffer) {
 
 func isContentType(f core.Field) bool { return strings.EqualFold(f.Name, "Content-Type") }
 
-func (e *endpoint) reply(w http.ResponseWriter, out any) error {
+func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []respHeader) error {
 	info := e.out
 	status := e.status
 	if n := info.Status(out); n != 0 {
@@ -535,6 +590,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any) error {
 	}
 	buf := getBuffer()
 	defer putBuffer(buf)
+	setJSONContentType := false
 	if info.Result != nil {
 		result := info.Of(out)
 		var raw bool
@@ -553,8 +609,12 @@ func (e *endpoint) reply(w http.ResponseWriter, out any) error {
 				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
 				return core.Internal
 			}
-			w.Header().Set("Content-Type", "application/json")
+			setJSONContentType = true
 		}
+	}
+	applyResponseHeaders(w, hdrs)
+	if setJSONContentType {
+		w.Header().Set("Content-Type", "application/json")
 	}
 	for _, f := range info.Headers {
 		writeHeader(w, f.Name, info.Value(out, f), f.Tag.Get("default"))
@@ -682,6 +742,10 @@ type httpError struct {
 func (e *httpError) Error() string { return e.message }
 
 func (e *endpoint) writeError(w http.ResponseWriter, err error) {
+	e.writeErrorWithHeaders(w, err, nil)
+}
+
+func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs []respHeader) {
 	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
 	var pub *core.Error
 	if x, ok := errors.AsType[*httpError](err); ok {
@@ -703,10 +767,11 @@ func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 		if err := encodeProblem(buf, status, code, detail, pub, false); err != nil {
 			slog.Error("the error can't be JSON", "command", e.cmd.String(), "error", err)
 			buf.Reset()
-			_ = encodeProblem(buf, 500, core.Internal.Code, core.Internal.Message, nil, false)
-			status, pub = 500, nil
+			_ = encodeProblem(buf, http.StatusInternalServerError, core.Internal.Code, core.Internal.Message, nil, false)
+			status, pub = http.StatusInternalServerError, nil
 		}
 	}
+	applyResponseHeaders(w, hdrs)
 	if pub != nil {
 		for _, f := range pub.Headers() {
 			writeHeader(w, f.Name, pub.Value(f), f.Tag.Get("default"))

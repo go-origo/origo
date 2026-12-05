@@ -51,8 +51,10 @@ func specPath(path string) string {
 
 func (e *endpoint) operation(s *core.Schemas) *openapi.Operation {
 	op := &openapi.Operation{
-		Summary: e.cmd.Doc.Summary, Description: e.cmd.Doc.Description,
-		Responses: map[string]*openapi.Response{},
+		Summary:     e.cmd.Doc.Summary,
+		Description: e.cmd.Doc.Description,
+		OperationID: e.cmd.Doc.OperationID,
+		Responses:   map[string]*openapi.Response{},
 	}
 	for _, p := range e.params {
 		op.Parameters = append(op.Parameters, openapi.Parameter{Name: p.name, In: p.from, Required: p.Required || p.from == "path", Schema: s.Field(p.Field)})
@@ -90,8 +92,15 @@ func (e *endpoint) operation(s *core.Schemas) *openapi.Operation {
 	return op
 }
 
+func statusDescription(status int) string {
+	if text := http.StatusText(status); text != "" {
+		return text
+	}
+	return fmt.Sprintf("HTTP %d", status)
+}
+
 func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
-	r := &openapi.Response{Description: http.StatusText(status)}
+	r := &openapi.Response{Description: statusDescription(status)}
 	out := e.out
 	if out.Result != nil {
 		r.Content = map[string]openapi.Media{"application/json": {Schema: s.Type(out.Result)}}
@@ -145,7 +154,7 @@ func (e *endpoint) errors(op *openapi.Operation, s *core.Schemas, errs []*core.E
 		byStatus[status] = append(byStatus[status], x)
 	}
 	for status, errs := range byStatus {
-		r := &openapi.Response{Description: http.StatusText(status)}
+		r := &openapi.Response{Description: statusDescription(status)}
 		var plain []string
 		var all []*openapi.Schema
 		for _, x := range errs {
