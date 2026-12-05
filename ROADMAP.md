@@ -7,49 +7,46 @@ See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the r
 ## Completed in v0.4
 
 ### Core Engine & Contracts
-- Generic app composition (`Core[S]`, `Ext[S]`, `New`) with immutable chains and branches (`HTTP`, `CLI`, `MCP`, `Doc`, `With`, `WithHTTP`, `WithCLI`, `WithMCP`, `Set`, `Chain`, `Branch`, `Command`)
+- Generic app composition (`Core[S]`, `Ext[S]`, `New`) with immutable chains and branches (`HTTP`, `CLI`, `MCP`, `Cron`, `Doc` with `OperationID`, `With`, `WithHTTP`, `WithCLI`, `WithMCP`, `WithCron`, `Set`, `Chain`, `Branch`, `Command`, raw `Handler`)
 - Build-time checks with source `file:line` diagnostics (`Build() error`, frozen after build)
 - Sealed first-party channel contract via `internal/channel.Key`
 - Typed in-process command execution (`Command[I, O].Call`, `WithInput`, `Current`)
-- Extension primitives (`Setup`, `Resolver` with per-call memoization & cycle detection, `Type`, `Rule`, `OnBuild`, `OnOpenAPI`)
+- Extension primitives (`Setup`, `Resolver` with per-call memoization & cycle detection, `Decorate`, `Type`, `Rule`, `OnBuild`, `OnOpenAPI`)
+- Middleware-controlled HTTP response headers via `core.SetResponseHeader` and `core.AddResponseHeader`
+- Lazy resource lifecycle helper `core.Lazy[T]` (`NewLazy`, `Get`, `Close`) skipping initialization on `--help` or `web.Spec` runs
 - Transport-agnostic error categories (`Invalid`, `Unauthenticated`, `Forbidden`, `NotFound`, `Conflict`, `Limited`, `Unavailable`, `Timeout`, `Internal`), typed signatures (`NoErrors`, `Err`..`Err8`), structured payload/header fields, and `ExitCode(err)`
 - Shared-field consistency checks and `InTransform` guard across middleware and commands
-- Go 1.27 `Result[L]` error-identity workaround backed by non-optimized `TestErrorIdentity` coverage
-- `Run() error` and `Exec(ctx, args...) error` with `SIGINT` and `SIGTERM` signal cancellation
+- Go 1.27 `Result[L]` error-identity workaround backed by non-optimized `TestErrorIdentity` coverage and standalone reproducer [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md)
+- `Run() error` and `Exec(ctx, args...) error` with concurrent multi-server orchestration (`web` + `cron`) and `SIGINT`/`SIGTERM` signal cancellation
 
 ### Input, Validation & Schemas
 - Precompiled per-channel `inputPlan` and `FieldSet` (zero runtime tag parsing on hot paths)
-- 20 built-in validation rules (`required`, `omitempty`, `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte`, `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains`)
+- 41 built-in validation rules (`required`, `omitempty`, `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte`, `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains`, `excludes`, `ip`, `ipv4`, `ipv6`, `cidr`, `hostname`, `fqdn`, `datetime`, `e164`, `semver`, `hexcolor`, `lowercase`, `uppercase`, `regexp`, `unique`, `eqfield`, `nefield`, `gtfield`, `gtefield`, `ltfield`, `ltefield`)
 - Recursive validation for nested structs, slices, arrays, and pointers with cycle detection
 - `InTransform(context.Context) error` (preserving `ext` resolver values) and cross-field `Validate(context.Context) error` with channel-aware field name remapping
 - `time.Duration` Go-string JSON marshaling/unmarshaling (`channel.JSONOptions`), validation bounds, and JSON Schema pattern
-- Shared JSON Schema 2020-12 & OpenAPI 3.1.0 schema generation (`openapi` package + `Schemas`)
+- Shared JSON Schema 2020-12 & OpenAPI 3.1.0 schema generation (`openapi` package + `Schemas`, including `format`, `pattern`, and `uniqueItems` mappings)
 
 ### First-Party Transports
-- **HTTP & OpenAPI (`web`)**: `net/http` routing, RFC 9457 `application/problem+json` errors, fixed-order OpenAPI 3.1.0 spec (`web.Spec`, `OpenAPIPath`), custom status/header/cookie outputs, raw `string`/`[]byte` responses when `Content-Type` is set, `net/http` middleware wrapping, `OnReady`, drain-then-cancel graceful shutdown (`ErrShutdownTimeout`), and `HTTPReceiver` mounting
-- **CLI (`cli`)**: named flags, positional arguments, `--` separator, built-in `help`/`--help`/`-h` (root, prefix, and command), and indented JSON output
-- **MCP (`mcp`)**: MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, `Origin` checks, TTL/LRU `Mcp-Session-Id` sessions, `RequireInitialize`, `Config.Path` mounting on `web`)
+- **HTTP & OpenAPI (`web`)**: `net/http` routing, RFC 9457 `application/problem+json` errors, fixed-order OpenAPI 3.1.0 spec (`web.Spec`, `OpenAPIPath`, `OperationID`), optional Docs UI, raw `http.Handler` routes via `Handler`, custom status/header/cookie outputs, middleware response headers, raw `string`/`[]byte` responses when `Content-Type` is set, `net/http` middleware wrapping, `OnReady`, drain-then-cancel graceful shutdown (`ErrShutdownTimeout`), and `HTTPReceiver` mounting
+- **CLI (`cli`)**: named flags, positional arguments, `--` separator, built-in `help`/`--help`/`-h` (root, prefix, and command), interactive confirmation prompts (`cli.Confirm` / `CLIConfirm` with automatic `--yes` and exit code `2` on decline), custom formatting via `CLIFormat`, and indented JSON output
+- **MCP (`mcp`)**: MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`) over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, JSON-RPC batch arrays up to 64 items, HTTP `202` on client responses, `Origin` checks, TTL/LRU `Mcp-Session-Id` sessions, `RequireInitialize`, `outputSchema` + `structuredContent`, `Config.Path` mounting on `web`)
+- **Cron (`cron`)**: scheduled job execution via `cron.New`, 5-field expressions and macros (`@every`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`), DST/leap-year-safe next-tick calculation, overlap control, `cron.Trigger`, and fail-closed `Attach` checks
 
 ### Example, Tooling & DX
-- Working multi-channel example in [`examples/todoapp`](examples/todoapp/main.go) (`auth`, `money`, `ops`, `todos`)
-- `Justfile`, `.golangci.yml` (v2), `.goreleaser.yml` (v2), GitHub Actions CI & release workflows, ADRs, and contributor/agent guides
+- Zero-dependency static analyzer [`cmd/gowuwu-check`](cmd/gowuwu-check/main.go) (`just check-commands`, with `//gowuwu:ignore unregistered` opt-out)
+- OpenAPI 3.1.0 client TypeScript codegen verification (`just openapi-codegen-check` with `openapi-typescript` + `tsc --noEmit`)
+- Working multi-channel example in [`examples/todoapp`](examples/todoapp/main.go) (`auth`, `money`, `ops`, `todos`) with web playground UI
+- `Justfile`, `staticcheck.conf`, `.golangci.yml` (v2), `.goreleaser.yml` (v2), GitHub Actions CI & release workflows, ADRs, Fumadocs website, and contributor/agent guides
 
 ## Deferred Past v0.4
 
-These items stayed out of v0.4 to keep the core small and dependency-free. See [ADR-009](docs/ARCHITECTURE_DECISIONS.md#adr-009-deferred-features) for the trade-offs:
+Only transports and semantics that require external dependencies or streaming lifecycles remain deferred (see [ADR-009](docs/ARCHITECTURE_DECISIONS.md#adr-009-deferred-features)):
 
 - **gRPC transport** (would live in a separate Go module to keep root `go.mod` dependency-free, and needs `api.proto` field-number stability plus CI checks)
-- **Streaming & WebSockets** (server-sent events, bidirectional streams, WebSocket upgrades alongside the request/response command pipeline)
-- **Cron / scheduled command triggers** (in-process scheduler integration vs external schedulers invoking CLI or HTTP)
-- **Middleware-injected response headers** (outputs own response headers today, and HTTP-wide middleware can wrap `web.Config.Middleware`)
-- **Channel-specific input/output lifecycle methods** (e.g., interactive CLI confirmation prompts or custom CLI table formatters)
-- **Raw `net/http.Handler` escape hatches on the `App` chain** (supported via `web.Handler(app)` composition on an outer `http.ServeMux` or `web.Config.Middleware`)
-- **Static singleton decoration helper** (e.g., Elysia-style `decorate` for `ext`, already doable with a constant `Resolver`, may earn a shortcut later)
+- **Streaming & WebSockets** (server-sent events including MCP SSE response streams, bidirectional streams, and WebSocket upgrades alongside the unary request/response pipeline)
 
 ## Open Architectural Questions
 
-1. **Lazy startup for `--help` / single-command CLI invocations**: Under the *Direttore d'orchestra* model ([ADR-001](docs/ARCHITECTURE_DECISIONS.md#adr-001-direttore-dorchestra-scope)), `gowuwu` stays out of database and mailer lifecycles. If `main` opens a DB connection before calling `app.Run()`, even `app --help` triggers that connection. Documenting idiomatic lazy initialization patterns (or small lifecycle helpers outside `core`) stays open.
-2. **Typed channels on `App` vs `core.New(...)`**: Today channels pass into `core.New(app, channels...)` ([ADR-003](docs/ARCHITECTURE_DECISIONS.md#adr-003-channel-registration-via-new--sealed-channel-interface)). Revisit only if Go's type system or production usage makes compile-time channel gating worth the extra boilerplate and loss of runtime channel flexibility.
-3. **Detecting unregistered command functions**: Forgetting `.Command(svc.Method)` leaves a method unexposed with no compile-time error. Compare optional static analysis (`go/analysis`) against convention-based build tests.
-4. **Upstream Go 1.27 `Result[L]` issue tracking**: Reduce the `Result[L]` generic error-conversion bug ([ADR-008](docs/ARCHITECTURE_DECISIONS.md#adr-008-go-127-resultl-interface-conversion-workaround)) to a minimal standalone reproducer, test across Go releases, and file an upstream Go issue once verified.
-5. **MCP protocol evolution**: Evaluate SSE streaming responses, JSON-RPC request batches (single-object requests only today), resources and prompts, and structured tool output schemas as the MCP specification evolves.
+1. **Typed channels on `App` vs `core.New(...)`**: Today channels pass into `core.New(app, channels...)` ([ADR-003](docs/ARCHITECTURE_DECISIONS.md#adr-003-channel-registration-via-new--sealed-channel-interface)). Revisit only if Go's type system or production usage makes compile-time channel gating worth the extra boilerplate and loss of runtime channel flexibility.
+2. **Upstream Go 1.27 `Result[L]` issue tracking**: Submit the standalone reproducer in [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md) upstream and verify across subsequent Go toolchain releases before removing the `out, err := ...` guard ([ADR-008](docs/ARCHITECTURE_DECISIONS.md#adr-008-go-127-resultl-interface-conversion-workaround)).

@@ -162,6 +162,32 @@ build:
 ci: fmt-check staticcheck lint test test-race test-cover build
     go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
+[doc("Run gowuwu static command and chain analyzer across all packages.")]
+[group("Quality")]
+check-commands:
+    go run ./cmd/gowuwu-check ./...
+
+[doc("Export OpenAPI 3.1.0 from todoapp and verify real TypeScript client codegen via openapi-typescript.")]
+[group("Testing")]
+openapi-codegen-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v bunx >/dev/null 2>&1; then
+        echo "bunx not found in PATH. Install bun first." >&2
+        exit 1
+    fi
+    tmpdir=$(mktemp -d)
+    trap 'rm -rf "$tmpdir"' EXIT
+    GOWUWU_DUMP_OPENAPI="$tmpdir/openapi.json" go test -count=1 -run '^TestOpenAPI$' ./examples/todoapp >/dev/null
+    bunx openapi-typescript "$tmpdir/openapi.json" -o "$tmpdir/api.d.ts"
+    cat <<'EOF' > "$tmpdir/client.ts"
+    import type { paths, operations } from "./api";
+    type _SummaryOp = operations["summarizeTodos"];
+    type _TodosPath = paths["/v1/todos"]["post"]["responses"][201];
+    export type { _SummaryOp, _TodosPath };
+    EOF
+    bunx -p typescript tsc --noEmit --strict --moduleResolution bundler --module esnext --target esnext "$tmpdir/client.ts"
+
 [doc("Verify release and linter configuration files.")]
 [group("Release")]
 release-check:

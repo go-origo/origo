@@ -8,14 +8,16 @@ Quality checks and load tests run through [`Justfile`](https://github.com/gowuwu
 ## Daily Verification Commands
 
 ```bash
-just check          # gofmt check, staticcheck, golangci-lint (v2), go test
-just ci             # full CI suite: check + -race + coverage.html + build + TestErrorIdentity
-just release-check  # validates .golangci.yml and .goreleaser.yml
+just check                 # gofmt check, staticcheck, golangci-lint (v2), go test
+just check-commands        # cmd/gowuwu-check analyzer (unregistered commands + unclosed chains)
+just openapi-codegen-check # OpenAPI 3.1.0 + openapi-typescript + tsc --noEmit verification
+just ci                    # full CI suite: check + -race + coverage.html + build + TestErrorIdentity
+just release-check         # validates .golangci.yml and .goreleaser.yml
 ```
 
 ### Error Identity Verification (`Go 1.27 Result[L]`)
 
-Run the non-optimized identity check after any edit to `core/app.go`, `core/command.go`, `core/errors.go`, or generic wrappers:
+Run the non-optimized identity check after any edit to `core/app.go`, `core/command.go`, `core/errors.go`, or generic wrappers (and see [`docs/reproducers/go127-result-identity`](https://github.com/gowuwu/gowuwu/blob/main/docs/reproducers/go127-result-identity/README.md) for the standalone minimal reproducer):
 
 ```bash
 go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...

@@ -1,9 +1,9 @@
 ---
 title: Model Context Protocol (mcp)
-description: Expose commands as MCP 2025-03-26 JSON-RPC 2.0 tools over stdio and Streamable HTTP with Origin checks and TTL/LRU sessions.
+description: Expose commands, resources, and prompts over MCP 2025-03-26 JSON-RPC 2.0 on stdio and Streamable HTTP with batches, structured outputs, Origin checks, and TTL/LRU sessions.
 ---
 
-The `mcp` package (`github.com/gowuwu/gowuwu/mcp`) implements **MCP `2025-03-26`** JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`) across both stdio (`<app> mcp`) and Streamable HTTP.
+The `mcp` package (`github.com/gowuwu/gowuwu/mcp`) implements **MCP `2025-03-26`** JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`) across both stdio (`<app> mcp`) and Streamable HTTP.
 
 ```go
 mcp.New(mcp.Config{
@@ -13,6 +13,8 @@ mcp.New(mcp.Config{
 	AllowedOrigins:    []string{"https://app.example.com"},
 	RequireInitialize: true,             // requires Mcp-Session-Id after initialize
 	SessionTTL:        30 * time.Minute, // idle expiration for HTTP sessions
+	Resources:         resources,        // exposed via resources/list and resources/read
+	Prompts:           prompts,          // exposed via prompts/list and prompts/get
 })
 ```
 
@@ -21,20 +23,26 @@ mcp.New(mcp.Config{
 <Tabs items={['Stdio (<app> mcp)', 'Streamable HTTP']}>
   <Tab value="Stdio (<app> mcp)">
     - Invoked when running `<app> mcp` via `app.Run()` or `app.Exec(ctx, "mcp")`.
-    - Reads newline-delimited JSON-RPC single objects up to `1 MiB` (`maxBody`).
+    - Reads newline-delimited JSON-RPC objects and batch arrays (up to 64 items) within `1 MiB` (`maxBody`).
     - Lines exceeding `1 MiB` emit JSON-RPC `-32600` (`"request too large"`, `id: null`) and keep the server running for subsequent requests.
     - Stops on `ctx` cancellation without leaking reader goroutines after stdin closes.
   </Tab>
   <Tab value="Streamable HTTP">
-    - Handles `POST` (JSON-RPC single-object requests) and `DELETE` (close session).
+    - Handles `POST` (single JSON-RPC requests, batch arrays up to 64 items, and notifications) and `DELETE` (close session).
+    - Returns HTTP `202 Accepted` on valid client JSON-RPC responses and all-notification/response batches.
     - Validates `Origin` against loopback hosts (`localhost`, `127.0.0.1`, `::1`) plus `Config.AllowedOrigins` to guard against DNS rebinding.
     - Tracks `Mcp-Session-Id` sessions with **sliding `SessionTTL` expiration** (default `30m`) and an **LRU cap** (`65536`), returning `404` for expired or unknown sessions so new clients never get locked out.
     - Mounts onto `web.Server` during two-phase `Build()` when `Config.Path` is non-empty (or standalone via `mcp.Handler(app)`).
   </Tab>
 </Tabs>
 
+## Structured Outputs, Resources & Prompts
+
+- **Tool `outputSchema` & `structuredContent`**: Tools whose output schema has root `type: "object"` advertise `outputSchema` in `tools/list` and return parsed JSON in `structuredContent` alongside the serialized `content` item on success.
+- **Resources & Prompts**: Configure `Config.Resources` and `Config.Prompts` to serve `resources/list`, `resources/read`, `prompts/list`, and `prompts/get` (also gated by `RequireInitialize` when enabled).
+
 ## Security & Execution Semantics
 
 - **Resolvers run before argument parsing**: Per-call middleware and `ext` resolvers (such as auth checks) run lazily before `ReadJSONSet`, so unauthenticated calls fail with the declared auth error before schema checks leak input fields.
 - **Outside headers isolated per transport**: `mcp:"header=..."` inputs read HTTP request headers on Streamable HTTP and stay unavailable on stdio, preventing JSON tool arguments from spoofing them.
-- **Current scope note**: MCP v0.4 handles single-object JSON-RPC requests. JSON-RPC batch arrays and SSE streaming responses wait for a later release.
+- **Deferred streaming note**: Non-streaming MCP `2025-03-26` features (batches, `202`, `outputSchema`/`structuredContent`, resources, and prompts) are built in, while SSE response streaming stays deferred past v0.4.

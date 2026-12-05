@@ -1,0 +1,52 @@
+---
+title: Scheduled Jobs (cron)
+description: Schedule commands with 5-field expressions and macros, timezone and overlap control, fail-closed build checks, and deterministic Trigger tests.
+---
+
+The `cron` package (`github.com/gowuwu/gowuwu/cron`) schedules commands annotated with `.Cron(spec)` and runs them inside `app.Run()` alongside any HTTP server channels.
+
+```go
+cron.New(cron.Config{
+	Location: time.UTC, // timezone for 5-field schedules (default: time.UTC)
+	Overlap:  false,    // skip overlapping ticks while a previous run is active
+	OnError: func(cmd *core.Info, err error) {
+		slog.Error("scheduled job failed", "command", cmd.Name, "err", err)
+	},
+})
+```
+
+## Registering Scheduled Commands
+
+Use `.Cron(spec)` on a chain closed with `.Command(fn)`. Branches cannot declare `.Cron(...)` directly, and commands that accept cron triggers run `.WithCron(...)` middleware:
+
+```go
+a.WithCron(ops.LogCron).
+	Cron("@every 1h").
+	Doc(core.Doc{Summary: "Purge expired todos"}).
+	Command(todo.PurgeExpired)
+```
+
+A single command can expose `.HTTP(...)`, `.CLI(...)`, `.MCP(...)`, and `.Cron(...)` together as long as any cron-exposed input fields are optional or resolved via `ext:"..."`.
+
+## Schedule Expressions & Timezones
+
+`cron.ParseSchedule(spec)` supports two formats:
+
+- **Standard 5-field expressions** (`minute hour day-of-month month day-of-week`): supports ranges (`1-5`), steps (`*/15`, `0-30/10`), comma lists (`1,15`), and day-of-week `0` or `7` for Sunday. `Next()` handles leap years and daylight-saving transitions safely in `Config.Location`.
+- **Macros**: `@every <duration>` (positive Go durations parsed by `time.ParseDuration`), `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, and `@annually`.
+
+## Fail-Closed Build Rules & Coordinated Shutdown
+
+- **Build-time checks**: `cron.Attach` validates every schedule string at `Build()` and rejects `.Cron(...)` commands whose client input fields are required (since scheduled invocations have no caller payload).
+- **Concurrency control**: When `Config.Overlap` is `false` (default), a tick is skipped if the prior execution of the same command has not returned yet.
+- **Coordinated shutdown**: When `web` and `cron` are both attached, `Exec` runs both servers concurrently, drains in-flight jobs when `ctx` cancels, and coordinates error shutdown cleanly.
+
+## Deterministic Testing with `cron.Trigger`
+
+In tests, call `cron.Trigger(ctx, app, info)` to execute a scheduled command once through the full `cron` channel pipeline (running `.WithCron` middleware, resolvers, and `Validate`) without waiting for wall-clock ticks:
+
+```go
+if err := cron.Trigger(ctx, app, cronInfo); err != nil {
+	t.Fatal(err)
+}
+```

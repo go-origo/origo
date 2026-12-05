@@ -198,24 +198,22 @@ Signatures carry declared failures at compile time through `type Result[L failur
 
 ## ADR-009: Deferred Features
 
-**Status**: Accepted
+**Status**: Partially Superseded (only gRPC and Streaming/WebSockets remain deferred)
 
 ### Context
 
 `IDEADX.md` (sections 10.8 and 10.10) listed several features beyond core command execution: gRPC, streaming/WebSockets, cron scheduling, middleware-set response headers, channel-specific input/output hooks, and raw `net/http` handlers on the app chain.
 
+In the follow-up feature pass, `cron` scheduling (with multi-server coordination in `Exec`), `core.SetResponseHeader`/`core.AddResponseHeader`, `cli.Confirm`/`CLIConfirm` (with `--yes`) and `CLIFormat`, raw `http.Handler` registration via `Handler`, `Decorate`, and `core.Lazy[T]` were implemented without violating the zero-dependency root module rule.
+
 ### Decision
 
-All of these stay **deferred** out of v0.4:
+Only streaming and external-dependency transports stay **deferred**:
 
-| Deferred Feature | Rationale for Deferral | Current v0.4 Alternative |
+| Deferred Feature | Rationale for Deferral | Current Workaround / Alternative |
 | --- | --- | --- |
-| **gRPC transport** | Would add heavy external dependencies (`google.golang.org/grpc`, `protobuf`) and break the zero-dependency root module. Also needs durable `api.proto` field-number rules. | Separate module past v0.4 once core stabilizes. |
-| **Streaming & WebSockets** | Command signatures are unary `(I) -> (O, Result[L])`. Streaming needs separate lifecycle, backpressure, and OpenAPI/MCP semantics. | Compose custom handlers alongside `web.Handler(app)` on an outer `http.ServeMux`. |
-| **Cron / background schedulers** | Crosses toward "padrone del teatro" lifecycle ownership (ADR-001) and duplicates mature OS or orchestrator schedulers. | Run CLI commands via cron, systemd, or Kubernetes CronJob, or pass `cmd.Call` into an in-process worker. |
-| **Middleware response headers** | Middleware does not observe or mutate command outputs, keeping the pipeline simple and channel-agnostic. | Use `web.Config.Middleware` for HTTP-wide headers (CORS, security headers, request IDs) or output struct tags for command-specific headers. |
-| **Channel-specific input/output methods** | Adds per-channel coupling inside domain types before real usage proves the shape. | Keep domain types transport-neutral, and use output `Content-Type` tags for raw HTTP text or bytes (e.g., CSV export). |
-| **Raw `net/http.Handler` chains on `App`** | Breaks transport-neutral signatures and OpenAPI/CLI/MCP parity on the core builder. | Wrap `web.Handler(app)` or mount custom handlers beside it on an outer `http.ServeMux`, or use `web.Config.Middleware`. |
+| **gRPC transport** | Would add heavy external dependencies (`google.golang.org/grpc`, `protobuf`) and break the zero-dependency root module. Also needs durable `api.proto` field-number rules. | Separate module once core stabilizes. |
+| **Streaming & WebSockets** | Command signatures are unary `(I) -> (O, Result[L])`. Streaming (including SSE, MCP SSE streams, and WebSockets) needs separate lifecycle, backpressure, and OpenAPI/MCP semantics. | Use `app.HTTP(...).Handler(h)` or compose custom handlers alongside `web.Handler(app)` on an outer `http.ServeMux`. |
 
 ### Rationale & Alternatives
 

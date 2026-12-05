@@ -1,6 +1,6 @@
 ---
 title: Inputs & Validation
-description: Strict field binding, InTransform guards, 20 built-in recursive validation rules, Validate hooks, and time.Duration support.
+description: Strict field binding, InTransform guards, 41 built-in recursive validation rules, Validate hooks, and time.Duration support.
 ---
 
 ## Strict Input Field Rules
@@ -25,7 +25,7 @@ For every invocation (`Call`, HTTP, CLI, MCP), `core` prepares inputs in this fi
 3. **Re-apply `ext` fields**: Client payloads can never overwrite resolved values.
 4. **Run `InTransform(context.Context) error`** (when implemented on `*I`).
 5. **Re-apply `ext` fields**: Keeps `InTransform` from tampering with resolved `ext` values.
-6. **Run compiled tag rules**: Run the 20 built-in and custom validation rules recursively.
+6. **Run compiled tag rules**: Run the 41 built-in and custom validation rules recursively.
 7. **Run `Validate(context.Context) error`** (when implemented on `*I`). Field errors map straight to channel-visible parameter or flag names.
 
 <Callout type="warn">
@@ -36,15 +36,16 @@ For every invocation (`Call`, HTTP, CLI, MCP), `core` prepares inputs in this fi
   <code>Resolver</code> instead.
 </Callout>
 
-## Built-in Validation Rules (20)
+## Built-in Validation Rules (41)
 
-All built-in rules compile during `Build()` and traverse nested structs, pointers, slices, and arrays with pointer and slice cycle protection:
+All 41 built-in rules compile during `Build()` and traverse nested structs, pointers, slices, and arrays with pointer and slice cycle protection:
 
 | Category | Rules | Notes |
 | --- | --- | --- |
 | Presence | `required`, `omitempty` | `required` rejects zero values, and `omitempty` short-circuits remaining rules on zero values |
 | Bounds & Length | `min`, `max`, `len`, `gt`, `gte`, `lt`, `lte` | Works on numeric types, UTF-8 string rune counts, slice/array lengths, and `time.Duration` literals (e.g. `min=1s`, `lte=5m`) |
-| Strings & Formats | `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains` | `oneof` sets OpenAPI/MCP `enum`, and `email`, `url`, and `uuid` set JSON Schema `format` |
+| Strings & Formats | `oneof`, `email`, `url`, `uuid`, `alpha`, `alphanum`, `numeric`, `ascii`, `startswith`, `endswith`, `contains`, `excludes`, `ip`, `ipv4`, `ipv6`, `cidr`, `hostname`, `fqdn`, `datetime`, `e164`, `semver`, `hexcolor`, `lowercase`, `uppercase`, `regexp` | `oneof` sets `enum`. `email`, `url`, `uuid`, `ipv4`, `ipv6`, `hostname`, and `datetime=RFC3339` set JSON Schema `format`, and `regexp` sets `pattern` |
+| Collections & Cross-Field | `unique`, `eqfield`, `nefield`, `gtfield`, `gtefield`, `ltfield`, `ltefield` | `unique` enforces unique slice/array elements (and sets `uniqueItems: true` in JSON Schema), while `*field` rules compare sibling struct fields by Go field name or JSON name |
 
 ## Cross-Field Validation (`Validate`)
 

@@ -17,12 +17,9 @@ Every major design trade-off in `gowuwu` v0.4 lives in [`docs/ARCHITECTURE_DECIS
 | **ADR-006** | **`time.Duration` Go-string JSON & rules** | `time.Duration` marshals and unmarshals as Go strings (`"1m30s"`) across all transports via `internal/channel.JSONOptions()`. |
 | **ADR-007** | **Shared-field & `InTransform` guard** | Middleware and command fields sharing a JSON name must match type and tags, and `Build()` rejects shared fields combined with `InTransform`. |
 | **ADR-008** | **Go 1.27 `Result[L]` interface workaround** | Generic `Result[L]` calls assign to a local variable before returning as `error`, guarded by `TestErrorIdentity`. |
-| **ADR-009** | **Deferred features** | Keeps v0.4 focused and dependency-free while leaving clear extension paths past v0.4. |
+| **ADR-009** | **Deferred features** | Partially superseded after shipping `cron`, response headers, CLI confirm/format, raw `Handler`, `Decorate`, and `Lazy`. Only gRPC and streaming/WebSockets remain deferred. |
 
 ## Deferred Past v0.4
 
 - **gRPC transport** (planned as a separate Go module to keep root `go.mod` dependency-free)
-- **Streaming & WebSockets** (compose on an outer `http.ServeMux` beside `web.Handler(app)`)
-- **In-process cron/scheduler triggers** and **middleware-injected response headers**
-- **JSON-RPC batch requests & SSE responses** in `mcp`
-- **Raw `net/http.Handler` steps** attached directly on the `App` chain
+- **Streaming & WebSockets** (including SSE / MCP SSE streams, compose on an outer `http.ServeMux` beside `web.Handler(app)` or via `.Handler(h)`)

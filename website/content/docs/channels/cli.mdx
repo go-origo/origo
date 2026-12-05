@@ -7,7 +7,10 @@ The `cli` package (`github.com/gowuwu/gowuwu/cli`) turns `.CLI(...)` addresses i
 
 ```go
 cli.New(cli.Config{
+	In:  os.Stdin,  // default: os.Stdin
 	Out: os.Stdout, // default: os.Stdout
+	Err: os.Stderr, // default: os.Stderr
+	Yes: false,     // set true to skip interactive confirmations globally
 })
 ```
 
@@ -21,6 +24,11 @@ For an address like `.CLI("todo create")`:
 - **Outside flags** (`http:"header=..."`, `cli:"flag=..."` when marked outside, or non-JSON fields): Accepted only via their explicit `--flag` name, never positionally.
 - **Case-insensitive conflict guard**: Duplicate flag names (case-insensitive) or user flags named `--help` / `-h` fail `Build()`.
 - **Reserved commands**: Top-level `"help"` is always reserved. Top-level `"mcp"` is reserved whenever the `mcp` channel is attached.
+
+## Confirmation Prompts & Custom Formatting
+
+- **Confirmation prompts (`cli.Confirm` / `CLIConfirm`)**: Attach a static prompt on a branch or command via `Set(cli.Confirm, "Delete all todos?")`, or implement `CLIConfirm(context.Context) string` on an input type (returning `""` skips the prompt). Prompts run after authentication and validation, automatically add a `--yes` flag (also controllable via `cli.Config{Yes: true}`), fail `Build()` if a field already claims `yes`, and abort with `CategoryInvalid` (`core.ExitCode` `2`) when declined.
+- **Custom output (`CLIFormat`)**: Output types (or `result:"*"` payloads) implementing `CLIFormat(io.Writer) error` write custom terminal formatting instead of indented JSON, while typed nil pointers fall back to JSON `"null"`.
 
 ## Help Output & Exit Codes
 

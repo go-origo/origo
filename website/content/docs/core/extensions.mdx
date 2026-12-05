@@ -30,6 +30,12 @@ Resolvers inject server-trusted values derived from request inputs, outside head
 - **Per-call memoization**: Even if multiple middlewares and the command depend on the same `ext:"auth"` field, the resolver runs at most once per call.
 - **Cycle rejection**: Circular resolver dependencies are detected and rejected during `Build()`.
 - **Non-forgeable**: Client inputs cannot supply `ext` fields. Nested non-`ext` structs also cannot embed types registered only as resolvers.
+- **Static decoration (`Decorate`)**: Call `app.Decorate("build_info", BuildInfo{...})` in `Setup` (or on `App`) as a shorthand for constant resolvers. Use a distinct named Go struct type rather than bare primitives like `string` or `int`, because the anti-forging rule rejects client fields that share a registered resolver output type.
+
+## Response Headers & Lazy Startup
+
+- **Middleware response headers**: Call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)` inside HTTP middleware or handlers (invalid control characters or whitespace fail-closed, and calls outside HTTP are safe no-ops).
+- **Lazy resource handles (`Lazy[T]`)**: Wrap database pools or clients in `core.NewLazy(init, closeFn)` so `--help` and `web.Spec(app)` skip connecting until the first `Get(ctx)` invocation, retrying automatically if initialization fails and skipping `closeFn` in `Close()` if never opened.
 
 ## Fail-Closed Policies via `Set` + `OnBuild`
 

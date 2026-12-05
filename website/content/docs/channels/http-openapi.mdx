@@ -22,8 +22,10 @@ srv := web.New(web.Config{
 ```
 
 - `web.Handler(app)` builds the app and returns the `http.Handler` without opening a socket (handy for tests or mounting inside an outer router).
-- `web.Spec(app)` returns the prebuilt, deterministically ordered OpenAPI 3.1.0 JSON bytes.
+- `web.Spec(app)` returns the prebuilt, deterministically ordered OpenAPI 3.1.0 JSON bytes (`core.Doc.OperationID` sets `operationId`, and `just openapi-codegen-check` validates TypeScript codegen via `openapi-typescript` and `tsc --noEmit`).
 - `Config.Middleware` wraps the entire mux (`Middleware[0]` outermost) for CORS, logging, or security headers.
+- Inside middleware or commands, call `core.SetResponseHeader(ctx, name, value)` or `core.AddResponseHeader(ctx, name, value)` to attach per-response headers across JSON, error, and raw responses.
+- Close an `.HTTP("GET /healthz")` chain with `.Handler(h)` to mount a raw `http.Handler` escape hatch that still runs attached HTTP middleware while staying omitted from OpenAPI specs.
 - `Config.OnReady(addr)` fires once the listener binds.
 
 ### Drain-then-Cancel Graceful Shutdown
