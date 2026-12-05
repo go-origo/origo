@@ -68,26 +68,60 @@ func FuzzReadJSON(f *testing.F) {
 
 func FuzzValidation(f *testing.F) {
 	type rules struct {
-		Required string        `json:"required" validate:"required"`
-		Optional string        `json:"optional" validate:"omitempty,len=3"`
-		Min      string        `json:"min" validate:"min=1"`
-		Max      string        `json:"max" validate:"max=500"`
-		Gt       float64       `json:"gt" validate:"gt=-1.5"`
-		Gte      int64         `json:"gte" validate:"gte=-100"`
-		Lt       float64       `json:"lt" validate:"lt=3.5"`
-		Lte      time.Duration `json:"lte" validate:"lte=1m"`
-		Choice   string        `json:"choice" validate:"oneof=green blue"`
-		Email    string        `json:"email" validate:"email"`
-		URL      string        `json:"url" validate:"url"`
-		UUID     string        `json:"uuid" validate:"uuid"`
-		Alpha    string        `json:"alpha" validate:"alpha"`
-		Alphanum string        `json:"alphanum" validate:"alphanum"`
-		Numeric  string        `json:"numeric" validate:"numeric"`
-		ASCII    string        `json:"ascii" validate:"ascii"`
-		Start    string        `json:"start" validate:"startswith=pre"`
-		End      string        `json:"end" validate:"endswith=fix"`
-		Contains string        `json:"contains" validate:"contains=mid"`
+		Required  string        `json:"required" validate:"required"`
+		Optional  string        `json:"optional" validate:"omitempty,len=3"`
+		Min       string        `json:"min" validate:"min=1"`
+		Max       string        `json:"max" validate:"max=500"`
+		Gt        float64       `json:"gt" validate:"gt=-1.5"`
+		Gte       int64         `json:"gte" validate:"gte=-100"`
+		Lt        float64       `json:"lt" validate:"lt=3.5"`
+		Lte       time.Duration `json:"lte" validate:"lte=1m"`
+		Choice    string        `json:"choice" validate:"oneof=green blue"`
+		Email     string        `json:"email" validate:"email"`
+		URL       string        `json:"url" validate:"url"`
+		UUID      string        `json:"uuid" validate:"uuid"`
+		Alpha     string        `json:"alpha" validate:"alpha"`
+		Alphanum  string        `json:"alphanum" validate:"alphanum"`
+		Numeric   string        `json:"numeric" validate:"numeric"`
+		ASCII     string        `json:"ascii" validate:"ascii"`
+		Start     string        `json:"start" validate:"startswith=pre"`
+		End       string        `json:"end" validate:"endswith=fix"`
+		Contains  string        `json:"contains" validate:"contains=mid"`
+		IP        string        `json:"ip" validate:"ip"`
+		IPv4      string        `json:"ipv4" validate:"ipv4"`
+		IPv6      string        `json:"ipv6" validate:"ipv6"`
+		CIDR      string        `json:"cidr" validate:"cidr"`
+		Hostname  string        `json:"hostname" validate:"hostname"`
+		FQDN      string        `json:"fqdn" validate:"fqdn"`
+		Date      string        `json:"date" validate:"datetime=2006-01-02"`
+		E164      string        `json:"e164" validate:"e164"`
+		SemVer    string        `json:"semver" validate:"semver"`
+		Hex       string        `json:"hex" validate:"hexcolor"`
+		Lower     string        `json:"lower" validate:"lowercase"`
+		Upper     string        `json:"upper" validate:"uppercase"`
+		Excludes  string        `json:"excludes" validate:"excludes=bad"`
+		Pattern   string        `json:"pattern" validate:"regexp=^[a-z]+$"`
+		Tags      []string      `json:"tags" validate:"unique"`
+		Reference int64         `json:"reference"`
+		Eq        int64         `json:"eq" validate:"eqfield=Reference"`
+		Ne        int64         `json:"ne" validate:"nefield=Reference"`
+		Greater   int64         `json:"greater" validate:"gtfield=Reference"`
+		AtLeast   int64         `json:"atleast" validate:"gtefield=Reference"`
+		Less      int64         `json:"less" validate:"ltfield=Reference"`
+		AtMost    int64         `json:"atmost" validate:"ltefield=Reference"`
 	}
+	covered := map[string]bool{}
+	for field := range reflect.TypeFor[rules]().Fields() {
+		for _, rule := range readRules(field.Tag) {
+			covered[rule.name] = true
+		}
+	}
+	for rule := range builtinRules {
+		if !covered[rule] {
+			f.Fatalf("missing builtin rule %q", rule)
+		}
+	}
+
 	type payload struct {
 		Rules []*rules `json:"rules"`
 	}
@@ -95,7 +129,7 @@ func FuzzValidation(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	for _, s := range []string{"", "π", "green", "123", "prefixmidfix", "ada@example.org", "https://example.org/a", "550e8400-E29B-41d4-A716-446655440000"} {
+	for _, s := range []string{"", "π", "green", "123", "prefixmidfix", "ada@example.org", "https://example.org/a", "550e8400-E29B-41d4-A716-446655440000", "127.0.0.1", "::1", "192.0.2.0/24", "example.org", "2026-12-05", "+3901234567", "1.2.3-beta", "#abc"} {
 		f.Add(s, 1.25, int64(-2), int64(time.Second))
 	}
 	f.Add("\xff", -4.25, int64(-1<<63), int64(1<<63-1))
@@ -104,6 +138,11 @@ func FuzzValidation(f *testing.F) {
 			Required: s, Optional: s, Min: s, Max: s, Gt: n, Gte: i, Lt: n,
 			Lte: time.Duration(nanos), Choice: s, Email: s, URL: s, UUID: s,
 			Alpha: s, Alphanum: s, Numeric: s, ASCII: s, Start: s, End: s, Contains: s,
+			IP: s, IPv4: s, IPv6: s, CIDR: s, Hostname: s,
+			FQDN: s, Date: s, E164: s, SemVer: s, Hex: s,
+			Lower: s, Upper: s, Excludes: s, Pattern: s, Tags: []string{s, "green"},
+			Reference: nanos, Eq: i, Ne: i, Greater: i, AtLeast: i,
+			Less: i, AtMost: i,
 		}}}
 		_ = plan.channels[""].validate(reflect.ValueOf(in), nil)
 	})

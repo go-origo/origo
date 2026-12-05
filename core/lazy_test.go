@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 )
 
 func TestLazyLifecycleAndRetry(t *testing.T) {
@@ -169,4 +170,72 @@ func TestLazyZeroAllocFastPathAndConcurrency(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestLazyWaiterCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		l := NewLazy(func(context.Context) (int, error) {
+			<-release
+			return 42, nil
+		}, nil)
+		first := make(chan int, 1)
+		go func() {
+			v, _ := l.Get(t.Context())
+			first <- v
+		}()
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		waiter := make(chan error, 1)
+		go func() {
+			_, err := l.Get(ctx)
+			waiter <- err
+		}()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		select {
+		case err := <-waiter:
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("waiting Get = %v", err)
+			}
+		default:
+			t.Error("waiting Get did not return after cancellation")
+		}
+		close(release)
+		if got := <-first; got != 42 {
+			t.Fatalf("first Get = %d", got)
+		}
+	})
+}
+
+func TestLazyConcurrentGetAndClose(t *testing.T) {
+	var created, released atomic.Int32
+	l := NewLazy(func(context.Context) (int32, error) {
+		return created.Add(1), nil
+	}, func(int32) error {
+		released.Add(1)
+		return nil
+	})
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Go(func() {
+			for range 100 {
+				if v, err := l.Get(t.Context()); v == 0 || err != nil {
+					t.Errorf("Get = %d, %v", v, err)
+				}
+				if err := l.Close(); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	workers.Wait()
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if created.Load() != released.Load() {
+		t.Fatalf("initialized = %d, released = %d", created.Load(), released.Load())
+	}
 }

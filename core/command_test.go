@@ -144,8 +144,8 @@ func TestResolverMemoizationAndPanic(t *testing.T) {
 	failed := app.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {
 		first := next(ctx)
 		second := next(ctx)
-		if first != second {
-			return errors.New("resolver did not cache its panic")
+		if first == nil || second == nil || first == second {
+			return errors.New("resolver did not retry after its panic")
 		}
 		return first
 	}).Command(func(_ context.Context, in secured) (int, NoErrors) { return in.Token.ID, nil })
@@ -158,8 +158,8 @@ func TestResolverMemoizationAndPanic(t *testing.T) {
 	}
 	_, err := failed.Call(context.WithValue(context.Background(), nextTestKey{}, true), secured{})
 	requireError(t, err, "resolver failure")
-	if n := calls.Load(); n != 3 {
-		t.Fatalf("resolver ran %d times, want 3", n)
+	if n := calls.Load(); n != 4 {
+		t.Fatalf("resolver ran %d times, want 4", n)
 	}
 	if !app.Commands()[0].UsesExt("main", reflect.TypeFor[token]()) {
 		t.Fatal("base view lost resolver")
@@ -354,4 +354,57 @@ func TestSchemasAndCustomRule(t *testing.T) {
 	}
 	_, err := cmd.Call(context.Background(), input{Title: "UPPER"})
 	requireError(t, err, "must be lowercase")
+}
+
+func TestRetryResolverFailureAndCLIConfirmation(t *testing.T) {
+	type input struct {
+		Token int `ext:"token"`
+	}
+	transient := errors.New("temporary resolver failure")
+	refusal := errors.New("declined")
+	for _, confirmErr := range []error{nil, refusal} {
+		app := New(App{}, &testChannel{name: "cli"})
+		var resolves, confirms, commands int
+		app.Resolver("token", func(context.Context, NoInput) (int, NoErrors) {
+			resolves++
+			if resolves == 1 {
+				return 0, transient
+			}
+			return 42, nil
+		})
+		cmd := app.WithCLI(func(ctx context.Context, _ NoInput, next Next) NoErrors {
+			if err := next(ctx); err != transient {
+				t.Errorf("first attempt = %v, want resolver failure", err)
+			}
+			if err := next(ctx); err != confirmErr {
+				t.Errorf("second attempt = %v, want %v", err, confirmErr)
+			}
+			return next(ctx)
+		}).CLI("retry").Command(func(_ context.Context, in input) (int, NoErrors) {
+			commands++
+			return in.Token, nil
+		})
+		requireBuild(t, app)
+		got, err := cmd.Info().Run(channel.Key{}, t.Context(), "cli", channel.Request{
+			Confirm: func(string) error {
+				confirms++
+				return confirmErr
+			},
+			OnRawError: func(got error) {
+				if got != confirmErr {
+					t.Errorf("raw error = %v, want %v", got, confirmErr)
+				}
+			},
+		})
+		if resolves != 2 || confirms != 1 {
+			t.Fatalf("resolver calls = %d, confirmations = %d", resolves, confirms)
+		}
+		if confirmErr == nil {
+			if err != nil || got != 42 || commands != 2 {
+				t.Fatalf("Run = %v, %v, command calls = %d", got, err, commands)
+			}
+		} else if err == nil || commands != 0 {
+			t.Fatalf("Run = %v, %v after refusal, command calls = %d", got, err, commands)
+		}
+	}
 }

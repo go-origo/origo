@@ -393,6 +393,9 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 }
 
 // With adds a middleware for every channel and Call. It is like a command, but it also gets next.
+// A middleware may retry next sequentially. Downstream middleware and the command
+// run again, successful resolver values are reused, and CLI confirmation is shared
+// across attempts. Commands with side effects must account for repeated execution.
 func (e *Ext[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "", m)
 }
@@ -515,7 +518,6 @@ type resolverKey struct {
 
 type resolver struct {
 	key   resolverKey
-	slot  int
 	at    string
 	in    reflect.Type
 	input *inputPlan
@@ -540,7 +542,7 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 		return
 	}
 	var l L
-	r := &resolver{key: key, slot: len(n.resolverList), at: n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
+	r := &resolver{key: key, at: n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
 	r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
 		var in I
 		if err := c.fill(ctx, &in, r.input); err != nil {
@@ -635,6 +637,8 @@ func (e *Ext[S]) Rule[T any](name string, check func(v T, arg string) error) {
 }
 
 // OnBuild checks each command during Build. Returning an error stops Build.
+// Calling Build, Commands, or web.Spec on the same app from the hook deadlocks
+// on the in-progress Build. Use the supplied Info to inspect the command.
 func (e *Ext[S]) OnBuild(f func(*Info) error) {
 	n := e.change()
 	if f == nil {
@@ -644,7 +648,8 @@ func (e *Ext[S]) OnBuild(f func(*Info) error) {
 	n.onBuild = append(n.onBuild, f)
 }
 
-// OnOpenAPI changes the document once it is complete.
+// OnOpenAPI changes the document once it is complete. The hook runs during Build
+// and must not call Build, Commands, or web.Spec re-entrantly.
 func (e *Ext[S]) OnOpenAPI(f func(*openapi.Document)) {
 	n := e.change()
 	if f == nil {
@@ -745,10 +750,10 @@ func (c *Core[S]) Rule[T any](name string, check func(v T, arg string) error) {
 	c.Ext.Rule(name, check)
 }
 
-// OnBuild registers a command check.
+// OnBuild registers a command check. See Ext.OnBuild for Build reentrancy rules.
 func (c *Core[S]) OnBuild(f func(*Info) error) { c.Ext.OnBuild(f) }
 
-// OnOpenAPI registers an OpenAPI document hook.
+// OnOpenAPI registers an OpenAPI document hook. See Ext.OnOpenAPI for Build reentrancy rules.
 func (c *Core[S]) OnOpenAPI(f func(*openapi.Document)) { c.Ext.OnOpenAPI(f) }
 
 // Built is what a channel gets from Build: the commands connected to it.
@@ -771,6 +776,8 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 
 // Build validates the app and attaches its channels once. Build hooks and
 // channel attachment must use the metadata supplied to them during Build.
+// Calling Build, Commands, or web.Spec on the same app from an OnBuild hook
+// deadlocks on the in-progress Build.
 func (c *Core[S]) Build() error {
 	if c == nil || c.n == nil {
 		return errors.New("gowuwu: this app was not made by New")
@@ -793,6 +800,7 @@ func (c *Core[S]) Build() error {
 }
 
 // Commands builds the app and returns a copy of the command list.
+// Calling Commands from an OnBuild hook on the same app deadlocks.
 func (c *Core[S]) Commands() []*Info {
 	if c.Build() != nil || !c.n.done.Load() {
 		return nil

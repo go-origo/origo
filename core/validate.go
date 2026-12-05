@@ -723,22 +723,27 @@ const (
 )
 
 type validationState struct {
-	bad    []FieldError
-	active map[validationVisit]struct{}
-	passed map[validationVisit]struct{}
+	zeroInput *inputPlan
+	bad       []FieldError
+	active    map[validationVisit]struct{}
+	passed    map[validationVisit]struct{}
 }
 
 func (p inputChannel) validate(v reflect.Value, origin *Info) error {
 	var state validationState
+	p.check(v, &state)
+	return validationErrors(origin, state.bad...)
+}
+
+func (p inputChannel) check(v reflect.Value, state *validationState) {
 	var pathBuf [8]pathSeg
 	for _, f := range p.validation {
 		if len(state.bad) >= maxValidationErrors {
 			break
 		}
 		pathBuf[0] = pathSeg{field: f.name, index: -1}
-		f.check(v, pathBuf[:1], 0, &state)
+		f.check(v, pathBuf[:1], 0, state)
 	}
-	return validationErrors(origin, state.bad...)
 }
 
 func (f fieldValidation) check(v reflect.Value, path []pathSeg, depth int, state *validationState) {
@@ -765,11 +770,20 @@ func (f fieldValidation) check(v reflect.Value, path []pathSeg, depth int, state
 			}
 			switch {
 			case r.custom != nil:
+				if state.zeroInput != nil {
+					continue
+				}
 				if err := r.custom(value.Interface(), r.arg); err != nil {
 					state.bad = append(state.bad, FieldError{formatPath(path), err.Error()})
 					return
 				}
 			case len(r.otherIndex) > 0:
+				if p := state.zeroInput; p != nil && depth == 0 && slices.ContainsFunc(p.resolvers, func(binding inputResolver) bool {
+					index := binding.field.index
+					return len(r.otherIndex) >= len(index) && slices.Equal(r.otherIndex[:len(index)], index)
+				}) {
+					continue
+				}
 				otherVal, ok := derefValue(fieldAt(parent, r.otherSingleIdx, r.otherIndex), r.otherDeref)
 				if !ok {
 					continue

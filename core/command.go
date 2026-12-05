@@ -43,6 +43,7 @@ type View struct {
 	Outside []Outside
 	Errors  []*Error
 	ext     []resolverKey
+	slots   map[*resolver]int
 	errMap  map[reflect.Type]*Error
 	mws     []*middleware
 	nexts   []Next
@@ -101,6 +102,34 @@ func (c *Info) Views() iter.Seq2[string, View] {
 	}
 }
 
+// CheckZeroInput checks builtin validation on input fields a channel leaves
+// unset. It skips plans with InTransform and never invokes user callbacks.
+func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
+	v, ok := c.views[ch]
+	if !ok {
+		return nil
+	}
+	var errs []error
+	check := func(p *inputPlan) {
+		if p.hasInTransform {
+			return
+		}
+		state := validationState{zeroInput: p}
+		p.channels[ch].check(reflect.Zero(p.typ), &state)
+		if len(state.bad) != 0 {
+			errs = append(errs, fmt.Errorf("%v: %w", p.typ, validationErrors(c, state.bad...)))
+		}
+	}
+	for _, mw := range v.mws {
+		check(mw.input)
+	}
+	for _, key := range v.ext {
+		check(c.s.resolvers[key].input)
+	}
+	check(c.input)
+	return errors.Join(errs...)
+}
+
 // UsesExt reports whether the base view uses the given resolver.
 func (c *Info) UsesExt(name string, t reflect.Type) bool {
 	return c.views[""].UsesExt(name, t)
@@ -152,23 +181,19 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}
 	}
-	execute := func(ctx context.Context, c *call) (O, error) {
+	execute := func(ctx context.Context, src source, c *call) (O, error) {
 		var in I
 		var zero O
-		if err := c.fill(ctx, &in, info.input); err != nil {
+		if err := fillInput(ctx, src, c, &in, info.input); err != nil {
 			return zero, err
 		}
-		if check := c.src.req.CheckEmpty; check != nil && !info.input.channels[c.src.channel].hasNormal {
+		if check := src.req.CheckEmpty; check != nil && !info.input.channels[src.channel].hasNormal {
 			if err := check(); err != nil {
 				return zero, err
 			}
 		}
-		if c.src.req.Confirm != nil {
-			var prompt string
-			if confirmer, ok := any(&in).(cliConfirmer); ok {
-				prompt = confirmer.CLIConfirm(ctx)
-			}
-			if err := c.src.req.Confirm(prompt); err != nil {
+		if src.req.Confirm != nil {
+			if err := confirm(ctx, src.req.Confirm, &in, c); err != nil {
 				return zero, err
 			}
 		}
@@ -180,9 +205,9 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return out, failed
 	}
 	cmd.run = func(ctx context.Context, src source, v View) (out O, err error) {
-		err = info.runPipeline(ctx, src, v, func(ctx context.Context, c *call) error {
+		err = info.runPipeline(ctx, src, v, func(ctx context.Context, src source, c *call) error {
 			var failed error
-			out, failed = execute(ctx, c)
+			out, failed = execute(ctx, src, c)
 			return failed
 		})
 		if err != nil {
@@ -209,22 +234,22 @@ func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request
 	return context.WithValue(ctx, responseHeaderKey{}, req.ResponseHeader)
 }
 
-func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(context.Context, *call) error) (err error) {
+func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(context.Context, source, *call) error) (err error) {
 	ctx = withRunContext(ctx, c, src.channel, src.req, v)
 	src.origin = c
-	if len(v.mws) == 0 && len(c.s.resolverList) == 0 {
+	if len(v.mws) == 0 && len(v.ext) == 0 {
 		defer recoverCall(&err)
-		return exec(ctx, &call{src: src, copies: v.copies})
+		return exec(ctx, src, nil)
 	}
-	callState := &call{src: src, copies: v.copies, mws: v.mws, nexts: v.nexts}
-	if n := len(c.s.resolverList) - len(callState.slots); n > 0 {
+	callState := &call{src: src, copies: v.copies, resolverSlots: v.slots, mws: v.mws, nexts: v.nexts}
+	if n := len(v.ext) - len(callState.slots); n > 0 {
 		callState.extraSlots = make([]resolverSlot, n)
 	}
 	if n := len(callState.mws) - len(callState.stepActive); n > 0 {
 		callState.extraActive = make([]atomic.Bool, n)
 	}
 	callState.execute = func(ctx context.Context) error {
-		return exec(ctx, callState)
+		return exec(ctx, callState.src, callState)
 	}
 	if err := callState.step(ctx, 0); err != nil {
 		return err
@@ -245,8 +270,15 @@ func recoverCall(err *error) {
 }
 
 func panicError(value any) error {
-	return fmt.Errorf("panic: %v\n%s", value, debug.Stack())
+	return &invocationPanic{value: value, stack: string(debug.Stack())}
 }
+
+type invocationPanic struct {
+	value any
+	stack string
+}
+
+func (p *invocationPanic) Error() string { return fmt.Sprintf("panic: %v\n%s", p.value, p.stack) }
 
 // RawHTTPHandler returns the raw net/http handler registered with Handler, or nil.
 func (c *Info) RawHTTPHandler(_ channel.Key) http.Handler {
@@ -265,14 +297,14 @@ func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel
 	if !ok || ch == "" {
 		return Internal
 	}
-	err := c.runPipeline(ctx, source{channel: ch, req: req}, v, func(ctx context.Context, _ *call) error {
+	err := c.runPipeline(ctx, source{channel: ch, req: req}, v, func(ctx context.Context, _ source, _ *call) error {
 		if fn != nil {
 			fn(ctx)
 		}
 		return nil
 	})
 	if err != nil {
-		return c.public(publicContext(ctx, c, ch, v), err)
+		return c.public(publicContext(ctx, c, ch, v), err, req.OnRawError)
 	}
 	return nil
 }
@@ -288,7 +320,7 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	}
 	out, err := c.run(ctx, source{channel: ch, req: req}, v)
 	if err != nil {
-		return nil, c.public(publicContext(ctx, c, ch, v), err)
+		return nil, c.public(publicContext(ctx, c, ch, v), err, req.OnRawError)
 	}
 	return out, nil
 }
@@ -352,39 +384,63 @@ type resolverSlot struct {
 	mu   sync.Mutex
 	done bool
 	val  reflect.Value
-	err  error
 }
 
 type call struct {
-	src          source
-	copies       map[reflect.Type][]fieldCopy
-	slots        [4]resolverSlot
-	extraSlots   []resolverSlot
-	mws          []*middleware
-	nexts        []Next
-	stepActive   [8]atomic.Bool
-	extraActive  []atomic.Bool
-	execute      Next
-	cmdCompleted bool
+	src           source
+	copies        map[reflect.Type][]fieldCopy
+	resolverSlots map[*resolver]int
+	confirmDone   bool
+	confirmErr    error
+	slots         [4]resolverSlot
+	extraSlots    []resolverSlot
+	mws           []*middleware
+	nexts         []Next
+	stepActive    [8]atomic.Bool
+	extraActive   []atomic.Bool
+	execute       Next
+	cmdCompleted  bool
 }
 
-func (c *call) resolve(ctx context.Context, r *resolver) (reflect.Value, error) {
+func confirm(ctx context.Context, ask func(string) error, in any, c *call) error {
+	if c != nil && c.confirmDone {
+		return c.confirmErr
+	}
+	if c != nil {
+		// Keep a refusal even if a middleware retries next.
+		c.confirmDone = true
+		c.confirmErr = Internal
+	}
+	var prompt string
+	if confirmer, ok := in.(cliConfirmer); ok {
+		prompt = confirmer.CLIConfirm(ctx)
+	}
+	err := ask(prompt)
+	if c != nil {
+		c.confirmErr = err
+	}
+	return err
+}
+
+func (c *call) resolve(ctx context.Context, r *resolver) (val reflect.Value, err error) {
+	index := c.resolverSlots[r]
 	var slot *resolverSlot
-	if r.slot < len(c.slots) {
-		slot = &c.slots[r.slot]
+	if index < len(c.slots) {
+		slot = &c.slots[index]
 	} else {
-		slot = &c.extraSlots[r.slot-len(c.slots)]
+		slot = &c.extraSlots[index-len(c.slots)]
 	}
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
-	if !slot.done {
-		func() {
-			defer recoverCall(&slot.err)
-			slot.val, slot.err = r.run(ctx, c)
-		}()
-		slot.done = true
+	if slot.done {
+		return slot.val, nil
 	}
-	return slot.val, slot.err
+	defer recoverCall(&err)
+	val, err = r.run(ctx, c)
+	if err == nil {
+		slot.val, slot.done = val, true
+	}
+	return val, err
 }
 
 type stepKey struct{}
@@ -458,7 +514,6 @@ type plan struct {
 	s        *shared
 	view     View
 	visiting []*resolver
-	seen     map[*resolver]bool
 	command  *inputPlan
 	owners   map[string]*inputPlan
 }
@@ -538,17 +593,17 @@ func (p *plan) resolver(r *resolver) error {
 		}
 		return fmt.Errorf("resolver cycle: %s -> %s (%v)", strings.Join(path, " -> "), r.key.ext, r.key.t)
 	}
-	if p.seen[r] {
+	if _, seen := p.view.slots[r]; seen {
 		return nil
 	}
 	p.visiting = append(p.visiting, r)
+	if p.view.slots == nil {
+		p.view.slots = map[*resolver]int{}
+	}
+	p.view.slots[r] = len(p.view.ext)
 	p.view.ext = append(p.view.ext, r.key)
 	err := errors.Join(p.input(r.input), p.declare(r.errs))
 	p.visiting = p.visiting[:len(p.visiting)-1]
-	if p.seen == nil {
-		p.seen = map[*resolver]bool{}
-	}
-	p.seen[r] = true
 	return err
 }
 

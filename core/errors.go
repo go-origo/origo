@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"reflect"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"unicode"
@@ -402,18 +403,26 @@ func declare(f Failure) (*Error, error) {
 }
 
 // public is what a channel gets. An undeclared error is only in the log.
-func (c *Info) public(ctx context.Context, err error) (result error) {
+func (c *Info) public(ctx context.Context, err error, onRawError func(error)) (result error) {
+	report := func(msg string, args ...any) {
+		if onRawError == nil {
+			slog.ErrorContext(ctx, msg, args...)
+		}
+	}
 	defer func() {
 		if p := recover(); p != nil {
-			slog.ErrorContext(ctx, "panic translating command error", "command", c.String(), "panic", p)
+			report("panic translating command error", "command", c.String(), slog.Group("panic", "value", p, "stack", string(debug.Stack())))
 			result = Internal
 		}
 	}()
+	if onRawError != nil {
+		onRawError(err)
+	}
 	if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
 		if bad.origin == nil || bad.origin == c {
 			return bad
 		}
-		slog.ErrorContext(ctx, "nested command failed", "command", c.String(), "channel", Current(ctx).Channel,
+		report("nested command failed", "command", c.String(), "channel", Current(ctx).Channel,
 			"origin", bad.origin.String(), "error", err)
 		return Internal
 	}
@@ -421,11 +430,16 @@ func (c *Info) public(ctx context.Context, err error) (result error) {
 		return read.error
 	}
 	ch := Current(ctx).Channel
+	if p, ok := errors.AsType[*invocationPanic](err); ok && p != nil {
+		report("command panicked", "command", c.String(), "channel", ch,
+			slog.Group("panic", "value", p.value, "stack", p.stack))
+		return Internal
+	}
 	if f, ok := errors.AsType[Failure](err); ok {
 		t := reflect.TypeOf(f)
 		if t.Kind() == reflect.Pointer {
 			if reflect.ValueOf(f).IsNil() {
-				slog.ErrorContext(ctx, "command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
+				report("command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
 				return Internal
 			}
 			t = t.Elem()
@@ -437,7 +451,7 @@ func (c *Info) public(ctx context.Context, err error) (result error) {
 		}
 		err = fmt.Errorf("%v isn't declared by the command, middleware or resolvers: %w", t, err)
 	}
-	slog.ErrorContext(ctx, "command failed", "command", c.String(), "channel", ch, "error", err)
+	report("command failed", "command", c.String(), "channel", ch, "error", err)
 	return Internal
 }
 

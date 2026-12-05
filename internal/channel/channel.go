@@ -37,6 +37,8 @@ type Raw struct {
 
 // Request supplies input values and transport hooks for a single command invocation from a channel.
 type Request struct {
+	// OnRawError observes errors before translation and replaces core error logging.
+	OnRawError func(error)
 	// Read retrieves a normal input field by its canonical json name.
 	Read func(field string) (Raw, bool, error)
 	// CheckEmpty checks unused input after middleware and resolvers have run.
@@ -128,6 +130,12 @@ func IsOutside(t reflect.StructTag) bool {
 		kind, _, _ := Tag(t, ch)
 		return kind == "header" || kind == "cookie" || kind == "flag"
 	})
+}
+
+// GRPCBinaryHeader reports whether a field binds raw binary gRPC metadata.
+func GRPCBinaryHeader(tag reflect.StructTag) bool {
+	kind, name, _ := Tag(tag, "grpc")
+	return kind == "header" && strings.HasSuffix(strings.ToLower(name), "-bin")
 }
 
 var (

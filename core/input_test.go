@@ -353,3 +353,19 @@ func TestEmptyInputPlanAndTypedPrivateState(t *testing.T) {
 		t.Fatalf("Call = %d, %v", value, err)
 	}
 }
+
+func TestReadJSONSetOwnsValues(t *testing.T) {
+	set := NewFieldSet([]Field{{Name: "name"}, {Name: "name"}, {Name: "count"}})
+	data := []byte(`{"nam\u0065":"old","count":42}`)
+	read, err := ReadJSONSet(channel.Key{}, data, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data)
+	for _, field := range []struct{ name, want string }{{"name", `"old"`}, {"count", "42"}} {
+		value, ok, err := read(field.name)
+		if string(value.JSON) != field.want || !ok || err != nil {
+			t.Errorf("read(%q) = %s, %t, %v", field.name, value.JSON, ok, err)
+		}
+	}
+}

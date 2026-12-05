@@ -259,32 +259,26 @@ func TestExecMultiServer(t *testing.T) {
 		}
 	})
 
-	t.Run("early nil server does not cancel sibling", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		earlyDone := make(chan struct{})
+	t.Run("early nil server cancels its sibling", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
 		app := New(App{},
 			&execChannel{
 				testChannel: &testChannel{name: "http"},
-				serve: func(context.Context) error {
-					close(earlyDone)
-					return nil
-				},
+				serve:       func(context.Context) error { return nil },
 			},
 			&execChannel{
 				testChannel: &testChannel{name: "cron"},
-				serve: func(srvCtx context.Context) error {
-					<-earlyDone
-					if srvCtx.Err() != nil {
-						return srvCtx.Err()
-					}
-					cancel()
-					<-srvCtx.Done()
-					return nil
+				serve: func(ctx context.Context) error {
+					<-ctx.Done()
+					return ctx.Err()
 				},
 			},
 		)
-		if err := app.Exec(ctx); err != nil {
-			t.Fatalf("Exec = %v, want nil", err)
+		err := app.Exec(ctx)
+		requireError(t, err, "stopped before shutdown")
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+			t.Fatalf("Exec = %v, parent = %v", err, ctx.Err())
 		}
 	})
 }

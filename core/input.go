@@ -87,6 +87,7 @@ func (in *inputType) read(top, t reflect.Type, at []int) {
 		ext, isExt := sf.Tag.Lookup("ext")
 		name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
 		tagged := channel.Tagged(sf.Tag)
+		binaryHeader := channel.GRPCBinaryHeader(sf.Tag) && sf.Type.Kind() == reflect.Slice && sf.Type.Elem().Kind() == reflect.Uint8
 		f := Field{Name: name, Type: sf.Type, Tag: sf.Tag, ext: ext, isExt: isExt, index: index, singleIdx: singleIndex(index)}
 		if err := channel.Check(sf.Tag, channel.Input); err != nil {
 			in.fail("%v.%s: %w", top, sf.Name, err)
@@ -123,7 +124,7 @@ func (in *inputType) read(top, t reflect.Type, at []int) {
 		case name == "" && !channel.IsOutside(sf.Tag):
 			in.fail("%v.%s needs json too: it is its name on the other channels", top, sf.Name)
 			continue
-		case channel.IsOutside(sf.Tag) && !f.Textual():
+		case channel.IsOutside(sf.Tag) && !f.Textual() && !binaryHeader:
 			in.fail("%v.%s (%v) can't come from a header, a cookie or a flag: use a simple type", top, sf.Name, sf.Type)
 			continue
 		}
@@ -360,6 +361,12 @@ func compileInputChannel(ch string, sources []fieldSource, validation []fieldVal
 		switch {
 		case outsideKind(kind):
 			src.outside, src.target = kind, name
+			if ch == "grpc" && channel.GRPCBinaryHeader(f.Tag) && f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Uint8 {
+				src.setText = func(v reflect.Value, text []string) error {
+					v.SetBytes([]byte(text[0]))
+					return nil
+				}
+			}
 		case f.Name != "":
 			out.hasNormal = true
 			src.target = f.Name
@@ -395,22 +402,30 @@ func fieldAt(v reflect.Value, singleIdx int, index []int) reflect.Value {
 	return v.FieldByIndex(index)
 }
 
-// fill resolves dependencies before reading client fields. It restores them
-// after InTransform so trusted values survive both decoding and transformation.
 func (c *call) fill(ctx context.Context, in any, plan *inputPlan) error {
+	return fillInput(ctx, c.src, c, in, plan)
+}
+
+// fillInput resolves dependencies before decoding and restores them after
+// InTransform. The direct path has no middleware or resolvers, so c is nil.
+func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan) error {
 	if plan.isEmpty {
 		return nil
 	}
 	v := reflect.ValueOf(in).Elem()
-	ch := plan.channels[c.src.channel]
+	ch := plan.channels[src.channel]
 	for _, binding := range plan.resolvers {
 		if _, err := c.resolve(ctx, binding.resolver); err != nil {
 			return err
 		}
 	}
-	if c.src.own.IsValid() {
-		c.src.fromCall(ctx, v, c.copies[plan.typ])
-	} else if err := c.src.decode(v, ch.sources); err != nil {
+	if src.own.IsValid() {
+		var copies []fieldCopy
+		if c != nil {
+			copies = c.copies[plan.typ]
+		}
+		src.fromCall(ctx, v, copies)
+	} else if err := src.decode(v, ch.sources); err != nil {
 		return err
 	}
 	if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
@@ -424,11 +439,11 @@ func (c *call) fill(ctx context.Context, in any, plan *inputPlan) error {
 			return err
 		}
 	}
-	if err := ch.validate(v, c.src.origin); err != nil {
+	if err := ch.validate(v, src.origin); err != nil {
 		return err
 	}
 	if plan.hasValidate {
-		return ch.validateHook(ctx, in.(inValidator), c.src.origin)
+		return ch.validateHook(ctx, in.(inValidator), src.origin)
 	}
 	return nil
 }
@@ -649,44 +664,99 @@ func ReadJSON(key channel.Key, data []byte, fields []Field) (func(field string) 
 }
 
 // FieldSet stores the canonical names accepted in a JSON body.
-type FieldSet struct{ names map[string]struct{} }
+type FieldSet struct{ names map[string]int }
 
 // NewFieldSet indexes the given fields for reuse across requests.
 func NewFieldSet(fields []Field) *FieldSet {
-	set := &FieldSet{names: make(map[string]struct{}, len(fields))}
+	set := &FieldSet{names: make(map[string]int, len(fields))}
 	for _, f := range fields {
-		if f.Name != "" {
-			set.names[f.Name] = struct{}{}
+		if _, exists := set.names[f.Name]; f.Name != "" && !exists {
+			set.names[f.Name] = len(set.names)
 		}
 	}
 	return set
 }
 
+type objectDecoder struct {
+	buf bytes.Buffer
+	dec jsontext.Decoder
+}
+
+var objectDecoders = sync.Pool{New: func() any { return new(objectDecoder) }}
+
+func noJSONField(string) (channel.Raw, bool, error) { return channel.Raw{}, false, nil }
+
+func invalidJSONObject() error {
+	return ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input must be a valid JSON object")
+}
+
 // ReadJSONSet reads a JSON object and checks its keys against a precompiled field set.
 func ReadJSONSet(_ channel.Key, data []byte, set *FieldSet) (func(field string) (channel.Raw, bool, error), error) {
-	var known map[string]struct{}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return noJSONField, nil
+	}
+	if data[0] != '{' {
+		return nil, invalidJSONObject()
+	}
+	d := objectDecoders.Get().(*objectDecoder)
+	// A bytes.Buffer lets jsontext read directly from data.
+	d.buf = *bytes.NewBuffer(data)
+	d.dec.Reset(&d.buf, channel.JSONOptions())
+	defer func() {
+		d.buf = bytes.Buffer{}
+		d.dec.Reset(&d.buf)
+		objectDecoders.Put(d)
+	}()
+	if _, err := d.dec.ReadToken(); err != nil {
+		return nil, invalidJSONObject()
+	}
+	var known map[string]int
 	if set != nil {
 		known = set.names
 	}
-	var all map[string]jsontext.Value
-	if data = bytes.TrimSpace(data); len(data) > 0 {
-		if data[0] != '{' || channel.UnmarshalJSON(data, &all) != nil {
-			return nil, ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input must be a valid JSON object")
-		}
-	}
+	var values []jsontext.Value
+	var storage []byte
 	var bad []FieldError
-	for key := range all {
-		if _, ok := known[key]; !ok {
-			bad = append(bad, FieldError{key, "is not a known field"})
+	for d.dec.PeekKind() != '}' {
+		key, err := d.dec.ReadToken()
+		if err != nil {
+			return nil, invalidJSONObject()
 		}
+		name := key.String()
+		index, ok := known[name]
+		raw, err := d.dec.ReadValue()
+		if err != nil {
+			return nil, invalidJSONObject()
+		}
+		if !ok {
+			bad = append(bad, FieldError{name, "is not a known field"})
+			continue
+		}
+		if values == nil {
+			values = make([]jsontext.Value, len(known))
+			// Keep values valid after the decoder is pooled and the caller reuses data.
+			storage = make([]byte, 0, len(data))
+		}
+		start := len(storage)
+		storage = append(storage, raw...)
+		values[index] = storage[start:len(storage):len(storage)]
+	}
+	if _, err := d.dec.ReadToken(); err != nil || d.dec.InputOffset() != int64(len(data)) {
+		return nil, invalidJSONObject()
 	}
 	if len(bad) != 0 {
 		slices.SortFunc(bad, func(a, b FieldError) int { return strings.Compare(a.Field, b.Field) })
 		return nil, ValidationErrors(bad...)
 	}
+	if values == nil {
+		return noJSONField, nil
+	}
 	return func(field string) (channel.Raw, bool, error) {
-		v, ok := all[field]
-		return channel.Raw{JSON: v}, ok, nil
+		if i, ok := known[field]; ok && values[i] != nil {
+			return channel.Raw{JSON: values[i]}, true, nil
+		}
+		return channel.Raw{}, false, nil
 	}, nil
 }
 

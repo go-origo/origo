@@ -109,17 +109,18 @@ func (c *Core[S]) Exec(ctx context.Context, args ...string) error {
 		for i, srv := range servers {
 			wg.Go(func() {
 				err := srv.Serve(k, serveCtx)
-				if err == nil {
-					return
-				}
 				mu.Lock()
+				defer mu.Unlock()
+				if err == nil {
+					if serveCtx.Err() != nil {
+						return
+					}
+					err = fmt.Errorf("gowuwu: server %T stopped before shutdown", srv)
+				}
 				causedBySibling := siblingFailed && ctx.Err() == nil && onlyCanceled(err)
 				if !causedBySibling {
 					errs[i] = err
 					siblingFailed = true
-				}
-				mu.Unlock()
-				if !causedBySibling {
 					cancel()
 				}
 			})
