@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/gowuwu/gowuwu/cli"
+	"github.com/gowuwu/gowuwu/cron"
 	"github.com/gowuwu/gowuwu/examples/todoapp/app"
 	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
 	"github.com/gowuwu/gowuwu/examples/todoapp/todos"
@@ -27,6 +28,7 @@ func TestPlaygroundUI(t *testing.T) {
 		}),
 		cli.New(cli.Config{Out: io.Discard}),
 		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
+		cron.New(cron.Config{}),
 	)
 	routes(a, &todos.Service{})
 

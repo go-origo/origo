@@ -291,6 +291,7 @@
     <nav class="nav-links">
       <a href="/openapi.json" target="_blank" rel="noopener">/openapi.json</a>
       <a href="/docs" target="_blank" rel="noopener">/docs</a>
+      <button type="button" class="chip" onclick="request('GET', '/healthz', {omitAuth: true})">/healthz</button>
     </nav>
   </header>
 
@@ -338,6 +339,7 @@
               <input id="get-id" style="width: 72px;" type="text" value="1" placeholder="id">
               <button type="button" onclick="getTodo()">Get</button>
             </div>
+            <button type="button" class="secondary" onclick="request('GET', '/v1/todos/summary', {omitAuth: true})">Summary</button>
             <button type="button" class="secondary" onclick="exportTodos()">Export CSV</button>
             <button type="button" class="danger" onclick="deleteAllTodos()">Delete All (Admin)</button>
           </div>
@@ -385,6 +387,10 @@
         <div class="row">
           <button type="button" onclick="mcpInitialize()">initialize</button>
           <button type="button" class="secondary" onclick="mcpListTools()">tools/list</button>
+          <button type="button" class="secondary" onclick="mcpRPC('resources/list', {})">resources/list</button>
+          <button type="button" class="secondary" onclick="mcpRPC('resources/read', {uri:'todo://summary'})">resources/read</button>
+          <button type="button" class="secondary" onclick="mcpRPC('prompts/list', {})">prompts/list</button>
+          <button type="button" class="secondary" onclick="mcpRPC('prompts/get', {name:'plan_todos', arguments:{focus:'all'}})">prompts/get</button>
           <span id="mcp-session-badge" class="session-pill" title="Captured Mcp-Session-Id">Mcp-Session-Id: (none)</span>
         </div>
         <div class="row">
@@ -601,9 +607,13 @@
   }
 
   function mcpListTools() {
+    return mcpRPC("tools/list", {});
+  }
+
+  function mcpRPC(method, params) {
     return request("POST", "/mcp", {
       headers: mcpHeaders(),
-      json: { jsonrpc: "2.0", id: rpcId++, method: "tools/list" },
+      json: { jsonrpc: "2.0", id: rpcId++, method, params },
     });
   }
 

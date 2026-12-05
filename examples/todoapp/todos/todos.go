@@ -4,9 +4,11 @@ package todos
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gowuwu/gowuwu/core"
@@ -40,8 +42,10 @@ func (e NameTaken) Error() string { return fmt.Sprintf("%q is taken", e.Name) }
 
 // Service holds application-scoped todo state.
 type Service struct {
-	mu    sync.Mutex
-	todos []Todo
+	Audit  *core.Lazy[string]
+	mu     sync.Mutex
+	todos  []Todo
+	sweeps atomic.Int64
 }
 
 // NewTodo is the input for creating a todo.
@@ -64,7 +68,12 @@ type Created struct {
 }
 
 // Create inserts a new todo for the authenticated user.
-func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken]) {
+func (s *Service) Create(ctx context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken]) {
+	if s.Audit != nil {
+		if _, err := s.Audit.Get(ctx); err != nil {
+			return Created{}, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if in.Title == "paid" {
@@ -216,3 +225,42 @@ func ReadSession(_ context.Context, in struct {
 }) (string, core.NoErrors) {
 	return in.Session, nil
 }
+
+// BuildInfo holds application build metadata injected via core.Decorate.
+type BuildInfo struct {
+	Version string `json:"version"`
+}
+
+// SummaryInput injects static application metadata decorated on App.
+type SummaryInput struct {
+	Build BuildInfo `ext:"build_info"`
+}
+
+// Summary reports the current todo count and application build version.
+type Summary struct {
+	Version string `json:"version"`
+	Count   int    `json:"count"`
+}
+
+// CLIFormat renders the summary as aligned text for CLI callers.
+func (s Summary) CLIFormat(w io.Writer) error {
+	_, err := fmt.Fprintf(w, "Version: %s\nTodos:   %d\n", s.Version, s.Count)
+	return err
+}
+
+// Summarize returns the current todo count and application build version.
+func (s *Service) Summarize(_ context.Context, in SummaryInput) (Summary, core.NoErrors) {
+	s.mu.Lock()
+	count := len(s.todos)
+	s.mu.Unlock()
+	return Summary{Version: in.Build.Version, Count: count}, nil
+}
+
+// PurgeExpired executes scheduled todo housekeeping and increments SweepCount.
+func (s *Service) PurgeExpired(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	s.sweeps.Add(1)
+	return core.NoOutput{}, nil
+}
+
+// SweepCount returns the number of completed scheduled housekeeping runs.
+func (s *Service) SweepCount() int64 { return s.sweeps.Load() }

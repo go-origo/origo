@@ -20,8 +20,9 @@ type TooManyCalls struct {
 }
 
 func logMiddleware(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
-	err := next(ctx)
 	call := core.Current(ctx)
+	core.SetResponseHeader(ctx, "X-Command", call.Command.String())
+	err := next(ctx)
 	slog.Info("call", "command", call.Command.String(), "channel", call.Channel, "err", err)
 	return err
 }

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/gowuwu/gowuwu/cli"
 	"github.com/gowuwu/gowuwu/core"
+	"github.com/gowuwu/gowuwu/cron"
 	"github.com/gowuwu/gowuwu/examples/todoapp/app"
 	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
 	"github.com/gowuwu/gowuwu/examples/todoapp/ops"
@@ -51,6 +53,7 @@ func newTestApp(t *testing.T) *testApp {
 		web.New(web.Config{Title: "Todos", Version: "test"}),
 		cli.New(cli.Config{Out: x.out}),
 		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
+		cron.New(cron.Config{}),
 	)
 	return x
 }
@@ -215,6 +218,7 @@ func TestForgedUser(t *testing.T) {
 		web.New(web.Config{}),
 		cli.New(cli.Config{Out: io.Discard}),
 		mcp.New(mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out}),
+		cron.New(cron.Config{}),
 	)
 	routes(stdio, &todos.Service{})
 	if err := stdio.Exec(context.Background(), "mcp"); err != nil {
@@ -483,6 +487,7 @@ func TestMCPStops(t *testing.T) {
 		web.New(web.Config{}),
 		cli.New(cli.Config{Out: io.Discard}),
 		mcp.New(mcp.Config{In: in, Out: io.Discard}),
+		cron.New(cron.Config{}),
 	)
 	routes(a, &todos.Service{})
 	ctx, cancel := context.WithCancel(context.Background())
@@ -505,6 +510,11 @@ func TestOpenAPI(t *testing.T) {
 	b, err := web.Spec(x)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if outPath := os.Getenv("GOWUWU_DUMP_OPENAPI"); outPath != "" {
+		if err := os.WriteFile(outPath, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var doc struct {
 		Paths map[string]map[string]struct {
@@ -639,4 +649,125 @@ func TestChannelMiddleware(t *testing.T) {
 	list := serve(h, "POST", "/", "", `{"id":1,"method":"tools/list"}`).Body.String()
 	has(t, list, `"reason"`, `"required":["reason","title"]`)
 	hasNot(t, list, `"dryRun"`, `"X-Client"`)
+}
+
+func TestLazyStartupSkippedOnHelpAndSpec(t *testing.T) {
+	var initCalls atomic.Int64
+	audit := core.NewLazy(func(context.Context) (string, error) {
+		initCalls.Add(1)
+		return "ready", nil
+	}, nil)
+	svc := &todos.Service{Audit: audit}
+	var out bytes.Buffer
+	a := app.New(
+		auth.Config{FindUser: findUser},
+		web.New(web.Config{Title: "Todos", Version: "test"}),
+		cli.New(cli.Config{Out: &out}),
+		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
+		cron.New(cron.Config{}),
+	)
+	routes(a, svc)
+
+	if err := a.Exec(context.Background(), "--help"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := web.Spec(a); err != nil {
+		t.Fatal(err)
+	}
+	if got := initCalls.Load(); got != 0 {
+		t.Fatalf("lazy initializer ran %d times during help/spec, want 0", got)
+	}
+
+	h, err := web.Handler(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := serve(h, "POST", "/v1/todos", "ada", `{"title":"LazyItem"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := initCalls.Load(); got != 1 {
+		t.Fatalf("lazy initializer ran %d times after command, want 1", got)
+	}
+	_ = audit.Close()
+}
+
+func TestNewFeaturesShowcase(t *testing.T) {
+	svc := &todos.Service{}
+	var out bytes.Buffer
+	var errOut bytes.Buffer
+	inBuf := strings.NewReader("n\n")
+	a := app.New(
+		auth.Config{FindUser: findUser},
+		web.New(web.Config{Title: "Todos", Version: "0.4.0", Docs: &web.DocsConfig{}}),
+		cli.New(cli.Config{In: inBuf, Out: &out, Err: &errOut}),
+		mcp.New(mcp.Config{
+			Path:      "/mcp",
+			Name:      "todoapp",
+			Version:   "0.4.0",
+			Resources: mcpResources(svc),
+			Prompts:   mcpPrompts(),
+		}),
+		cron.New(cron.Config{}),
+	)
+	routes(a, svc)
+
+	h, err := web.Handler(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := serve(h, "GET", "/healthz", "", "")
+	if rec.Code != http.StatusOK || rec.Body.String() != "ok\n" {
+		t.Fatalf("/healthz = (%d, %q)", rec.Code, rec.Body.String())
+	}
+	spec, err := web.Spec(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasNot(t, string(spec), `"/healthz"`)
+	has(t, string(spec), `"operationId":"summarizeTodos"`)
+
+	rec = serve(h, "POST", "/v1/todos", "ada", `{"title":"Showcase"}`)
+	if got := rec.Header().Get("X-Command"); got != "POST /v1/todos" {
+		t.Fatalf("X-Command = %q, want %q", got, "POST /v1/todos")
+	}
+
+	if err := a.Exec(context.Background(), "todo", "summary"); err != nil {
+		t.Fatal(err)
+	}
+	has(t, out.String(), "Version: 0.4.0", "Todos:   1")
+
+	err = a.Exec(context.Background(), "admin", "delete-all", "--authorization=root")
+	if core.ExitCode(err) != 2 || !strings.Contains(errOut.String(), "Delete all todos?") {
+		t.Fatalf("declined delete-all = (%v, prompt=%q)", err, errOut.String())
+	}
+	if err := a.Exec(context.Background(), "admin", "delete-all", "--authorization=root", "--yes"); err != nil {
+		t.Fatalf("delete-all --yes = %v", err)
+	}
+
+	var cronCmd *core.Info
+	for _, c := range a.Commands() {
+		if c.Address("cron") == "@every 1h" {
+			cronCmd = c
+			break
+		}
+	}
+	if cronCmd == nil {
+		t.Fatal("missing @every 1h cron command")
+	}
+	if err := cron.Trigger(context.Background(), a, cronCmd); err != nil {
+		t.Fatal(err)
+	}
+	if svc.SweepCount() != 1 {
+		t.Fatalf("SweepCount = %d, want 1", svc.SweepCount())
+	}
+
+	sumTool := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"todo_summary","arguments":{}}}`).Body.String()
+	has(t, sumTool, `"structuredContent":{"version":"0.4.0","count":0}`)
+
+	resRead := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"todo://summary"}}`).Body.String()
+	has(t, resRead, `"uri":"todo://summary"`, `\"version\":\"0.4.0\"`)
+
+	promptGet := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"plan_todos","arguments":{"focus":"urgent"}}}`).Body.String()
+	has(t, promptGet, "urgent")
 }
