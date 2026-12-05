@@ -56,6 +56,17 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | `IdleTimeout` | `60s` | Close silent connections; ping every half |
 | `WriteTimeout` | `10s` | Per-frame write deadline |
 
+## gRPC (`grpc.Config`)
+
+| Field | Default | Purpose |
+| --- | --- | --- |
+| `Addr` | `":9090"` | TCP listen address |
+| `MaxRecvMsgSize` | grpc-go default | Maximum incoming message size in bytes |
+| `MaxSendMsgSize` | grpc-go default | Maximum outgoing message size in bytes |
+| `ShutdownTimeout` | `10s` | Drain window before the server cancels active RPCs |
+| `ServerOptions` | `nil` | grpc-go options such as TLS credentials and unary interceptors |
+| `Reflection` | `false` | Expose service descriptors to reflection clients |
+
 ## Cron (`cron.Config`)
 
 | Field | Default | Purpose |

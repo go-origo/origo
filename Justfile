@@ -9,11 +9,13 @@ default:
 [group("Testing")]
 test:
     go test ./...
+    cd grpc && go test ./...
 
 [doc("Run the full test suite with the Go race detector enabled.")]
 [group("Testing")]
 test-race:
     go test -race -count=1 ./...
+    cd grpc && go test -race -count=1 ./...
 
 [doc("Run tests with race detection and atomic coverage reporting (text + coverage.html).")]
 [group("Testing")]
@@ -123,6 +125,7 @@ fuzz fuzztime="3s":
 [group("Quality")]
 lint:
     golangci-lint run ./...
+    cd grpc && golangci-lint run ./...
 
 [doc("Format all Go source files with gofmt.")]
 [group("Quality")]
@@ -146,6 +149,7 @@ fmt-check:
 [group("Quality")]
 staticcheck:
     staticcheck ./...
+    cd grpc && staticcheck ./...
 
 [doc("Run fast local quality checks (format, staticcheck, lint, test).")]
 [group("Quality")]

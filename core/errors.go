@@ -305,14 +305,17 @@ func readErrorType(t reflect.Type) *errorType {
 		e.err = errors.Join(e.err, wrapField(t, f, channel.Check(f.Tag, channel.Error)))
 		jsonName, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		x := Field{Name: jsonName, Type: f.Type, Tag: f.Tag, index: f.Index}
+		_, _, isHTTP := channel.Tag(f.Tag, "http")
+		grpcKind, _, _ := channel.Tag(f.Tag, "grpc")
 		switch {
-		case channel.Tagged(f.Tag) && jsonName == "":
+		case grpcKind == "field" && !isHTTP && jsonName == "":
+		case isHTTP && jsonName == "":
 			_, x.Name, _ = channel.Tag(f.Tag, "http")
 			if !headerType(f.Type, x.Name) {
 				e.err = errors.Join(e.err, fmt.Errorf("%v.%s (%v) cannot be written as HTTP header %q", t, f.Name, f.Type, x.Name))
 			}
 			e.headers = append(e.headers, x)
-		case !channel.Tagged(f.Tag) && jsonName != "":
+		case !isHTTP && jsonName != "":
 			if jsonName != "-" {
 				if bodyNames[jsonName] {
 					e.err = errors.Join(e.err, fmt.Errorf("%v has duplicate error body field %q", t, jsonName))

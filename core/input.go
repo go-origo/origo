@@ -348,7 +348,7 @@ func compileInputChannel(ch string, sources []fieldSource, validation []fieldVal
 		f := src.field
 		kind, name, _ := channel.Tag(f.Tag, ch)
 		src.shown = f.Name
-		if name != "" {
+		if name != "" && kind != "field" {
 			src.shown = name
 		}
 		switch {
@@ -516,6 +516,13 @@ func WithInput[I any](ctx context.Context, in I) context.Context {
 }
 
 func (f fieldSource) set(v reflect.Value, raw channel.Raw) error {
+	if raw.Value.IsValid() {
+		if raw.Value.Type() != v.Type() {
+			return fmt.Errorf("decoded %v, want %v", raw.Value.Type(), v.Type())
+		}
+		v.Set(raw.Value)
+		return nil
+	}
 	if raw.JSON != nil {
 		return channel.UnmarshalJSONStrict(raw.JSON, v.Addr().Interface())
 	}
