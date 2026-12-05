@@ -36,6 +36,8 @@ func (u OptionalUser) SignedIn() bool { return u.ok }
 
 // Config configures user lookup for the auth extension.
 type Config struct {
+	// FindUser returns InvalidToken for a credential it rejects, which callers see as 401.
+	// Any other error stays private and callers see 500.
 	FindUser func(ctx context.Context, token string) (User, error)
 }
 
@@ -43,6 +45,10 @@ type (
 	// SignInFirst is returned when authentication is required but absent.
 	SignInFirst struct {
 		core.Unauthenticated[SignInFirst]
+	}
+	// InvalidToken is returned when FindUser rejects the credentials.
+	InvalidToken struct {
+		core.Unauthenticated[InvalidToken]
 	}
 	// WrongRole is returned when the authenticated user lacks the required role.
 	WrongRole struct{ core.Forbidden[WrongRole] }
@@ -64,10 +70,12 @@ func (a *Auth[S]) Setup(app *core.App) error {
 	}
 	app.Resolver("auth", a.findUser)
 	app.Resolver("auth", needUser)
-	secured := map[string]bool{} // "get /v1/todos": web leaves Authorization out of the parameters
+	// "get /v1/todos" → anonymous allowed; web leaves Authorization out of the parameters.
+	secured := map[string]bool{}
 	app.OnBuild(func(cmd *core.Info) error {
-		if cmd.UsesExt("auth", reflect.TypeFor[User]()) || cmd.UsesExt("auth", reflect.TypeFor[OptionalUser]()) {
-			secured[strings.ToLower(cmd.Method("http"))+" "+cmd.Address("http")] = true
+		required := cmd.UsesExt("auth", reflect.TypeFor[User]())
+		if required || cmd.UsesExt("auth", reflect.TypeFor[OptionalUser]()) {
+			secured[strings.ToLower(cmd.Method("http"))+" "+cmd.Address("http")] = !required
 		}
 		return checkAuth(cmd)
 	})
@@ -79,7 +87,7 @@ type credentials struct {
 	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization" ws:"header=Authorization"`
 }
 
-func (a *Auth[S]) findUser(ctx context.Context, in credentials) (OptionalUser, core.NoErrors) {
+func (a *Auth[S]) findUser(ctx context.Context, in credentials) (OptionalUser, core.Err[InvalidToken]) {
 	if u, ok := ctx.Value(userKey{}).(User); ok {
 		return Some(u), nil
 	}
@@ -159,12 +167,13 @@ func describe(doc *openapi.Document, secured map[string]bool) {
 	used := false
 	for path, methods := range doc.Paths {
 		for method, op := range methods {
-			if !secured[method+" "+path] {
+			anonymous, ok := secured[method+" "+path]
+			if !ok {
 				continue
 			}
 			used = true
 			op.Security = []map[string][]string{{"auth": {}}}
-			if op.Responses["401"] == nil {
+			if anonymous {
 				op.Security = append(op.Security, map[string][]string{})
 			}
 		}

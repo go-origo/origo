@@ -1,34 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
-
-type syncBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
-}
-
-func (b *syncBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *syncBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
-}
 
 func runCLIBinary(t *testing.T, bin, dbPath, stdin string, args ...string) (stdout, stderr string, code int) {
 	t.Helper()
@@ -287,27 +270,31 @@ func TestTodoAppCLIE2E(t *testing.T) {
 	})
 
 	t.Run("startup banner printed on serve", func(t *testing.T) {
-		var errBuf syncBuffer
 		cmd := exec.CommandContext(t.Context(), bin)
 		cmd.Env = append(os.Environ(), "TODOAPP_DB="+dbPath, "TODOAPP_ADDR=127.0.0.1:0")
-		cmd.Stderr = &errBuf
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start server: %v", err)
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			if strings.Contains(errBuf.String(), "╰") {
+		// The banner's last line "╰" is written once the listener is open.
+		var lines strings.Builder
+		for sc := bufio.NewScanner(stderr); sc.Scan(); {
+			lines.WriteString(sc.Text() + "\n")
+			if strings.Contains(sc.Text(), "╰") {
 				break
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 		if err := cmd.Process.Signal(os.Interrupt); err != nil {
 			t.Fatalf("signal interrupt: %v", err)
 		}
+		_, _ = io.Copy(io.Discard, stderr) // Wait closes the pipe, so drain it first
 		if err := cmd.Wait(); err != nil {
-			t.Fatalf("server exit: %v\n%s", err, errBuf.String())
+			t.Fatalf("server exit: %v\n%s", err, lines.String())
 		}
-		banner := errBuf.String()
+		banner := lines.String()
 		has(t, banner, "╭", "╰", "gowuwu", "Todos", "v0.4.0", "http://127.0.0.1:", "/openapi.json", "/docs", "MCP", "/mcp", "http, cli, mcp, cron")
 	})
 }

@@ -49,6 +49,9 @@ func newTestApp(t *testing.T) *testApp {
 			if token == "lost" {
 				return auth.User{}, errLost
 			}
+			if strings.HasPrefix(token, "user-") { // TestManyUsers
+				return auth.User{Name: token}, nil
+			}
 			return findUser(ctx, token)
 		}},
 		web.New(web.Config{Title: "Todos", Version: "test"}),
@@ -278,7 +281,7 @@ func TestResolverRunsOnce(t *testing.T) {
 		found             int64
 	}{
 		{"/both", "root", "root root", 1}, {"/both", "ada", "403", 1}, {"/both", "", "401", 0},
-		{"/retry", "lost", "500", 1}, {"/public", "root", "ok", 0},
+		{"/retry", "lost", "500", 2}, {"/public", "root", "ok", 0},
 	} {
 		x.found.Store(0)
 		got := x.http("GET", c.path, c.token, "")
@@ -480,11 +483,11 @@ func TestCLIAndMCP(t *testing.T) {
 	has(t, x.cli("pay", "0.00", "--authorization=ada"), "more than 0.00")
 
 	h, _ := mcp.Handler(x)
-	list := serve(h, "POST", "/", "", `{"id":1,"method":"tools/list"}`).Body.String()
+	list := serve(h, "POST", "/", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`).Body.String()
 	has(t, list, `"name":"admin_delete_all"`, `"amount":{"type":"string","example":"10.50"}`, `"maxLength":100`, `"trace"`)
 	hasNot(t, list, "ser\":", "oken", "uthorization")
 	has(t, serve(h, "POST", "/", "", `{bad`).Body.String(), "-32700")
-	has(t, serve(h, "POST", "/", "", `{"id":1,"method":"x"}`).Body.String(), "-32601")
+	has(t, serve(h, "POST", "/", "", `{"jsonrpc":"2.0","id":1,"method":"x"}`).Body.String(), "-32601")
 }
 
 func TestMCPStops(t *testing.T) {
@@ -539,7 +542,7 @@ func TestOpenAPI(t *testing.T) {
 	}
 	create := doc.Paths["/v1/todos"]["post"]
 	text := func(v any) string { c, _ := json.Marshal(v, json.Deterministic(true)); return string(c) }
-	has(t, text(create.Responses), `"201"`, `"Location"`, `"400"`, `"enum":["sign_in_first"]`, `"402"`, `"enum":["title_taken"]`, `"500"`)
+	has(t, text(create.Responses), `"201"`, `"Location"`, `"400"`, `"enum":["invalid_token","sign_in_first"]`, `"402"`, `"enum":["title_taken"]`, `"500"`)
 	has(t, text(create.RequestBody), `"title"`, `"maxLength":100`)
 	hasNot(t, text(create.RequestBody), "ser", "oken")
 	has(t, text(create.Security), `[{"auth":[]}]`)
@@ -655,7 +658,7 @@ func TestChannelMiddleware(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := serve(h, "POST", "/", "", `{"id":1,"method":"tools/list"}`).Body.String()
+	list := serve(h, "POST", "/", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`).Body.String()
 	has(t, list, `"reason"`, `"required":["reason","title"]`)
 	hasNot(t, list, `"dryRun"`, `"X-Client"`)
 }
@@ -799,4 +802,17 @@ func TestNewFeaturesShowcase(t *testing.T) {
 
 	promptGet := serve(h, "POST", "/mcp", "", `{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"plan_todos","arguments":{"focus":"urgent"}}}`).Body.String()
 	has(t, promptGet, "urgent")
+}
+
+func TestInvalidTokenIs401(t *testing.T) {
+	x := newTestApp(t)
+	routes(x.App, &todos.Service{})
+	got := x.http("GET", "/v1/me", "mallory", "")
+	has(t, got, "401", `"code":"invalid_token"`)
+	hasNot(t, got, "mallory")
+	has(t, x.tool("me", "mallory", "{}"), `"isError":true`, "invalid token")
+
+	t.Setenv("TODOAPP_USER_TOKEN", "s3cret") // the demo default "ada" stops working
+	has(t, x.http("GET", "/v1/me", "ada", ""), "401")
+	has(t, x.http("GET", "/v1/me", "s3cret", ""), "200", `"name":"ada"`)
 }

@@ -3,7 +3,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"crypto/subtle"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -22,12 +24,25 @@ import (
 	"github.com/gowuwu/gowuwu/ws"
 )
 
-// DEMO ONLY: never accept arbitrary tokens or hardcoded admin names in production.
+// DEMO ONLY: two fixed accounts whose tokens default to "ada" and "root" for local runs.
+// Set TODOAPP_USER_TOKEN and TODOAPP_ADMIN_TOKEN to secrets anywhere else; production
+// code verifies real credentials (sessions, signed tokens) instead.
+var demoUsers = []struct {
+	env, fallback string
+	user          auth.User
+}{
+	{"TODOAPP_USER_TOKEN", "ada", auth.User{Name: "ada"}},
+	{"TODOAPP_ADMIN_TOKEN", "root", auth.User{Name: "root", Role: "admin"}},
+}
+
 func findUser(_ context.Context, token string) (auth.User, error) {
-	if token == "root" {
-		return auth.User{Name: token, Role: "admin"}, nil
+	for _, d := range demoUsers {
+		want := cmp.Or(os.Getenv(d.env), d.fallback)
+		if subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
+			return d.user, nil
+		}
 	}
-	return auth.User{Name: token}, nil
+	return auth.User{}, auth.InvalidToken{}
 }
 
 // Queue demonstrates passing Create.Call to background workers without coupling to core.
@@ -209,7 +224,7 @@ func run() error {
 
 	addr := os.Getenv("TODOAPP_ADDR")
 	if addr == "" {
-		addr = "127.0.0.1:8080" // loopback only: the demo auth accepts any token
+		addr = "127.0.0.1:8080" // loopback only: the demo tokens default to "ada" and "root"
 	}
 	todo := &todos.Service{Audit: audit, StorePath: resolveStorePath()}
 	a := app.New(
