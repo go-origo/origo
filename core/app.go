@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -35,7 +36,7 @@ type (
 )
 
 // Doc describes a command.
-type Doc struct{ Summary, Description string }
+type Doc struct{ Summary, Description, OperationID string }
 
 // Channel is HTTP, CLI or MCP. Only gowuwu can write one.
 type Channel interface {
@@ -294,6 +295,9 @@ func (e *Ext[S]) CLI(name string) *S { return e.connect("cli", name) }
 // MCP is the name of a tool, such as "todo_create". Before Branch it is a prefix.
 func (e *Ext[S]) MCP(name string) *S { return e.connect("mcp", name) }
 
+// Cron sets the schedule expression for a cron job, such as "@every 1m".
+func (e *Ext[S]) Cron(spec string) *S { return e.connect("cron", spec) }
+
 // Doc describes the command.
 func (e *Ext[S]) Doc(d Doc) *S {
 	x := e.open()
@@ -356,6 +360,11 @@ func (e *Ext[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Res
 	return addMiddleware(e, "mcp", m)
 }
 
+// WithCron adds a middleware that runs, and adds inputs and errors, only on Cron.
+func (e *Ext[S]) WithCron[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "cron", m)
+}
+
 // Set attaches metadata to the chain, inherited by commands in a branch. Extensions use it with OnBuild.
 func (e *Ext[S]) Set(key, value any) *S {
 	x := e.open()
@@ -401,6 +410,10 @@ func (e *Ext[S]) Branch() *S {
 	}
 	x.n.closed = true
 	for ch, a := range x.n.address {
+		if ch == "cron" {
+			x.n.fail("CRON cannot be used as a Branch prefix")
+			continue
+		}
 		if !prefixes[ch].MatchString(a) {
 			x.n.fail("%s(%q) isn't a prefix such as %s", strings.ToUpper(ch), a, examples[ch])
 		}
@@ -423,9 +436,10 @@ var (
 		"http": regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`),
 		"cli":  prefixes["cli"],
 		"mcp":  prefixes["mcp"],
+		"cron": regexp.MustCompile(`^\S.*$`),
 	}
-	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`}
-	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_"}
+	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`, "cron": `"@every 1m"`}
+	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_", "cron": ""}
 )
 
 type resolverKey struct {
@@ -467,6 +481,43 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 	}
 	n.resolvers[key] = r
 	n.resolverList = append(n.resolverList, r)
+}
+
+// Decorate registers a constant value resolver for an ext field with the given name and type.
+func (e *Ext[S]) Decorate[V any](name string, value V) {
+	e.Resolver(name, func(context.Context, NoInput) (V, NoErrors) { return value, nil })
+}
+
+// Handler closes the chain with a raw net/http handler on HTTP.
+func (e *Ext[S]) Handler(h http.Handler) {
+	n := e.open().n
+	if n.closed {
+		return
+	}
+	n.closed = true
+	if isNil(h) {
+		n.fail("the handler is nil")
+	}
+	for _, ch := range []string{"cli", "mcp", "cron"} {
+		if _, ok := n.address[ch]; ok {
+			n.fail("Handler only supports HTTP, not %s", strings.ToUpper(ch))
+		}
+	}
+	if httpAddr, ok := n.address["http"]; !ok || httpAddr == "" {
+		n.fail("Handler requires HTTP")
+	} else if !addresses["http"].MatchString(httpAddr) {
+		n.fail("HTTP(%q) isn't an address such as %s", httpAddr, `"POST /todos"`)
+	}
+	info := &Info{
+		At:      n.caller(),
+		Doc:     n.doc,
+		In:      reflect.TypeFor[NoInput](),
+		Out:     reflect.TypeFor[NoOutput](),
+		n:       n,
+		s:       n.shared,
+		rawHTTP: h,
+	}
+	n.cmds = append(n.cmds, info)
 }
 
 // Type describes a type that reads its own text or JSON.
@@ -529,6 +580,9 @@ func (c *Core[S]) CLI(name string) *S { return c.Ext.CLI(name) }
 // MCP sets the MCP address or prefix.
 func (c *Core[S]) MCP(name string) *S { return c.Ext.MCP(name) }
 
+// Cron sets the cron schedule expression.
+func (c *Core[S]) Cron(spec string) *S { return c.Ext.Cron(spec) }
+
 // Doc describes the command.
 func (c *Core[S]) Doc(d Doc) *S { return c.Ext.Doc(d) }
 
@@ -561,15 +615,26 @@ func (c *Core[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Re
 	return c.Ext.WithMCP(m)
 }
 
+// WithCron adds Cron middleware.
+func (c *Core[S]) WithCron[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithCron(m)
+}
+
 // Command closes the chain with a typed command.
 func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
 	return c.Ext.Command(f)
 }
 
+// Handler closes the chain with a raw net/http handler on HTTP.
+func (c *Core[S]) Handler(h http.Handler) { c.Ext.Handler(h) }
+
 // Resolver registers a function for an ext field.
 func (c *Core[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {
 	c.Ext.Resolver(name, f)
 }
+
+// Decorate registers a constant value resolver for an ext field.
+func (c *Core[S]) Decorate[V any](name string, value V) { c.Ext.Decorate(name, value) }
 
 // Type describes a type that reads its own text or JSON.
 func (c *Core[S]) Type[T any](schema Schema) { c.Ext.Type[T](schema) }
@@ -702,11 +767,13 @@ func (s *shared) validateBuild() error {
 			if _, exposed := c.n.address[ch]; !exposed {
 				continue
 			}
-			place := ch + " " + strings.TrimSpace(c.Method(ch)+" "+c.Address(ch))
-			if prev, exists := places[place]; exists {
-				errs = append(errs, fmt.Errorf("%s: %s is already used at %s", c.At, place, prev))
-			} else {
-				places[place] = c.At
+			if ch != "cron" {
+				place := ch + " " + strings.TrimSpace(c.Method(ch)+" "+c.Address(ch))
+				if prev, exists := places[place]; exists {
+					errs = append(errs, fmt.Errorf("%s: %s is already used at %s", c.At, place, prev))
+				} else {
+					places[place] = c.At
+				}
 			}
 			if s.channelNames[ch] == nil {
 				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", c.At, strings.ToUpper(ch)))

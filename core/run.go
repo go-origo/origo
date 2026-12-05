@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/gowuwu/gowuwu/internal/channel"
@@ -80,10 +81,45 @@ func (c *Core[S]) Exec(ctx context.Context, args ...string) error {
 		}
 		return ChannelError(k, CategoryInvalid, "unknown_command", fmt.Sprintf("unknown command: %s", strings.Join(args, " ")))
 	}
+	var servers []server
 	for _, ch := range c.n.channels {
 		if s, ok := ch.(server); ok {
-			return s.Serve(k, ctx)
+			servers = append(servers, s)
 		}
 	}
-	return errors.New("gowuwu: nothing to serve: use a command, or pass web.New to New")
+	switch len(servers) {
+	case 0:
+		return errors.New("gowuwu: nothing to serve: use a command, or pass web.New to New")
+	case 1:
+		return servers[0].Serve(k, ctx)
+	default:
+		serveCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var (
+			mu            sync.Mutex
+			siblingFailed bool
+			errs          = make([]error, len(servers))
+			wg            sync.WaitGroup
+		)
+		for i, srv := range servers {
+			wg.Go(func() {
+				err := srv.Serve(k, serveCtx)
+				if err == nil {
+					return
+				}
+				mu.Lock()
+				causedBySibling := siblingFailed && ctx.Err() == nil && onlyCanceled(err)
+				if !causedBySibling {
+					errs[i] = err
+					siblingFailed = true
+				}
+				mu.Unlock()
+				if !causedBySibling {
+					cancel()
+				}
+			})
+		}
+		wg.Wait()
+		return errors.Join(errs...)
+	}
 }

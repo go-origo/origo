@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"net/http"
 	"reflect"
 	"runtime/debug"
 	"slices"
@@ -66,6 +67,7 @@ type Info struct {
 	output  *Output
 	failed  []Failure
 	run     func(context.Context, source, View) (any, error)
+	rawHTTP http.Handler
 }
 
 // For returns a copy of the view for a channel. An empty name selects Call.
@@ -139,7 +141,12 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 	}
 	for _, ch := range channel.Names {
 		if a, ok := n.address[ch]; ok && !addresses[ch].MatchString(a) {
-			example := map[string]string{"http": `"POST /todos"`, "cli": `"todo create"`, "mcp": `"todo_create"`}[ch]
+			example := map[string]string{
+				"http": `"POST /todos"`,
+				"cli":  `"todo create"`,
+				"mcp":  `"todo_create"`,
+				"cron": `"@every 1m"`,
+			}[ch]
 			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}
 	}
@@ -149,6 +156,16 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 			var zero O
 			return zero, err
 		}
+		if c.src.req.Confirm != nil {
+			var prompt string
+			if confirmer, ok := any(&in).(cliConfirmer); ok {
+				prompt = confirmer.CLIConfirm(ctx)
+			}
+			if err := c.src.req.Confirm(prompt); err != nil {
+				var zero O
+				return zero, err
+			}
+		}
 		if ctx.Value(givenKey{}) != nil {
 			ctx = context.WithValue(ctx, givenKey{}, nil)
 		}
@@ -157,45 +174,61 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return out, failed
 	}
 	cmd.run = func(ctx context.Context, src source, v View) (out O, err error) {
-		running := v.running
-		if running == nil {
-			running = Running{src.channel, info}
-		}
-		ctx = context.WithValue(ctx, currentKey{}, running)
-		if len(v.mws) == 0 && len(info.s.resolverList) == 0 {
-			defer recoverCall(&err)
-			out, err = execute(ctx, &call{src: src, copies: v.copies})
-			if err != nil {
-				var zero O
-				out = zero
-			}
-			return out, err
-		}
-		c := &call{src: src, copies: v.copies, mws: v.mws, nexts: v.nexts}
-		if n := len(info.s.resolverList) - len(c.slots); n > 0 {
-			c.extraSlots = make([]resolverSlot, n)
-		}
-		if n := len(c.mws) - len(c.stepActive); n > 0 {
-			c.extraActive = make([]atomic.Bool, n)
-		}
-		c.execute = func(ctx context.Context) error {
+		err = info.runPipeline(ctx, src, v, func(ctx context.Context, c *call) error {
 			var failed error
 			out, failed = execute(ctx, c)
 			return failed
-		}
-		if err := c.step(ctx, 0); err != nil {
+		})
+		if err != nil {
 			var zero O
 			return zero, err
-		}
-		if !c.cmdCompleted {
-			var zero O
-			return zero, errors.New("gowuwu: middleware returned success without completing the command")
 		}
 		return out, nil
 	}
 	info.run = func(ctx context.Context, src source, v View) (any, error) { return cmd.run(ctx, src, v) }
 	n.cmds = append(n.cmds, info)
 	return cmd
+}
+
+func publicContext(ctx context.Context, c *Info, ch string, v View) context.Context {
+	running := v.running
+	if running == nil {
+		running = Running{ch, c}
+	}
+	return context.WithValue(ctx, currentKey{}, running)
+}
+
+func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request, v View) context.Context {
+	ctx = publicContext(ctx, c, ch, v)
+	if req.ResponseHeader != nil {
+		ctx = context.WithValue(ctx, responseHeaderKey{}, req.ResponseHeader)
+	}
+	return ctx
+}
+
+func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(context.Context, *call) error) (err error) {
+	ctx = withRunContext(ctx, c, src.channel, src.req, v)
+	if len(v.mws) == 0 && len(c.s.resolverList) == 0 {
+		defer recoverCall(&err)
+		return exec(ctx, &call{src: src, copies: v.copies})
+	}
+	callState := &call{src: src, copies: v.copies, mws: v.mws, nexts: v.nexts}
+	if n := len(c.s.resolverList) - len(callState.slots); n > 0 {
+		callState.extraSlots = make([]resolverSlot, n)
+	}
+	if n := len(callState.mws) - len(callState.stepActive); n > 0 {
+		callState.extraActive = make([]atomic.Bool, n)
+	}
+	callState.execute = func(ctx context.Context) error {
+		return exec(ctx, callState)
+	}
+	if err := callState.step(ctx, 0); err != nil {
+		return err
+	}
+	if !callState.cmdCompleted {
+		return errors.New("gowuwu: middleware returned success without completing the command")
+	}
+	return nil
 }
 
 func recoverCall(err *error) {
@@ -208,9 +241,38 @@ func panicError(value any) error {
 	return fmt.Errorf("panic: %v\n%s", value, debug.Stack())
 }
 
+// RawHTTPHandler returns the raw net/http handler registered with Handler, or nil.
+func (c *Info) RawHTTPHandler(_ channel.Key) http.Handler {
+	if c == nil {
+		return nil
+	}
+	return c.rawHTTP
+}
+
+// RunRaw invokes the command's middleware and resolver pipeline for ch before running fn.
+func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel.Request, fn func(context.Context)) error {
+	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP == nil {
+		return Internal
+	}
+	v, ok := c.views[ch]
+	if !ok || ch == "" {
+		return Internal
+	}
+	err := c.runPipeline(ctx, source{channel: ch, req: req}, v, func(ctx context.Context, _ *call) error {
+		if fn != nil {
+			fn(ctx)
+		}
+		return nil
+	})
+	if err != nil {
+		return c.public(publicContext(ctx, c, ch, v), err)
+	}
+	return nil
+}
+
 // Run invokes a command through one of its channels and translates its error.
 func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Request) (any, error) {
-	if !c.s.done.Load() || c.s.buildErr != nil {
+	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil {
 		return nil, Internal
 	}
 	v, ok := c.views[ch]
@@ -219,12 +281,7 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	}
 	out, err := c.run(ctx, source{channel: ch, req: req}, v)
 	if err != nil {
-		running := v.running
-		if running == nil {
-			running = Running{ch, c}
-		}
-		ctx = context.WithValue(ctx, currentKey{}, running)
-		return nil, c.public(ctx, err)
+		return nil, c.public(publicContext(ctx, c, ch, v), err)
 	}
 	return out, nil
 }
@@ -602,9 +659,11 @@ func (c *Info) checkHTTP(v View) error {
 			}
 		}
 	}
-	for name, bound := range params {
-		if !bound {
-			errs = append(errs, fmt.Errorf("HTTP path placeholder {%s} has no matching input field", name))
+	if c.rawHTTP == nil {
+		for name, bound := range params {
+			if !bound {
+				errs = append(errs, fmt.Errorf("HTTP path placeholder {%s} has no matching input field", name))
+			}
 		}
 	}
 	for _, e := range v.Errors {

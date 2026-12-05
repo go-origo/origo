@@ -33,13 +33,17 @@ type Raw struct {
 	Text []string
 }
 
-// Request supplies input values for a single command invocation from a channel.
+// Request supplies input values and transport hooks for a single command invocation from a channel.
 type Request struct {
 	// Read retrieves a normal input field by its canonical json name.
 	Read func(field string) (Raw, bool, error)
 	// Outside retrieves values bound exclusively from transport-specific
 	// sources ("header", "cookie", or "flag").
 	Outside func(kind, name string) ([]string, bool)
+	// ResponseHeader sets or appends a response header when supported by the channel.
+	ResponseHeader func(name, value string, add bool)
+	// Confirm prompts the user for interactive confirmation before executing the command.
+	Confirm func(prompt string) error
 }
 
 // HTTPMounter is optionally implemented by channels (such as mcp) that can
@@ -78,12 +82,13 @@ var kinds = map[string]map[string]Use{
 		"header": Input | Output | Error,
 		"status": Output | ErrorStatus,
 	},
-	"cli": {"flag": Input},
-	"mcp": {"header": Input},
+	"cli":  {"flag": Input},
+	"mcp":  {"header": Input},
+	"cron": {},
 }
 
-// Names lists every built-in channel name that supports struct tags.
-var Names = []string{"http", "cli", "mcp"}
+// Names lists every built-in channel name.
+var Names = []string{"http", "cli", "mcp", "cron"}
 
 // Tag parses a channel tag such as `http:"header=Location"` into its kind and
 // optional target name.

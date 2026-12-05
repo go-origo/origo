@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,4 +121,149 @@ func TestRunSignalCancellation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExecMultiServer(t *testing.T) {
+	t.Run("parent cancel stops all servers", func(t *testing.T) {
+		var started sync.WaitGroup
+		started.Add(2)
+		app := New(App{},
+			&execChannel{
+				testChannel: &testChannel{name: "http"},
+				serve: func(ctx context.Context) error {
+					started.Done()
+					<-ctx.Done()
+					return nil
+				},
+			},
+			&execChannel{
+				testChannel: &testChannel{name: "cron"},
+				serve: func(ctx context.Context) error {
+					started.Done()
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			},
+		)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() { done <- app.Exec(ctx) }()
+		started.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("Exec = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("sibling failure cancels other servers and ignores sibling cancel", func(t *testing.T) {
+		errBoom := errors.New("listen failed")
+		var ready sync.WaitGroup
+		ready.Add(2)
+		app := New(App{},
+			&execChannel{
+				testChannel: &testChannel{name: "http"},
+				serve: func(context.Context) error {
+					ready.Done()
+					ready.Wait()
+					return errBoom
+				},
+			},
+			&execChannel{
+				testChannel: &testChannel{name: "cron"},
+				serve: func(ctx context.Context) error {
+					ready.Done()
+					<-ctx.Done()
+					return fmt.Errorf("cron stopped: %w", ctx.Err())
+				},
+			},
+		)
+		err := app.Exec(context.Background())
+		if !errors.Is(err, errBoom) || errors.Is(err, context.Canceled) {
+			t.Fatalf("Exec = %v, want %v without context.Canceled", err, errBoom)
+		}
+	})
+
+	t.Run("sibling shutdown error is preserved", func(t *testing.T) {
+		errPrimary := errors.New("primary failed")
+		errShutdown := errors.New("flush failed")
+		var ready sync.WaitGroup
+		ready.Add(2)
+		app := New(App{},
+			&execChannel{
+				testChannel: &testChannel{name: "http"},
+				serve: func(context.Context) error {
+					ready.Done()
+					ready.Wait()
+					return errPrimary
+				},
+			},
+			&execChannel{
+				testChannel: &testChannel{name: "cron"},
+				serve: func(ctx context.Context) error {
+					ready.Done()
+					<-ctx.Done()
+					return errors.Join(ctx.Err(), errShutdown)
+				},
+			},
+		)
+		err := app.Exec(context.Background())
+		if !errors.Is(err, errPrimary) || !errors.Is(err, errShutdown) {
+			t.Fatalf("Exec = %v, want both primary and shutdown errors", err)
+		}
+	})
+
+	t.Run("unexpected first context.Canceled is preserved", func(t *testing.T) {
+		var ready sync.WaitGroup
+		ready.Add(2)
+		app := New(App{},
+			&execChannel{
+				testChannel: &testChannel{name: "http"},
+				serve: func(context.Context) error {
+					ready.Done()
+					ready.Wait()
+					return context.Canceled
+				},
+			},
+			&execChannel{
+				testChannel: &testChannel{name: "cron"},
+				serve: func(ctx context.Context) error {
+					ready.Done()
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			},
+		)
+		if err := app.Exec(context.Background()); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Exec = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("early nil server does not cancel sibling", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		earlyDone := make(chan struct{})
+		app := New(App{},
+			&execChannel{
+				testChannel: &testChannel{name: "http"},
+				serve: func(context.Context) error {
+					close(earlyDone)
+					return nil
+				},
+			},
+			&execChannel{
+				testChannel: &testChannel{name: "cron"},
+				serve: func(srvCtx context.Context) error {
+					<-earlyDone
+					if srvCtx.Err() != nil {
+						return srvCtx.Err()
+					}
+					cancel()
+					<-srvCtx.Done()
+					return nil
+				},
+			},
+		)
+		if err := app.Exec(ctx); err != nil {
+			t.Fatalf("Exec = %v, want nil", err)
+		}
+	})
 }

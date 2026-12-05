@@ -267,6 +267,7 @@ type source struct {
 
 type inTransformer interface{ InTransform(context.Context) error }
 type inValidator interface{ Validate(context.Context) error }
+type cliConfirmer interface{ CLIConfirm(context.Context) string }
 
 type inputPlan struct {
 	typ            reflect.Type
