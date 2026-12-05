@@ -41,6 +41,23 @@ See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the r
 - Working multi-channel example in [`examples/todoapp`](examples/todoapp/main.go) (`auth`, `money`, `ops`, `todos`) with web playground UI
 - `Justfile`, `staticcheck.conf`, `.golangci.yml` (v2), `.goreleaser.yml` (v2), GitHub Actions CI & release workflows, ADRs, Fumadocs website, and contributor/agent guides
 
+## Planned
+
+Candidates that keep the zero-dependency, one-command-every-channel design.
+
+### Low cost
+- **Testing package** (`gowuwutest`): a client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP, with a small set of assertions (status, JSON path, `ErrorIs[T]`, category), so apps can verify cross-channel parity.
+- **Per-command timeout**: `.Timeout(d)` on a chain that cancels the command context and returns `CategoryTimeout` on every channel.
+- **Presence-aware input** (`core.Opt[T]`): tells an absent field apart from a zero value (for PATCH-style updates), generated as a non-required schema property.
+- **Per-command body limit**: override `web.Config.MaxBodyBytes` for one command.
+- **Command listing**: a built-in `<app> commands [--json]` that lists every command and its per-channel binding (HTTP route, CLI name, MCP tool, cron schedule) from `core.Built`.
+- **More validation rules**: `ulid`, `base64`, `json`, `mac`, `timezone`, `multipleof`, `digits`, and date bounds (`before`/`after`), compiled at build time like the existing rules.
+
+### Needs design
+- **Rate limiting**: transport-agnostic middleware returning `CategoryLimited`, keyed by a resolver, backed by an in-memory stdlib token bucket. Decide whether it ships in `core` or as an example extension.
+- **Validation labels and messages**: a `label:"..."` tag (and custom messages) for human-readable field names in errors, consistent with per-channel field name remapping.
+- **Clock in context**: a `Now(ctx)` clock with freeze/travel helpers in the testing package, so `cron` schedules and time-dependent commands can be tested without waiting.
+
 ## Deferred Past v0.4
 
 Streaming lifecycles remain deferred (see [ADR-009](docs/ARCHITECTURE_DECISIONS.md#adr-009-deferred-features)).
