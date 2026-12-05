@@ -44,6 +44,7 @@ linters:
         - "ST1023"
         - "QF*"
       dot-import-whitelist: []
+      # Keep identical to staticcheck.conf (golangci-lint rejects "inherit").
       initialisms:
         - "ACL"
         - "API"

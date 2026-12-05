@@ -73,15 +73,16 @@ func (d diagnostic) String() string {
 }
 
 type listPackage struct {
-	Dir        string            `json:"Dir"`
-	ImportPath string            `json:"ImportPath"`
-	Name       string            `json:"Name"`
-	ForTest    string            `json:"ForTest"`
-	Export     string            `json:"Export"`
-	Match      []string          `json:"Match"`
-	GoFiles    []string          `json:"GoFiles"`
-	ImportMap  map[string]string `json:"ImportMap"`
-	Error      *listPackageError `json:"Error"`
+	Dir        string   `json:"Dir"`
+	ImportPath string   `json:"ImportPath"`
+	Name       string   `json:"Name"`
+	ForTest    string   `json:"ForTest"`
+	Export     string   `json:"Export"`
+	Match      []string `json:"Match"`
+	// CompiledGoFiles are what the compiler sees, cgo output included (go list -compiled).
+	CompiledGoFiles []string          `json:"CompiledGoFiles"`
+	ImportMap       map[string]string `json:"ImportMap"`
+	Error           *listPackageError `json:"Error"`
 }
 
 type listPackageError struct {
@@ -150,15 +151,15 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 
 	checked := make([]checkedPackage, 0, len(targets))
 	for _, pkg := range targets {
-		if len(pkg.GoFiles) == 0 {
-			continue
-		}
-		files := make([]*ast.File, 0, len(pkg.GoFiles))
-		for _, name := range pkg.GoFiles {
+		files := make([]*ast.File, 0, len(pkg.CompiledGoFiles))
+		for _, name := range pkg.CompiledGoFiles {
 			if strings.HasSuffix(name, "_test.go") {
 				continue
 			}
-			fullPath := filepath.Join(pkg.Dir, name)
+			fullPath := name
+			if !filepath.IsAbs(fullPath) {
+				fullPath = filepath.Join(pkg.Dir, name)
+			}
 			f, err := parser.ParseFile(fset, fullPath, nil, parser.ParseComments)
 			if err != nil {
 				return nil, fmt.Errorf("parse %s: %w", fullPath, err)
@@ -279,6 +280,9 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 		})
 	}
 
+	report := func(pos token.Position, msg string) {
+		diags = append(diags, diagnostic{File: relPath(baseDir, pos.Filename), Line: pos.Line, Column: pos.Column, Message: msg})
+	}
 	for _, cp := range checked {
 		for _, file := range cp.files {
 			ast.Inspect(file, func(n ast.Node) bool {
@@ -294,18 +298,23 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 				if sel == nil {
 					return true
 				}
-				if !isUnclosedChainCall(cp.info, sel) || usesChainParam(cp.info, call, chainParams) {
+				var msg string
+				switch {
+				case isDiscardedBranch(cp.info, sel):
+					msg = "discarded gowuwu branch (assign the result of .Branch() or chain from it)"
+				case isUnclosedChainCall(cp.info, sel) && !usesChainParam(cp.info, call, chainParams):
+					msg = "unclosed gowuwu chain (missing .Command, .Branch, or .Handler)"
+				default:
 					return true
 				}
-				pos := fset.Position(stmt.Pos())
-				diags = append(diags, diagnostic{
-					File:    relPath(baseDir, pos.Filename),
-					Line:    pos.Line,
-					Column:  pos.Column,
-					Message: "unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				})
+				if !hasIgnoreComment(fset, file, stmt.Pos(), stmt.End(), "unclosed") {
+					report(fset.Position(stmt.Pos()), msg)
+				}
 				return true
 			})
+			for _, ret := range resultReturns(cp.info, file) {
+				report(fset.Position(ret.Pos()), "returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first")
+			}
 		}
 	}
 
@@ -321,30 +330,42 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 }
 
 func loadPackages(ctx context.Context, dir string, patterns []string) ([]listPackage, map[string]string, error) {
-	args := make([]string, 0, 5+len(patterns))
-	args = append(args, "list", "-deps", "-export", "-json", "--")
+	args := make([]string, 0, 6+len(patterns))
+	args = append(args, "list", "-deps", "-export", "-compiled", "-json", "--")
 	args = append(args, patterns...)
 
 	cmd := exec.CommandContext(ctx, "go", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("go list: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, nil, fmt.Errorf("go list: %w", err)
+	}
+	targets, exports, decodeErr := decodeList(stdout)
+	_, _ = io.Copy(io.Discard, stdout) // after a decode error, let go list finish writing
+	if err := cmd.Wait(); err != nil {
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
 			return nil, nil, fmt.Errorf("go list: %w: %s", err, msg)
 		}
 		return nil, nil, fmt.Errorf("go list: %w", err)
 	}
+	if decodeErr != nil {
+		return nil, nil, decodeErr
+	}
+	return targets, exports, nil
+}
 
+func decodeList(r io.Reader) ([]listPackage, map[string]string, error) {
 	exports := make(map[string]string)
 	var targets []listPackage
 	seen := make(map[string]bool)
-
-	dec := jsontext.NewDecoder(&stdout)
+	dec := jsontext.NewDecoder(r)
 	for {
 		var pkg listPackage
 		err := json.UnmarshalDecode(dec, &pkg)
@@ -429,22 +450,28 @@ func isCoreResultType(t types.Type) bool {
 func hasIgnoreUnregistered(fset *token.FileSet, file *ast.File, decl *ast.FuncDecl) bool {
 	if decl.Doc != nil {
 		for _, c := range decl.Doc.List {
-			if isIgnoreUnregisteredComment(c.Text) {
+			if isIgnoreComment(c.Text, "unregistered") {
 				return true
 			}
 		}
 	}
-	startLine := fset.Position(decl.Pos()).Line
-	endLine := fset.Position(decl.Type.End()).Line
+	end := decl.Type.End()
 	if decl.Body != nil {
-		if bodyLine := fset.Position(decl.Body.Lbrace).Line; bodyLine > endLine {
-			endLine = bodyLine
-		}
+		end = max(end, decl.Body.Lbrace)
 	}
+	return hasIgnoreComment(fset, file, decl.Pos(), end, "unregistered")
+}
+
+// hasIgnoreComment reports a //gowuwu:ignore <kind> comment inside start..end, or on its own
+// line right above start (aligned with it, so a trailing comment of the previous line doesn't count).
+func hasIgnoreComment(fset *token.FileSet, file *ast.File, start, end token.Pos, kind string) bool {
+	first, last := fset.Position(start), fset.Position(end).Line
 	for _, cg := range file.Comments {
 		for _, c := range cg.List {
-			line := fset.Position(c.Pos()).Line
-			if line >= startLine && line <= endLine && isIgnoreUnregisteredComment(c.Text) {
+			p := fset.Position(c.Pos())
+			inside := p.Line >= first.Line && p.Line <= last
+			above := p.Line == first.Line-1 && p.Column == first.Column
+			if (inside || above) && isIgnoreComment(c.Text, kind) {
 				return true
 			}
 		}
@@ -452,7 +479,7 @@ func hasIgnoreUnregistered(fset *token.FileSet, file *ast.File, decl *ast.FuncDe
 	return false
 }
 
-func isIgnoreUnregisteredComment(text string) bool {
+func isIgnoreComment(text, kind string) bool {
 	var body string
 	switch {
 	case strings.HasPrefix(text, "//"):
@@ -464,7 +491,7 @@ func isIgnoreUnregisteredComment(text string) bool {
 	}
 	fields := strings.Fields(body)
 	return len(fields) >= 2 && fields[0] == "gowuwu:ignore" &&
-		(fields[1] == "unregistered" || strings.HasPrefix(fields[1], "unregistered:"))
+		(fields[1] == kind || strings.HasPrefix(fields[1], kind+":"))
 }
 
 func makeFuncKey(fn *types.Func) funcKey {
@@ -593,6 +620,93 @@ func isUnclosedChainCall(info *types.Info, sel *ast.SelectorExpr) bool {
 		return false
 	}
 	return hasChainBuilderAncestor(info, sel.X)
+}
+
+// isDiscardedBranch reports a .Branch() whose result is dropped: its prefix and middleware reach nothing.
+func isDiscardedBranch(info *types.Info, sel *ast.SelectorExpr) bool {
+	return sel.Sel.Name == "Branch" && isGowuwuChainMethod(selectionFunc(info, sel))
+}
+
+var errorType = types.Universe.Lookup("error").Type()
+
+// resultReturns finds the Go 1.27.4 miscompile from docs/reproducers/go127-result-identity:
+// "return f(...)" where f's results include a core.Result whose type mentions a type parameter
+// and the function returns plain error there. Single-value and non-generic returns are fine.
+func resultReturns(info *types.Info, file *ast.File) []*ast.ReturnStmt {
+	var found []*ast.ReturnStmt
+	ast.Inspect(file, func(n ast.Node) bool {
+		var body *ast.BlockStmt
+		var sig *types.Signature
+		switch f := n.(type) {
+		case *ast.FuncDecl:
+			if fn, ok := info.Defs[f.Name].(*types.Func); ok {
+				body, sig = f.Body, fn.Signature()
+			}
+		case *ast.FuncLit:
+			body = f.Body
+			sig, _ = info.TypeOf(f).(*types.Signature)
+		default:
+			return true
+		}
+		if body == nil || sig == nil {
+			return true
+		}
+		ast.Inspect(body, func(m ast.Node) bool {
+			switch r := m.(type) {
+			case *ast.FuncLit:
+				return false // the outer Inspect checks it against its own signature
+			case *ast.ReturnStmt:
+				if returnsShapedResultAsError(info, sig, r) {
+					found = append(found, r)
+				}
+			}
+			return true
+		})
+		return true
+	})
+	return found
+}
+
+func returnsShapedResultAsError(info *types.Info, sig *types.Signature, r *ast.ReturnStmt) bool {
+	if len(r.Results) != 1 || sig.Results().Len() < 2 {
+		return false
+	}
+	if _, isCall := unwrapParen(r.Results[0]).(*ast.CallExpr); !isCall {
+		return false
+	}
+	tuple, ok := info.TypeOf(r.Results[0]).(*types.Tuple)
+	if !ok || tuple.Len() != sig.Results().Len() {
+		return false
+	}
+	for i := range tuple.Len() {
+		t := tuple.At(i).Type()
+		if isCoreResultType(t) && hasTypeParam(t) && types.Identical(sig.Results().At(i).Type(), errorType) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTypeParam(t types.Type) bool {
+	switch t := types.Unalias(t).(type) {
+	case *types.TypeParam:
+		return true
+	case *types.Named:
+		for arg := range t.TypeArgs().Types() {
+			if hasTypeParam(arg) {
+				return true
+			}
+		}
+	case *types.Pointer:
+		return hasTypeParam(t.Elem())
+	case *types.Slice:
+		return hasTypeParam(t.Elem())
+	case *types.Array:
+		return hasTypeParam(t.Elem())
+	case *types.Map:
+		return hasTypeParam(t.Key()) || hasTypeParam(t.Elem())
+	}
+	return false
 }
 
 func hasChainBuilderAncestor(info *types.Info, expr ast.Expr) bool {

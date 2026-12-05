@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -299,6 +300,97 @@ func setupRoutes() {
 				"z_cmds.go:25: unregistered gowuwu command UnusedSecond",
 			},
 		},
+		{
+			name: "discarded branch and ignore unclosed",
+			files: map[string]string{
+				"app.go": `package main
+
+import (
+	"context"
+
+	"github.com/gowuwu/gowuwu/core"
+)
+
+func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
+
+func setup() {
+	app := core.New(core.App{})
+	v1 := app.HTTP("/v1").Branch()
+	v1.HTTP("GET /a").Command(cmd)
+	app.HTTP("/v2").Branch()
+	app.HTTP("/v3").CLI("v3").Branch()
+	//gowuwu:ignore unclosed: built by a plugin later
+	app.HTTP("GET /later")
+	app.HTTP("/v4").Branch() //gowuwu:ignore unclosed
+	app.HTTP("GET /still") //gowuwu:ignore unregistered
+}
+`,
+			},
+			want: []string{
+				"app.go:15: discarded gowuwu branch (assign the result of .Branch() or chain from it)",
+				"app.go:16: discarded gowuwu branch (assign the result of .Branch() or chain from it)",
+				"app.go:20: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
+			},
+		},
+		{
+			name: "returning a core.Result call as error",
+			files: map[string]string{
+				"wrap.go": `package main
+
+import (
+	"context"
+
+	"github.com/gowuwu/gowuwu/core"
+)
+
+type In struct{ Name string ` + "`json:\"name\"`" + ` }
+type Missing struct{ core.NotFound[Missing] }
+
+func direct[O any, A core.Failure](ctx context.Context, f func(context.Context, In) (O, core.Err[A])) (O, error) {
+	return f(ctx, In{})
+}
+
+func inClosure[A core.Failure](f func() (int, core.Err[A])) func() (int, error) {
+	return func() (int, error) {
+		return f()
+	}
+}
+
+func viaLocal[O any, A core.Failure](ctx context.Context, f func(context.Context, In) (O, core.Err[A])) (O, error) {
+	out, failed := f(ctx, In{})
+	return out, failed
+}
+
+func single[A core.Failure](f func() core.Err[A]) error {
+	return f()
+}
+
+func keepsResult[O any, A core.Failure](f func() (O, core.Err[A])) (O, core.Err[A]) {
+	return f()
+}
+
+func concrete(f func() (int, core.Err[Missing])) (int, error) {
+	return f()
+}
+
+func cmd(context.Context, In) (string, core.Err[Missing]) { return "", nil }
+
+func main() {
+	ctx := context.Background()
+	_, _ = direct(ctx, cmd)
+	_, _ = viaLocal(ctx, cmd)
+	_, _ = inClosure(func() (int, core.Err[Missing]) { return 0, nil })()
+	_ = single(func() core.Err[Missing] { return nil })
+	_, _ = keepsResult(func() (int, core.Err[Missing]) { return 0, nil })
+	_, _ = concrete(func() (int, core.Err[Missing]) { return 0, nil })
+}
+`,
+			},
+			want: []string{
+				"wrap.go:13: returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first",
+				"wrap.go:18: returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first",
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -399,5 +491,40 @@ func TestAnalyzeTodoApp(t *testing.T) {
 			lines = append(lines, d.String())
 		}
 		t.Fatalf("expected 0 diagnostics on examples/todoapp/..., got:\n%s", strings.Join(lines, "\n"))
+	}
+}
+
+func TestAnalyzeCgo(t *testing.T) {
+	t.Parallel()
+	if out, err := exec.Command("go", "env", "CGO_ENABLED").Output(); err != nil || strings.TrimSpace(string(out)) != "1" {
+		t.Skip("cgo is disabled")
+	}
+	dir := setupTempModule(t, map[string]string{
+		"main.go": `package main
+
+// int answer(void) { return 42; }
+import "C"
+
+import (
+	"context"
+
+	"github.com/gowuwu/gowuwu/core"
+)
+
+func Answer(context.Context, core.NoInput) (int, core.NoErrors) { return int(C.answer()), nil }
+
+func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
+
+func main() {
+	core.New(core.App{}).CLI("answer").Command(Answer)
+}
+`,
+	})
+	diags, err := analyze(context.Background(), dir, "./...")
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	if len(diags) != 1 || diags[0].String() != "main.go:14: unregistered gowuwu command Orphan" {
+		t.Fatalf("diagnostics = %v", diags)
 	}
 }
