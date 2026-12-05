@@ -44,6 +44,7 @@ import (
 
 // Config configures the WebSocket channel. Zero values select the defaults.
 type Config struct {
+	DisableMethods  bool          // disables the reserved $methods discovery call
 	Path            string        // route on the web server; default "/ws", "-" mounts nothing
 	AllowedOrigins  []string      // additional permitted HTTP origins
 	MaxMessageBytes int64         // default 1 MiB, across fragments
@@ -168,6 +169,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			continue
 		}
 		s.methods[name] = &method{cmd: cmd, fieldSet: core.NewFieldSet(fields)}
+		if s.cfg.DisableMethods {
+			continue
+		}
 		in := b.Schemas("#/$defs/")
 		info := methodInfo{Method: name, Summary: cmd.Doc.Summary, Description: cmd.Doc.Description, InputSchema: in.Object(fields)}
 		if defs := in.Named(); len(defs) > 0 {
@@ -182,6 +186,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			info.OutputSchema = &schema
 		}
 		infos = append(infos, info)
+	}
+	if s.cfg.DisableMethods {
+		return errors.Join(errs...)
 	}
 	slices.SortFunc(infos, func(a, b methodInfo) int { return strings.Compare(a.Method, b.Method) })
 	list, err := channel.MarshalJSON(infos, json.Deterministic(true))
@@ -384,7 +391,7 @@ loop:
 			}
 			continue
 		}
-		if req.Method == methodsMethod {
+		if req.Method == methodsMethod && !s.cfg.DisableMethods {
 			if !writeMessage(op, reply(req.ID, "output", s.list)) {
 				break
 			}

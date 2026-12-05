@@ -878,3 +878,14 @@ func TestHeaderResolverBeforeUnusedInput(t *testing.T) {
 		t.Fatalf("with auth and empty input = %v", got)
 	}
 }
+
+func TestDisableMethods(t *testing.T) {
+	c := dial(t, newTestServer(t, Config{DisableMethods: true}), nil)
+	got := c.call(t, `{"id":"m","method":"$methods"}`)
+	if got["error"].(map[string]any)["code"] != "unknown_method" {
+		t.Fatalf("$methods = %v", got)
+	}
+	if got := c.call(t, `{"id":"e","method":"echo","input":{"text":"ok"}}`); got["output"].(map[string]any)["text"] != "ok" {
+		t.Fatalf("echo = %v", got)
+	}
+}
