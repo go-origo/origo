@@ -7,6 +7,10 @@ on:
     paths:
       - "website/**"
       - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "website/**"
+      - ".github/workflows/docs.yml"
   workflow_dispatch:
 
 permissions:
@@ -32,11 +36,15 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: "1.4.4"
 
       - name: Install dependencies
         working-directory: website
         run: bun install --frozen-lockfile
+
+      - name: Type-check
+        working-directory: website
+        run: bun run types:check
 
       - name: Build static site
         working-directory: website
@@ -50,6 +58,7 @@ jobs:
           path: website/dist
 
   deploy:
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

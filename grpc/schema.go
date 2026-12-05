@@ -1,6 +1,8 @@
 package grpc
 
 import (
+	"encoding"
+	"encoding/json/v2"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -58,9 +60,10 @@ type messagePlan struct {
 }
 
 type schemaBuilder struct {
-	root  *messagePlan
-	types map[reflect.Type]*messagePlan
-	input bool
+	root      *messagePlan
+	rootNames map[string]bool
+	types     map[reflect.Type]*messagePlan
+	input     bool
 }
 
 type goField struct {
@@ -119,8 +122,13 @@ func splitName(name string) (pkg, short string, qualified bool) {
 }
 
 func structFields(typ reflect.Type, prefix []int, input bool) ([]goField, error) {
+	if hasCustomEncoding(typ) {
+		return nil, fmt.Errorf("protobuf cannot represent %v with custom JSON or text encoding", typ)
+	}
 	var fields []goField
+	hasPrivate := false
 	for f := range typ.Fields() {
+		hasPrivate = hasPrivate || !f.IsExported()
 		name, options, _ := strings.Cut(f.Tag.Get("json"), ",")
 		kind, _, hasTag := channel.Tag(f.Tag, "grpc")
 		use := channel.Output
@@ -159,17 +167,63 @@ func structFields(typ reflect.Type, prefix []int, input bool) ([]goField, error)
 		}
 		fields = append(fields, goField{name, f.Type, f.Tag, index})
 	}
+	if hasPrivate && len(fields) == 0 {
+		return nil, fmt.Errorf("protobuf cannot represent opaque struct %v", typ)
+	}
 	return fields, nil
+}
+
+func hasCustomEncoding(typ reflect.Type) bool {
+	ptr := reflect.PointerTo(typ)
+	for _, iface := range [...]reflect.Type{
+		reflect.TypeFor[encoding.TextMarshaler](),
+		reflect.TypeFor[encoding.TextUnmarshaler](),
+		reflect.TypeFor[json.Marshaler](),
+		reflect.TypeFor[json.Unmarshaler](),
+		reflect.TypeFor[json.MarshalerTo](),
+		reflect.TypeFor[json.UnmarshalerFrom](),
+	} {
+		if ptr.Implements(iface) {
+			return true
+		}
+	}
+	return false
 }
 
 func (b *schemaBuilder) compile(m *messagePlan, fields []goField) error {
 	seen := map[int]bool{}
 	names := make(map[string]bool, len(fields))
+	jsonNames := make(map[string]string, len(fields))
 	for _, f := range fields {
 		if names[f.name] {
 			return fmt.Errorf("%s: duplicate protobuf field name %q", m.name, f.name)
 		}
+		if !identifier.MatchString(f.name) {
+			return fmt.Errorf("%q is not a protobuf field identifier", f.name)
+		}
 		names[f.name] = true
+		jsonName := protobufJSONName(f.name)
+		if prev, dup := jsonNames[jsonName]; dup {
+			return fmt.Errorf("%s: protobuf fields %q and %q share JSON name %q", m.name, prev, f.name, jsonName)
+		}
+		jsonNames[jsonName] = f.name
+	}
+	// Protobuf derives implicit map entry names from their fields.
+	for _, f := range fields {
+		typ := f.typ
+		if typ.Kind() == reflect.Pointer {
+			typ = typ.Elem()
+		}
+		if typ.Kind() == reflect.Map {
+			entry := mapEntryName(f.name)
+			if names[entry] {
+				return fmt.Errorf("%s: protobuf map field %q conflicts with %q", m.name, f.name, entry)
+			}
+			names[entry] = true
+		}
+	}
+	if m == b.root {
+		b.rootNames = names
 	}
 	tagged := 0
 	for i, f := range fields {
@@ -183,8 +237,6 @@ func (b *schemaBuilder) compile(m *messagePlan, fields []goField) error {
 			return fmt.Errorf("%s: invalid protobuf field number %d", f.name, number)
 		case seen[number]:
 			return fmt.Errorf("%s: duplicate protobuf field number %d", f.name, number)
-		case !identifier.MatchString(f.name):
-			return fmt.Errorf("%q is not a protobuf field identifier", f.name)
 		}
 		seen[number] = true
 		v, err := b.value(f.typ)
@@ -244,6 +296,9 @@ func (b *schemaBuilder) value(typ reflect.Type) (*valuePlan, error) {
 	v := &valuePlan{typ: typ, pointer: typ.Kind() == reflect.Pointer}
 	if v.pointer {
 		typ = typ.Elem()
+	}
+	if (typ.Kind() == reflect.Slice || typ.Kind() == reflect.Map) && hasCustomEncoding(typ) {
+		return nil, fmt.Errorf("protobuf cannot preserve the custom JSON or text encoding of %v", typ)
 	}
 	switch {
 	case typ == timeType:
@@ -324,10 +379,17 @@ func (b *schemaBuilder) nested(typ reflect.Type) (*messagePlan, error) {
 	if m := b.types[typ]; m != nil {
 		return m, nil
 	}
-	name := fmt.Sprintf("Nested%d", len(b.root.desc.NestedType)+1)
+	suffix := ""
 	if typ.Name() != "" && identifier.MatchString(typ.Name()) {
-		name += "_" + typ.Name()
+		suffix = "_" + typ.Name()
 	}
+	i := len(b.root.desc.NestedType) + 1
+	name := fmt.Sprintf("Nested%d%s", i, suffix)
+	for b.rootNames[name] {
+		i++
+		name = fmt.Sprintf("Nested%d%s", i, suffix)
+	}
+	b.rootNames[name] = true
 	m := &messagePlan{
 		name: b.root.name + "." + name,
 		desc: &pb.DescriptorProto{Name: proto.String(name)},
@@ -390,4 +452,22 @@ func mapEntryName(name string) string {
 	}
 	entry.WriteString("Entry")
 	return entry.String()
+}
+
+func protobufJSONName(name string) string {
+	var camel strings.Builder
+	upper := false
+	for i := range len(name) {
+		c := name[i]
+		if c == '_' {
+			upper = true
+			continue
+		}
+		if upper && c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		camel.WriteByte(c)
+		upper = false
+	}
+	return camel.String()
 }

@@ -6,13 +6,17 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
@@ -38,22 +42,24 @@ import (
 
 // Config configures a unary gRPC server.
 type Config struct {
-	Addr            string        // defaults to ":9090"
-	MaxRecvMsgSize  int           // bytes, zero uses the grpc-go default
-	MaxSendMsgSize  int           // bytes, zero uses the grpc-go default
-	ShutdownTimeout time.Duration // defaults to 10 seconds
-	ServerOptions   []grpc.ServerOption
-	Reflection      bool
-	TLS             *tls.Config // takes precedence over credentials in ServerOptions
-	Health          bool        // registers grpc.health.v1.Health
+	Addr                 string        // defaults to ":9090"
+	MaxRecvMsgSize       int           // bytes, zero uses the grpc-go default
+	MaxSendMsgSize       int           // bytes, zero uses the grpc-go default
+	MaxConcurrentStreams uint32        // per connection, defaults to 250
+	ShutdownTimeout      time.Duration // defaults to 10 seconds
+	ServerOptions        []grpc.ServerOption
+	Reflection           bool
+	TLS                  *tls.Config // takes precedence over credentials in ServerOptions
+	Health               bool        // registers grpc.health.v1.Health
 }
 
 // Server is the gRPC channel.
 type Server struct {
-	cfg    Config
-	server *grpc.Server
-	health *health.Server
-	files  map[string][]byte
+	attached atomic.Bool
+	cfg      Config
+	server   *grpc.Server
+	health   *health.Server
+	files    map[string][]byte
 }
 
 // New creates a gRPC channel.
@@ -63,6 +69,12 @@ func New(cfg Config) *Server {
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		cfg.ShutdownTimeout = 10 * time.Second
+	}
+	if cfg.MaxConcurrentStreams == 0 {
+		cfg.MaxConcurrentStreams = 250
+	}
+	if cfg.TLS != nil {
+		cfg.TLS = cfg.TLS.Clone()
 	}
 	cfg.ServerOptions = slices.Clone(cfg.ServerOptions)
 	return &Server{cfg: cfg}
@@ -82,6 +94,9 @@ func Proto(app App) ([]byte, error) {
 	files, err := ProtoFiles(app)
 	if err != nil {
 		return nil, err
+	}
+	if len(files) == 0 {
+		return nil, errors.New("grpc: no gRPC commands registered")
 	}
 	if len(files) == 1 {
 		for _, data := range files {
@@ -120,10 +135,20 @@ type method struct {
 type filePlan struct {
 	desc     *pb.FileDescriptorProto
 	services map[string][]*method
+	messages map[string]*method
 }
 
 // Attach compiles protobuf descriptors and registers unary services during Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
+	if !s.attached.CompareAndSwap(false, true) {
+		return errors.New("grpc: channel already attached")
+	}
+	if s.cfg.MaxRecvMsgSize < 0 || s.cfg.MaxSendMsgSize < 0 {
+		return errors.New("grpc: MaxRecvMsgSize and MaxSendMsgSize must be nonnegative")
+	}
+	if s.cfg.TLS != nil && s.cfg.TLS.MinVersion != 0 && s.cfg.TLS.MinVersion < tls.VersionTLS12 {
+		return errors.New("grpc: minimum TLS version must be TLS 1.2 or newer")
+	}
 	files := make(map[string]*filePlan)
 	var errs []error
 	for _, cmd := range b.Commands {
@@ -141,10 +166,13 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			f = newFile(pkg)
 			files[pkg] = f
 		}
+		if prev := f.messages[m.input.name]; prev != nil {
+			errs = append(errs, fmt.Errorf("%s: gRPC method %s/%s and %s/%s at %s generate the same protobuf message %q",
+				cmd.At, m.service, m.name, prev.service, prev.name, prev.cmd.At, m.input.name))
+			continue
+		}
+		f.messages[m.input.name] = m
 		f.services[m.service] = append(f.services[m.service], m)
-	}
-	if len(files) == 0 && len(errs) == 0 {
-		files[""] = newFile("")
 	}
 	resolver := descriptorResolver{files: new(protoregistry.Files)}
 	output := make(map[string][]byte, len(files))
@@ -161,7 +189,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return err
 	}
 
-	opts := slices.Clone(s.cfg.ServerOptions)
+	opts := append([]grpc.ServerOption{grpc.MaxConcurrentStreams(s.cfg.MaxConcurrentStreams)}, s.cfg.ServerOptions...)
 	if s.cfg.MaxRecvMsgSize != 0 {
 		opts = append(opts, grpc.MaxRecvMsgSize(s.cfg.MaxRecvMsgSize))
 	}
@@ -184,6 +212,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 				desc.Methods = append(desc.Methods, grpc.MethodDesc{MethodName: m.name, Handler: m.handle})
 			}
 			server.RegisterService(desc, s)
+			if s.health != nil {
+				s.health.SetServingStatus(name, healthpb.HealthCheckResponse_SERVING)
+			}
 		}
 	}
 	if s.cfg.Reflection {
@@ -237,6 +268,7 @@ func newFile(pkg string) *filePlan {
 	return &filePlan{
 		desc:     &pb.FileDescriptorProto{Name: proto.String(name), Package: proto.String(pkg), Syntax: proto.String("proto3")},
 		services: make(map[string][]*method),
+		messages: make(map[string]*method),
 	}
 }
 
@@ -289,6 +321,9 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	return s.ServeListener(ctx, listener)
 }
 
+// ErrShutdownTimeout indicates that graceful shutdown expired and the server was stopped.
+var ErrShutdownTimeout = errors.New("grpc: shutdown timed out")
+
 // ServeListener serves a built channel on listener until shutdown or a listener error.
 func (s *Server) ServeListener(ctx context.Context, listener net.Listener) error {
 	if s.server == nil {
@@ -296,6 +331,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener) error
 	}
 	exited := make(chan struct{})
 	drained := make(chan struct{})
+	timedOut := false
 	go func() {
 		defer close(drained)
 		select {
@@ -319,12 +355,16 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener) error
 		select {
 		case <-done:
 		case <-timer.C:
+			timedOut = true
 			s.server.Stop()
 		}
 	}()
 	err := s.server.Serve(listener)
 	close(exited)
 	<-drained
+	if timedOut {
+		return ErrShutdownTimeout
+	}
 	if errors.Is(err, grpc.ErrServerStopped) && ctx.Err() != nil {
 		return nil
 	}
@@ -343,15 +383,36 @@ func (m *method) handle(service any, ctx context.Context, decode func(any) error
 	if interceptor == nil {
 		return m.run(ctx, in)
 	}
-	return interceptor(ctx, in, &grpc.UnaryServerInfo{
+	out, err := interceptor(ctx, in, &grpc.UnaryServerInfo{
 		Server: service, FullMethod: "/" + m.service + "/" + m.name,
 	}, func(ctx context.Context, req any) (any, error) {
 		in, ok := req.(*dynamicpb.Message)
 		if !ok || in == nil || in.Descriptor() != m.request {
+			slog.ErrorContext(ctx, "gRPC interceptor passed an invalid request", "command", m.cmd.String(), "type", fmt.Sprintf("%T", req))
 			return nil, status.Error(codes.Internal, "internal error")
 		}
 		return m.run(ctx, in)
 	})
+	if code := status.Code(err); code == codes.Internal || code == codes.Unknown {
+		slog.ErrorContext(ctx, "gRPC interceptor failed", "command", m.cmd.String(), "error", err)
+	}
+	return out, err
+}
+
+var metadataKey = regexp.MustCompile(`^[0-9a-z_.-]+$`)
+
+func validMetadata(name, value string) bool {
+	if !metadataKey.MatchString(name) {
+		return false
+	}
+	if !strings.HasSuffix(name, "-bin") {
+		for i := range len(value) {
+			if value[i] < 0x20 || value[i] > 0x7E {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
@@ -385,6 +446,11 @@ func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
 			return v, len(v) != 0
 		},
 		ResponseHeader: func(name, value string, add bool) {
+			name = strings.ToLower(name)
+			if !validMetadata(name, value) {
+				slog.WarnContext(ctx, "ignoring invalid gRPC response metadata", "command", m.cmd.String(), "key", name)
+				return
+			}
 			headersMu.Lock()
 			defer headersMu.Unlock()
 			if outgoing == nil {
@@ -403,11 +469,14 @@ func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
 	headersMu.Unlock()
 	if len(headers) > 0 {
 		if headerErr := grpc.SetHeader(ctx, headers); headerErr != nil {
-			return nil, status.Error(codes.Internal, "internal error")
+			slog.ErrorContext(ctx, "gRPC response headers failed", "command", m.cmd.String(), "error", headerErr)
+			if err == nil {
+				return nil, status.Error(codes.Internal, "internal error")
+			}
 		}
 	}
 	if err != nil {
-		return nil, rpcError(err)
+		return nil, rpcError(ctx, err)
 	}
 	reply := dynamicpb.NewMessage(m.response)
 	if len(m.output.fields) == 0 {
@@ -421,6 +490,7 @@ func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
 		value = value.Elem()
 	}
 	if err := encodeMessage(reply, m.output, value, 0); err != nil {
+		slog.ErrorContext(ctx, "gRPC response encoding failed", "command", m.cmd.String(), "error", err)
 		return nil, status.Error(codes.Internal, "internal error")
 	}
 	return reply, nil
@@ -435,14 +505,34 @@ var errorCodes = map[core.Category]codes.Code{
 	core.CategoryLimited:         codes.ResourceExhausted,
 	core.CategoryUnavailable:     codes.Unavailable,
 	core.CategoryTimeout:         codes.DeadlineExceeded,
+	core.CategoryInternal:        codes.Internal,
 }
 
-func rpcError(err error) error {
+func rpcError(ctx context.Context, err error) error {
 	e, ok := errors.AsType[*core.Error](err)
 	if !ok || e == nil || errorCodes[e.Category] == codes.OK {
 		return status.Error(codes.Internal, "internal error")
 	}
 	st := status.New(errorCodes[e.Category], e.Message)
+	info := &errdetails.ErrorInfo{Reason: e.Code, Domain: "gowuwu"}
+	for _, f := range e.Body() {
+		value := e.Value(f)
+		var encoded string
+		if value.Kind() == reflect.String && utf8.ValidString(value.String()) {
+			encoded = value.String()
+		} else {
+			data, err := channel.MarshalJSON(value.Interface())
+			if err != nil {
+				slog.ErrorContext(ctx, "gRPC error detail encoding failed", "code", e.Code, "field", f.Name, "error", err)
+				continue
+			}
+			encoded = string(data)
+		}
+		if info.Metadata == nil {
+			info.Metadata = make(map[string]string)
+		}
+		info.Metadata[f.Name] = encoded
+	}
 	if len(e.Fields) != 0 {
 		detail := &errdetails.BadRequest{}
 		for _, field := range e.Fields {
@@ -453,6 +543,11 @@ func rpcError(err error) error {
 		if withDetails, err := st.WithDetails(detail); err == nil {
 			st = withDetails
 		}
+	}
+	if withDetails, err := st.WithDetails(info); err == nil {
+		st = withDetails
+	} else {
+		slog.ErrorContext(ctx, "gRPC error details failed", "code", e.Code, "error", err)
 	}
 	return st.Err()
 }

@@ -4,7 +4,8 @@ package ops
 import (
 	"context"
 	"log/slog"
-	"sync/atomic"
+	"sync"
+	"time"
 
 	"github.com/gowuwu/gowuwu/core"
 )
@@ -35,11 +36,25 @@ func cronLogMiddleware(ctx context.Context, _ core.NoInput, next core.Next) core
 	return err
 }
 
+// limitWindow is how long maxCalls lasts before the count starts again.
+const limitWindow = time.Minute
+
 func limitMiddleware(maxCalls int) func(context.Context, core.NoInput, core.Next) core.Err[TooManyCalls] {
-	var calls atomic.Int64
+	var (
+		mu    sync.Mutex
+		calls int
+		start time.Time
+	)
 	return func(ctx context.Context, _ core.NoInput, next core.Next) core.Err[TooManyCalls] {
-		if calls.Add(1) > int64(maxCalls) {
-			return TooManyCalls{RetryAfter: 60, Max: maxCalls}
+		mu.Lock()
+		if now := time.Now(); now.Sub(start) >= limitWindow {
+			start, calls = now, 0
+		}
+		calls++
+		over := calls > maxCalls
+		mu.Unlock()
+		if over {
+			return TooManyCalls{RetryAfter: int(limitWindow.Seconds()), Max: maxCalls}
 		}
 		return next(ctx)
 	}
@@ -51,7 +66,7 @@ func (o *Ops[S]) WithLog() *S { return o.With(logMiddleware) }
 // WithCronLog adds cron-scoped execution logging middleware.
 func (o *Ops[S]) WithCronLog() *S { return o.WithCron(cronLogMiddleware) }
 
-// WithLimit adds call-count limiting middleware.
+// WithLimit allows maxCalls calls per minute.
 func (o *Ops[S]) WithLimit(maxCalls int) *S { return o.With(limitMiddleware(maxCalls)) }
 
 // WithOps adds both logging and call limiting via Chain.

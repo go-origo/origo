@@ -81,6 +81,11 @@ func TestColorCodeAndIsDarkBackground(t *testing.T) {
 		{"#3af", "\x1b[38;2;51;170;255m"},
 		{"99", "\x1b[38;5;99m"},
 		{"\x1b[38;5;42m", "\x1b[38;5;42m"},
+		{"\x1b[m", "\x1b[m"},
+		{"\x1b[2J", ""},
+		{"\x1b[31m\x1b]0;pwned\a", ""},
+		{"\x1b[31", ""},
+		{"\x1b]8;;http://x\a", ""},
 		{"", ""},
 		{"#zzzzzz", ""},
 		{"256", ""},
@@ -106,5 +111,39 @@ func TestColorCodeAndIsDarkBackground(t *testing.T) {
 	t.Setenv("COLORFGBG", "bad")
 	if !IsDarkBackground() {
 		t.Fatal("invalid COLORFGBG should fall back to dark background")
+	}
+}
+
+func TestSanitize(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"plain text", "plain text"},
+		{"héllo 世界", "héllo 世界"},
+		{"red\x1b[31mtext\x1b[0m", "redtext"},
+		{"clear\x1b[2J\x1b[H", "clear"},
+		{"title\x1b]0;pwned\aafter", "titleafter"},
+		{"link\x1b]8;;http://evil\x1b\\x\x1b]8;;\x1b\\", "linkx"},
+		{"a\nb\rc\td\x00e\x7f", "abcde"},
+		{"c1\u009b31m", "c131m"},
+		{"bad\xffutf8", "badutf8"},
+		{"trailing\x1b", "trailing"},
+		{"unterminated\x1b[31", "unterminated"},
+		{"esc\x1bcx", "escx"},
+	} {
+		if got := Sanitize(tc.in); got != tc.want {
+			t.Errorf("Sanitize(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestBoxSplitsEmbeddedNewlines(t *testing.T) {
+	box := Box([][]string{{"title"}, {"first line\nsecond, longer line"}}, false)
+	lines := strings.Split(strings.TrimSuffix(box, "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("box lines = %d:\n%s", len(lines), box)
+	}
+	for i, line := range lines {
+		if VisibleLen(line) != VisibleLen(lines[0]) {
+			t.Fatalf("line %d misaligned: %q", i, line)
+		}
 	}
 }

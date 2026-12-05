@@ -29,6 +29,8 @@ var builtinRules = map[string]struct{}{
 	"ltefield": {},
 }
 
+const prereleaseIdentifier = `(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
+
 var (
 	uuidRule     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 	alphaRule    = regexp.MustCompile(`^[a-zA-Z]+$`)
@@ -36,7 +38,7 @@ var (
 	numericRule  = regexp.MustCompile(`^[0-9]+$`)
 	e164Rule     = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
 	// Strict SemVer 2.0.0 without a leading "v" prefix.
-	semverRule   = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	semverRule   = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 	hexcolorRule = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 )
 
@@ -52,7 +54,7 @@ func readRules(tag reflect.StructTag) []rule {
 }
 
 type customRule struct {
-	t     reflect.Type
+	at    string
 	check func(v any, arg string) error
 }
 
@@ -60,6 +62,10 @@ type compiledRule struct {
 	rule
 	deref          int
 	number         float64
+	iBound         int64
+	uBound         uint64
+	hasIBound      bool
+	hasUBound      bool
 	length         int
 	duration       time.Duration
 	options        []string
@@ -82,11 +88,11 @@ func indirectType(t reflect.Type) reflect.Type {
 	return t
 }
 
-func compileRule(r rule, t reflect.Type, rules map[string]customRule) (compiledRule, error) {
+func compileRule(r rule, t reflect.Type, rules map[string]map[reflect.Type]customRule) (compiledRule, error) {
 	return compileRuleWithParent(nil, Field{Type: t}, r, rules)
 }
 
-func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules map[string]customRule) (compiledRule, error) {
+func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules map[string]map[reflect.Type]customRule) (compiledRule, error) {
 	t := self.Type
 	out := compiledRule{rule: r, otherSingleIdx: -1}
 	base := indirectType(t)
@@ -129,6 +135,14 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			out.number, err = strconv.ParseFloat(r.arg, 64)
 			if err != nil || math.IsNaN(out.number) || math.IsInf(out.number, 0) {
 				return out, fmt.Errorf("%s needs a finite number", r.name)
+			}
+			switch k := base.Kind(); {
+			case k >= reflect.Int && k <= reflect.Int64:
+				out.iBound, err = strconv.ParseInt(r.arg, 10, 64)
+				out.hasIBound = err == nil
+			case k >= reflect.Uint && k <= reflect.Uintptr:
+				out.uBound, err = strconv.ParseUint(strings.TrimPrefix(r.arg, "+"), 10, 64)
+				out.hasUBound = err == nil
 			}
 		}
 		prefix := map[string]string{
@@ -267,16 +281,20 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 		}
 		out.message = prefix[r.name] + out.otherName
 	default:
-		c, ok := rules[r.name]
-		if !ok {
+		byType := rules[r.name]
+		if byType == nil {
 			return out, fmt.Errorf("unknown rule %q", r.name)
 		}
-		switch c.t {
-		case t:
+		c, ok := byType[t]
+		if ok {
 			out.deref = 0
-		case base:
-		default:
-			return out, fmt.Errorf("the rule %q is for %v, not %v", r.name, c.t, t)
+		} else if c, ok = byType[base]; !ok {
+			types := make([]string, 0, len(byType))
+			for typ := range byType {
+				types = append(types, typ.String())
+			}
+			slices.Sort(types)
+			return out, fmt.Errorf("the rule %q is for %s, not %v", r.name, strings.Join(types, ", "), t)
 		}
 		out.custom = c.check
 	}
@@ -431,21 +449,27 @@ func (r compiledRule) matches(v reflect.Value) bool {
 		case v.Kind() == reflect.Slice || v.Kind() == reflect.Array:
 			return within(r.name, v.Len(), r.length)
 		case v.CanInt():
+			if r.hasIBound {
+				return within(r.name, v.Int(), r.iBound)
+			}
 			return within(r.name, float64(v.Int()), r.number)
 		case v.CanUint():
+			if r.hasUBound {
+				return within(r.name, v.Uint(), r.uBound)
+			}
 			return within(r.name, float64(v.Uint()), r.number)
 		default:
 			return within(r.name, v.Float(), r.number)
 		}
 	case "unique":
 		n := v.Len()
-		if n <= 1 {
+		if n == 0 {
 			return true
 		}
 		seen := make(map[any]struct{}, n)
 		for i := range n {
 			elem := v.Index(i)
-			if elem.Kind() == reflect.Interface && !elem.IsNil() && !elem.Elem().Type().Comparable() {
+			if !elem.Comparable() {
 				return false
 			}
 			key := elem.Interface()
@@ -546,9 +570,9 @@ func (r compiledRule) matchesCrossField(lhs, rhs reflect.Value) bool {
 	default:
 		switch r.name {
 		case "eqfield":
-			return lhs.Interface() == rhs.Interface()
+			return lhs.Comparable() && rhs.Comparable() && lhs.Interface() == rhs.Interface()
 		case "nefield":
-			return lhs.Interface() != rhs.Interface()
+			return lhs.Comparable() && rhs.Comparable() && lhs.Interface() != rhs.Interface()
 		}
 		return false
 	}
@@ -599,7 +623,7 @@ func (s *shared) compileValueValidation(t reflect.Type, seen map[reflect.Type]*v
 		return v, nil
 	}
 	switch t.Kind() {
-	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Struct:
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map, reflect.Struct:
 	default:
 		return nil, nil
 	}
@@ -658,16 +682,27 @@ func (s *shared) compileStructValidation(root, t reflect.Type, at []int, seen ma
 }
 
 type pathSeg struct {
-	field string
-	index int // >= 0 formats as [index]; < 0 formats field (with leading dot when non-root)
+	field  string
+	index  int // >= 0 formats as [index]; < 0 formats field (with leading dot when non-root)
+	mapKey bool
 }
 
 func formatPath(path []pathSeg) string {
-	if len(path) == 1 && path[0].index < 0 {
+	if len(path) == 1 && path[0].index < 0 && !path[0].mapKey {
 		return path[0].field
 	}
 	var b strings.Builder
 	for i, seg := range path {
+		if seg.mapKey {
+			b.WriteByte('[')
+			if seg.field == "" || strings.ContainsAny(seg.field, ".[]\"\\") {
+				b.WriteString(strconv.Quote(seg.field))
+			} else {
+				b.WriteString(seg.field)
+			}
+			b.WriteByte(']')
+			continue
+		}
 		if seg.index >= 0 {
 			b.WriteByte('[')
 			b.WriteString(strconv.Itoa(seg.index))
@@ -682,25 +717,41 @@ func formatPath(path []pathSeg) string {
 	return b.String()
 }
 
-func (p inputChannel) validate(v reflect.Value) error {
-	var bad []FieldError
-	var active map[validationVisit]bool
-	var pathBuf [8]pathSeg
-	for _, f := range p.validation {
-		pathBuf[0] = pathSeg{field: f.name, index: -1}
-		f.check(v, pathBuf[:1], &bad, &active)
-	}
-	return ValidationErrors(bad...)
+const (
+	maxValidationErrors = 64
+	maxValidationDepth  = 64
+)
+
+type validationState struct {
+	bad    []FieldError
+	active map[validationVisit]struct{}
+	passed map[validationVisit]struct{}
 }
 
-func (f fieldValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldError, active *map[validationVisit]bool) {
+func (p inputChannel) validate(v reflect.Value, origin *Info) error {
+	var state validationState
+	var pathBuf [8]pathSeg
+	for _, f := range p.validation {
+		if len(state.bad) >= maxValidationErrors {
+			break
+		}
+		pathBuf[0] = pathSeg{field: f.name, index: -1}
+		f.check(v, pathBuf[:1], 0, &state)
+	}
+	return validationErrors(origin, state.bad...)
+}
+
+func (f fieldValidation) check(v reflect.Value, path []pathSeg, depth int, state *validationState) {
+	if len(state.bad) >= maxValidationErrors {
+		return
+	}
 	parent := v
 	v = fieldAt(v, f.singleIdx, f.index)
 	for _, r := range f.rules {
 		switch r.name {
 		case "required":
 			if v.IsZero() {
-				*bad = append(*bad, FieldError{formatPath(path), "is required"})
+				state.bad = append(state.bad, FieldError{formatPath(path), "is required"})
 				return
 			}
 		case "omitempty":
@@ -715,7 +766,7 @@ func (f fieldValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldErro
 			switch {
 			case r.custom != nil:
 				if err := r.custom(value.Interface(), r.arg); err != nil {
-					*bad = append(*bad, FieldError{formatPath(path), err.Error()})
+					state.bad = append(state.bad, FieldError{formatPath(path), err.Error()})
 					return
 				}
 			case len(r.otherIndex) > 0:
@@ -724,72 +775,133 @@ func (f fieldValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldErro
 					continue
 				}
 				if !r.matchesCrossField(value, otherVal) {
-					*bad = append(*bad, FieldError{formatPath(path), r.message})
+					state.bad = append(state.bad, FieldError{formatPath(path), r.message})
 					return
 				}
 			case !r.matches(value):
-				*bad = append(*bad, FieldError{formatPath(path), r.message})
+				state.bad = append(state.bad, FieldError{formatPath(path), r.message})
 				return
 			}
 		}
 	}
 	if f.nested != nil {
-		f.nested.check(v, path, bad, active)
+		f.nested.check(v, path, depth, state)
 	}
 }
 
 type validationVisit struct {
-	plan *valueValidation
-	ptr  uintptr
-	len  int
+	typ   reflect.Type
+	ptr   uintptr
+	len   int
+	depth int
 }
 
-func (p *valueValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldError, active *map[validationVisit]bool) {
+func (p *valueValidation) check(v reflect.Value, path []pathSeg, depth int, state *validationState) {
+	if len(state.bad) >= maxValidationErrors {
+		return
+	}
+	if depth >= maxValidationDepth {
+		state.bad = append(state.bad, FieldError{formatPath(path), "exceeds maximum validation depth"})
+		return
+	}
 	switch v.Kind() {
-	case reflect.Pointer, reflect.Slice:
+	case reflect.Pointer, reflect.Slice, reflect.Map:
 		if v.IsNil() {
 			return
 		}
-		visit := validationVisit{plan: p, ptr: v.Pointer()}
+		visit := validationVisit{typ: v.Type(), ptr: v.Pointer()}
 		if v.Kind() == reflect.Slice {
 			visit.len = v.Len()
 		}
-		if (*active)[visit] {
+		if _, active := state.active[visit]; active {
 			return
 		}
-		if *active == nil {
-			*active = map[validationVisit]bool{}
+		// A pass at one depth does not establish that the node fits at a deeper path.
+		memo := visit
+		memo.depth = depth
+		if _, passed := state.passed[memo]; passed {
+			return
 		}
-		(*active)[visit] = true
-		p.checkChildren(v, path, bad, active)
-		delete(*active, visit)
+		if state.active == nil {
+			state.active = make(map[validationVisit]struct{})
+		}
+		state.active[visit] = struct{}{}
+		before := len(state.bad)
+		p.checkChildren(v, path, depth+1, state)
+		delete(state.active, visit)
+		if len(state.bad) == before {
+			if state.passed == nil {
+				state.passed = make(map[validationVisit]struct{})
+			}
+			state.passed[memo] = struct{}{}
+		}
 	default:
-		p.checkChildren(v, path, bad, active)
+		p.checkChildren(v, path, depth+1, state)
 	}
 }
 
-func (p *valueValidation) checkChildren(v reflect.Value, path []pathSeg, bad *[]FieldError, active *map[validationVisit]bool) {
+func (p *valueValidation) checkChildren(v reflect.Value, path []pathSeg, depth int, state *validationState) {
 	switch v.Kind() {
 	case reflect.Pointer:
-		p.elem.check(v.Elem(), path, bad, active)
+		p.elem.check(v.Elem(), path, depth, state)
 	case reflect.Slice, reflect.Array:
 		for i := range v.Len() {
-			p.elem.check(v.Index(i), append(path, pathSeg{index: i}), bad, active)
+			if len(state.bad) >= maxValidationErrors {
+				break
+			}
+			p.elem.check(v.Index(i), append(path, pathSeg{index: i}), depth, state)
+		}
+	case reflect.Map:
+		for _, entry := range sortedValidationEntries(v) {
+			if len(state.bad) >= maxValidationErrors {
+				break
+			}
+			p.elem.check(entry.value, append(path, pathSeg{field: entry.name, index: -1, mapKey: true}), depth, state)
 		}
 	case reflect.Struct:
 		for _, f := range p.fields {
-			f.check(v, append(path, pathSeg{field: f.name, index: -1}), bad, active)
+			if len(state.bad) >= maxValidationErrors {
+				break
+			}
+			f.check(v, append(path, pathSeg{field: f.name, index: -1}), depth, state)
 		}
 	}
 }
 
-func (p inputChannel) validateHook(ctx context.Context, in inValidator) error {
+type validationEntry struct {
+	name, order string
+	value       reflect.Value
+}
+
+func sortedValidationEntries(v reflect.Value) []validationEntry {
+	entries := make([]validationEntry, 0, v.Len())
+	for key, value := range v.Seq2() {
+		entry := validationEntry{value: value}
+		if key.Kind() == reflect.String {
+			entry.name = key.String()
+		} else {
+			k := key.Interface()
+			entry.name = fmt.Sprint(k)
+			entry.order = fmt.Sprintf("%T:%#v", k, k)
+		}
+		entries = append(entries, entry)
+	}
+	slices.SortFunc(entries, func(a, b validationEntry) int {
+		if order := strings.Compare(a.name, b.name); order != 0 {
+			return order
+		}
+		return strings.Compare(a.order, b.order)
+	})
+	return entries
+}
+
+func (p inputChannel) validateHook(ctx context.Context, in inValidator, origin *Info) error {
 	err := in.Validate(ctx)
 	if err == nil {
 		return nil
 	}
 	var bad []FieldError
-	if !collectFieldErrors(err, &bad) || len(bad) == 0 {
+	if !collectFieldErrors(err, &bad, origin) || len(bad) == 0 {
 		return err
 	}
 	for i, field := range bad {
@@ -800,10 +912,10 @@ func (p inputChannel) validateHook(ctx context.Context, in inValidator) error {
 			}
 		}
 	}
-	return ValidationErrors(bad...)
+	return validationErrors(origin, bad...)
 }
 
-func collectFieldErrors(err error, bad *[]FieldError) bool {
+func collectFieldErrors(err error, bad *[]FieldError, origin *Info) bool {
 	switch e := err.(type) {
 	case FieldError:
 		*bad = append(*bad, e)
@@ -813,18 +925,18 @@ func collectFieldErrors(err error, bad *[]FieldError) bool {
 		}
 		*bad = append(*bad, *e)
 	case *Error:
-		if e == nil || !e.builtin || e.Category != CategoryInvalid || e.Code != "invalid_input" || len(e.Fields) == 0 {
+		if e == nil || !e.builtin || e.Category != CategoryInvalid || e.Code != "invalid_input" || len(e.Fields) == 0 || e.origin != nil && e.origin != origin {
 			return false
 		}
 		*bad = append(*bad, e.Fields...)
 	case interface{ Unwrap() []error }:
 		for _, child := range e.Unwrap() {
-			if child != nil && !collectFieldErrors(child, bad) {
+			if child != nil && !collectFieldErrors(child, bad, origin) {
 				return false
 			}
 		}
 	case interface{ Unwrap() error }:
-		return collectFieldErrors(e.Unwrap(), bad)
+		return collectFieldErrors(e.Unwrap(), bad, origin)
 	default:
 		return false
 	}

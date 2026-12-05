@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -30,6 +31,7 @@ const (
 	closeTooBig      = 1009
 
 	maxControlPayload = 125
+	maxFragments      = 1024
 	acceptGUID        = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 	finBit  = 0x80
@@ -57,7 +59,10 @@ var (
 // inflate decompresses one permessage-deflate message, failing once it exceeds limit bytes.
 func inflate(p []byte, limit int64) ([]byte, error) {
 	fr := flateReaders.Get().(io.ReadCloser)
-	defer flateReaders.Put(fr)
+	defer func() {
+		_ = fr.(flate.Resetter).Reset(strings.NewReader(""), nil)
+		flateReaders.Put(fr)
+	}()
 	_ = fr.(flate.Resetter).Reset(io.MultiReader(bytes.NewReader(p), bytes.NewReader(deflateEnd)), nil)
 	var out bytes.Buffer
 	n, err := out.ReadFrom(io.LimitReader(fr, limit+1))
@@ -77,6 +82,7 @@ func deflate(p []byte) []byte {
 	fw.Reset(&out)
 	_, _ = fw.Write(p)
 	_ = fw.Flush()
+	fw.Reset(io.Discard)
 	flateWriters.Put(fw)
 	return bytes.TrimSuffix(out.Bytes(), []byte(deflateTail))
 }
@@ -123,12 +129,17 @@ func (c *conn) stop() {
 // It answers pings and the close handshake.
 func (c *conn) readMessage() (byte, []byte, error) {
 	var (
-		msg        []byte
-		msgOp      byte
-		compressed bool
+		msg         []byte
+		msgOp       byte
+		compressed  bool
+		msgDeadline time.Time
+		fragments   int
 	)
 	for {
-		fin, rsv1, op, payload, err := c.readFrame(c.maxMessage - int64(len(msg)))
+		if !msgDeadline.IsZero() && !time.Now().Before(msgDeadline) {
+			return 0, nil, &closeError{closeGoingAway, "fragment assembly timeout"}
+		}
+		fin, rsv1, op, payload, err := c.readFrame(c.maxMessage-int64(len(msg)), msgDeadline)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -147,9 +158,17 @@ func (c *conn) readMessage() (byte, []byte, error) {
 				return 0, nil, &closeError{closeProtocol, "expected a continuation frame"}
 			}
 			msgOp, compressed, msg = op, rsv1, payload
+			fragments = 1
+			if !fin && c.idleTimeout > 0 {
+				msgDeadline = time.Now().Add(c.idleTimeout)
+			}
 		case opContinuation:
 			if msgOp == 0 {
 				return 0, nil, &closeError{closeProtocol, "unexpected continuation frame"}
+			}
+			fragments++
+			if fragments > maxFragments {
+				return 0, nil, &closeError{closeTooBig, "too many fragments"}
 			}
 			msg = append(msg, payload...)
 		default:
@@ -172,10 +191,13 @@ func (c *conn) readMessage() (byte, []byte, error) {
 
 // readFrame reads one client frame. limit bounds data frame payloads. RSV1 marks a compressed
 // message and is only valid on its first frame, once permessage-deflate is negotiated.
-func (c *conn) readFrame(limit int64) (fin, rsv1 bool, op byte, payload []byte, err error) {
+func (c *conn) readFrame(limit int64, deadline time.Time) (fin, rsv1 bool, op byte, payload []byte, err error) {
 	c.dmu.Lock()
 	if !c.stopped && c.idleTimeout > 0 {
-		_ = c.nc.SetReadDeadline(time.Now().Add(c.idleTimeout))
+		if deadline.IsZero() {
+			deadline = time.Now().Add(c.idleTimeout)
+		}
+		_ = c.nc.SetReadDeadline(deadline)
 	}
 	c.dmu.Unlock()
 	var h [8]byte
@@ -183,6 +205,9 @@ func (c *conn) readFrame(limit int64) (fin, rsv1 bool, op byte, payload []byte, 
 		return false, false, 0, nil, err
 	}
 	fin, rsv1, op = h[0]&finBit != 0, h[0]&rsv1Bit != 0, h[0]&0x0F
+	if op > opBinary && (op < opClose || op > opPong) {
+		return false, false, 0, nil, &closeError{closeProtocol, "unknown opcode"}
+	}
 	if h[0]&0x30 != 0 || rsv1 && (!c.deflate || op != opText && op != opBinary) {
 		return false, false, 0, nil, &closeError{closeProtocol, "reserved bits are set"}
 	}
@@ -196,12 +221,15 @@ func (c *conn) readFrame(limit int64) (fin, rsv1 bool, op byte, payload []byte, 
 			return false, false, 0, nil, err
 		}
 		n = uint64(binary.BigEndian.Uint16(h[:2]))
+		if n < 126 {
+			return false, false, 0, nil, &closeError{closeProtocol, "invalid payload length"}
+		}
 	case 127:
 		if _, err := io.ReadFull(c.br, h[:8]); err != nil {
 			return false, false, 0, nil, err
 		}
 		n = binary.BigEndian.Uint64(h[:8])
-		if n>>63 != 0 {
+		if n <= 0xFFFF || n>>63 != 0 {
 			return false, false, 0, nil, &closeError{closeProtocol, "invalid payload length"}
 		}
 	}
@@ -293,6 +321,10 @@ func (c *conn) writeLocked(op byte, payload []byte) error {
 	}
 	bufs := net.Buffers{h[:n], payload}
 	_, err := bufs.WriteTo(c.nc)
+	if err != nil {
+		c.closed = true
+		_ = c.nc.Close()
+	}
 	return err
 }
 

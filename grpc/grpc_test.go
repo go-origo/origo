@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -191,8 +192,12 @@ func TestUnary(t *testing.T) {
 				return
 			}
 			details := status.Convert(err).Details()
-			if len(details) != 1 {
+			if len(details) != 2 {
 				t.Fatalf("details = %v", details)
+			}
+			info, ok := details[1].(*errdetails.ErrorInfo)
+			if !ok || info.GetReason() != "invalid_input" || info.GetDomain() != "gowuwu" {
+				t.Errorf("details = %v, want invalid_input", details)
 			}
 			bad, ok := details[0].(*errdetails.BadRequest)
 			if !ok || len(bad.FieldViolations) != 1 || bad.FieldViolations[0].Field != tc.field {
@@ -253,6 +258,14 @@ func TestErrorCodes(t *testing.T) {
 			if st.Code() != want || (want == codes.Internal && st.Message() != "internal error") {
 				t.Errorf("status = %v, want %s", st, want)
 			}
+			details := st.Details()
+			if len(details) != 1 {
+				t.Fatalf("details = %v", details)
+			}
+			info, ok := details[0].(*errdetails.ErrorInfo)
+			if !ok || info.Domain != "gowuwu" || info.Reason == "" {
+				t.Errorf("details = %v", details)
+			}
 		})
 	}
 }
@@ -284,6 +297,22 @@ func TestBuildRejects(t *testing.T) {
 		{"unsupported", "unsupported protobuf type", registerResponseAt[struct {
 			A complex128
 		}]("test.Service/Get")},
+		{"JSON name collision", "share JSON name", registerResponseAt[struct {
+			First  int `json:"user_id"`
+			Second int `json:"userId"`
+		}]("test.Service/Get")},
+		{"map entry collision", "protobuf map field", registerResponseAt[struct {
+			First  map[string]string `json:"things"`
+			Second map[string]string `json:"Things"`
+		}]("test.Service/Get")},
+		{"custom root output", "custom JSON or text encoding", registerResponseAt[*customStruct]("test.Service/Get")},
+		{"custom nested output", "custom JSON or text encoding", registerResponseAt[struct {
+			Data *customStruct
+		}]("test.Service/Get")},
+		{"opaque struct", "opaque struct", registerResponseAt[struct {
+			Data *sync.Mutex
+		}]("test.Service/Get")},
+		{"custom collection", "custom JSON or text encoding", registerResponseAt[customSlice]("test.Service/Get")},
 		{"unsupported recursive slice", "unsupported protobuf collection element", registerResponseAt[recursiveSlice]("test.Service/Get")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -428,5 +457,96 @@ func TestIgnoresCommandsWithoutGRPCAddress(t *testing.T) {
 	app.CLI("other").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type customStruct struct {
+	Value string
+}
+
+func (*customStruct) UnmarshalText([]byte) error { return nil }
+
+type customSlice []int
+
+func (customSlice) MarshalJSON() ([]byte, error) { return []byte(`[]`), nil }
+
+func TestCollidingRPCMessages(t *testing.T) {
+	app := core.New(testApp{}, New(Config{}))
+	f := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
+	a := app.GRPC("test.User_Admin/Get").Command(f)
+	b := app.GRPC("test.User/Admin_Get").Command(f)
+	err := app.Build()
+	if err == nil || !strings.Contains(err.Error(), a.Info().At) || !strings.Contains(err.Error(), b.Info().At) ||
+		!strings.Contains(err.Error(), "same protobuf message") {
+		t.Fatalf("Build = %v", err)
+	}
+}
+
+func TestNoCommands(t *testing.T) {
+	app := core.New(testApp{}, New(Config{}))
+	if data, err := Proto(app); err == nil || err.Error() != "grpc: no gRPC commands registered" || data != nil {
+		t.Fatalf("Proto = %q, %v", data, err)
+	}
+	if files, err := ProtoFiles(app); err != nil || len(files) != 0 {
+		t.Fatalf("ProtoFiles = %v, %v", files, err)
+	}
+}
+
+func TestAttachTwice(t *testing.T) {
+	s := New(Config{})
+	if err := core.New(testApp{}, s).Build(); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.New(testApp{}, s).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
+		t.Fatalf("second Build = %v", err)
+	}
+}
+
+type orderConflict struct {
+	core.Conflict[orderConflict]
+	Name string `json:"name"`
+	IDs  []int  `json:"ids"`
+}
+
+func TestResponseMetadataAndErrorInfo(t *testing.T) {
+	interceptor := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+		if strings.HasSuffix(info.FullMethod, "/NoHeaderStream") {
+			ctx = grpc.NewContextWithServerTransportStream(ctx, nil)
+		}
+		return next(ctx, req)
+	}
+	s := New(Config{ServerOptions: []grpc.ServerOption{grpc.UnaryInterceptor(interceptor)}})
+	app := core.New(testApp{}, s)
+	api := app.GRPC("test.Service").Branch()
+	f := func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[orderConflict]) {
+		core.SetResponseHeader(ctx, "X-ID", "good")
+		core.AddResponseHeader(ctx, "X-ID", "bad	value")
+		core.SetResponseHeader(ctx, "X!Invalid", "ignored")
+		core.SetResponseHeader(ctx, "X-Plain", "café")
+		core.SetResponseHeader(ctx, "X-Binary-Bin", "café")
+		return core.NoOutput{}, orderConflict{Name: "ada", IDs: []int{1, 2}}
+	}
+	api.GRPC("Metadata").Command(f)
+	api.GRPC("NoHeaderStream").Command(f)
+	cc := connect(t, app, s)
+	for _, method := range []string{"Metadata", "NoHeaderStream"} {
+		t.Run(method, func(t *testing.T) {
+			var headers metadata.MD
+			err := cc.Invoke(t.Context(), "/test.Service/"+method, &emptypb.Empty{}, &emptypb.Empty{}, grpc.Header(&headers))
+			st := status.Convert(err)
+			if st.Code() != codes.AlreadyExists || len(st.Details()) != 1 {
+				t.Fatalf("status = %v", st)
+			}
+			info, ok := st.Details()[0].(*errdetails.ErrorInfo)
+			if !ok || info.GetReason() != "order_conflict" || info.GetDomain() != "gowuwu" ||
+				!reflect.DeepEqual(info.GetMetadata(), map[string]string{"name": "ada", "ids": "[1,2]"}) {
+				t.Errorf("details = %v", st.Details())
+			}
+			if method == "Metadata" && (!reflect.DeepEqual(headers.Get("x-id"), []string{"good"}) ||
+				len(headers.Get("x!invalid")) != 0 || len(headers.Get("x-plain")) != 0 ||
+				!reflect.DeepEqual(headers.Get("x-binary-bin"), []string{"café"})) {
+				t.Errorf("headers = %v", headers)
+			}
+		})
 	}
 }

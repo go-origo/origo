@@ -35,6 +35,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gowuwu/gowuwu/core"
@@ -44,7 +45,7 @@ import (
 // Config configures the WebSocket channel. Zero values select the defaults.
 type Config struct {
 	Path            string        // route on the web server; default "/ws", "-" mounts nothing
-	AllowedOrigins  []string      // accepted besides localhost, 127.0.0.1 and ::1 when Origin is sent
+	AllowedOrigins  []string      // additional permitted HTTP origins
 	MaxMessageBytes int64         // default 1 MiB, across fragments
 	MaxInFlight     int           // concurrent calls per connection; default 16
 	IdleTimeout     time.Duration // closes a silent connection; default 60s, pings every half
@@ -58,6 +59,7 @@ const methodsMethod = "$methods"
 
 // Server is the channel. Pass it to core.New.
 type Server struct {
+	attached  atomic.Bool
 	cfg       Config
 	methods   map[string]*method
 	list      []byte // the $methods output, encoded once in Attach
@@ -143,6 +145,9 @@ type methodInfo struct {
 
 // Attach plans every method. The core calls it once, at the end of Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
+	if !s.attached.CompareAndSwap(false, true) {
+		return errors.New("ws: channel already attached")
+	}
 	s.methods = map[string]*method{}
 	infos := []methodInfo{}
 	var errs []error
@@ -189,7 +194,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 
 // ServeHTTP performs the RFC 6455 handshake and serves calls until the connection closes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !s.originAllowed(r.Header.Get("Origin")) {
+	if !s.originAllowed(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -230,8 +235,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if compress {
 		resp += "Sec-WebSocket-Extensions: " + ext + "\r\n"
 	}
-	_, _ = brw.WriteString(resp + "\r\n")
-	if err := brw.Flush(); err != nil {
+	_ = nc.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
+	_, err = brw.WriteString(resp + "\r\n")
+	if err == nil {
+		err = brw.Flush()
+	}
+	if err != nil {
 		_ = nc.Close()
 		return
 	}
@@ -344,6 +353,7 @@ func (s *Server) serve(r *http.Request, c *conn) {
 				return
 			case <-t.C:
 				if c.write(opPing, nil) != nil {
+					cancel()
 					return
 				}
 			}
@@ -352,8 +362,16 @@ func (s *Server) serve(r *http.Request, c *conn) {
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, s.cfg.MaxInFlight)
+	writeMessage := func(op byte, payload []byte) bool {
+		if c.writeMessage(op, payload) != nil {
+			cancel()
+			return false
+		}
+		return true
+	}
 	var readErr error
-	for {
+loop:
+	for ctx.Err() == nil {
 		op, msg, err := c.readMessage()
 		if err != nil {
 			readErr = err
@@ -361,38 +379,47 @@ func (s *Server) serve(r *http.Request, c *conn) {
 		}
 		req, err := parseRequest(msg)
 		if err != nil {
-			_ = c.writeMessage(op, encodeError(req.ID, err))
+			if !writeMessage(op, encodeError(req.ID, err)) {
+				break
+			}
 			continue
 		}
 		if req.Method == methodsMethod {
-			_ = c.writeMessage(op, reply(req.ID, "output", s.list))
+			if !writeMessage(op, reply(req.ID, "output", s.list)) {
+				break
+			}
 			continue
 		}
 		m := s.methods[req.Method]
 		if m == nil {
-			_ = c.writeMessage(op, encodeError(req.ID, errUnknownMethod))
+			if !writeMessage(op, encodeError(req.ID, errUnknownMethod)) {
+				break
+			}
+			continue
+		}
+		mu.Lock()
+		if draining || s.draining() {
+			mu.Unlock()
+			if !writeMessage(op, encodeError(req.ID, errShuttingDown)) {
+				break
+			}
 			continue
 		}
 		select {
 		case sem <- struct{}{}:
-		case <-ctx.Done():
-		}
-		if ctx.Err() != nil {
-			break
-		}
-		mu.Lock()
-		if draining {
+		default:
 			mu.Unlock()
-			<-sem
-			_ = c.writeMessage(op, encodeError(req.ID, errShuttingDown))
+			if !writeMessage(op, encodeError(req.ID, errBusy)) {
+				break loop
+			}
 			continue
 		}
 		active++
 		mu.Unlock()
 		wg.Go(func() {
-			_ = c.writeMessage(op, s.call(ctx, r, m, req))
-			<-sem
+			writeMessage(op, s.call(ctx, r, m, req))
 			mu.Lock()
+			<-sem
 			active--
 			if draining && active == 0 {
 				close(idle)
@@ -430,13 +457,14 @@ type request struct {
 var (
 	errBadRequest    = core.ChannelError(channel.Key{}, core.CategoryInvalid, "bad_request", `a message is {"id": string or number, "method": string, "input": object}`)
 	errUnknownMethod = core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_method", "unknown method")
+	errBusy          = core.ChannelError(channel.Key{}, core.CategoryLimited, "busy", "too many in-flight calls")
 	errShuttingDown  = core.ChannelError(channel.Key{}, core.CategoryUnavailable, "shutting_down", "the server is shutting down")
 )
 
 // parseRequest decodes a call. On error, the returned request still carries a valid ID when it had one.
 func parseRequest(msg []byte) (request, error) {
 	var req request
-	if err := channel.UnmarshalJSON(msg, &req); err != nil {
+	if err := channel.UnmarshalJSONStrict(msg, &req); err != nil {
 		return request{}, errBadRequest
 	}
 	if k := req.ID.Kind(); len(req.ID) > 0 && k != '"' && k != '0' {
@@ -449,6 +477,10 @@ func parseRequest(msg []byte) (request, error) {
 }
 
 func (s *Server) call(ctx context.Context, r *http.Request, m *method, req request) []byte {
+	in := bytes.TrimSpace(req.Input)
+	if bytes.Equal(in, []byte("null")) {
+		in = nil
+	}
 	var (
 		read     func(string) (channel.Raw, bool, error)
 		readErr  error
@@ -458,16 +490,19 @@ func (s *Server) call(ctx context.Context, r *http.Request, m *method, req reque
 		Read: func(field string) (channel.Raw, bool, error) {
 			if !readOnce {
 				readOnce = true
-				in := bytes.TrimSpace(req.Input)
-				if string(in) == "null" {
-					in = nil
-				}
 				read, readErr = core.ReadJSONSet(channel.Key{}, in, m.fieldSet)
 			}
 			if readErr != nil {
 				return channel.Raw{}, false, readErr
 			}
 			return read(field)
+		},
+		CheckEmpty: func() error {
+			if readOnce {
+				return readErr
+			}
+			_, err := core.ReadJSONSet(channel.Key{}, in, nil)
+			return err
 		},
 		Outside: func(kind, name string) ([]string, bool) {
 			var v []string
@@ -577,19 +612,27 @@ func hasToken(h http.Header, name, token string) bool {
 }
 
 // originAllowed protects against cross-site WebSocket hijacking: browsers always send Origin.
-func (s *Server) originAllowed(origin string) bool {
+func (s *Server) originAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	switch strings.ToLower(u.Hostname()) {
-	case "localhost", "127.0.0.1", "::1":
+	if strings.EqualFold(u.Host, r.Host) || loopbackHost(u.Hostname()) && loopbackHost((&url.URL{Host: r.Host}).Hostname()) {
 		return true
 	}
 	return slices.ContainsFunc(s.cfg.AllowedOrigins, func(a string) bool {
 		return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(origin, "/"))
 	})
+}
+
+func loopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }

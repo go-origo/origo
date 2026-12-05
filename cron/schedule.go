@@ -174,8 +174,12 @@ func parseCronField(field string, minVal, maxVal int, names map[string]int) (uin
 			}
 			end = start
 		}
-		for v := start; v <= end; v += step {
+		for v := start; v <= end; {
 			mask |= uint64(1) << v
+			if step > end-v {
+				break
+			}
+			v += step
 		}
 	}
 	return mask, nil
@@ -230,7 +234,8 @@ func (s *Schedule) Next(after time.Time) time.Time {
 	if loc == nil {
 		loc = after.Location()
 	}
-	t := after.In(loc)
+	// Round(0) strips the monotonic reading so calendar math uses wall-clock time only.
+	t := after.In(loc).Round(0)
 	// Advance strictly past after to the next whole minute boundary.
 	subMin := time.Duration(t.Second())*time.Second + time.Duration(t.Nanosecond())
 	t = t.Add(time.Minute - subMin)

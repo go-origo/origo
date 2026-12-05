@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"encoding"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ type Config struct {
 	Err     io.Writer // default: os.Stderr
 	Yes     bool      // skip interactive confirmation prompts
 	NoColor bool      // disable ANSI styling even on interactive terminals
+	Name    string    // title shown in the help overview (default: "gowuwu CLI")
 	// ColorScheme overrides the default help colors; return only the fields to change.
 	ColorScheme func(LightDarkFunc) ColorScheme
 }
@@ -48,9 +50,13 @@ type cliFormatter interface {
 }
 
 var (
-	cliConfirmerT = reflect.TypeFor[cliConfirmer]()
-	cliFormatterT = reflect.TypeFor[cliFormatter]()
+	cliConfirmerT    = reflect.TypeFor[cliConfirmer]()
+	cliFormatterT    = reflect.TypeFor[cliFormatter]()
+	textUnmarshalerT = reflect.TypeFor[encoding.TextUnmarshaler]()
 )
+
+// maxConfirmInput caps how much stdin a confirmation prompt reads.
+const maxConfirmInput = 1024
 
 // CommandLine is the channel. Pass it to core.New.
 type CommandLine struct {
@@ -59,6 +65,7 @@ type CommandLine struct {
 	errOut  io.Writer
 	yes     bool
 	noColor bool
+	name    string
 	theme   resolvedTheme
 	hasMCP  bool
 	cmds    []*command
@@ -81,6 +88,7 @@ func New(cfg Config) *CommandLine {
 		errOut:  cfg.Err,
 		yes:     cfg.Yes,
 		noColor: cfg.NoColor,
+		name:    cfg.Name,
 		theme:   resolveTheme(cfg),
 	}
 }
@@ -110,12 +118,17 @@ type flag struct {
 
 func newFlag(f core.Field, name string, outside bool) flag {
 	t := f.Type
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
 	return flag{
 		Field:   f,
 		name:    name,
 		outside: outside,
-		isBool:  t.Kind() == reflect.Bool || (t.Kind() == reflect.Pointer && t.Elem().Kind() == reflect.Bool),
-		isSlice: t.Kind() == reflect.Slice && t.Elem().Kind() != reflect.Uint8,
+		isBool:  t.Kind() == reflect.Bool,
+		// A slice that parses itself from text is one value, not a repeatable flag.
+		isSlice: t.Kind() == reflect.Slice && t.Elem().Kind() != reflect.Uint8 &&
+			!t.Implements(textUnmarshalerT) && !reflect.PointerTo(t).Implements(textUnmarshalerT),
 	}
 }
 
@@ -272,7 +285,7 @@ func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 	if len(show) == 0 && !includeMCP {
 		return false
 	}
-	out := formatHelp(prefix, show, includeMCP, single, c.useColor(c.out), c.theme)
+	out := formatHelp(c.name, prefix, show, includeMCP, single, c.useColor(c.out), c.theme)
 	_, _ = io.WriteString(c.out, out) // Help can only say true or false: a broken pipe is not a reason to run the command
 	return true
 }
@@ -291,7 +304,7 @@ func hasHelpArg(args []string) bool {
 	return false
 }
 
-func parseFlagToken(cmd *command, arg string) (name, value string, hasValue, isFlag bool) {
+func parseFlagToken(arg string) (name, value string, hasValue, isFlag bool) {
 	if after, ok := strings.CutPrefix(arg, "--"); ok {
 		if after == "" {
 			return "", "", false, false
@@ -300,10 +313,13 @@ func parseFlagToken(cmd *command, arg string) (name, value string, hasValue, isF
 		return name, value, hasValue, true
 	}
 	if after, ok := strings.CutPrefix(arg, "-"); ok && after != "" {
-		name, value, hasValue = strings.Cut(after, "=")
-		if cmd.lookup(name) != nil {
-			return name, value, hasValue, true
+		// Negative numbers and durations ("-5", "-.5", "-1h") stay values; "-x..." is a flag,
+		// so a typo like "-titel" fails as an unknown flag instead of becoming a value.
+		if after[0] >= '0' && after[0] <= '9' || after[0] == '.' {
+			return "", "", false, false
 		}
+		name, value, hasValue = strings.Cut(after, "=")
+		return name, value, hasValue, true
 	}
 	return "", "", false, false
 }
@@ -323,7 +339,7 @@ func (cmd *command) helpAt(args []string) int {
 		case isHelp(arg):
 			return i
 		}
-		name, _, has, isFlag := parseFlagToken(cmd, arg)
+		name, _, has, isFlag := parseFlagToken(arg)
 		if !isFlag || has {
 			continue
 		}
@@ -367,8 +383,8 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 	if cmd == nil {
 		errColor := c.useColor(c.errOut)
 		if show := c.withPrefix(args); len(show) > 0 {
-			prefixHelp := strings.TrimSuffix(formatHelp(args, show, false, false, errColor, c.theme), "\n")
-			msg := fmt.Sprintf("unknown command: %s\n%s", strings.Join(args, " "), prefixHelp)
+			prefixHelp := strings.TrimSuffix(formatHelp(c.name, args, show, false, false, errColor, c.theme), "\n")
+			msg := fmt.Sprintf("unknown command: %s\n%s", term.Sanitize(strings.Join(args, " ")), prefixHelp)
 			return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)
 		}
 		if sugs := c.suggest(args); len(sugs) > 0 {
@@ -377,7 +393,7 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 		}
 		return false, nil
 	}
-	normal, outside, yesSet, err := cmd.parse(rest)
+	normal, outside, yesVal, yesProvided, err := cmd.parse(rest)
 	if err != nil {
 		return true, err
 	}
@@ -392,7 +408,10 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 		},
 	}
 	if cmd.needsConfirm {
-		skipConfirm := c.yes || yesSet
+		skipConfirm := c.yes
+		if yesProvided {
+			skipConfirm = yesVal // an explicit --yes=false overrides Config.Yes
+		}
 		req.Confirm = func(prompt string) error {
 			if prompt == "" {
 				prompt = cmd.confirmPrompt
@@ -400,7 +419,7 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 			if prompt == "" || skipConfirm {
 				return nil
 			}
-			return c.askConfirm(prompt)
+			return c.askConfirm(ctx, prompt)
 		}
 	}
 	out, err := cmd.Run(channel.Key{}, ctx, "cli", req)
@@ -410,28 +429,50 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 	return true, c.writeOutput(cmd, out)
 }
 
-func (c *CommandLine) askConfirm(prompt string) error {
+func (c *CommandLine) askConfirm(ctx context.Context, prompt string) error {
+	// A canceled context aborts like a declined prompt; a raw ctx.Err() would surface as an internal error.
+	aborted := core.ChannelError(channel.Key{}, core.CategoryInvalid, "aborted", "command aborted")
+	if ctx.Err() != nil {
+		return aborted
+	}
+	prompt = strings.TrimSpace(term.Sanitize(prompt))
 	color := c.useColor(c.errOut)
-	msg := prompt
+	msg := prompt + " [y/N]: "
 	if color {
 		msg = term.Paint(true, term.Bold+c.theme.required, "? ") +
-			term.Paint(true, term.Bold, strings.TrimSpace(prompt)) +
+			term.Paint(true, term.Bold, prompt) +
 			term.Paint(true, c.theme.muted, " [y/N]: ")
-	} else if !strings.HasSuffix(msg, " ") {
-		msg += " [y/N]: "
 	}
 	if _, err := io.WriteString(c.errOut, msg); err != nil {
 		return err
 	}
-	line, err := bufio.NewReader(c.in).ReadString('\n')
+	type readResult struct {
+		line string
+		err  error
+	}
+	read := make(chan readResult, 1)
+	// An io.Reader read cannot be interrupted, so on cancel this goroutine
+	// stays blocked until stdin yields; acceptable since the process is shutting down.
+	go func() {
+		line, err := bufio.NewReader(io.LimitReader(c.in, maxConfirmInput)).ReadString('\n')
+		read <- readResult{line, err}
+	}()
+	var line string
+	var err error
+	select {
+	case <-ctx.Done():
+		return aborted
+	case a := <-read:
+		line, err = a.line, a.err
+	}
 	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
-		return core.ChannelError(channel.Key{}, core.CategoryInvalid, "aborted", "command aborted")
+		return aborted
 	}
 	answer := strings.TrimSpace(line)
 	if strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
 		return nil
 	}
-	return core.ChannelError(channel.Key{}, core.CategoryInvalid, "aborted", "command aborted")
+	return aborted
 }
 
 func (c *CommandLine) writeOutput(cmd *command, out any) error {
@@ -486,7 +527,7 @@ func (cmd *command) invalid(format string, a ...any) error {
 	return core.ChannelError(channel.Key{}, core.CategoryInvalid, "invalid_args", msg)
 }
 
-func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside map[string][]string, yesSet bool, err error) {
+func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside map[string][]string, yesVal, yesProvided bool, err error) {
 	values := map[string][]string{}
 	var plain []string
 	for len(args) > 0 {
@@ -496,7 +537,7 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 			plain = append(plain, args...)
 			break
 		}
-		name, value, has, isFlag := parseFlagToken(cmd, arg)
+		name, value, has, isFlag := parseFlagToken(arg)
 		if !isFlag {
 			plain = append(plain, arg)
 			continue
@@ -504,17 +545,17 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 		f := cmd.lookup(name)
 		switch {
 		case f == nil:
-			return nil, nil, false, cmd.invalid("unknown flag --%s", name)
+			return nil, nil, false, false, cmd.invalid("unknown flag --%s", term.Sanitize(name))
 		case has:
 		case f.isBool:
 			value = "true"
 		case len(args) == 0:
-			return nil, nil, false, cmd.invalid("--%s needs a value", name)
+			return nil, nil, false, false, cmd.invalid("--%s needs a value", name)
 		default:
 			value, args = args[0], args[1:]
 		}
 		if _, dup := values[name]; dup && (!f.isSlice || !f.Textual()) {
-			return nil, nil, false, cmd.invalid("--%s specified more than once", name)
+			return nil, nil, false, false, cmd.invalid("--%s specified more than once", name)
 		}
 		values[name] = append(values[name], value)
 	}
@@ -527,11 +568,12 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 		switch {
 		case v == nil:
 		case cmd.needsConfirm && f.name == "yes":
-			yes, parseErr := strconv.ParseBool(v[0])
+			var parseErr error
+			yesVal, parseErr = strconv.ParseBool(v[0])
 			if parseErr != nil {
-				return nil, nil, false, cmd.invalid("--yes must be true or false")
+				return nil, nil, false, false, cmd.invalid("--yes must be true or false")
 			}
-			yesSet = yes
+			yesProvided = true
 		case f.outside:
 			outside[f.name] = v
 		case f.Textual():
@@ -541,7 +583,7 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 		}
 	}
 	if len(plain) > 0 {
-		return nil, nil, false, cmd.invalid("unexpected argument %q", plain[0])
+		return nil, nil, false, false, cmd.invalid("unexpected argument %q", plain[0])
 	}
-	return normal, outside, yesSet, nil
+	return normal, outside, yesVal, yesProvided, nil
 }

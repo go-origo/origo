@@ -22,7 +22,7 @@ func TestErrorIdentity(t *testing.T) {
 	wrapped := wrapTestFailure(&identityFailure{Key: "pointer"})
 	sentinel := errors.New("untyped")
 
-	for _, name := range []string{"command", "resolver", "with", "http", "cli", "mcp"} {
+	for _, name := range []string{"command", "resolver", "with", "http", "cli", "mcp", "cron", "ws", "grpc"} {
 		for _, tc := range []struct {
 			name string
 			err  error
@@ -31,7 +31,8 @@ func TestErrorIdentity(t *testing.T) {
 		} {
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
 				ctx := context.Background()
-				app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
+				app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"},
+					&testChannel{name: "cron"}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
 				mw := func(ctx context.Context, _ NoInput, next Next) Err[identityFailure] {
 					if tc.err != nil {
 						return tc.err
@@ -66,6 +67,12 @@ func TestErrorIdentity(t *testing.T) {
 						chain = chain.WithCLI(mw).CLI("call")
 					case "mcp":
 						chain = chain.WithMCP(mw).MCP("call")
+					case "cron":
+						chain = chain.WithCron(mw).Cron("@every 1m")
+					case "ws":
+						chain = chain.WithWS(mw).WS("call")
+					case "grpc":
+						chain = chain.WithGRPC(mw).GRPC("test.Calls/Call")
 					}
 					chain.Command(emptyCommand)
 					requireBuild(t, app)

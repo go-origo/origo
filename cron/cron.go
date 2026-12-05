@@ -15,6 +15,9 @@ import (
 	"github.com/gowuwu/gowuwu/internal/channel"
 )
 
+// ErrJobRunning is returned by Trigger when the job is already running and Config.Overlap is false.
+var ErrJobRunning = errors.New("cron: job is already running")
+
 // Config configures the cron channel.
 type Config struct {
 	// Location sets the timezone used for 5-field cron expressions (default: time.UTC).
@@ -196,6 +199,12 @@ func Trigger(ctx context.Context, app App, info *core.Info) error {
 	if j == nil {
 		return fmt.Errorf("cron: command %s is not registered on the cron channel", info)
 	}
+	if !s.cfg.Overlap {
+		if !j.running.CompareAndSwap(false, true) {
+			return ErrJobRunning
+		}
+		defer j.running.Store(false)
+	}
 	return s.runJob(ctx, j)
 }
 
@@ -209,6 +218,12 @@ func (s *Scheduler) runJob(ctx context.Context, j *job) error {
 
 func (s *Scheduler) reportError(ctx context.Context, cmd *core.Info, err error) {
 	if s.cfg.OnError != nil {
+		// A panicking handler must not crash the scheduler goroutine or Trigger's caller.
+		defer func() {
+			if p := recover(); p != nil {
+				slog.ErrorContext(ctx, "cron OnError panicked", "command", cmd.String(), "panic", p)
+			}
+		}()
 		s.cfg.OnError(cmd, err)
 		return
 	}

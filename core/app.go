@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -56,6 +57,8 @@ type App struct{ Core[App] }
 //	func (a *Auth[S]) WithAuth() *S { return a.With(...) }
 //
 // An extension can have Setup(*core.App) error. New calls it once.
+// The chain copies extensions by value in spawn. Keep locks and other
+// state that cannot be copied behind pointers.
 type Ext[S any] struct {
 	self *S
 	n    *node
@@ -72,8 +75,8 @@ type shared struct {
 	cmds         []*Info
 	resolvers    map[resolverKey]*resolver
 	resolverList []*resolver
-	rules        map[string]customRule
-	types        map[reflect.Type]*Schema
+	rules        map[string]map[reflect.Type]customRule
+	types        map[reflect.Type]registeredType
 	onBuild      []func(*Info) error
 	openapi      []func(*openapi.Document)
 	skip         []string // extension method prefixes excluded from caller()
@@ -104,16 +107,18 @@ func New[S any](app S, channels ...Channel) *S {
 	n := &node{shared: &shared{
 		channelNames: map[string]Channel{},
 		resolvers:    map[resolverKey]*resolver{},
-		rules:        map[string]customRule{},
-		types:        map[reflect.Type]*Schema{},
+		rules:        map[string]map[reflect.Type]customRule{},
+		types:        map[reflect.Type]registeredType{},
 	}}
 	t := reflect.TypeFor[S]()
 	if t.Kind() != reflect.Struct {
 		return nil
 	}
 	coreType := reflect.TypeFor[Core[S]]()
+	extType := reflect.TypeFor[Ext[S]]()
 	hasCore := false
-	for f := range t.Fields() {
+	for i := range t.NumField() {
+		f := t.Field(i)
 		switch {
 		case !f.IsExported():
 			n.fail("%v.%s must be exported", t, f.Name)
@@ -126,7 +131,12 @@ func New[S any](app S, channels ...Channel) *S {
 				hasCore = true
 			}
 			name, _, _ := strings.Cut(f.Type.Name(), "[")
-			n.skip = append(n.skip, f.Type.PkgPath()+".(*"+name+"[")
+			prefix := f.Type.PkgPath() + "."
+			n.skip = append(n.skip, prefix+"(*"+name+"[", prefix+"(*"+name+").",
+				prefix+name+"[", prefix+name+".", prefix+name+").")
+			if path := copyLockPath(f.Type, coreType, extType); path != "" {
+				n.fail("%v.%s contains %s by value: keep locks and non-copyable state behind pointers", t, f.Name, path)
+			}
 		}
 	}
 	if !hasCore {
@@ -152,17 +162,44 @@ func New[S any](app S, channels ...Channel) *S {
 	}
 	n.setupDepth++
 	defer func() { n.setupDepth-- }()
-	for field, value := range fields.Fields() {
+	for i := range fields.NumField() {
+		field := t.Field(i)
 		if !canBind(field) || field.Type == coreType {
 			continue
 		}
-		if ext, ok := value.Addr().Interface().(interface{ Setup(*App) error }); ok {
+		if ext, ok := fields.Field(i).Addr().Interface().(interface{ Setup(*App) error }); ok {
 			if err := ext.Setup(spawn(App{}, n)); err != nil {
 				n.fail("%v Setup: %w", field.Type, err)
 			}
 		}
 	}
 	return self
+}
+
+func copyLockPath(t, coreType, extType reflect.Type) string {
+	for t.Kind() == reflect.Array {
+		t = t.Elem()
+	}
+	if t.Kind() != reflect.Struct || t == coreType || t == extType {
+		return ""
+	}
+	if t.PkgPath() == "sync" {
+		switch t.Name() {
+		case "Once", "WaitGroup", "Map", "Cond", "Pool":
+			return t.String()
+		}
+	}
+	locker := reflect.TypeFor[sync.Locker]()
+	if t.PkgPath() == "sync/atomic" || reflect.PointerTo(t).Implements(locker) && !t.Implements(locker) {
+		return t.String()
+	}
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if path := copyLockPath(f.Type, coreType, extType); path != "" {
+			return f.Name + " (" + path + ")"
+		}
+	}
+	return ""
 }
 
 func isNil(value any) bool {
@@ -207,11 +244,13 @@ func canBind(field reflect.StructField) bool {
 
 func bindFields(fields reflect.Value, self any, n *node) error {
 	var errs []error
-	for f, x := range fields.Fields() {
+	t := fields.Type()
+	for i := range fields.NumField() {
+		f := t.Field(i)
 		if !canBind(f) {
 			continue
 		}
-		if err := x.Addr().Interface().(binder).bind(self, n); err != nil {
+		if err := fields.Field(i).Addr().Interface().(binder).bind(self, n); err != nil {
 			n.fail("%v.%s %w", fields.Type(), f.Name, err)
 			errs = append(errs, err)
 		}
@@ -235,12 +274,18 @@ func (s *shared) caller() string {
 }
 
 func (s *shared) isInsideFrame(fn string) bool {
-	if strings.HasPrefix(fn, pkgPath+".") ||
+	if strings.HasPrefix(fn, "reflect.") ||
+		strings.HasPrefix(fn, "iter.") ||
+		strings.HasPrefix(fn, "runtime.") ||
+		strings.HasPrefix(fn, pkgPath+".") ||
 		strings.HasPrefix(fn, modPath+"/internal/") ||
 		strings.HasPrefix(fn, modPath+"/web.") ||
 		strings.HasPrefix(fn, modPath+"/cli.") ||
 		strings.HasPrefix(fn, modPath+"/mcp.") ||
-		strings.HasPrefix(fn, modPath+"/openapi.") {
+		strings.HasPrefix(fn, modPath+"/openapi.") ||
+		strings.HasPrefix(fn, modPath+"/cron.") ||
+		strings.HasPrefix(fn, modPath+"/ws.") ||
+		strings.HasPrefix(fn, modPath+"/grpc.") {
 		return true
 	}
 	return slices.ContainsFunc(s.skip, func(p string) bool { return strings.HasPrefix(fn, p) })
@@ -486,8 +531,12 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 		return
 	}
 	key := resolverKey{name, reflect.TypeFor[V]()}
-	if name == "" || n.resolvers[key] != nil {
-		n.fail("Resolver needs a name, and only one can give ext:%q of type %v", name, key.t)
+	if name == "" {
+		n.fail("Resolver needs a name")
+		return
+	}
+	if prev := n.resolvers[key]; prev != nil {
+		n.fail("only one can give ext:%q of type %v: already registered at %s", name, key.t, prev.at)
 		return
 	}
 	var l L
@@ -541,17 +590,22 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	n.cmds = append(n.cmds, info)
 }
 
+type registeredType struct {
+	schema *Schema
+	at     string
+}
+
 // Type describes a type that reads its own text or JSON.
 func (e *Ext[S]) Type[T any](schema Schema) {
 	n := e.change()
 	t := reflect.TypeFor[T]()
-	switch {
-	case n.types[t] != nil:
-		n.fail("the type %v is already registered", t)
+	switch prev, exists := n.types[t]; {
+	case exists:
+		n.fail("the type %v is already registered at %s", t, prev.at)
 	case t != timeT && t != durationT && !reads(t):
 		n.fail("the type %v must read its own text or JSON", t)
 	default:
-		n.types[t] = &schema
+		n.types[t] = registeredType{schema: cloneSchema(&schema), at: n.caller()}
 	}
 }
 
@@ -563,11 +617,21 @@ func (e *Ext[S]) Rule[T any](name string, check func(v T, arg string) error) {
 		return
 	}
 	_, builtin := builtinRules[name]
-	if _, exists := n.rules[name]; name == "" || exists || builtin {
+	if name == "" || builtin {
 		n.fail("the rule %q can't be added: it has no name, or it already exists", name)
 		return
 	}
-	n.rules[name] = customRule{reflect.TypeFor[T](), func(v any, arg string) error { return check(v.(T), arg) }}
+	t := reflect.TypeFor[T]()
+	byType := n.rules[name]
+	if prev, exists := byType[t]; exists {
+		n.fail("the rule %q for %v is already registered at %s", name, t, prev.at)
+		return
+	}
+	if byType == nil {
+		byType = make(map[reflect.Type]customRule)
+		n.rules[name] = byType
+	}
+	byType[t] = customRule{at: n.caller(), check: func(v any, arg string) error { return check(v.(T), arg) }}
 }
 
 // OnBuild checks each command during Build. Returning an error stops Build.
@@ -719,7 +783,7 @@ func (c *Core[S]) Build() error {
 		defer s.done.Store(true)
 		defer func() {
 			if p := recover(); p != nil {
-				s.buildErr = fmt.Errorf("gowuwu: panic during Build: %v", p)
+				s.buildErr = fmt.Errorf("gowuwu: panic during Build: %v\n%s", p, debug.Stack())
 			}
 		}()
 		s.frozen.Store(true)

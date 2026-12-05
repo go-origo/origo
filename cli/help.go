@@ -74,12 +74,12 @@ func formatUsageLine(words string, parts []flagPart, color bool, th resolvedThem
 	return b.String()
 }
 
-func formatHelp(prefix []string, show []*command, includeMCP, single, color bool, th resolvedTheme) string {
+func formatHelp(name string, prefix []string, show []*command, includeMCP, single, color bool, th resolvedTheme) string {
 	if single && len(show) == 1 && !includeMCP {
 		return formatSingleHelp(show[0], color, th)
 	}
 	if color {
-		return formatStyledMultiHelp(prefix, show, includeMCP, th)
+		return formatStyledMultiHelp(name, prefix, show, includeMCP, th)
 	}
 	return formatPlainMultiHelp(show, includeMCP)
 }
@@ -111,12 +111,15 @@ func formatPlainMultiHelp(show []*command, includeMCP bool) string {
 	return b.String()
 }
 
-func formatStyledMultiHelp(prefix []string, show []*command, includeMCP bool, th resolvedTheme) string {
+func formatStyledMultiHelp(name string, prefix []string, show []*command, includeMCP bool, th resolvedTheme) string {
 	count := len(show)
 	if includeMCP {
 		count++
 	}
 	title := term.Paint(true, term.Bold+th.title, "gowuwu") + " " + term.Paint(true, th.subtitle, "CLI")
+	if name != "" {
+		title = term.Paint(true, term.Bold+th.title, term.Sanitize(name))
+	}
 	if len(prefix) > 0 {
 		title = term.Paint(true, term.Bold+th.title, strings.Join(prefix, " ")) + " " + term.Paint(true, th.subtitle, "commands")
 	}
@@ -165,41 +168,36 @@ func formatStyledMultiHelp(prefix []string, show []*command, includeMCP bool, th
 
 func formatSingleHelp(cmd *command, color bool, th resolvedTheme) string {
 	words, parts := cmd.helpParts(false)
-	if !color {
-		usage := formatUsageLine(words, parts, false, resolvedTheme{})
-		var b strings.Builder
-		b.WriteString("Commands:\n")
-		if cmd.Doc.Summary != "" {
-			fmt.Fprintf(&b, "  %s  %s\n", usage, cmd.Doc.Summary)
-		} else {
-			fmt.Fprintf(&b, "  %s\n", usage)
-		}
-		if cmd.Doc.Description != "" {
-			fmt.Fprintf(&b, "\n  %s\n", cmd.Doc.Description)
-		}
-		return b.String()
-	}
-
-	header := []string{term.Paint(true, term.Bold+th.title, words)}
-	if cmd.Doc.Summary != "" {
-		header[0] += "  " + term.Paint(true, th.muted, cmd.Doc.Summary)
-	}
-	sections := [][]string{header}
-	if cmd.Doc.Description != "" {
-		sections = append(sections, []string{cmd.Doc.Description})
-	}
 	var b strings.Builder
-	b.WriteString(term.BoxWithBorder(sections, true, th.border))
+	if color {
+		header := []string{term.Paint(true, term.Bold+th.title, words)}
+		if cmd.Doc.Summary != "" {
+			header[0] += "  " + term.Paint(true, th.muted, cmd.Doc.Summary)
+		}
+		sections := [][]string{header}
+		if cmd.Doc.Description != "" {
+			sections = append(sections, []string{cmd.Doc.Description})
+		}
+		b.WriteString(term.BoxWithBorder(sections, true, th.border))
+	} else {
+		b.WriteString(words)
+		if cmd.Doc.Summary != "" {
+			b.WriteString("  " + cmd.Doc.Summary)
+		}
+		b.WriteByte('\n')
+		if cmd.Doc.Description != "" {
+			fmt.Fprintf(&b, "\n  %s\n", strings.ReplaceAll(cmd.Doc.Description, "\n", "\n  "))
+		}
+	}
 	b.WriteByte('\n')
-	b.WriteString(term.Paint(true, term.Bold, "Usage:"))
-	b.WriteByte('\n')
-	b.WriteString("  ")
-	b.WriteString(formatUsageLine(words, parts, true, th))
+	b.WriteString(term.Paint(color, term.Bold, "Usage:"))
+	b.WriteString("\n  ")
+	b.WriteString(formatUsageLine(words, parts, color, th))
 	b.WriteByte('\n')
 
 	if len(cmd.flags) > 0 {
 		b.WriteByte('\n')
-		b.WriteString(term.Paint(true, term.Bold, "Flags:"))
+		b.WriteString(term.Paint(color, term.Bold, "Flags:"))
 		b.WriteByte('\n')
 		type flagRow struct{ name, typ, req, note string }
 		rows := make([]flagRow, len(cmd.flags))
@@ -229,23 +227,22 @@ func formatSingleHelp(cmd *command, color bool, th resolvedTheme) string {
 				reqCode = term.Bold + th.required
 			}
 			fmt.Fprintf(&b, "  %s  %s  %s",
-				term.Paint(true, th.flag, term.PadRight(row.name, nameW)),
-				term.Paint(true, th.flagType, term.PadRight(row.typ, typeW)),
-				term.Paint(true, reqCode, term.PadRight(row.req, reqW)),
+				term.Paint(color, th.flag, term.PadRight(row.name, nameW)),
+				term.Paint(color, th.flagType, term.PadRight(row.typ, typeW)),
+				term.Paint(color, reqCode, term.PadRight(row.req, reqW)),
 			)
 			if row.note != "" {
 				b.WriteString("  ")
-				b.WriteString(term.Paint(true, th.muted, row.note))
+				b.WriteString(term.Paint(color, th.muted, row.note))
 			}
 			b.WriteByte('\n')
 		}
 	}
 	if cmd.needsConfirm {
 		b.WriteByte('\n')
-		b.WriteString(term.Paint(true, term.Bold, "Confirmation:"))
-		b.WriteByte('\n')
-		b.WriteString("  ")
-		b.WriteString(term.Paint(true, th.required, "Prompts before execution (pass --yes to skip)."))
+		b.WriteString(term.Paint(color, term.Bold, "Confirmation:"))
+		b.WriteString("\n  ")
+		b.WriteString(term.Paint(color, th.required, "Prompts before execution (pass --yes to skip)."))
 		b.WriteByte('\n')
 	}
 	return b.String()
@@ -397,7 +394,7 @@ func editDistance(a, b string) int {
 
 func formatSuggestionsError(args []string, sugs []suggestion, color bool, th resolvedTheme) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "unknown command: %s\n\n", strings.Join(args, " "))
+	fmt.Fprintf(&b, "unknown command: %s\n\n", term.Sanitize(strings.Join(args, " ")))
 	b.WriteString(term.Paint(color, term.Bold+th.suggestHead, "Did you mean:"))
 	b.WriteByte('\n')
 	width := 0

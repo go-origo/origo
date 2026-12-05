@@ -8,17 +8,18 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/gowuwu/gowuwu/core"
+	"github.com/gowuwu/gowuwu/internal/channel"
 	"github.com/gowuwu/gowuwu/web"
 )
 
@@ -319,31 +320,134 @@ func TestHandshakeRejections(t *testing.T) {
 		})
 	}
 	dial(t, srv, http.Header{"Origin": {"https://app.example"}})
-	dial(t, srv, http.Header{"Origin": {"http://localhost:3000"}})
+	for _, tc := range []struct {
+		host, origin string
+		want         int
+	}{
+		{"api.example.com", "http://localhost:3000", http.StatusForbidden},
+		{"localhost:8080", "http://localhost:3000", http.StatusSwitchingProtocols},
+		{"api.example.com", "https://API.EXAMPLE.COM", http.StatusSwitchingProtocols},
+	} {
+		req, err := http.NewRequest(http.MethodGet, srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = tc.host
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Upgrade", "websocket")
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Sec-WebSocket-Version", "13")
+		req.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef")))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("host %s origin %s = %d, want %d", tc.host, tc.origin, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+func saturatedServer(t *testing.T, slots int) (*Server, *client, chan struct{}, <-chan struct{}) {
+	t.Helper()
+	ch := New(Config{MaxInFlight: slots})
+	app := core.New(core.App{}, ch)
+	entered := make(chan struct{}, slots)
+	canceled := make(chan struct{}, slots)
+	release := make(chan struct{})
+	app.WS("wait").Command(func(ctx context.Context, _ core.NoInput) (bool, core.NoErrors) {
+		entered <- struct{}{}
+		select {
+		case <-release:
+			return true, nil
+		case <-ctx.Done():
+			canceled <- struct{}{}
+			return false, nil
+		}
+	})
+	h, err := Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	c := dial(t, srv, nil)
+	for i := range slots {
+		c.send(t, true, opText, fmt.Appendf(nil, `{"id":%d,"method":"wait"}`, i+1))
+	}
+	for range slots {
+		select {
+		case <-entered:
+		case <-time.After(5 * time.Second):
+			t.Fatal("command did not start")
+		}
+	}
+	return ch, c, release, canceled
 }
 
 func TestConcurrentCalls(t *testing.T) {
-	c := dial(t, newTestServer(t, Config{MaxInFlight: 4}), nil)
-	const n = 20
-	var mu sync.Mutex
-	for i := range n {
-		mu.Lock()
-		c.send(t, true, opText, fmt.Appendf(nil, `{"id":%d,"method":"slow","input":{"ms":%d}}`, i, (n-i)%5))
-		mu.Unlock()
+	_, c, release, _ := saturatedServer(t, 4)
+	for i := 5; i <= 20; i++ {
+		got := c.call(t, fmt.Sprintf(`{"id":%d,"method":"wait"}`, i))
+		if got["id"] != float64(i) || got["error"].(map[string]any)["code"] != "busy" {
+			t.Fatalf("excess call = %v", got)
+		}
 	}
+	close(release)
 	seen := map[float64]bool{}
-	for len(seen) < n {
-		op, p := c.read(t)
-		if op != opText {
-			continue
+	for range 4 {
+		got := c.reply(t, opText)
+		id := got["id"].(float64)
+		if seen[id] || id < 1 || id > 4 || got["output"] != true {
+			t.Fatalf("admitted call = %v", got)
 		}
-		var out struct {
-			ID float64 `json:"id"`
-		}
-		if err := json.Unmarshal(p, &out); err != nil {
-			t.Fatal(err)
-		}
-		seen[out.ID] = true
+		seen[id] = true
+	}
+}
+
+func TestControlFramesAndDrainAtSaturation(t *testing.T) {
+	for _, name := range []string{"close", "EOF", "drain"} {
+		t.Run(name, func(t *testing.T) {
+			ch, c, release, canceled := saturatedServer(t, 1)
+			if got := c.call(t, `{"id":2,"method":"wait"}`); got["error"].(map[string]any)["code"] != "busy" {
+				t.Fatalf("excess call = %v", got)
+			}
+			c.send(t, true, opPong, nil)
+			c.send(t, true, opPing, []byte("ping"))
+			if op, payload := c.read(t); op != opPong || string(payload) != "ping" {
+				t.Fatalf("ping reply = %d %q", op, payload)
+			}
+
+			switch name {
+			case "close":
+				c.send(t, true, opClose, binary.BigEndian.AppendUint16(nil, 1000))
+				c.expectClose(t, 1000)
+			case "EOF":
+				if err := c.nc.(*net.TCPConn).CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := io.Copy(io.Discard, c.br); err != nil {
+					t.Fatal(err)
+				}
+			case "drain":
+				ch.DrainHTTP(channel.Key{})
+				if got := c.call(t, `{"id":3,"method":"wait"}`); got["error"].(map[string]any)["code"] != "shutting_down" {
+					t.Fatalf("call during drain = %v", got)
+				}
+				close(release)
+				if got := c.reply(t, opText); got["id"] != 1.0 || got["output"] != true {
+					t.Fatalf("active call during drain = %v", got)
+				}
+				c.expectClose(t, closeGoingAway)
+				return
+			}
+			select {
+			case <-canceled:
+			case <-time.After(5 * time.Second):
+				t.Fatal("command context stayed active")
+			}
+		})
 	}
 }
 
@@ -667,5 +771,110 @@ func TestShutdownCancelsAfterTimeout(t *testing.T) {
 	c.expectClose(t, closeGoingAway)
 	if err := <-stopped; err != nil {
 		t.Fatalf("Serve() = %v", err)
+	}
+}
+
+func TestStrictRequestInput(t *testing.T) {
+	c := dial(t, newTestServer(t, Config{}), nil)
+	for _, tc := range []struct{ msg, code string }{
+		{`{"id":1,"method":"todo.gone","input":{"extra":1}}`, "invalid_input"},
+		{`{"id":1,"method":"todo.gone","input":[]}`, "invalid_input"},
+		{`{"id":1,"method":"todo.gone","params":{}}`, "bad_request"},
+	} {
+		if got := c.call(t, tc.msg); got["error"].(map[string]any)["code"] != tc.code {
+			t.Errorf("%s = %v, want %s", tc.msg, got, tc.code)
+		}
+	}
+}
+
+func TestWriteFailureClosesConnection(t *testing.T) {
+	server, peer := net.Pipe()
+	defer server.Close()
+	defer peer.Close()
+	c := &conn{nc: server, writeTimeout: 10 * time.Millisecond}
+	if err := c.write(opPing, nil); !isTimeout(err) {
+		t.Fatalf("first write = %v, want timeout", err)
+	}
+	if err := c.write(opText, []byte("later")); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("second write = %v, want net.ErrClosed", err)
+	}
+	if _, err := peer.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("peer read = %v, want EOF", err)
+	}
+}
+
+func TestFragmentDeadlineAndIdlePong(t *testing.T) {
+	const timeout = 250 * time.Millisecond
+	srv := newTestServer(t, Config{IdleTimeout: timeout})
+	c := dial(t, srv, nil)
+	for range 3 {
+		if op, _ := c.read(t); op != opPing {
+			t.Fatalf("idle connection received opcode %d", op)
+		}
+		c.send(t, true, opPong, nil)
+	}
+	c.send(t, false, opText, []byte(`{"id":1,`))
+	for i := 0; ; i++ {
+		op, payload := c.read(t)
+		if op == opClose {
+			if len(payload) < 2 || binary.BigEndian.Uint16(payload) != closeGoingAway {
+				t.Fatalf("close payload = %v", payload)
+			}
+			break
+		}
+		if op != opPing || i == 3 {
+			t.Fatalf("unfinished message stayed open, opcode %d", op)
+		}
+		c.send(t, true, opPong, nil)
+	}
+}
+
+func TestAttachTwice(t *testing.T) {
+	ch := New(Config{})
+	if err := core.New(core.App{}, ch).Build(); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.New(core.App{}, ch).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
+		t.Fatalf("second Build = %v", err)
+	}
+}
+
+type needLogin struct {
+	core.Unauthenticated[needLogin]
+}
+type authUser string
+
+func TestHeaderResolverBeforeUnusedInput(t *testing.T) {
+	app := core.New(core.App{}, New(Config{}))
+	app.Resolver("auth", func(_ context.Context, in struct {
+		Token string `ws:"header=Authorization"`
+	}) (authUser, core.Err[needLogin]) {
+		if in.Token == "" {
+			return "", needLogin{}
+		}
+		return authUser(in.Token), nil
+	})
+	app.WS("secure").Command(func(_ context.Context, in struct {
+		User authUser `ext:"auth"`
+	}) (authUser, core.NoErrors) {
+		return in.User, nil
+	})
+	h, err := Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	msg := `{"id":1,"method":"secure","input":{"extra":1}}`
+	c := dial(t, srv, nil)
+	if got := c.call(t, msg); got["error"].(map[string]any)["code"] != "need_login" {
+		t.Fatalf("without auth = %v", got)
+	}
+	c = dial(t, srv, http.Header{"Authorization": {"ada"}})
+	if got := c.call(t, msg); got["error"].(map[string]any)["code"] != "invalid_input" {
+		t.Fatalf("with auth = %v", got)
+	}
+	if got := c.call(t, `{"id":2,"method":"secure","input":{}}`); got["output"] != "ada" {
+		t.Fatalf("with auth and empty input = %v", got)
 	}
 }

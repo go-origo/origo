@@ -179,6 +179,7 @@ type Error struct {
 	Tag      reflect.StructTag // beside the embedded category, such as http:"status=402"
 	Data     Failure           // the error itself, or nil
 	builtin  bool
+	origin   *Info
 	typ      *errorType
 }
 
@@ -207,10 +208,16 @@ func (e *Error) Error() string {
 
 // ValidationErrors reports invalid input when fields are present.
 func ValidationErrors(fields ...FieldError) error {
+	return validationErrors(nil, fields...)
+}
+
+func validationErrors(origin *Info, fields ...FieldError) error {
 	if len(fields) == 0 {
 		return nil
 	}
-	return ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input is not valid", fields...)
+	err := ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input is not valid", fields...)
+	err.origin = origin
+	return err
 }
 
 // ChannelError creates a public error for a first-party channel.
@@ -306,9 +313,7 @@ func readErrorType(t reflect.Type) *errorType {
 		jsonName, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		x := Field{Name: jsonName, Type: f.Type, Tag: f.Tag, index: f.Index}
 		_, _, isHTTP := channel.Tag(f.Tag, "http")
-		grpcKind, _, _ := channel.Tag(f.Tag, "grpc")
 		switch {
-		case grpcKind == "field" && !isHTTP && jsonName == "":
 		case isHTTP && jsonName == "":
 			_, x.Name, _ = channel.Tag(f.Tag, "http")
 			if !headerType(f.Type, x.Name) {
@@ -340,7 +345,8 @@ func readErrorType(t reflect.Type) *errorType {
 
 func isReservedErrorCode(code string) bool {
 	switch code {
-	case "invalid_input", "internal", "invalid_args", "unknown_command", "invalid_body", "body_too_large", "unsupported_body":
+	case "invalid_input", "internal", "invalid_args", "unknown_command", "invalid_body", "body_too_large", "unsupported_body",
+		"aborted", "bad_request", "unknown_method", "shutting_down", "busy":
 		return true
 	default:
 		return false
@@ -404,7 +410,12 @@ func (c *Info) public(ctx context.Context, err error) (result error) {
 		}
 	}()
 	if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
-		return bad
+		if bad.origin == nil || bad.origin == c {
+			return bad
+		}
+		slog.ErrorContext(ctx, "nested command failed", "command", c.String(), "channel", Current(ctx).Channel,
+			"origin", bad.origin.String(), "error", err)
+		return Internal
 	}
 	if read, ok := errors.AsType[*readError](err); ok && read != nil {
 		return read.error

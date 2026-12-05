@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -20,12 +21,22 @@ func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) 
 		Info:    openapi.Info{Title: s.cfg.Title, Version: s.cfg.Version, Description: s.cfg.Description},
 		Paths:   map[string]map[string]*openapi.Operation{},
 	}
+	var errs []error
+	at := map[[2]string]string{}
 	for _, e := range endpoints {
-		path := specPath(e.path)
+		path, method := specPath(e.path), strings.ToLower(e.method)
+		if prev, dup := at[[2]string{path, method}]; dup { // such as {key} and {key...}
+			errs = append(errs, fmt.Errorf("%s: %s %s is also documented at %s", e.cmd.At, e.method, path, prev))
+			continue
+		}
+		at[[2]string{path, method}] = e.cmd.At
 		if doc.Paths[path] == nil {
 			doc.Paths[path] = map[string]*openapi.Operation{}
 		}
-		doc.Paths[path][strings.ToLower(e.method)] = e.operation(schemas)
+		doc.Paths[path][method] = e.operation(schemas)
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
 	}
 	doc.Components.Schemas = schemas.Named()
 	b.EditOpenAPI(doc)
@@ -60,7 +71,8 @@ func (e *endpoint) operation(s *core.Schemas) *openapi.Operation {
 		op.Parameters = append(op.Parameters, openapi.Parameter{Name: p.name, In: p.from, Required: p.Required || p.from == "path", Schema: s.Field(p.Field)})
 	}
 	for _, o := range e.view.Outside {
-		if o.Channel == "http" {
+		// OpenAPI 3.1.0 §4.8.12.1: these header parameters are ignored, so leave them out.
+		if o.Channel == "http" && !(o.Kind == "header" && slices.ContainsFunc([]string{"Authorization", "Accept", "Content-Type"}, func(h string) bool { return strings.EqualFold(h, o.Name) })) {
 			op.Parameters = append(op.Parameters, openapi.Parameter{Name: o.Name, In: o.Kind, Required: o.Field.Required, Schema: s.Field(o.Field)})
 		}
 	}
@@ -127,6 +139,9 @@ func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
 			contentType, schema = fallback, &openapi.Schema{}
 		}
 		r.Content = map[string]openapi.Media{contentType: {Schema: schema}}
+	}
+	if noBody(status) {
+		r.Content = nil
 	}
 	return r
 }

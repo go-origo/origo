@@ -171,9 +171,9 @@ vet:
     go -C grpc vet ./...
     go -C examples/grpcapp vet ./...
 
-[doc("Run fast local quality checks (format, staticcheck, lint, vet, test).")]
+[doc("Run fast local quality checks (format, staticcheck, lint, vet, test, command analyzer).")]
 [group("Quality")]
-check: fmt-check staticcheck lint vet test
+check: fmt-check staticcheck lint vet test check-commands
 
 [doc("Build all packages and verify the todoapp example binary compiles cleanly.")]
 [group("Build")]
@@ -185,7 +185,7 @@ build:
 
 [doc("Run the full CI verification pipeline locally.")]
 [group("Build")]
-ci: fmt-check staticcheck lint vet test test-race test-cover build
+ci: fmt-check staticcheck lint vet test test-race test-cover check-commands build
     go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
     go -C grpc test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
     go -C examples/grpcapp test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...

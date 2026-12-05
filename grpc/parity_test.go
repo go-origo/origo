@@ -137,7 +137,7 @@ func TestChannelParity(t *testing.T) {
 				}
 				st := status.Convert(rpcErr)
 				details := st.Details()
-				if st.Code() != codes.InvalidArgument || len(details) != 1 {
+				if st.Code() != codes.InvalidArgument || len(details) != 2 {
 					t.Fatalf("gRPC validation = %v", st)
 				}
 				bad, ok := details[0].(*errdetails.BadRequest)

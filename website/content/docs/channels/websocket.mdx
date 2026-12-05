@@ -32,7 +32,7 @@ mux.Handle("/socket", h)
 | `Path` | `"/ws"` | Route on the `web` server; `"-"` mounts nothing |
 | `AllowedOrigins` | `nil` | Origins accepted besides localhost, `127.0.0.1`, `::1` |
 | `MaxMessageBytes` | `1 MiB` | Largest message, counted across fragments and after decompression |
-| `MaxInFlight` | `16` | Concurrent calls per connection; the reader waits when full |
+| `MaxInFlight` | `16` | Concurrent calls per connection; when full, new calls fail immediately with `busy` |
 | `IdleTimeout` | `60s` | Closes a silent connection; the server pings every half |
 | `WriteTimeout` | `10s` | Per-frame write deadline |
 | `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
@@ -69,6 +69,7 @@ Typed failures with payload fields put them under `data`:
 | Message isn't `{"id", "method", "input"}` | `invalid` | `bad_request` |
 | No command has that method | `not_found` | `unknown_method` |
 | The server is draining for shutdown | `unavailable` | `shutting_down` |
+| The connection already has `MaxInFlight` calls running | `limited` | `busy` |
 | Unknown or invalid input field | `invalid` | `invalid_input` |
 | Unexpected error | `internal` | `internal` |
 

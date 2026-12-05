@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -875,5 +877,99 @@ func TestConcurrentWebAndCronExec(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("app.Exec did not exit after cancellation")
+	}
+}
+
+func TestParseScheduleHugeStep(t *testing.T) {
+	// Starting at 1, v += MaxInt would wrap negative and shift by a negative count.
+	spec := "1-59/" + strconv.Itoa(math.MaxInt) + " * * * *"
+	sched, err := cron.ParseSchedule(spec)
+	if err != nil {
+		t.Fatalf("ParseSchedule(%q) = %v", spec, err)
+	}
+	from := time.Date(2026, 1, 1, 10, 30, 0, 0, time.UTC)
+	if got, want := sched.Next(from), time.Date(2026, 1, 1, 11, 1, 0, 0, time.UTC); !got.Equal(want) {
+		t.Fatalf("Next = %v, want %v", got, want)
+	}
+}
+
+func TestNextStripsMonotonicClock(t *testing.T) {
+	sched, err := cron.ParseSchedule("* * * * *")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := sched.Next(time.Now())
+	if strings.Contains(next.String(), "m=") {
+		t.Fatalf("Next kept the monotonic reading: %s", next)
+	}
+}
+
+func TestTriggerWhileTickRunning(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	app := core.New(core.App{}, cron.New(cron.Config{}))
+	cmd := app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		once.Do(func() { close(started) })
+		<-release
+		return core.NoOutput{}, nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- app.Exec(ctx) }()
+	<-started
+	err := cron.Trigger(t.Context(), app, cmd.Info())
+	close(release)
+	cancel()
+	if !errors.Is(err, cron.ErrJobRunning) {
+		t.Fatalf("Trigger = %v, want ErrJobRunning", err)
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("Exec = %v", err)
+	}
+}
+
+func TestTriggerOverlapAllowsConcurrentRuns(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	app := core.New(core.App{}, cron.New(cron.Config{Overlap: true}))
+	cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		started <- struct{}{}
+		<-release
+		return core.NoOutput{}, nil
+	})
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() { errs <- cron.Trigger(t.Context(), app, cmd.Info()) }()
+	}
+	<-started
+	<-started
+	close(release)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatalf("Trigger = %v", err)
+		}
+	}
+}
+
+func TestOnErrorPanicRecovered(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	app := core.New(core.App{}, cron.New(cron.Config{
+		OnError: func(*core.Info, error) { panic("boom") },
+	}))
+	cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
+		return core.NoOutput{}, cronFailure{Detail: "bad"}
+	})
+	if err := cron.Trigger(t.Context(), app, cmd.Info()); err == nil {
+		t.Fatal("expected job error from Trigger")
+	}
+	if out := buf.String(); !strings.Contains(out, "cron OnError panicked") || !strings.Contains(out, "boom") {
+		t.Fatalf("slog output = %q", out)
 	}
 }

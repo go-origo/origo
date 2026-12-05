@@ -34,7 +34,7 @@ Common [`Justfile`](Justfile) recipes:
 - `just bench`: run benchmarks with allocation reporting (`-benchmem`)
 - `just fuzz`: run short (`3s`) fuzz sweeps across all discovered `Fuzz*` targets (`just fuzz 15s` to extend)
 - `just build`: compile all packages and `examples/todoapp` without errors
-- `just check`: fast local check (`fmt-check`, `staticcheck`, `lint`, `test`)
+- `just check`: fast local check (`fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands`)
 - `just ci`: full local CI suite
 - `just release-check`: check `.golangci.yml` and `.goreleaser.yml`
 
@@ -89,5 +89,5 @@ Before opening a pull request, verify:
 ## Releasing the Go modules
 
 1. Tag the root module as `vX.Y.Z`. The release workflow tests the modules and runs GoReleaser for the root tag.
-2. Update the root requirement in `grpc/go.mod` and `examples/grpcapp/go.mod` to the published root version. The channel currently requires a pseudo-version. The example uses a `v0.0.0` placeholder and local replacements. Run `go mod tidy` in both modules and commit the updates.
-3. Tag the gRPC channel as `grpc/vX.Y.Z` from the commit with the updated requirements. The release workflow verifies the prefixed tag. The Go module proxy resolves it as a gRPC module version. The example is a checkout-only module and needs no release tag.
+2. Update the root requirement in `grpc/go.mod` and `examples/grpcapp/go.mod` to the published root version. The channel currently requires a pseudo-version and a local `replace github.com/gowuwu/gowuwu => ..` for development: remove that `replace` from `grpc/go.mod` and require the tagged `vX.Y.Z` instead. The example keeps its `v0.0.0` placeholder and local replacements. Run `go mod tidy` in both modules and commit the updates.
+3. Tag the gRPC channel as `grpc/vX.Y.Z` from the commit with the updated requirements. The release workflow fails a `grpc/v*` tag if `grpc/go.mod` still has a `replace` directive or a `v0.0.0-` pseudo-version for `github.com/gowuwu/gowuwu`, then verifies the prefixed tag. The Go module proxy resolves it as a gRPC module version. The example is a checkout-only module and needs no release tag.

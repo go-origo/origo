@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -59,12 +60,17 @@ func IsDarkBackground() bool {
 }
 
 // ColorCode converts a hex (#RGB or #RRGGBB), ANSI 256 index ("0"-"255"), or raw SGR code to an escape sequence.
+// Raw escapes other than a single SGR sequence (ESC [ digits/semicolons m) are rejected.
 func ColorCode(spec string) string {
 	spec = strings.TrimSpace(spec)
 	if spec == "" {
 		return ""
 	}
-	if strings.HasPrefix(spec, "\x1b[") {
+	if params, ok := strings.CutPrefix(spec, "\x1b["); ok {
+		params, ok = strings.CutSuffix(params, "m")
+		if !ok || strings.ContainsFunc(params, func(r rune) bool { return (r < '0' || r > '9') && r != ';' }) {
+			return ""
+		}
 		return spec
 	}
 	if hex, ok := strings.CutPrefix(spec, "#"); ok {
@@ -100,6 +106,62 @@ func parseHexColor(hex string) (r, g, b uint8, ok bool) {
 		return uint8(rv), uint8(gv), uint8(bv), true
 	default:
 		return 0, 0, 0, false
+	}
+}
+
+// Sanitize strips terminal escape sequences (CSI, OSC and other ESC sequences),
+// C0/C1 control characters and invalid UTF-8 bytes from s, so untrusted text
+// cannot move the cursor, retitle the terminal or hide output.
+func Sanitize(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return isControl(r) || r == utf8.RuneError }) {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == '\x1b':
+			i = skipEscape(s, i+1)
+			continue
+		case r == utf8.RuneError && size == 1, isControl(r):
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
+func isControl(r rune) bool { return r < 0x20 || (r >= 0x7f && r <= 0x9f) }
+
+// skipEscape returns the index just past the escape sequence whose ESC byte precedes i.
+func skipEscape(s string, i int) int {
+	if i >= len(s) {
+		return i
+	}
+	switch s[i] {
+	case '[':
+		for i++; i < len(s); i++ {
+			if s[i] >= 0x40 && s[i] <= 0x7e {
+				return i + 1
+			}
+		}
+		return i
+	case ']', 'P', '^', '_':
+		// String sequences end at BEL or ST (ESC backslash).
+		for i++; i < len(s); i++ {
+			if s[i] == '\a' {
+				return i + 1
+			}
+			if s[i] == '\x1b' && i+1 < len(s) && s[i+1] == '\\' {
+				return i + 2
+			}
+		}
+		return i
+	default:
+		_, size := utf8.DecodeRuneInString(s[i:])
+		return i + size
 	}
 }
 
@@ -154,6 +216,14 @@ func BoxWithBorder(sections [][]string, color bool, borderCode string) string {
 	for _, sec := range sections {
 		if len(sec) == 0 {
 			continue
+		}
+		// Embedded newlines would break the border, so each one starts a new row.
+		if slices.ContainsFunc(sec, func(l string) bool { return strings.Contains(l, "\n") }) {
+			var split []string
+			for _, line := range sec {
+				split = append(split, strings.Split(line, "\n")...)
+			}
+			sec = split
 		}
 		nonEmpty = append(nonEmpty, sec)
 		for _, line := range sec {

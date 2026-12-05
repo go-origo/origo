@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gowuwu/gowuwu/core"
@@ -47,8 +49,7 @@ type Config struct {
 	Path string
 	// Name and Version are reported in serverInfo. Defaults: "gowuwu" and "0.4.0".
 	Name, Version string
-	// AllowedOrigins are accepted in addition to localhost, 127.0.0.1 and ::1 when an HTTP
-	// request has an Origin header.
+	// AllowedOrigins lists additional permitted HTTP origins.
 	AllowedOrigins []string
 	// RequireInitialize rejects tools/list, tools/call, resources/*, and prompts/* until initialize has completed.
 	RequireInitialize bool
@@ -67,6 +68,7 @@ type session struct {
 
 // Server is the channel. Pass it to core.New.
 type Server struct {
+	attached      atomic.Bool
 	cfg           Config
 	tools         map[string]*tool
 	list          jsontext.Value
@@ -147,6 +149,9 @@ type tool struct {
 
 // Attach plans every tool, resource, and prompt. The core calls it once, at the end of Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
+	if !s.attached.CompareAndSwap(false, true) {
+		return errors.New("mcp: channel already attached")
+	}
 	s.tools = make(map[string]*tool, len(b.Commands))
 	infos := make([]toolInfo, 0, len(b.Commands))
 	for _, cmd := range b.Commands {
@@ -452,37 +457,49 @@ func (s *Server) reply(ctx context.Context, req request, header func(string) []s
 	return encode(req.ID, nil, errUnknownMethod), false
 }
 
-func (s *Server) handleBatch(ctx context.Context, trimmed []byte, header func(string) []string, ready bool) (resp []byte, initialized bool) {
-	var items []jsontext.Value
-	if err := channel.UnmarshalJSON(trimmed, &items); err != nil {
-		return encode(nil, nil, errParse), false
+func (s *Server) handleBatch(ctx context.Context, trimmed []byte, header func(string) []string, ready bool) []byte {
+	dec := jsontext.NewDecoder(bytes.NewReader(trimmed))
+	if _, err := dec.ReadToken(); err != nil {
+		return encode(nil, nil, errParse)
 	}
-	if len(items) == 0 || len(items) > maxBatchSize {
-		return encode(nil, nil, errInvalidRequest), false
+	// Validate the entire bounded batch before invoking any callback.
+	var items []jsontext.Value
+	for dec.PeekKind() != ']' {
+		raw, err := dec.ReadValue()
+		if err != nil {
+			return encode(nil, nil, errParse)
+		}
+		if len(items) == maxBatchSize {
+			return encode(nil, nil, errInvalidRequest)
+		}
+		items = append(items, raw.Clone())
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return encode(nil, nil, errParse)
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return encode(nil, nil, errParse)
+	}
+	if len(items) == 0 {
+		return encode(nil, nil, errInvalidRequest)
 	}
 	resps := make([][]byte, 0, len(items))
-	batchInit := false
 	for _, raw := range items {
 		req, kind, rerr := decodeMessage(raw)
-		if rerr != nil {
+		switch {
+		case rerr != nil:
 			resps = append(resps, encode(req.ID, nil, rerr))
-			continue
-		}
-		if kind != msgRequest {
-			continue
-		}
-		itemResp, itemInit := s.reply(ctx, req, header, ready || batchInit)
-		if itemInit {
-			batchInit = true
-		}
-		if itemResp != nil {
+		case req.Method == "initialize":
+			resps = append(resps, encode(req.ID, nil, errInvalidRequest))
+		case kind == msgRequest:
+			itemResp, _ := s.reply(ctx, req, header, ready)
 			resps = append(resps, itemResp)
 		}
 	}
 	if len(resps) == 0 {
-		return nil, batchInit
+		return nil
 	}
-	return encodeBatch(resps), batchInit
+	return encodeBatch(resps)
 }
 
 func encodeBatch(resps [][]byte) []byte {
@@ -505,7 +522,7 @@ func encodeBatch(resps [][]byte) []byte {
 func (s *Server) handleLine(ctx context.Context, line []byte, ready bool) (resp []byte, initialized bool) {
 	trimmed := bytes.TrimSpace(line)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
-		return s.handleBatch(ctx, trimmed, nil, ready)
+		return s.handleBatch(ctx, trimmed, nil, ready), false
 	}
 	req, kind, rerr := decodeMessage(trimmed)
 	if rerr != nil {
@@ -533,6 +550,10 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	if t == nil {
 		return toolResult{}, &rpcError{-32602, "unknown tool"}
 	}
+	args := bytes.TrimSpace(p.Arguments)
+	if bytes.Equal(args, []byte("null")) {
+		args = nil
+	}
 	var (
 		read     func(string) (channel.Raw, bool, error)
 		readErr  error
@@ -542,16 +563,19 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 		Read: func(field string) (channel.Raw, bool, error) {
 			if !readOnce {
 				readOnce = true
-				args := bytes.TrimSpace(p.Arguments)
-				if string(args) == "null" {
-					args = nil
-				}
 				read, readErr = core.ReadJSONSet(channel.Key{}, args, t.fieldSet)
 			}
 			if readErr != nil {
 				return channel.Raw{}, false, readErr
 			}
 			return read(field)
+		},
+		CheckEmpty: func() error {
+			if readOnce {
+				return readErr
+			}
+			_, err := core.ReadJSONSet(channel.Key{}, args, nil)
+			return err
 		},
 		Outside: func(kind, name string) ([]string, bool) {
 			if kind != "header" || header == nil {
@@ -582,7 +606,7 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 func (s *Server) httpHandler() http.Handler { return http.HandlerFunc(s.serveHTTP) }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if !s.originAllowed(r.Header.Get("Origin")) {
+	if !s.originAllowed(r) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
@@ -599,21 +623,29 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 
 // originAllowed protects against DNS rebinding: a browser always sends Origin, other clients
 // usually don't.
-func (s *Server) originAllowed(origin string) bool {
+func (s *Server) originAllowed(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	switch strings.ToLower(u.Hostname()) {
-	case "localhost", "127.0.0.1", "::1":
+	if strings.EqualFold(u.Host, r.Host) || loopbackHost(u.Hostname()) && loopbackHost((&url.URL{Host: r.Host}).Hostname()) {
 		return true
 	}
 	return slices.ContainsFunc(s.cfg.AllowedOrigins, func(a string) bool {
 		return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(origin, "/"))
 	})
+}
+
+func loopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
 
 func (s *Server) evictExpiredLocked(now time.Time) {
@@ -630,8 +662,8 @@ func (s *Server) evictExpiredLocked(now time.Time) {
 }
 
 func (s *Server) hasSession(id string) bool {
-	now := s.now()
 	s.mu.Lock()
+	now := s.now()
 	defer s.mu.Unlock()
 	elem, ok := s.sessions[id]
 	if !ok {
@@ -651,8 +683,8 @@ func (s *Server) hasSession(id string) bool {
 
 func (s *Server) issueSession(w http.ResponseWriter) {
 	id := rand.Text()
-	now := s.now()
 	s.mu.Lock()
+	now := s.now()
 	s.evictExpiredLocked(now)
 	for s.order.Len() >= s.maxSessions {
 		tail := s.order.Back()
@@ -668,6 +700,12 @@ func (s *Server) issueSession(w http.ResponseWriter) {
 }
 
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	_, subtype, _ := strings.Cut(mediaType, "/")
+	if err != nil || mediaType != "application/json" && (len(subtype) <= len("+json") || !strings.HasSuffix(subtype, "+json")) {
+		http.Error(w, "a JSON Content-Type is required", http.StatusUnsupportedMediaType)
+		return
+	}
 	sid := r.Header.Get(sessionHeader)
 	if sid != "" && !s.hasSession(sid) {
 		http.Error(w, "unknown session", http.StatusNotFound)
@@ -684,10 +722,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	}
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
-		resp, initialized := s.handleBatch(r.Context(), trimmed, r.Header.Values, sid != "")
-		if initialized {
-			s.issueSession(w)
-		}
+		resp := s.handleBatch(r.Context(), trimmed, r.Header.Values, sid != "")
 		if resp == nil {
 			w.WriteHeader(http.StatusAccepted)
 			return
@@ -725,8 +760,8 @@ func (s *Server) closeSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, sessionHeader+" is missing", http.StatusBadRequest)
 		return
 	}
-	now := s.now()
 	s.mu.Lock()
+	now := s.now()
 	elem, ok := s.sessions[sid]
 	if ok {
 		sess := elem.Value.(*session)

@@ -39,6 +39,8 @@ type Raw struct {
 type Request struct {
 	// Read retrieves a normal input field by its canonical json name.
 	Read func(field string) (Raw, bool, error)
+	// CheckEmpty checks unused input after middleware and resolvers have run.
+	CheckEmpty func() error
 	// Outside retrieves values bound exclusively from transport-specific
 	// sources ("header", "cookie", or "flag").
 	Outside func(kind, name string) ([]string, bool)
@@ -97,7 +99,7 @@ var kinds = map[string]map[string]Use{
 	"mcp":  {"header": Input},
 	"cron": {},
 	"ws":   {"header": Input, "cookie": Input},
-	"grpc": {"field": Input | Output | Error, "header": Input},
+	"grpc": {"field": Input | Output, "header": Input},
 }
 
 // Names lists every built-in channel name.

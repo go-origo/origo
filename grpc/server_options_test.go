@@ -19,6 +19,7 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/stats"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/gowuwu/gowuwu/core"
@@ -112,6 +113,7 @@ func TestHealth(t *testing.T) {
 	defer shutdown()
 	s := New(Config{Health: true})
 	app := core.New(testApp{}, s)
+	registerResponse[core.NoOutput](app, "test.Status/Ping")
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}
@@ -135,11 +137,11 @@ func TestHealth(t *testing.T) {
 	}
 	defer cc.Close()
 	client := healthpb.NewHealthClient(cc)
-	check, err := client.Check(ctx, &healthpb.HealthCheckRequest{})
+	check, err := client.Check(ctx, &healthpb.HealthCheckRequest{Service: "test.Status"})
 	if err != nil || check.GetStatus() != healthpb.HealthCheckResponse_SERVING {
 		t.Fatalf("check = %v, %v", check, err)
 	}
-	watch, err := client.Watch(ctx, &healthpb.HealthCheckRequest{})
+	watch, err := client.Watch(ctx, &healthpb.HealthCheckRequest{Service: "test.Status"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,5 +154,67 @@ func TestHealth(t *testing.T) {
 			t.Fatalf("watch = %v, %v, want %s", got, err, want)
 		}
 		shutdown()
+	}
+}
+
+func TestServerConfigValidation(t *testing.T) {
+	for name, cfg := range map[string]Config{
+		"receive": {MaxRecvMsgSize: -1},
+		"send":    {MaxSendMsgSize: -1},
+		"tls":     {TLS: &tls.Config{MinVersion: tls.VersionTLS11}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := core.New(testApp{}, New(cfg)).Build(); err == nil {
+				t.Fatal("Build passed with invalid config")
+			}
+		})
+	}
+
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	s := New(Config{TLS: tlsConfig})
+	tlsConfig.MinVersion = tls.VersionTLS11
+	if s.cfg.MaxConcurrentStreams != 250 {
+		t.Errorf("default maximum streams = %d", s.cfg.MaxConcurrentStreams)
+	}
+	if err := core.New(testApp{}, s).Build(); err != nil {
+		t.Fatalf("Build used the caller's mutated config: %v", err)
+	}
+}
+
+func TestMaxConcurrentStreamsOverride(t *testing.T) {
+	s := New(Config{
+		MaxConcurrentStreams: 1,
+		ServerOptions:        []grpc.ServerOption{grpc.MaxConcurrentStreams(2)},
+	})
+	app := core.New(testApp{}, s)
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	app.GRPC("test.Service/Work").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return core.NoOutput{}, nil
+	})
+	cc := connect(t, app, s)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	finished := make(chan error, 2)
+	for range 2 {
+		go func() { finished <- cc.Invoke(ctx, "/test.Service/Work", &emptypb.Empty{}, &emptypb.Empty{}) }()
+	}
+	for range 2 {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			t.Fatal("two calls could not run concurrently")
+		}
+	}
+	close(release)
+	for range 2 {
+		if err := <-finished; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

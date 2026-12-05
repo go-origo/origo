@@ -3,12 +3,14 @@ package todos
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -304,11 +306,24 @@ func (s *Service) Export(context.Context, core.NoInput) (CSVExport, core.NoError
 		return CSVExport{}, err
 	}
 	var b strings.Builder
-	b.WriteString("id,title,by\n")
+	w := csv.NewWriter(&b)
+	_ = w.Write([]string{"id", "title", "by"})
 	for _, t := range s.todos {
-		fmt.Fprintf(&b, "%d,%s,%s\n", t.ID, t.Title, t.By)
+		_ = w.Write([]string{strconv.Itoa(t.ID), csvCell(t.Title), csvCell(t.By)})
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return CSVExport{}, err
 	}
 	return CSVExport{Body: b.String()}, nil
+}
+
+// csvCell quotes a cell that a spreadsheet would run as a formula.
+func csvCell(s string) string {
+	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
+		return "'" + s
+	}
+	return s
 }
 
 // WindowInput demonstrates time.Duration validation and cross-field Validate.
@@ -348,7 +363,7 @@ func IssueSession(_ context.Context, in struct {
 	User auth.User `ext:"auth"`
 }) (SessionOut, core.NoErrors) {
 	return SessionOut{
-		Cookie: &http.Cookie{Name: "todo_sid", Value: "sid:" + in.User.Name, Path: "/", HttpOnly: true},
+		Cookie: &http.Cookie{Name: "todo_sid", Value: "sid:" + in.User.Name, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode},
 		User:   in.User.Name,
 	}, nil
 }

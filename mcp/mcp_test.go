@@ -78,7 +78,14 @@ func post(h http.Handler, body string, headers ...string) *httptest.ResponseReco
 
 func do(h http.Handler, method, body string, headers ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "/mcp", strings.NewReader(body))
+	if method == http.MethodPost {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	for i := 0; i < len(headers); i += 2 {
+		if strings.EqualFold(headers[i], "Host") {
+			r.Host = headers[i+1]
+			continue
+		}
 		r.Header.Set(headers[i], headers[i+1])
 	}
 	w := httptest.NewRecorder()
@@ -440,12 +447,21 @@ func TestOrigin(t *testing.T) {
 		"ftp://localhost":                403,
 		"http://evil.example#@localhost": 403,
 	} {
-		var hdr []string
+		hdr := []string{"Host", "localhost:8080"}
 		if origin != "" {
-			hdr = []string{"Origin", origin}
+			hdr = append(hdr, "Origin", origin)
 		}
 		if w := post(h, `{"id":1,"method":"ping"}`, hdr...); w.Code != want {
 			t.Errorf("Origin %q = %d, want %d", origin, w.Code, want)
+		}
+	}
+	for origin, want := range map[string]int{
+		"http://localhost:3000":   http.StatusForbidden,
+		"https://API.EXAMPLE.COM": http.StatusOK,
+	} {
+		w := post(h, `{"id":1,"method":"ping"}`, "Host", "api.example.com", "Origin", origin)
+		if w.Code != want {
+			t.Errorf("Origin %q on api.example.com = %d, want %d", origin, w.Code, want)
 		}
 	}
 	if w := do(h, http.MethodDelete, "", "Origin", "https://evil.example", "Mcp-Session-Id", "x"); w.Code != 403 {
@@ -470,6 +486,7 @@ func TestBodyLimit(t *testing.T) {
 		t.Fatalf("big body = %d", w.Code)
 	}
 	r := httptest.NewRequest(http.MethodPost, "/mcp", io.NopCloser(errReader{}))
+	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusBadRequest {
@@ -624,9 +641,23 @@ func TestResolverRunsBeforeArguments(t *testing.T) {
 	}) (string, core.NoErrors) {
 		return string(in.User) + ":" + in.Name, nil
 	})
+	app.MCP("secure_no_input").Command(func(_ context.Context, in struct {
+		User authedUser `ext:"auth"`
+	}) (string, core.NoErrors) {
+		return string(in.User), nil
+	})
 	h, err := mcp.Handler(app)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for _, args := range []string{`{"extra":1}`, `[1]`} {
+		body := callReq("secure_no_input", args)
+		if out := callTool(t, post(h, body).Body.Bytes()); !out.IsError || out.Content[0].Text != "auth denied" {
+			t.Fatalf("args %s without auth = %+v", args, out)
+		}
+		if out := callTool(t, post(h, body, "Authorization", "ada").Body.Bytes()); !out.IsError || out.Content[0].Text == "auth denied" {
+			t.Fatalf("args %s with auth = %+v", args, out)
+		}
 	}
 	// Missing auth must be reported before invalid/unknown argument checks.
 	for _, args := range []string{`{"name":"bob","evil":1}`, `[1]`, `{}`} {
@@ -672,5 +703,42 @@ func TestSessionTTLConfig(t *testing.T) {
 	time.Sleep(45 * time.Millisecond)
 	if w := post(h, `{"jsonrpc":"2.0","id":2,"method":"ping"}`, "Mcp-Session-Id", sid); w.Code != http.StatusNotFound {
 		t.Fatalf("after TTL = %d, want 404", w.Code)
+	}
+}
+
+func TestContentType(t *testing.T) {
+	h := httpServer(t, mcp.Config{})
+	for contentType, want := range map[string]int{
+		"":                                http.StatusUnsupportedMediaType,
+		"text/plain":                      http.StatusUnsupportedMediaType,
+		"application/json; charset=utf-8": http.StatusOK,
+		"application/vnd.example+json":    http.StatusOK,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"id":1,"method":"ping"}`))
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("Content-Type %q = %d, want %d", contentType, w.Code, want)
+		}
+	}
+}
+
+func TestNoInputArguments(t *testing.T) {
+	h := httpServer(t, mcp.Config{})
+	for _, args := range []string{`{"extra":1}`, `[]`, `{}`, `null`} {
+		res := callTool(t, post(h, callReq("zeta_noop", args)).Body.Bytes())
+		if res.IsError != (args != "{}" && args != "null") {
+			t.Errorf("args %s = %+v", args, res)
+		}
+	}
+}
+
+func TestAttachTwice(t *testing.T) {
+	_, srv := newApp(t, mcp.Config{})
+	if err := core.New(core.App{}, srv).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
+		t.Fatalf("second Build = %v", err)
 	}
 }

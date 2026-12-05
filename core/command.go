@@ -154,9 +154,14 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 	}
 	execute := func(ctx context.Context, c *call) (O, error) {
 		var in I
+		var zero O
 		if err := c.fill(ctx, &in, info.input); err != nil {
-			var zero O
 			return zero, err
+		}
+		if check := c.src.req.CheckEmpty; check != nil && !info.input.channels[c.src.channel].hasNormal {
+			if err := check(); err != nil {
+				return zero, err
+			}
 		}
 		if c.src.req.Confirm != nil {
 			var prompt string
@@ -164,7 +169,6 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 				prompt = confirmer.CLIConfirm(ctx)
 			}
 			if err := c.src.req.Confirm(prompt); err != nil {
-				var zero O
 				return zero, err
 			}
 		}
@@ -202,14 +206,12 @@ func publicContext(ctx context.Context, c *Info, ch string, v View) context.Cont
 
 func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request, v View) context.Context {
 	ctx = publicContext(ctx, c, ch, v)
-	if req.ResponseHeader != nil {
-		ctx = context.WithValue(ctx, responseHeaderKey{}, req.ResponseHeader)
-	}
-	return ctx
+	return context.WithValue(ctx, responseHeaderKey{}, req.ResponseHeader)
 }
 
 func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(context.Context, *call) error) (err error) {
 	ctx = withRunContext(ctx, c, src.channel, src.req, v)
+	src.origin = c
 	if len(v.mws) == 0 && len(c.s.resolverList) == 0 {
 		defer recoverCall(&err)
 		return exec(ctx, &call{src: src, copies: v.copies})
@@ -235,6 +237,9 @@ func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(co
 
 func recoverCall(err *error) {
 	if p := recover(); p != nil {
+		if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+			panic(p)
+		}
 		*err = panicError(p)
 	}
 }
@@ -430,13 +435,11 @@ func nextAt(index int) Next {
 func (c *call) step(ctx context.Context, index int) (err error) {
 	c.cmdCompleted = false
 	defer func() {
-		if p := recover(); p != nil {
-			err = panicError(p)
-		}
 		if err != nil {
 			c.cmdCompleted = false
 		}
 	}()
+	defer recoverCall(&err)
 	if index == len(c.mws) {
 		err = c.execute(ctx)
 		c.cmdCompleted = err == nil

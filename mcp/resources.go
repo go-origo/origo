@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -163,9 +164,11 @@ func (s *Server) readResource(ctx context.Context, params jsontext.Value) (jsont
 	if !ok {
 		return nil, &rpcError{-32002, "unknown resource"}
 	}
-	items, err := res.Read(ctx)
-	if err != nil {
-		return nil, &rpcError{-32603, "internal error"}
+	items, failure := runCallback(ctx, "resources/read", res.URI, func() ([]ResourceContent, error) {
+		return res.Read(ctx)
+	})
+	if failure != nil {
+		return nil, failure
 	}
 	contents := make([]resourceContentWire, 0, len(items))
 	for _, item := range items {
@@ -218,8 +221,14 @@ func (s *Server) getPrompt(ctx context.Context, params jsontext.Value) (jsontext
 	if args == nil {
 		args = map[string]string{}
 	}
-	res, err := pr.Get(ctx, args)
-	if err != nil || res == nil {
+	res, failure := runCallback(ctx, "prompts/get", pr.Name, func() (*PromptResult, error) {
+		return pr.Get(ctx, args)
+	})
+	if failure != nil {
+		return nil, failure
+	}
+	if res == nil {
+		slog.ErrorContext(ctx, "MCP prompt callback returned no result", "name", pr.Name)
 		return nil, &rpcError{-32603, "internal error"}
 	}
 	if res.Messages == nil {
@@ -232,4 +241,19 @@ func (s *Server) getPrompt(ctx context.Context, params jsontext.Value) (jsontext
 		return nil, &rpcError{-32603, "internal error"}
 	}
 	return encoded, nil
+}
+
+func runCallback[T any](ctx context.Context, method, name string, run func() (T, error)) (out T, failure *rpcError) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.ErrorContext(ctx, "MCP callback panicked", "method", method, "name", name, "panic", p)
+			failure = &rpcError{-32603, "internal error"}
+		}
+	}()
+	out, err := run()
+	if err != nil {
+		slog.ErrorContext(ctx, "MCP callback failed", "method", method, "name", name, "error", err)
+		return out, &rpcError{-32603, "internal error"}
+	}
+	return out, nil
 }

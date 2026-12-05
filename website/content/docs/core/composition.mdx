@@ -49,7 +49,7 @@ app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors
 })
 ```
 
-To inspect which channel and command are running inside middleware or resolvers, call `info, ok := core.Current(ctx)`.
+To inspect which channel and command are running inside middleware or resolvers, call `cur := core.Current(ctx)`; check `cur.Command != nil` before using it, since it is nil outside a running command.
 
 ## Typed Programmatic Invocation (`Command.Call`)
 

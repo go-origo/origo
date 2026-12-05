@@ -30,6 +30,9 @@ func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Serve
 
 func doSessionRequest(h http.Handler, method, sid, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "/mcp", strings.NewReader(body))
+	if method == http.MethodPost {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	if sid != "" {
 		r.Header.Set(sessionHeader, sid)
 	}
@@ -76,7 +79,14 @@ func TestSessionTTLExpirationAndSlidingRefresh(t *testing.T) {
 }
 
 func TestSessionLRUEvictionAtCap(t *testing.T) {
-	_, h, now := newSessionTestServer(t, 30*time.Minute, 3)
+	srv, h, now := newSessionTestServer(t, 30*time.Minute, 3)
+	srv.now = func() time.Time {
+		if srv.mu.TryLock() {
+			srv.mu.Unlock()
+			t.Error("the session clock ran outside the LRU lock")
+		}
+		return *now
+	}
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
 	pingBody := `{"jsonrpc":"2.0","id":2,"method":"ping"}`
 

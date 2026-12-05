@@ -6,7 +6,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"slices"
+	"strings"
 
 	"github.com/gowuwu/gowuwu/core"
 	"github.com/gowuwu/gowuwu/openapi"
@@ -64,8 +64,14 @@ func (a *Auth[S]) Setup(app *core.App) error {
 	}
 	app.Resolver("auth", a.findUser)
 	app.Resolver("auth", needUser)
-	app.OnBuild(checkAuth)
-	app.OnOpenAPI(describe)
+	secured := map[string]bool{} // "get /v1/todos": web leaves Authorization out of the parameters
+	app.OnBuild(func(cmd *core.Info) error {
+		if cmd.UsesExt("auth", reflect.TypeFor[User]()) || cmd.UsesExt("auth", reflect.TypeFor[OptionalUser]()) {
+			secured[strings.ToLower(cmd.Method("http"))+" "+cmd.Address("http")] = true
+		}
+		return checkAuth(cmd)
+	})
+	app.OnOpenAPI(func(doc *openapi.Document) { describe(doc, secured) })
 	return nil
 }
 
@@ -149,18 +155,14 @@ func checkAuth(cmd *core.Info) error {
 // Me returns the currently authenticated user.
 func Me(_ context.Context, in signedIn) (User, core.NoErrors) { return in.User, nil }
 
-func describe(doc *openapi.Document) {
+func describe(doc *openapi.Document, secured map[string]bool) {
 	used := false
-	for _, methods := range doc.Paths {
-		for _, op := range methods {
-			i := slices.IndexFunc(op.Parameters, func(p openapi.Parameter) bool {
-				return p.In == "header" && p.Name == "Authorization"
-			})
-			if i < 0 {
+	for path, methods := range doc.Paths {
+		for method, op := range methods {
+			if !secured[method+" "+path] {
 				continue
 			}
 			used = true
-			op.Parameters = slices.Delete(op.Parameters, i, i+1)
 			op.Security = []map[string][]string{{"auth": {}}}
 			if op.Responses["401"] == nil {
 				op.Security = append(op.Security, map[string][]string{})

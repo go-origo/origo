@@ -25,6 +25,8 @@ todoapp todo --help         # commands under "todo"
 todoapp todo create --help  # flags, types, required fields, confirmation prompt
 ```
 
+Command help lists `Usage:`, `Flags:` (type, required or optional, flag-only, `--yes`) and `Confirmation:` sections in plain and styled output alike; color only adds the box and highlighting. Set `cli.Config{Name: "todoapp"}` to replace the default `gowuwu CLI` title in the styled overview.
+
 Help never runs a command or opens a socket.
 
 ## Suggestions
@@ -64,7 +66,7 @@ A `cli.Color` accepts:
 | ANSI 256 index | `"39"` |
 | Raw SGR escape | `"\x1b[1;35m"` |
 
-Invalid values render without color rather than failing.
+Raw escapes must be a single SGR sequence (`ESC [` digits and `;`, ending in `m`). Anything else, like cursor movement or OSC titles, and other invalid values render without color rather than failing.
 
 ### Fields
 

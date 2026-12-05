@@ -282,3 +282,54 @@ func TestSchemaWithCrossFieldValidation(t *testing.T) {
 		t.Fatalf("window required = %q", w.Required)
 	}
 }
+
+func TestByteSchemas(t *testing.T) {
+	type octet byte
+	type input struct {
+		Slice []byte  `json:"slice" validate:"min=1,max=2,unique"`
+		Array [2]byte `json:"array" validate:"len=2,unique"`
+		Named []octet `json:"named" validate:"len=2,unique"`
+	}
+	app := New(App{})
+	cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	requireBuild(t, app)
+	view, _ := cmd.Info().For("")
+	schemas := (&Built{s: app.n.shared}).Schemas("#/$defs/")
+	props := schemas.Object(view.Fields).Properties
+	for _, name := range []string{"slice", "array"} {
+		s := props[name]
+		if s.Type != "string" || s.Format != "byte" || s.MinItems != nil || s.MaxItems != nil || s.UniqueItems {
+			t.Errorf("%s schema = %#v", name, s)
+		}
+	}
+	s := props["named"]
+	if s.Type != "array" || s.Items.Type != "integer" || !s.UniqueItems {
+		t.Fatalf("named schema = %#v", s)
+	}
+	assertSchemaInt(t, s.MinItems, 2)
+	assertSchemaInt(t, s.MaxItems, 2)
+}
+
+func TestRegisteredSchemaClonesBounds(t *testing.T) {
+	app := New(App{})
+	min, max, gt, lt := 1.0, 2.0, 3.0, 4.0
+	minLen, maxLen, minItems, maxItems := 5, 6, 7, 8
+	app.Type[time.Duration](Schema{
+		Minimum: &min, Maximum: &max, ExclusiveMinimum: &gt, ExclusiveMaximum: &lt,
+		MinLength: &minLen, MaxLength: &maxLen, MinItems: &minItems, MaxItems: &maxItems,
+	})
+	min, max, gt, lt = 0, 0, 0, 0
+	minLen, maxLen, minItems, maxItems = 0, 0, 0, 0
+	requireBuild(t, app)
+	schemas := (&Built{s: app.n.shared}).Schemas("#/$defs/")
+	typ := reflect.TypeFor[time.Duration]()
+	for range 2 {
+		s := schemas.Type(typ)
+		if *s.Minimum != 1 || *s.Maximum != 2 || *s.ExclusiveMinimum != 3 || *s.ExclusiveMaximum != 4 ||
+			*s.MinLength != 5 || *s.MaxLength != 6 || *s.MinItems != 7 || *s.MaxItems != 8 {
+			t.Fatalf("schema bounds changed: %#v", s)
+		}
+		*s.Minimum, *s.Maximum, *s.ExclusiveMinimum, *s.ExclusiveMaximum = 0, 0, 0, 0
+		*s.MinLength, *s.MaxLength, *s.MinItems, *s.MaxItems = 0, 0, 0, 0
+	}
+}

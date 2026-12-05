@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gowuwu/gowuwu/cli"
 	"github.com/gowuwu/gowuwu/core"
@@ -293,11 +294,37 @@ func TestCLIConfirmDynamic(t *testing.T) {
 			wantPrompt: "",
 		},
 		{
-			name:       "pointer receiver with trailing space keeps prompt intact",
+			name:       "pointer receiver prompt gets the uniform suffix",
 			in:         "yes\n",
 			args:       []string{"item", "purge", "cache"},
 			wantRan:    true,
-			wantPrompt: "Purge cache? ",
+			wantPrompt: "Purge cache? [y/N]: ",
+		},
+		{
+			name:       "--yes=false overrides Config.Yes",
+			in:         "n\n",
+			cfgYes:     true,
+			args:       []string{"item", "delete", "prod-db", "--yes=false"},
+			wantRan:    false,
+			wantExit:   2,
+			wantErr:    "command aborted",
+			wantPrompt: "Delete prod-db? [y/N]: ",
+		},
+		{
+			name:       "escape sequences stripped from prompt",
+			in:         "y\n",
+			args:       []string{"item", "delete", "prod\x1b]0;pwned\a\x1b[2J-db"},
+			wantRan:    true,
+			wantPrompt: "Delete prod-db? [y/N]: ",
+		},
+		{
+			name:       "input past 1 KiB is not read",
+			in:         strings.Repeat("y", 2048) + "\n",
+			args:       []string{"item", "delete", "prod-db"},
+			wantRan:    false,
+			wantExit:   2,
+			wantErr:    "command aborted",
+			wantPrompt: "Delete prod-db? [y/N]: ",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -616,4 +643,26 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 			t.Fatalf("out = %q, want true", out.String())
 		}
 	})
+}
+
+func TestCLIConfirmHonorsContext(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	errOut := &bytes.Buffer{}
+	ran := false
+	app := core.New(core.App{}, cli.New(cli.Config{In: pr, Out: &bytes.Buffer{}, Err: errOut}))
+	app.CLI("db reset").Set(cli.Confirm, "Reset?").
+		Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			ran = true
+			return core.NoOutput{}, nil
+		})
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	err := app.Exec(ctx, "db", "reset")
+	if e, ok := errors.AsType[*core.Error](err); ran || !ok || e.Code != "aborted" {
+		t.Fatalf("ran=%v err=%v, want aborted when canceled while waiting for stdin", ran, err)
+	}
+	if errOut.String() != "Reset? [y/N]: " {
+		t.Fatalf("prompt = %q", errOut.String())
+	}
 }

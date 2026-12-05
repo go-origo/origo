@@ -177,6 +177,7 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 			}
 
 			req := httptest.NewRequest(http.MethodPost, "/api/jobs", strings.NewReader(`{"name":"sync","delay":"250ms"}`))
+			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", "ada")
 			req.Header.Set("X-Client", "web-suite")
 			rec := httptest.NewRecorder()
@@ -198,6 +199,7 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 			}
 
 			initReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+			initReq.Header.Set("Content-Type", "application/json")
 			rec = httptest.NewRecorder()
 			h.ServeHTTP(rec, initReq)
 			if rec.Code != http.StatusOK || rec.Header().Get("Mcp-Session-Id") == "" {
@@ -206,6 +208,7 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 			sid := rec.Header().Get("Mcp-Session-Id")
 
 			mcpNoAuth := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","unknown":1}}}`))
+			mcpNoAuth.Header.Set("Content-Type", "application/json")
 			mcpNoAuth.Header.Set("Mcp-Session-Id", sid)
 			rec = httptest.NewRecorder()
 			h.ServeHTTP(rec, mcpNoAuth)
@@ -214,6 +217,7 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 			}
 
 			mcpCall := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","reason":"audit"}}}`))
+			mcpCall.Header.Set("Content-Type", "application/json")
 			mcpCall.Header.Set("Authorization", "bob")
 			mcpCall.Header.Set("Mcp-Session-Id", sid)
 			rec = httptest.NewRecorder()
@@ -336,6 +340,7 @@ func TestTransportParity(t *testing.T) {
 	post := func(path, sid, body string) (*http.Response, []byte) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "ada")
 		if sid != "" {
 			req.Header.Set("Mcp-Session-Id", sid)
@@ -434,7 +439,7 @@ func TestTransportParity(t *testing.T) {
 		t.Errorf("WS failure = %+v, want %s/%s", wsErr.Error, pub.Category, pub.Code)
 	}
 
-	_, body = post("/mcp", sid, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app_fail_missing","arguments":{"reason":"audit"}}}`)
+	_, body = post("/mcp", sid, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app_fail_missing","arguments":{}}}`)
 	var mcpErr struct {
 		Result struct {
 			IsError bool `json:"isError"`

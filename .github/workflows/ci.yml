@@ -6,6 +6,7 @@ on:
       - main
     tags:
       - "v*"
+      - "grpc/v*"
   pull_request:
 
 permissions:
@@ -77,6 +78,12 @@ jobs:
       - name: Verify golangci-lint config
         run: golangci-lint config verify
 
+      - name: Vet
+        run: go vet ./...
+
+      - name: Check for unregistered commands and unclosed chains
+        run: go run ./cmd/gowuwu-check ./...
+
       - name: Run tests
         run: go test -v ./...
 
@@ -99,3 +106,5 @@ jobs:
         run: |
           go build ./...
           go build -o /dev/null ./examples/todoapp
+          go -C grpc build ./...
+          go -C examples/grpcapp build -o /dev/null ./...

@@ -3,6 +3,7 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding"
@@ -42,7 +43,9 @@ type Config struct {
 	MaxBodyBytes          int64         // default 1 MiB
 	ReadHeaderTimeout     time.Duration // default 5s
 	ReadTimeout           time.Duration // default 30s
+	WriteTimeout          time.Duration // default 0: no limit, so streams and WebSockets stay open
 	IdleTimeout           time.Duration // default 60s
+	MaxHeaderBytes        int           // default 0: net/http's 1 MiB
 	ShutdownTimeout       time.Duration // default 10s
 	OpenAPIPath           string        // default "/openapi.json"; "-" registers no route
 	DisableOpenAPI        bool          // registers no OpenAPI route; Spec still works
@@ -52,6 +55,8 @@ type Config struct {
 
 	// Middleware wraps the whole mux. Middleware[0] is the outermost.
 	Middleware []func(http.Handler) http.Handler
+	// CrossOrigin, when set, rejects cross-origin unsafe requests (CSRF) before any Middleware runs.
+	CrossOrigin *http.CrossOriginProtection
 	// OnReady is called once, with the bound address, when the listener is open.
 	OnReady func(addr string)
 }
@@ -64,6 +69,7 @@ type mountedRoute struct {
 // Server is the HTTP channel. Pass it to core.New.
 type Server struct {
 	cfg          Config
+	attached     atomic.Bool
 	mux          *http.ServeMux
 	handler      http.Handler
 	spec         []byte
@@ -156,6 +162,9 @@ func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
 
 // Attach plans every command. The core calls it once during Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
+	if !s.attached.CompareAndSwap(false, true) {
+		return errors.New("web: this Server is already attached to an app; call web.New for each app")
+	}
 	s.mux = http.NewServeMux()
 	s.paths = map[string]string{}
 	s.mounts = nil
@@ -212,6 +221,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		if mw != nil {
 			h = mw(h)
 		}
+	}
+	if s.cfg.CrossOrigin != nil {
+		h = s.cfg.CrossOrigin.Handler(h)
 	}
 	s.handler = s.track(h)
 	return nil
@@ -279,10 +291,14 @@ func (s *Server) attachDocs() error {
 		SpecURL: specURL,
 		Spec:    slices.Clone(s.spec),
 	}
-	h := renderer(info)
-	if h == nil {
+	docs := renderer(info)
+	if docs == nil {
 		return errors.New("web: Docs.Renderer returned a nil handler")
 	}
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		docs.ServeHTTP(w, r)
+	})
 	if err := s.registerRoute("OpenAPI Docs", routePattern("GET", docsPath), docsPath, h); err != nil {
 		return err
 	}
@@ -353,13 +369,15 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 		}
 		_, _ = io.WriteString(out, s.startupBanner(boundAddr, term.ColorEnabled(out)))
 	}
-	reqCtx, cancelReqs := context.WithCancel(context.Background())
+	reqCtx, cancelReqs := context.WithCancel(context.WithoutCancel(ctx)) // keeps ctx values, such as a logger
 	defer cancelReqs()
 	srv := &http.Server{
 		Handler:           s.handler,
 		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
 		ReadTimeout:       s.cfg.ReadTimeout,
+		WriteTimeout:      s.cfg.WriteTimeout,
 		IdleTimeout:       s.cfg.IdleTimeout,
+		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
 		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 	}
 	failed := make(chan error, 1)
@@ -439,6 +457,7 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 		}
 	}
 	var errs []error
+	seen := map[[2]string]string{}
 	for _, f := range view.Fields {
 		if !f.Normal("http") {
 			continue
@@ -463,6 +482,11 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 				errs = append(errs, fmt.Errorf("%q comes from the path, but %s has no {%s}", f.Name, e.path, name))
 				continue
 			}
+			if prev, dup := seen[[2]string{from, name}]; dup {
+				errs = append(errs, fmt.Errorf("%q and %q both read the %s parameter %q", prev, f.Name, from, name))
+				continue
+			}
+			seen[[2]string{from, name}] = f.Name
 			p := param{f, from, name}
 			e.params = append(e.params, p)
 			e.source[f.Name] = p
@@ -471,6 +495,11 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 		}
 	}
 	e.hasBody = len(e.body) > 0
+	if e.raw != nil {
+		for _, f := range e.body { // the handler must get the body unread
+			errs = append(errs, fmt.Errorf(`raw Handler %s: middleware/resolver field %q would consume the request body; tag it http:"query" or http:"header"`, e.path, f.Name))
+		}
+	}
 	if e.hasBody {
 		e.bodySet = core.NewFieldSet(e.body)
 	}
@@ -546,15 +575,21 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	q := &request{e: e, w: w, r: r}
 	req := q.channelRequest()
 	if e.raw != nil {
-		ran := false
+		ran, applied := false, 0
+		rw := &rawWriter{ResponseWriter: w}
 		err := e.cmd.RunRaw(channel.Key{}, r.Context(), "http", req, func(ctx context.Context) {
-			applyResponseHeaders(w, q.snapshotResponseHeaders())
-			ran = true
-			e.raw.ServeHTTP(w, r.WithContext(ctx))
+			hdrs := q.snapshotResponseHeaders()
+			applyResponseHeaders(w, hdrs)
+			ran, applied = true, len(hdrs)
+			e.raw.ServeHTTP(rw.wrap(), r.WithContext(ctx))
 		})
-		if err != nil && !ran {
-			e.writeErrorWithHeaders(w, err, q.snapshotResponseHeaders())
+		if err == nil || rw.wrote || rw.hijacked {
+			return // once the handler has answered, the status can't change
 		}
+		if ran {
+			w.Header().Del("Content-Length") // the handler's, for a body it never wrote
+		}
+		e.writeErrorWithHeaders(w, err, q.snapshotResponseHeaders()[applied:])
 		return
 	}
 	out, err := e.cmd.Run(channel.Key{}, r.Context(), "http", req)
@@ -604,10 +639,9 @@ func (q *request) read(field string) (channel.Raw, bool, error) {
 }
 
 func (q *request) readBody() (func(string) (channel.Raw, bool, error), error) {
-	if kind := q.r.Header.Get("Content-Type"); kind != "" {
-		if kind, _, _ = mime.ParseMediaType(kind); kind != "application/json" && !strings.HasSuffix(kind, "+json") {
-			return nil, &httpError{http.StatusUnsupportedMediaType, "unsupported_body", "send JSON"}
-		}
+	// A missing type is refused too: browsers send cross-site bodies without one, no preflight.
+	if kind, _, _ := mime.ParseMediaType(q.r.Header.Get("Content-Type")); kind != "application/json" && !strings.HasSuffix(kind, "+json") {
+		return nil, &httpError{http.StatusUnsupportedMediaType, "unsupported_body", "send JSON"}
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(q.w, q.r.Body, q.e.maxBody))
 	if _, large := errors.AsType[*http.MaxBytesError](err); large {
@@ -645,28 +679,26 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []respHeader) erro
 		slog.Error("the status isn't in the tag of the output", "command", e.cmd.String(), "status", status)
 		return core.Internal
 	}
-	buf := getBuffer()
-	defer putBuffer(buf)
-	setJSONContentType := false
-	if info.Result != nil {
+	var payload []byte
+	raw, setJSONContentType := false, false
+	if info.Result != nil && !noBody(status) {
 		result := info.Of(out)
-		var raw bool
 		if e.contentType {
 			switch x := result.(type) {
 			case []byte:
-				buf.Write(x)
-				raw = true
+				payload, raw = x, true
 			case string:
-				buf.WriteString(x)
-				raw = true
+				payload, raw = []byte(x), true
 			}
 		}
 		if !raw {
+			buf := getBuffer()
+			defer putBuffer(buf)
 			if err := channel.MarshalJSONWrite(buf, result); err != nil { // before the status
 				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
 				return core.Internal
 			}
-			setJSONContentType = true
+			payload, setJSONContentType = buf.Bytes(), true
 		}
 	}
 	applyResponseHeaders(w, hdrs)
@@ -676,8 +708,13 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []respHeader) erro
 	for _, f := range info.Headers {
 		writeHeader(w, f.Name, info.Value(out, f), f.Tag.Get("default"))
 	}
+	if raw {
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	}
 	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	if len(payload) > 0 {
+		_, _ = w.Write(payload)
+	}
 	return nil
 }
 
@@ -686,7 +723,22 @@ var (
 	textT     = reflect.TypeFor[encoding.TextMarshaler]()
 )
 
+func noBody(status int) bool {
+	return status == http.StatusNoContent || status == http.StatusResetContent || status == http.StatusNotModified
+}
+
 func writeHeader(w http.ResponseWriter, name string, v reflect.Value, def string) {
+	if v.Kind() == reflect.Pointer {
+		if v.IsNil() {
+			if def != "" {
+				w.Header().Set(name, def)
+			}
+			return
+		}
+		if v.Elem().Kind() == reflect.Slice { // *[]T writes each item, like []T
+			v = v.Elem()
+		}
+	}
 	switch x := v.Interface().(type) {
 	case http.Cookie:
 		setCookie(w, &x)
@@ -885,4 +937,60 @@ func encodeProblem(buf *bytes.Buffer, status int, code, detail string, pub *core
 		}
 	}
 	return enc.WriteToken(jsontext.EndObject)
+}
+
+// rawWriter records whether a raw Handler answered, so a later failure knows whether it may still write.
+type rawWriter struct {
+	http.ResponseWriter
+	wrote, hijacked bool
+}
+
+func (w *rawWriter) WriteHeader(code int) {
+	w.wrote = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *rawWriter) Write(b []byte) (int, error) {
+	w.wrote = true
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the other methods of the real writer.
+func (w *rawWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *rawWriter) flush() {
+	w.wrote = true
+	w.ResponseWriter.(http.Flusher).Flush()
+}
+
+func (w *rawWriter) hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := w.ResponseWriter.(http.Hijacker).Hijack()
+	w.hijacked = w.hijacked || err == nil
+	return conn, rw, err
+}
+
+type (
+	rawFlusher       struct{ *rawWriter }
+	rawHijacker      struct{ *rawWriter }
+	rawFlushHijacker struct{ *rawWriter }
+)
+
+func (w rawFlusher) Flush()                                             { w.flush() }
+func (w rawHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error)      { return w.hijack() }
+func (w rawFlushHijacker) Flush()                                       { w.flush() }
+func (w rawFlushHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) { return w.hijack() }
+
+// wrap claims Flusher and Hijacker only when the real writer has them, so type checks stay true.
+func (w *rawWriter) wrap() http.ResponseWriter {
+	_, f := w.ResponseWriter.(http.Flusher)
+	_, h := w.ResponseWriter.(http.Hijacker)
+	switch {
+	case f && h:
+		return rawFlushHijacker{w}
+	case f:
+		return rawFlusher{w}
+	case h:
+		return rawHijacker{w}
+	}
+	return w
 }

@@ -10,7 +10,7 @@ cron.New(cron.Config{
 	Location: time.UTC, // timezone for 5-field schedules (default: time.UTC)
 	Overlap:  false,    // skip overlapping ticks while a previous run is active
 	OnError: func(cmd *core.Info, err error) {
-		slog.Error("scheduled job failed", "command", cmd.Name, "err", err)
+		slog.Error("scheduled job failed", "command", cmd.String(), "err", err)
 	},
 })
 ```

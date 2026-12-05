@@ -36,6 +36,7 @@ func TestJSONRPCBatchesHTTPAndStdio(t *testing.T) {
 		{`  [  ]  `, -32600},
 		{`[`, -32700},
 		{`[{"id":1,"method":"ping"}`, -32700},
+		{`[{"id":1,"method":"ping"}] {}`, -32700},
 	} {
 		w := post(h, tc.body)
 		if w.Code != http.StatusOK {
@@ -611,7 +612,7 @@ func TestRequireInitializeBatchesResourcesAndPrompts(t *testing.T) {
 		t.Fatalf("uninitialized batch responses = %s", wNoInit.Body)
 	}
 
-	// Batch containing initialize unlocks subsequent items and returns Mcp-Session-Id.
+	// Initialize is rejected inside a batch and leaves the session uninitialized.
 	wBatchInit := post(h, `[
 		{"jsonrpc":"2.0","id":1,"method":"resources/list"},
 		`+initReq+`,
@@ -619,23 +620,24 @@ func TestRequireInitializeBatchesResourcesAndPrompts(t *testing.T) {
 		{"jsonrpc":"2.0","id":3,"method":"prompts/get","params":{"name":"p"}}
 	]`)
 	sid := wBatchInit.Header().Get("Mcp-Session-Id")
-	if wBatchInit.Code != http.StatusOK || sid == "" {
+	if wBatchInit.Code != http.StatusOK || sid != "" {
 		t.Fatalf("batch initialize = %d, sid=%q, body=%s", wBatchInit.Code, sid, wBatchInit.Body)
 	}
 	initResps := parseBatch(t, wBatchInit.Body.Bytes())
 	if len(initResps) != 4 {
 		t.Fatalf("batch init len = %d (%s)", len(initResps), wBatchInit.Body)
 	}
-	if initResps[0].Error == nil || initResps[0].Error.Code != -32002 {
-		t.Fatalf("pre-init item should fail with -32002: %+v", initResps[0])
-	}
-	for i := 1; i < 4; i++ {
-		if initResps[i].Error != nil {
-			t.Fatalf("post-init item %d failed: %+v", i, initResps[i])
+	for i, want := range []int{-32002, -32600, -32002, -32002} {
+		if e := initResps[i].Error; e == nil || e.Code != want {
+			t.Errorf("batch item %d = %+v, want %d", i, e, want)
 		}
 	}
 
-	// Returned session ID works for subsequent requests.
+	sid = post(h, initReq).Header().Get("Mcp-Session-Id")
+	if sid == "" {
+		t.Fatal("standalone initialize returned no session ID")
+	}
+
 	for _, body := range []string{
 		`{"jsonrpc":"2.0","id":4,"method":"resources/list"}`,
 		`{"jsonrpc":"2.0","id":5,"method":"prompts/list"}`,
@@ -653,6 +655,8 @@ func TestRequireInitializeBatchesResourcesAndPrompts(t *testing.T) {
 		`{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"p"}}`,
 		`[{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"mem://doc"}},` + initReq + `,{"jsonrpc":"2.0","id":4,"method":"prompts/list"}]`,
 		`{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"mem://doc"}}`,
+		initReq,
+		`{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"mem://doc"}}`,
 	}, "\n") + "\n")
 	cfg.Out = &out
 	srv := mcp.New(cfg)
@@ -665,17 +669,61 @@ func TestRequireInitializeBatchesResourcesAndPrompts(t *testing.T) {
 		t.Fatalf("Main = %v, %v", done, err)
 	}
 	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("stdio lines = %d (%q), want 4", len(lines), out.String())
+	if len(lines) != 6 {
+		t.Fatalf("stdio lines = %d (%q), want 6", len(lines), out.String())
 	}
 	wantCode(t, []byte(lines[0]), -32002)
 	wantCode(t, []byte(lines[1]), -32002)
 	stdioBatch := parseBatch(t, []byte(lines[2]))
-	if len(stdioBatch) != 3 || stdioBatch[0].Error == nil || stdioBatch[0].Error.Code != -32002 ||
-		stdioBatch[1].Error != nil || stdioBatch[2].Error != nil {
+	if len(stdioBatch) != 3 {
 		t.Fatalf("stdio batch = %s", lines[2])
 	}
-	if r := parse(t, []byte(lines[3])); r.Error != nil || !strings.Contains(string(r.Result), `"text":"ok"`) {
-		t.Fatalf("post-batch stdio read = %s", lines[3])
+	for i, want := range []int{-32002, -32600, -32002} {
+		if e := stdioBatch[i].Error; e == nil || e.Code != want {
+			t.Errorf("stdio batch item %d = %+v, want %d", i, e, want)
+		}
+	}
+	wantCode(t, []byte(lines[3]), -32002)
+	if r := parse(t, []byte(lines[5])); r.Error != nil || !strings.Contains(string(r.Result), `"text":"ok"`) {
+		t.Fatalf("initialized stdio read = %s", lines[5])
+	}
+}
+
+func TestCallbackFailureKeepsServing(t *testing.T) {
+	cfg := mcp.Config{
+		Resources: []mcp.Resource{
+			{URI: "mem://panic", Name: "Panic", Read: func(context.Context) ([]mcp.ResourceContent, error) { panic("resource panic") }},
+			{URI: "mem://error", Name: "Error", Read: func(context.Context) ([]mcp.ResourceContent, error) { return nil, errors.New("resource error") }},
+		},
+		Prompts: []mcp.Prompt{
+			{Name: "panic", Get: func(context.Context, map[string]string) (*mcp.PromptResult, error) { panic("prompt panic") }},
+			{Name: "error", Get: func(context.Context, map[string]string) (*mcp.PromptResult, error) {
+				return nil, errors.New("prompt error")
+			}},
+		},
+	}
+	batch := `[
+        {"id":1,"method":"resources/read","params":{"uri":"mem://panic"}},
+        {"id":2,"method":"resources/read","params":{"uri":"mem://error"}},
+        {"id":3,"method":"prompts/get","params":{"name":"panic"}},
+        {"id":4,"method":"prompts/get","params":{"name":"error"}},
+        {"id":5,"method":"ping"}
+    ]`
+	ping := `{"id":6,"method":"ping"}`
+	h := httpServer(t, cfg)
+	lines := stdio(t, cfg, strings.ReplaceAll(batch, "\n", ""), ping)
+	if len(lines) != 2 || parse(t, []byte(lines[1])).Error != nil {
+		t.Fatalf("stdio replies = %q", lines)
+	}
+	for _, body := range [][]byte{post(h, batch).Body.Bytes(), []byte(lines[0])} {
+		resps := parseBatch(t, body)
+		if len(resps) != 5 || resps[4].Error != nil || string(resps[4].Result) != "{}" {
+			t.Fatalf("batch = %s", body)
+		}
+		for _, r := range resps[:4] {
+			if r.Error == nil || r.Error.Code != -32603 || r.Error.Message != "internal error" {
+				t.Errorf("callback response = %+v, error = %+v", r, r.Error)
+			}
+		}
 	}
 }

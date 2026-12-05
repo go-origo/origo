@@ -22,6 +22,7 @@ import (
 	"github.com/gowuwu/gowuwu/ws"
 )
 
+// DEMO ONLY: never accept arbitrary tokens or hardcoded admin names in production.
 func findUser(_ context.Context, token string) (auth.User, error) {
 	if token == "root" {
 		return auth.User{Name: token, Role: "admin"}, nil
@@ -121,8 +122,8 @@ func mcpResources(todo *todos.Service) []mcp.Resource {
 			Name:        "Todo Summary",
 			Description: "Live count of todos stored in todoapp.",
 			MIMEType:    "application/json",
-			Read: func(context.Context) ([]mcp.ResourceContent, error) {
-				sum, err := todo.Summarize(context.Background(), todos.SummaryInput{Build: todos.BuildInfo{Version: "0.4.0"}})
+			Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
+				sum, err := todo.Summarize(ctx, todos.SummaryInput{Build: todos.BuildInfo{Version: "0.4.0"}})
 				if err != nil {
 					return nil, err
 				}
@@ -138,8 +139,8 @@ func mcpResources(todo *todos.Service) []mcp.Resource {
 			Name:        "Runtime Status",
 			Description: "Build metadata, store backend, sweep count, and lazy init state.",
 			MIMEType:    "application/json",
-			Read: func(context.Context) ([]mcp.ResourceContent, error) {
-				st, err := todo.OpsStatus(context.Background(), todos.OpsStatusInput{Build: todos.BuildInfo{Version: "0.4.0"}})
+			Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
+				st, err := todo.OpsStatus(ctx, todos.OpsStatusInput{Build: todos.BuildInfo{Version: "0.4.0"}})
 				if err != nil {
 					return nil, err
 				}
@@ -188,6 +189,10 @@ func main() {
 func resolveStorePath() string {
 	switch v := os.Getenv("TODOAPP_DB"); v {
 	case "":
+		// A per-user directory: a file in the shared temp dir is readable or replaceable by others.
+		if dir, err := os.UserCacheDir(); err == nil {
+			return filepath.Join(dir, "gowuwu-todoapp", "todos.json") // the save creates the directory
+		}
 		return filepath.Join(os.TempDir(), "gowuwu-todoapp.json")
 	case "memory":
 		return ""
@@ -204,7 +209,7 @@ func run() error {
 
 	addr := os.Getenv("TODOAPP_ADDR")
 	if addr == "" {
-		addr = ":8080"
+		addr = "127.0.0.1:8080" // loopback only: the demo auth accepts any token
 	}
 	todo := &todos.Service{Audit: audit, StorePath: resolveStorePath()}
 	a := app.New(

@@ -72,7 +72,9 @@ func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
 			case sized(base) == "length":
 				schemaLength(&o.MinLength, &o.MaxLength, c)
 			case sized(base) == "items":
-				schemaLength(&o.MinItems, &o.MaxItems, c)
+				if o.Type != "string" {
+					schemaLength(&o.MinItems, &o.MaxItems, c)
+				}
 			default:
 				switch r.name {
 				case "min", "gte":
@@ -106,7 +108,9 @@ func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
 		case "regexp":
 			o.Pattern = r.arg
 		case "unique":
-			o.UniqueItems = true
+			if o.Type != "string" {
+				o.UniqueItems = true
+			}
 		}
 	}
 	if len(o.Enum) > 0 {
@@ -162,11 +166,27 @@ func (s *Schemas) Type(t reflect.Type) *Schema {
 	return s.describe(t, nil)
 }
 
+func cloneBound[T int | float64](bound *T) *T {
+	if bound == nil {
+		return nil
+	}
+	value := *bound
+	return &value
+}
+
 func cloneSchema(s *Schema) *Schema {
 	if s == nil {
 		return nil
 	}
 	cp := *s
+	cp.Minimum = cloneBound(s.Minimum)
+	cp.Maximum = cloneBound(s.Maximum)
+	cp.ExclusiveMinimum = cloneBound(s.ExclusiveMinimum)
+	cp.ExclusiveMaximum = cloneBound(s.ExclusiveMaximum)
+	cp.MinLength = cloneBound(s.MinLength)
+	cp.MaxLength = cloneBound(s.MaxLength)
+	cp.MinItems = cloneBound(s.MinItems)
+	cp.MaxItems = cloneBound(s.MaxItems)
 	cp.Examples = slices.Clone(s.Examples)
 	cp.Enum = slices.Clone(s.Enum)
 	cp.Required = slices.Clone(s.Required)
@@ -197,8 +217,8 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	if slices.Contains(pathTypes, t) {
 		return &Schema{}
 	}
-	if known := s.s.types[t]; known != nil {
-		return cloneSchema(known)
+	if known, exists := s.s.types[t]; exists {
+		return cloneSchema(known.schema)
 	}
 	ptr := reflect.PointerTo(t)
 	switch k := t.Kind(); {
@@ -224,7 +244,7 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 		return &Schema{Type: "integer"}
 	case k == reflect.Float32 || k == reflect.Float64:
 		return &Schema{Type: "number"}
-	case k == reflect.Slice && t.Elem().Kind() == reflect.Uint8:
+	case (k == reflect.Slice || k == reflect.Array) && t.Elem().Kind() == reflect.Uint8 && t.Elem().PkgPath() == "":
 		return &Schema{Type: "string", Format: "byte"}
 	case k == reflect.Slice || k == reflect.Array:
 		return &Schema{Type: "array", Items: s.describe(t.Elem(), append(pathTypes, t))}

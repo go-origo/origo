@@ -157,8 +157,10 @@ func TestConcurrentTransportCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRecorder()
-	handler.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
-		`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}`)))
+	initReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
+		`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}`))
+	initReq.Header.Set("Content-Type", "application/json")
+	handler.ServeHTTP(r, initReq)
 	session := r.Header().Get("Mcp-Session-Id")
 	if r.Code != http.StatusOK || session == "" {
 		t.Fatalf("initialize = %d %s", r.Code, r.Body)
@@ -172,6 +174,7 @@ func TestConcurrentTransportCalls(t *testing.T) {
 		case 0:
 			want.Channel = "http"
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/work", strings.NewReader(fmt.Sprintf(`{"name":%q}`, name)))
+			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", user)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
@@ -183,6 +186,7 @@ func TestConcurrentTransportCalls(t *testing.T) {
 			want.Channel = "mcp"
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", strings.NewReader(fmt.Sprintf(
 				`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"work","arguments":{"name":%q}}}`, i, name)))
+			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", user)
 			req.Header.Set("Mcp-Session-Id", session)
 			rec := httptest.NewRecorder()

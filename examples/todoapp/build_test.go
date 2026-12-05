@@ -208,7 +208,7 @@ func TestBuildErrors(t *testing.T) {
 		"public with auth":        {func(a *app.App) { a.WithAuth().Public().HTTP("GET /x").Command(ok) }, "marked .Public(), but still requires login"},
 		"public with user":        {func(a *app.App) { a.Public().HTTP("POST /x").Command((&todos.Service{}).Create) }, "marked .Public(), but still requires login"},
 		"same resolver":           {func(a *app.App) { a.Resolver("auth", output[auth.User]); a.HTTP("GET /x").Command(ok) }, "only one can give"},
-		"rule twice":              {func(a *app.App) { a.Rule("positive", func(string, string) error { return nil }) }, "can't be added"},
+		"rule twice":              {func(a *app.App) { a.Rule("positive", func(money.Money, string) error { return nil }) }, `rule "positive" for money.Money is already registered`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			a := app.New(auth.Config{FindUser: findUser}, web.New(web.Config{}), cli.New(cli.Config{}))
@@ -226,6 +226,7 @@ func TestBuildErrors(t *testing.T) {
 	a := app.New(auth.Config{FindUser: findUser}, web.New(web.Config{}), cli.New(cli.Config{}))
 	a.Public().HTTP("POST /tree").Command(echo[tree])
 	a.HTTP("POST /embedded").Command(echo[embedded])
+	a.Rule("positive", func(string, string) error { return nil }) // same name, other type: an overload
 	if err := a.Build(); err != nil {
 		t.Fatal(err)
 	}

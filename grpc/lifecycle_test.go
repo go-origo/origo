@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -89,8 +90,12 @@ func TestShutdown(t *testing.T) {
 			}
 			select {
 			case err := <-served:
-				if err != nil {
-					t.Error(err)
+				var want error
+				if force {
+					want = ErrShutdownTimeout
+				}
+				if !errors.Is(err, want) {
+					t.Errorf("ServeListener = %v, want %v", err, want)
 				}
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())

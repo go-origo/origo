@@ -105,6 +105,6 @@ func FuzzValidation(f *testing.F) {
 			Lte: time.Duration(nanos), Choice: s, Email: s, URL: s, UUID: s,
 			Alpha: s, Alphanum: s, Numeric: s, ASCII: s, Start: s, End: s, Contains: s,
 		}}}
-		_ = plan.channels[""].validate(reflect.ValueOf(in))
+		_ = plan.channels[""].validate(reflect.ValueOf(in), nil)
 	})
 }

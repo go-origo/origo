@@ -8,6 +8,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -210,6 +211,9 @@ func (s *shared) checkResolverTypes(top, t reflect.Type, seen map[reflect.Type]b
 }
 
 func (s *shared) onlyResolver(top, t reflect.Type) error {
+	if t.Name() != "" && t.PkgPath() == "" {
+		return nil
+	}
 	for _, r := range s.resolverList {
 		if r.key.t == t {
 			return fmt.Errorf("%v has a %v from the client, but only a resolver can give it: add ext:%q", top, t, r.key.ext)
@@ -260,6 +264,7 @@ func textType(t reflect.Type, path []reflect.Type, element bool) bool {
 }
 
 type source struct {
+	origin  *Info
 	channel string
 	req     channel.Request
 	own     reflect.Value
@@ -285,6 +290,7 @@ type inputResolver struct {
 }
 
 type inputChannel struct {
+	hasNormal  bool
 	sources    []fieldSource
 	validation []fieldValidation
 	shown      map[string]string
@@ -355,6 +361,7 @@ func compileInputChannel(ch string, sources []fieldSource, validation []fieldVal
 		case outsideKind(kind):
 			src.outside, src.target = kind, name
 		case f.Name != "":
+			out.hasNormal = true
 			src.target = f.Name
 		}
 		if src.target != "" {
@@ -417,11 +424,11 @@ func (c *call) fill(ctx context.Context, in any, plan *inputPlan) error {
 			return err
 		}
 	}
-	if err := ch.validate(v); err != nil {
+	if err := ch.validate(v, c.src.origin); err != nil {
 		return err
 	}
 	if plan.hasValidate {
-		return ch.validateHook(ctx, in.(inValidator))
+		return ch.validateHook(ctx, in.(inValidator), c.src.origin)
 	}
 	return nil
 }
@@ -466,7 +473,7 @@ func (src *source) decode(in reflect.Value, fields []fieldSource) error {
 			bad = append(bad, FieldError{f.shown, f.want})
 		}
 	}
-	return ValidationErrors(bad...)
+	return validationErrors(src.origin, bad...)
 }
 
 type fieldCopy struct{ dst, src *Field }
@@ -602,8 +609,14 @@ func compileText(t reflect.Type, path []reflect.Type) textSetter {
 		bits := t.Bits()
 		return func(v reflect.Value, text []string) error {
 			n, err := strconv.ParseFloat(text[0], bits)
+			if err != nil {
+				return err
+			}
+			if math.IsNaN(n) || math.IsInf(n, 0) {
+				return errors.New("must be a finite number")
+			}
 			v.SetFloat(n)
-			return err
+			return nil
 		}
 	}
 	return nil

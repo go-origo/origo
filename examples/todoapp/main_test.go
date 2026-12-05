@@ -77,6 +77,9 @@ func (x *testApp) response(method, path, token, body string) *httptest.ResponseR
 
 func serve(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
 	if token != "" {
 		r.Header.Set("Authorization", token)
 	}
@@ -146,6 +149,8 @@ func TestHTTP(t *testing.T) {
 
 	exp := x.response("GET", "/v1/todos/export", "", "")
 	has(t, fmt.Sprint(exp.Code, exp.Header().Get("Content-Type"), exp.Body.String()), "200", "text/csv", "1,Milk,ada")
+	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"=HYPERLINK(\"x\")"}`), "201")
+	has(t, x.response("GET", "/v1/todos/export", "", "").Body.String(), `"'=HYPERLINK(""x"")",ada`) // no formula
 
 	sess := x.response("POST", "/v1/session", "ada", "")
 	cookies := sess.Result().Cookies()
