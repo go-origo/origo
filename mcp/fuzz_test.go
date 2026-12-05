@@ -36,6 +36,8 @@ func FuzzMCPAnswer(f *testing.F) {
 		`{"jsonrpc":"2.0","id":1,"method":"unknown"}`,
 		`{"0000000":"000","id":{ }`,
 		`{"jsonrpc":"2.0","id":{},"method":"ping"}`,
+		`[0]`,
+		`[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":1,"result":{}}]`,
 	} {
 		f.Add([]byte(payload))
 	}
@@ -55,37 +57,50 @@ func FuzzMCPAnswer(f *testing.F) {
 			}
 		}
 		if rec.Code == http.StatusAccepted {
-			var notification struct {
-				Version string          `json:"jsonrpc"`
-				ID      json.RawMessage `json:"id"`
-				Method  string          `json:"method"`
-			}
-			if err := json.Unmarshal(payload, &notification); err != nil || notification.ID != nil ||
-				notification.Method == "" || rec.Body.Len() != 0 {
-				t.Fatalf("202 for non-notification %q or nonempty body %q", payload, rec.Body)
+			if rec.Body.Len() != 0 {
+				t.Fatalf("202 with nonempty body %q", rec.Body)
 			}
 			return
 		}
-		var reply struct {
-			Version string          `json:"jsonrpc"`
-			ID      json.RawMessage `json:"id"`
-			Result  json.RawMessage `json:"result"`
-			Error   json.RawMessage `json:"error"`
+		if rec.Code != http.StatusOK {
+			t.Fatalf("unexpected HTTP status %d: %s", rec.Code, rec.Body)
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &reply); rec.Code != http.StatusOK || err != nil ||
-			reply.Version != "2.0" || !validResponseID(reply.ID) || (reply.Result == nil) == (reply.Error == nil) {
-			t.Fatalf("invalid JSON-RPC response to %q: HTTP %d %s", payload, rec.Code, rec.Body)
-		}
-		if reply.Error != nil {
-			var failure struct {
-				Code    *int    `json:"code"`
-				Message *string `json:"message"`
+		body := rec.Body.Bytes()
+		if len(body) > 0 && body[0] == '[' {
+			var replies []json.RawMessage
+			if err := json.Unmarshal(body, &replies); err != nil || len(replies) == 0 {
+				t.Fatalf("invalid JSON-RPC batch: %s", body)
 			}
-			if err := json.Unmarshal(reply.Error, &failure); err != nil || failure.Code == nil || failure.Message == nil {
-				t.Fatalf("invalid JSON-RPC error: %s", reply.Error)
+			for _, reply := range replies {
+				checkFuzzReply(t, reply)
 			}
+			return
 		}
+		checkFuzzReply(t, body)
 	})
+}
+
+func checkFuzzReply(t *testing.T, body []byte) {
+	t.Helper()
+	var reply struct {
+		Version string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Result  json.RawMessage `json:"result"`
+		Error   json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(body, &reply); err != nil || reply.Version != "2.0" ||
+		!validResponseID(reply.ID) || (reply.Result == nil) == (reply.Error == nil) {
+		t.Fatalf("invalid JSON-RPC response: %s", body)
+	}
+	if reply.Error != nil {
+		var failure struct {
+			Code    *int    `json:"code"`
+			Message *string `json:"message"`
+		}
+		if err := json.Unmarshal(reply.Error, &failure); err != nil || failure.Code == nil || failure.Message == nil {
+			t.Fatalf("invalid JSON-RPC error: %s", reply.Error)
+		}
+	}
 }
 
 func validResponseID(id json.RawMessage) bool {
