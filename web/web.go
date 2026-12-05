@@ -73,6 +73,7 @@ type Server struct {
 	openAPIRoute string
 	docsRoute    string
 	mounts       []mountedRoute
+	drainers     []channel.HTTPDrainer
 	channels     []string
 }
 
@@ -314,6 +315,9 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 			label = strings.ToUpper(named.Name())
 		}
 		s.mounts = append(s.mounts, mountedRoute{label: label, path: path})
+		if d, ok := m.(channel.HTTPDrainer); ok {
+			s.drainers = append(s.drainers, d)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -327,8 +331,9 @@ func (s *Server) track(next http.Handler) http.Handler {
 	})
 }
 
-// Serve runs until ctx ends. Then it takes no new requests and waits for the running
-// ones; the ones left after ShutdownTimeout see their context canceled.
+// Serve runs until ctx ends. Then it takes no new requests, tells mounted channels that hold
+// connections (such as ws) to drain, and waits for the running ones; the ones left after
+// ShutdownTimeout see their context canceled.
 func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	if s.handler == nil {
 		return errors.New("web: Serve before Build")
@@ -371,7 +376,14 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	}
 	grace, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.ShutdownTimeout)
 	defer cancel()
+	for _, d := range s.drainers {
+		d.DrainHTTP(channel.Key{})
+	}
 	shutdownErr := srv.Shutdown(grace)
+	// Shutdown doesn't wait for hijacked connections; their handlers get the rest of the grace period.
+	for shutdownErr == nil && s.inFlight.Load() > 0 && grace.Err() == nil {
+		time.Sleep(5 * time.Millisecond)
+	}
 	cancelReqs() // handlers that outlived the grace period learn it
 	if shutdownErr != nil {
 		_ = srv.Close()

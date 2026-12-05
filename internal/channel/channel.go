@@ -54,6 +54,15 @@ type HTTPMounter interface {
 	MountHTTP(Key) (path string, handler http.Handler)
 }
 
+// HTTPDrainer is optionally implemented by HTTPMounter channels whose connections outlive
+// net/http's Server.Shutdown, such as hijacked WebSocket connections. The web channel calls
+// DrainHTTP once when shutdown begins: the channel stops taking new work, lets running work
+// finish, then returns from its handlers. Request contexts are canceled only when the web
+// ShutdownTimeout expires.
+type HTTPDrainer interface {
+	DrainHTTP(Key)
+}
+
 // HTTPReceiver is implemented by the web channel to mount HTTPMounter
 // channels in a second phase after every channel's Attach has completed.
 type HTTPReceiver interface {
