@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 
 	"github.com/gowuwu/gowuwu/cli"
@@ -58,7 +59,13 @@ func routes(a *app.App, todo *todos.Service) Queue {
 func main() {
 	a := app.New(
 		auth.Config{FindUser: findUser},
-		web.New(web.Config{Addr: ":8080", Title: "Todos", Version: "0.4.0"}),
+		web.New(web.Config{
+			Addr:       ":8080",
+			Title:      "Todos",
+			Version:    "0.4.0",
+			Docs:       &web.DocsConfig{},
+			Middleware: []func(http.Handler) http.Handler{uiMiddleware},
+		}),
 		cli.New(cli.Config{}),
 		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "0.4.0"}),
 	)

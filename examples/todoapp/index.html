@@ -1,0 +1,639 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>todoapp — gowuwu Playground</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --surface: #1e293b;
+    --surface-2: #0b1220;
+    --border: #334155;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --accent-hover: #0ea5e9;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  header.topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    font-weight: 700;
+    font-size: 15px;
+    letter-spacing: -0.01em;
+    margin-right: 6px;
+  }
+  .brand small {
+    color: var(--muted);
+    font-weight: 400;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .auth-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex: 1;
+  }
+  .auth-bar label {
+    color: var(--muted);
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  .nav-links {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .nav-links a {
+    color: var(--accent);
+    text-decoration: none;
+    font-family: var(--mono);
+    font-size: 12px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface-2);
+  }
+  .nav-links a:hover { border-color: var(--accent); }
+  main.layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(320px, 1fr);
+    gap: 16px;
+    padding: 16px;
+    max-width: 1440px;
+    margin: 0 auto;
+  }
+  @media (max-width: 960px) {
+    main.layout { grid-template-columns: 1fr; }
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    gap: 12px;
+    align-content: start;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card.wide { grid-column: 1 / -1; }
+  .card h2 {
+    margin: 0;
+    font-size: 13px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--accent);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .card h2 span {
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 11px;
+    text-transform: none;
+    letter-spacing: 0;
+    font-family: var(--mono);
+  }
+  .section {
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .section:first-of-type { border-top: none; padding-top: 0; }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .endpoint {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+  }
+  input, textarea {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    min-width: 0;
+  }
+  input:focus, textarea:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  .grow { flex: 1; }
+  textarea { width: 100%; resize: vertical; min-height: 54px; }
+  button {
+    background: var(--accent);
+    color: #082f49;
+    border: none;
+    border-radius: 6px;
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover { background: var(--accent-hover); }
+  button.secondary {
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    font-weight: 500;
+  }
+  button.secondary:hover { border-color: var(--accent); }
+  button.danger {
+    background: #7f1d1d;
+    color: #fecaca;
+    border: 1px solid #991b1b;
+  }
+  button.danger:hover { background: #991b1b; }
+  button.chip {
+    background: var(--surface-2);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 2px 7px;
+    font-size: 11px;
+    font-family: var(--mono);
+    font-weight: 400;
+  }
+  button.chip:hover { color: var(--text); border-color: var(--accent); }
+  .response-panel {
+    position: sticky;
+    top: 66px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    max-height: calc(100vh - 82px);
+  }
+  @media (max-width: 960px) {
+    .response-panel { position: static; max-height: none; }
+  }
+  .resp-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .resp-req {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .status {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+  .status.ok { color: var(--ok); border-color: #166534; }
+  .status.warn { color: var(--warn); border-color: #92400e; }
+  .status.err { color: var(--err); border-color: #991b1b; }
+  .headers-box {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px;
+  }
+  .headers-box .hk { color: var(--muted); }
+  .headers-box .hv { color: var(--text); word-break: break-all; }
+  pre#resp-body {
+    margin: 0;
+    padding: 10px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: 12px;
+    overflow: auto;
+    flex: 1;
+    min-height: 220px;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .session-pill {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 3px 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 240px;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">todoapp <small>gowuwu playground</small></div>
+    <div class="auth-bar">
+      <label for="auth-token">Authorization</label>
+      <input id="auth-token" type="text" placeholder="token (e.g. ada, root)" value="ada" style="width: 170px;">
+      <button type="button" class="chip" onclick="setAuth('')">Anon</button>
+      <button type="button" class="chip" onclick="setAuth('ada')">ada</button>
+      <button type="button" class="chip" onclick="setAuth('root')">root</button>
+      <button type="button" class="secondary" onclick="callMe()">GET /v1/me</button>
+    </div>
+    <nav class="nav-links">
+      <a href="/openapi.json" target="_blank" rel="noopener">/openapi.json</a>
+      <a href="/docs" target="_blank" rel="noopener">/docs</a>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <div class="cards">
+      <section class="card wide">
+        <h2>Todos <span>CRUD, InTransform, errors, nested Call, CSV, admin</span></h2>
+
+        <div class="section">
+          <div class="endpoint">POST /v1/todos — Create (InTransform trims whitespace)</div>
+          <div class="row">
+            <input id="create-title" class="grow" type="text" value="Buy milk" placeholder="title">
+            <button type="button" onclick="createTodo()">Create</button>
+          </div>
+          <div class="row">
+            <button type="button" class="chip" onclick="createPreset('Buy milk')">"Buy milk" (201)</button>
+            <button type="button" class="chip" onclick="createPreset('  Trimmed  ')">"  Trimmed  " (InTransform)</button>
+            <button type="button" class="chip" onclick="createPreset('paid')">"paid" (402 NoCredit)</button>
+            <button type="button" class="chip" onclick="createDuplicate()">Duplicate (409 NameTaken)</button>
+            <button type="button" class="chip" onclick="createPreset('')">Empty (400)</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="endpoint">POST /v1/todos/clone — Clone via nested Command.Call</div>
+          <div class="row">
+            <input id="clone-title" class="grow" type="text" value="Bread" placeholder="title">
+            <button type="button" onclick="cloneTodo()">Clone</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="endpoint">GET /v1/todos?q=... — List (optional auth &amp; X-Trace)</div>
+          <div class="row">
+            <input id="list-query" class="grow" type="text" placeholder="q (filter)">
+            <input id="list-trace" style="width: 120px;" type="text" placeholder="X-Trace">
+            <button type="button" onclick="listTodos()">List</button>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="row">
+            <div class="row grow">
+              <span class="endpoint">GET /v1/todos/{id}</span>
+              <input id="get-id" style="width: 72px;" type="text" value="1" placeholder="id">
+              <button type="button" onclick="getTodo()">Get</button>
+            </div>
+            <button type="button" class="secondary" onclick="exportTodos()">Export CSV</button>
+            <button type="button" class="danger" onclick="deleteAllTodos()">Delete All (Admin)</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Money &amp; Rule <span>POST /v1/payments</span></h2>
+        <div class="endpoint">Custom Money type + validate:"positive"</div>
+        <div class="row">
+          <input id="pay-amount" class="grow" type="text" value="10.50" placeholder="10.50">
+          <button type="button" onclick="sendPayment()">Pay</button>
+        </div>
+        <div class="row">
+          <button type="button" class="chip" onclick="payPreset('10.50')">"10.50" (200)</button>
+          <button type="button" class="chip" onclick="payPreset('0.00')">"0.00" (400)</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Duration Window <span>POST /v1/windows</span></h2>
+        <div class="endpoint">time.Duration + cross-field Validate</div>
+        <div class="row">
+          <input id="win-start" class="grow" type="text" value="5s" placeholder="start">
+          <input id="win-end" class="grow" type="text" value="15s" placeholder="end">
+          <button type="button" onclick="scheduleWindow()">Schedule</button>
+        </div>
+        <div class="row">
+          <button type="button" class="chip" onclick="windowPreset('5s', '15s')">5s → 15s (200)</button>
+          <button type="button" class="chip" onclick="windowPreset('10s', '5s')">10s → 5s (400)</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Cookies <span>/v1/session</span></h2>
+        <div class="endpoint">HttpOnly cookie todo_sid (credentials: same-origin)</div>
+        <div class="row">
+          <button type="button" onclick="issueSession()">Issue Session (POST)</button>
+          <button type="button" class="secondary" onclick="readSession()">Read Session (GET)</button>
+        </div>
+      </section>
+
+      <section class="card wide">
+        <h2>Mounted MCP <span>POST /mcp (JSON-RPC 2.0)</span></h2>
+        <div class="row">
+          <button type="button" onclick="mcpInitialize()">initialize</button>
+          <button type="button" class="secondary" onclick="mcpListTools()">tools/list</button>
+          <span id="mcp-session-badge" class="session-pill" title="Captured Mcp-Session-Id">Mcp-Session-Id: (none)</span>
+        </div>
+        <div class="row">
+          <input id="mcp-tool" style="width: 170px;" type="text" value="todo_list" placeholder="tool name">
+          <button type="button" onclick="mcpCallTool()">tools/call</button>
+          <button type="button" class="chip" onclick="mcpPreset('todo_list', '{&quot;query&quot;:&quot;&quot;}')">todo_list</button>
+          <button type="button" class="chip" onclick="mcpPreset('todo_create', '{&quot;title&quot;:&quot;FromMCP&quot;}')">todo_create</button>
+          <button type="button" class="chip" onclick="mcpPreset('me', '{}')">me</button>
+          <button type="button" class="chip" onclick="mcpPreset('pay', '{&quot;amount&quot;:&quot;10.50&quot;}')">pay</button>
+          <button type="button" class="chip" onclick="mcpPreset('admin_delete_all', '{}')">admin_delete_all</button>
+        </div>
+        <textarea id="mcp-args" spellcheck="false">{"query":""}</textarea>
+      </section>
+    </div>
+
+    <aside class="response-panel" aria-live="polite">
+      <div class="resp-head">
+        <span id="resp-req" class="resp-req">Ready — choose an action</span>
+        <span id="resp-status" class="status">—</span>
+      </div>
+      <div class="headers-box">
+        <span class="hk">Content-Type</span><span id="hdr-ct" class="hv">—</span>
+        <span class="hk">Location</span><span id="hdr-loc" class="hv">—</span>
+        <span class="hk">Mcp-Session-Id</span><span id="hdr-mcp" class="hv">—</span>
+      </div>
+      <pre id="resp-body">Response output will appear here.</pre>
+    </aside>
+  </main>
+
+<script>
+  let lastCreatedTitle = "Buy milk";
+  let mcpSessionId = "";
+  let rpcId = 1;
+
+  function authToken() {
+    return document.getElementById("auth-token").value.trim();
+  }
+
+  function setAuth(token) {
+    document.getElementById("auth-token").value = token;
+  }
+
+  function updateMCPSessionBadge() {
+    const el = document.getElementById("mcp-session-badge");
+    el.textContent = mcpSessionId ? "Mcp-Session-Id: " + mcpSessionId : "Mcp-Session-Id: (none)";
+  }
+
+  function renderResponse(reqLabel, status, statusText, headers, bodyText) {
+    document.getElementById("resp-req").textContent = reqLabel;
+    const statusEl = document.getElementById("resp-status");
+    statusEl.textContent = status ? status + (statusText ? " " + statusText : "") : "ERR";
+    statusEl.className = "status " + (status >= 200 && status < 300 ? "ok" : status >= 400 && status < 500 ? "warn" : "err");
+
+    document.getElementById("hdr-ct").textContent = headers.contentType || "—";
+    document.getElementById("hdr-loc").textContent = headers.location || "—";
+    document.getElementById("hdr-mcp").textContent = headers.mcpSessionId || "—";
+
+    const bodyEl = document.getElementById("resp-body");
+    if (!bodyText) {
+      bodyEl.textContent = "<empty body>";
+      return;
+    }
+    const ct = (headers.contentType || "").toLowerCase();
+    if (ct.includes("json")) {
+      try {
+        bodyEl.textContent = JSON.stringify(JSON.parse(bodyText), null, 2);
+        return;
+      } catch (_) {}
+    }
+    bodyEl.textContent = bodyText;
+  }
+
+  async function request(method, path, opts) {
+    const o = opts || {};
+    const headers = Object.assign({}, o.headers || {});
+    const token = authToken();
+    if (token && !o.omitAuth) {
+      headers["Authorization"] = token;
+    }
+    let body;
+    if (o.json !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = JSON.stringify(o.json);
+    } else if (o.rawBody !== undefined) {
+      headers["Content-Type"] = "application/json";
+      body = o.rawBody;
+    }
+
+    try {
+      const res = await fetch(path, {
+        method,
+        headers,
+        body,
+        credentials: "same-origin",
+      });
+      const text = await res.text();
+      const respHeaders = {
+        contentType: res.headers.get("Content-Type"),
+        location: res.headers.get("Location"),
+        mcpSessionId: res.headers.get("Mcp-Session-Id"),
+      };
+      renderResponse(method + " " + path, res.status, res.statusText, respHeaders, text);
+      return { res, text, headers: respHeaders };
+    } catch (err) {
+      renderResponse(method + " " + path, 0, "Network Error", {}, String(err));
+      return null;
+    }
+  }
+
+  function callMe() {
+    return request("GET", "/v1/me");
+  }
+
+  async function createTodo() {
+    const title = document.getElementById("create-title").value;
+    const out = await request("POST", "/v1/todos", { json: { title } });
+    if (out && out.res.status === 201) {
+      try {
+        const parsed = JSON.parse(out.text);
+        if (parsed && typeof parsed.title === "string") {
+          lastCreatedTitle = parsed.title;
+        }
+      } catch (_) {}
+    }
+  }
+
+  function createPreset(title) {
+    document.getElementById("create-title").value = title;
+    return createTodo();
+  }
+
+  function createDuplicate() {
+    document.getElementById("create-title").value = lastCreatedTitle;
+    return createTodo();
+  }
+
+  function cloneTodo() {
+    const title = document.getElementById("clone-title").value;
+    return request("POST", "/v1/todos/clone", { json: { title } });
+  }
+
+  function listTodos() {
+    const q = document.getElementById("list-query").value;
+    const trace = document.getElementById("list-trace").value;
+    const path = q !== "" ? "/v1/todos?q=" + encodeURIComponent(q) : "/v1/todos";
+    const headers = trace !== "" ? { "X-Trace": trace } : {};
+    return request("GET", path, { headers });
+  }
+
+  function getTodo() {
+    const id = document.getElementById("get-id").value.trim();
+    return request("GET", "/v1/todos/" + encodeURIComponent(id));
+  }
+
+  function exportTodos() {
+    return request("GET", "/v1/todos/export");
+  }
+
+  function deleteAllTodos() {
+    return request("DELETE", "/v1/admin/todos");
+  }
+
+  function sendPayment() {
+    const amount = document.getElementById("pay-amount").value;
+    return request("POST", "/v1/payments", { json: { amount } });
+  }
+
+  function payPreset(amount) {
+    document.getElementById("pay-amount").value = amount;
+    return sendPayment();
+  }
+
+  function scheduleWindow() {
+    const start = document.getElementById("win-start").value;
+    const end = document.getElementById("win-end").value;
+    return request("POST", "/v1/windows", { json: { start, end } });
+  }
+
+  function windowPreset(start, end) {
+    document.getElementById("win-start").value = start;
+    document.getElementById("win-end").value = end;
+    return scheduleWindow();
+  }
+
+  function issueSession() {
+    return request("POST", "/v1/session");
+  }
+
+  function readSession() {
+    return request("GET", "/v1/session");
+  }
+
+  async function mcpInitialize() {
+    const out = await request("POST", "/mcp", {
+      json: {
+        jsonrpc: "2.0",
+        id: rpcId++,
+        method: "initialize",
+        params: {
+          protocolVersion: "2025-03-26",
+          capabilities: {},
+          clientInfo: { name: "todoapp-ui", version: "0.4.0" },
+        },
+      },
+    });
+    if (out && out.headers.mcpSessionId) {
+      mcpSessionId = out.headers.mcpSessionId;
+      updateMCPSessionBadge();
+    }
+  }
+
+  function mcpHeaders() {
+    return mcpSessionId ? { "Mcp-Session-Id": mcpSessionId } : {};
+  }
+
+  function mcpListTools() {
+    return request("POST", "/mcp", {
+      headers: mcpHeaders(),
+      json: { jsonrpc: "2.0", id: rpcId++, method: "tools/list" },
+    });
+  }
+
+  function mcpPreset(name, argsText) {
+    document.getElementById("mcp-tool").value = name;
+    document.getElementById("mcp-args").value = argsText;
+  }
+
+  function mcpCallTool() {
+    const name = document.getElementById("mcp-tool").value.trim();
+    const rawArgs = document.getElementById("mcp-args").value.trim();
+    let args = {};
+    if (rawArgs !== "") {
+      try {
+        args = JSON.parse(rawArgs);
+      } catch (err) {
+        renderResponse("POST /mcp (tools/call)", 0, "Invalid JSON Arguments", {}, String(err));
+        return Promise.resolve(null);
+      }
+    }
+    return request("POST", "/mcp", {
+      headers: mcpHeaders(),
+      json: {
+        jsonrpc: "2.0",
+        id: rpcId++,
+        method: "tools/call",
+        params: { name, arguments: args },
+      },
+    });
+  }
+</script>
+</body>
+</html>
