@@ -3,6 +3,7 @@ package grpc
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,6 +17,10 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	_ "google.golang.org/grpc/encoding/gzip" // Register gzip for incoming and outgoing messages.
+	"google.golang.org/grpc/health"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/reflection"
 	reflectionv1 "google.golang.org/grpc/reflection/grpc_reflection_v1"
@@ -39,12 +44,15 @@ type Config struct {
 	ShutdownTimeout time.Duration // defaults to 10 seconds
 	ServerOptions   []grpc.ServerOption
 	Reflection      bool
+	TLS             *tls.Config // takes precedence over credentials in ServerOptions
+	Health          bool        // registers grpc.health.v1.Health
 }
 
 // Server is the gRPC channel.
 type Server struct {
 	cfg    Config
 	server *grpc.Server
+	health *health.Server
 	files  map[string][]byte
 }
 
@@ -124,6 +132,10 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
 			continue
 		}
+		if s.cfg.Health && m.service == healthpb.Health_ServiceDesc.ServiceName {
+			errs = append(errs, fmt.Errorf("%s: gRPC service name %q is reserved for health", cmd.At, m.service))
+			continue
+		}
 		f := files[pkg]
 		if f == nil {
 			f = newFile(pkg)
@@ -156,7 +168,14 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if s.cfg.MaxSendMsgSize != 0 {
 		opts = append(opts, grpc.MaxSendMsgSize(s.cfg.MaxSendMsgSize))
 	}
+	if s.cfg.TLS != nil {
+		opts = append(opts, grpc.Creds(credentials.NewTLS(s.cfg.TLS)))
+	}
 	server := grpc.NewServer(opts...)
+	if s.cfg.Health {
+		s.health = health.NewServer()
+		healthpb.RegisterHealthServer(server, s.health)
+	}
 	for _, pkg := range slices.Sorted(maps.Keys(files)) {
 		f := files[pkg]
 		for _, name := range slices.Sorted(maps.Keys(f.services)) {
@@ -267,18 +286,28 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.serve(ctx, listener)
+	return s.ServeListener(ctx, listener)
 }
 
-func (s *Server) serve(ctx context.Context, listener net.Listener) error {
+// ServeListener serves a built channel on listener until shutdown or a listener error.
+func (s *Server) ServeListener(ctx context.Context, listener net.Listener) error {
+	if s.server == nil {
+		return errors.New("grpc: Build must succeed before ServeListener")
+	}
 	exited := make(chan struct{})
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
 		select {
 		case <-exited:
+			if s.health != nil {
+				s.health.Shutdown()
+			}
 			return
 		case <-ctx.Done():
+		}
+		if s.health != nil {
+			s.health.Shutdown()
 		}
 		done := make(chan struct{})
 		go func() {

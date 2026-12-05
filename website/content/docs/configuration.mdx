@@ -64,7 +64,9 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | `MaxRecvMsgSize` | grpc-go default | Maximum incoming message size in bytes |
 | `MaxSendMsgSize` | grpc-go default | Maximum outgoing message size in bytes |
 | `ShutdownTimeout` | `10s` | Drain window before the server cancels active RPCs |
-| `ServerOptions` | `nil` | grpc-go options such as TLS credentials and unary interceptors |
+| `ServerOptions` | `nil` | grpc-go options such as unary interceptors and custom credentials |
+| `TLS` | `nil` | Server TLS configuration. Takes precedence over credentials in `ServerOptions`. |
+| `Health` | `false` | Register the standard gRPC health service |
 | `Reflection` | `false` | Expose service descriptors to reflection clients |
 
 ## Cron (`cron.Config`)
