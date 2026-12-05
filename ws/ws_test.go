@@ -72,22 +72,28 @@ func newTestServer(t *testing.T, cfg Config) *httptest.Server {
 }
 
 type client struct {
-	nc net.Conn
-	br *bufio.Reader
+	nc   net.Conn
+	br   *bufio.Reader
+	resp *http.Response
 }
 
 func dial(t *testing.T, srv *httptest.Server, hdr http.Header) *client {
 	t.Helper()
-	nc, err := net.Dial("tcp", srv.Listener.Addr().String())
+	path := "/"
+	if _, direct := srv.Config.Handler.(*Server); !direct {
+		path = "/ws"
+	}
+	return dialAddr(t, srv.Listener.Addr().String(), path, hdr)
+}
+
+func dialAddr(t *testing.T, addr, path string, hdr http.Header) *client {
+	t.Helper()
+	nc, err := net.Dial("tcp", addr)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { nc.Close() })
 	key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
-	path := "/"
-	if _, direct := srv.Config.Handler.(*Server); !direct {
-		path = "/ws"
-	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "GET %s HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: %s\r\n", path, key)
 	for k, vs := range hdr {
@@ -108,14 +114,14 @@ func dial(t *testing.T, srv *httptest.Server, hdr http.Header) *client {
 		t.Fatalf("handshake: %d %v", resp.StatusCode, resp.Header)
 	}
 	_ = nc.SetDeadline(time.Now().Add(5 * time.Second))
-	return &client{nc, br}
+	return &client{nc, br, resp}
 }
 
 func (c *client) send(t *testing.T, fin bool, op byte, payload []byte) {
 	t.Helper()
-	first := op
+	first := op // may carry rsv1Bit
 	if fin {
-		first |= 0x80
+		first |= finBit
 	}
 	h := []byte{first}
 	switch l := len(payload); {
@@ -164,18 +170,30 @@ func (c *client) read(t *testing.T) (byte, []byte) {
 	if _, err := io.ReadFull(c.br, p); err != nil {
 		t.Fatal(err)
 	}
-	return h[0] & 0x0F, p
+	if h[0]&rsv1Bit != 0 {
+		var err error
+		if p, err = inflate(p, 1<<30); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return h[0] & (rsv1Bit | 0x0F), p // compressed frames keep rsv1Bit in op
 }
 
 func (c *client) call(t *testing.T, msg string) map[string]any {
 	t.Helper()
 	c.send(t, true, opText, []byte(msg))
+	return c.reply(t, opText)
+}
+
+// reply reads the next data message, which must use opcode want.
+func (c *client) reply(t *testing.T, want byte) map[string]any {
+	t.Helper()
 	for {
 		op, p := c.read(t)
 		if op == opPing {
 			continue
 		}
-		if op != opText {
+		if op != want {
 			t.Fatalf("op %d: %q", op, p)
 		}
 		var out map[string]any
@@ -250,7 +268,6 @@ func TestProtocolErrors(t *testing.T) {
 		do   func(*client, *testing.T)
 		code uint16
 	}{
-		{"binary", func(c *client, t *testing.T) { c.send(t, true, opBinary, []byte{1}) }, closeUnsupported},
 		{"too big", func(c *client, t *testing.T) { c.send(t, true, opText, bytes.Repeat([]byte("a"), 2048)) }, closeTooBig},
 		{"too big across fragments", func(c *client, t *testing.T) {
 			c.send(t, false, opText, bytes.Repeat([]byte("a"), 1000))
@@ -259,7 +276,8 @@ func TestProtocolErrors(t *testing.T) {
 		{"bad utf8", func(c *client, t *testing.T) { c.send(t, true, opText, []byte{0xff}) }, closeInvalidData},
 		{"stray continuation", func(c *client, t *testing.T) { c.send(t, true, opContinuation, nil) }, closeProtocol},
 		{"fragmented control", func(c *client, t *testing.T) { c.send(t, false, opPing, nil) }, closeProtocol},
-		{"reserved bits", func(c *client, t *testing.T) { _, _ = c.nc.Write([]byte{0xC1, 0x80, 0, 0, 0, 0}) }, closeProtocol},
+		{"rsv1 without compression", func(c *client, t *testing.T) { _, _ = c.nc.Write([]byte{0xC1, 0x80, 0, 0, 0, 0}) }, closeProtocol},
+		{"rsv2", func(c *client, t *testing.T) { _, _ = c.nc.Write([]byte{0xA1, 0x80, 0, 0, 0, 0}) }, closeProtocol},
 		{"unmasked", func(c *client, t *testing.T) { _, _ = c.nc.Write([]byte{0x81, 0x01, 'a'}) }, closeProtocol},
 		{"bad close code", func(c *client, t *testing.T) { c.send(t, true, opClose, binary.BigEndian.AppendUint16(nil, 1005)) }, closeProtocol},
 	} {
@@ -371,15 +389,25 @@ func (nopConn) Write(p []byte) (int, error)      { return len(p), nil }
 func (nopConn) SetReadDeadline(time.Time) error  { return nil }
 func (nopConn) SetWriteDeadline(time.Time) error { return nil }
 
+// maskedFrame builds a client frame with a zero mask key.
+func maskedFrame(first byte, payload []byte) []byte {
+	return append([]byte{first, 0x80 | byte(len(payload)), 0, 0, 0, 0}, payload...)
+}
+
 func FuzzReadMessage(f *testing.F) {
-	f.Add([]byte{0x81, 0x82, 1, 2, 3, 4, 'a' ^ 1, 'b' ^ 2})
-	f.Add([]byte{0x01, 0x81, 0, 0, 0, 0, 'a', 0x80, 0x81, 0, 0, 0, 0, 'b'})
-	f.Add([]byte{0x89, 0x80, 0, 0, 0, 0, 0x88, 0x82, 0, 0, 0, 0, 0x03, 0xE8})
-	f.Add([]byte{0x81, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF})
-	f.Fuzz(func(t *testing.T, data []byte) {
-		c := &conn{br: bufio.NewReader(bytes.NewReader(data)), nc: nopConn{}, maxMessage: 1 << 12}
+	f.Add([]byte{0x81, 0x82, 1, 2, 3, 4, 'a' ^ 1, 'b' ^ 2}, false)
+	f.Add([]byte{0x01, 0x81, 0, 0, 0, 0, 'a', 0x80, 0x81, 0, 0, 0, 0, 'b'}, false)
+	f.Add([]byte{0x89, 0x80, 0, 0, 0, 0, 0x88, 0x82, 0, 0, 0, 0, 0x03, 0xE8}, false)
+	f.Add([]byte{0x81, 0xFF, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}, false)
+	f.Add([]byte{0x82, 0x81, 0, 0, 0, 0, 0xFF}, false)
+	f.Add(maskedFrame(0xC1, deflate([]byte(`{"id":1,"method":"echo"}`))), true)
+	f.Add(maskedFrame(0xC2, deflate(bytes.Repeat([]byte{0}, 1<<14))), true)
+	half := deflate([]byte(`{"id":1,"method":"echo","input":{"text":"split"}}`))
+	f.Add(append(maskedFrame(0x41, half[:5]), maskedFrame(0x80, half[5:])...), true)
+	f.Fuzz(func(t *testing.T, data []byte, compressed bool) {
+		c := &conn{br: bufio.NewReader(bytes.NewReader(data)), nc: nopConn{}, maxMessage: 1 << 12, deflate: compressed}
 		for range 8 {
-			msg, err := c.readMessage()
+			_, msg, err := c.readMessage()
 			if err != nil {
 				return
 			}
@@ -408,5 +436,236 @@ func TestMountedOnWeb(t *testing.T) {
 	c := dial(t, srv, nil)
 	if got := c.call(t, `{"id":1,"method":"ping"}`); got["output"].(map[string]any)["ok"] != true {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestBinaryMessages(t *testing.T) {
+	c := dial(t, newTestServer(t, Config{}), nil)
+	c.send(t, true, opBinary, []byte(`{"id":1,"method":"echo","input":{"text":"bin"}}`))
+	if got := c.reply(t, opBinary); got["output"].(map[string]any)["text"] != "bin" {
+		t.Fatalf("got %v", got)
+	}
+	c.send(t, true, opBinary, []byte{0xff}) // binary payloads skip the UTF-8 check but must be JSON
+	if got := c.reply(t, opBinary); got["error"].(map[string]any)["code"] != "bad_request" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestMethodsList(t *testing.T) {
+	c := dial(t, newTestServer(t, Config{}), nil)
+	got := c.call(t, `{"id":"m","method":"$methods"}`)
+	list, ok := got["output"].([]any)
+	if !ok || len(list) != 3 {
+		t.Fatalf("got %v", got)
+	}
+	var names []string
+	for _, m := range list {
+		names = append(names, m.(map[string]any)["method"].(string))
+	}
+	if strings.Join(names, ",") != "echo,slow,todo.gone" {
+		t.Fatalf("methods %v", names)
+	}
+	echo := list[0].(map[string]any)
+	in, _ := json.Marshal(echo["inputSchema"], json.Deterministic(true))
+	out, _ := json.Marshal(echo["outputSchema"], json.Deterministic(true))
+	if !strings.Contains(string(in), `"required":["text"]`) || strings.Contains(string(in), "X-Token") ||
+		!strings.Contains(string(out), `"token"`) {
+		t.Fatalf("schemas: in %s out %s", in, out)
+	}
+	if _, has := list[2].(map[string]any)["outputSchema"]; has {
+		t.Fatal("todo.gone has no output, so no outputSchema")
+	}
+}
+
+func TestSubprotocols(t *testing.T) {
+	srv := newTestServer(t, Config{Subprotocols: []string{"v2.gowuwu", "v1.gowuwu"}})
+	for _, tc := range []struct{ offer, want string }{
+		{"v1.gowuwu, v2.gowuwu", "v2.gowuwu"}, // the server's preference wins
+		{"other, v1.gowuwu", "v1.gowuwu"},
+		{"other", ""},
+		{"", ""},
+	} {
+		hdr := http.Header{}
+		if tc.offer != "" {
+			hdr.Set("Sec-WebSocket-Protocol", tc.offer)
+		}
+		if got := dial(t, srv, hdr).resp.Header.Get("Sec-WebSocket-Protocol"); got != tc.want {
+			t.Errorf("offer %q: got %q, want %q", tc.offer, got, tc.want)
+		}
+	}
+}
+
+func TestCompressionNegotiation(t *testing.T) {
+	on := newTestServer(t, Config{Compression: true})
+	for _, tc := range []struct{ offer, want string }{
+		{"permessage-deflate", "permessage-deflate; server_no_context_takeover; client_no_context_takeover"},
+		{"permessage-deflate; client_max_window_bits", "permessage-deflate; server_no_context_takeover; client_no_context_takeover"},
+		{"permessage-deflate; server_max_window_bits=10, permessage-deflate; server_max_window_bits=15",
+			"permessage-deflate; server_no_context_takeover; client_no_context_takeover; server_max_window_bits=15"},
+		{"permessage-deflate; server_max_window_bits=10", ""},
+		{"permessage-deflate; unknown", ""},
+		{"permessage-deflate; client_no_context_takeover; client_no_context_takeover", ""},
+		{"x-webkit-deflate-frame", ""},
+	} {
+		got := dial(t, on, http.Header{"Sec-WebSocket-Extensions": {tc.offer}}).resp.Header.Get("Sec-WebSocket-Extensions")
+		if got != tc.want {
+			t.Errorf("offer %q: got %q, want %q", tc.offer, got, tc.want)
+		}
+	}
+	off := dial(t, newTestServer(t, Config{}), http.Header{"Sec-WebSocket-Extensions": {"permessage-deflate"}})
+	if got := off.resp.Header.Get("Sec-WebSocket-Extensions"); got != "" {
+		t.Fatalf("compression is opt-in, got %q", got)
+	}
+}
+
+func TestCompressedMessages(t *testing.T) {
+	srv := newTestServer(t, Config{Compression: true, MaxMessageBytes: 64 << 10})
+	deflated := http.Header{"Sec-WebSocket-Extensions": {"permessage-deflate"}}
+	long := strings.Repeat("compress me ", 100)
+
+	c := dial(t, srv, deflated)
+	c.send(t, true, opText|rsv1Bit, deflate(fmt.Appendf(nil, `{"id":1,"method":"echo","input":{"text":%q}}`, long)))
+	op, p := c.read(t)
+	if op != opText|rsv1Bit {
+		t.Fatalf("a long reply should be compressed, got op %#x", op)
+	}
+	if !strings.Contains(string(p), long) {
+		t.Fatalf("got %q", p)
+	}
+	c.send(t, true, opText, []byte(`{"id":2,"method":"echo","input":{"text":"short"}}`)) // uncompressed still works
+	if op, _ := c.read(t); op != opText {
+		t.Fatalf("a short reply should not be compressed, got op %#x", op)
+	}
+	msg := deflate([]byte(`{"id":3,"method":"echo","input":{"text":"frag"}}`))
+	c.send(t, false, opBinary|rsv1Bit, msg[:4])
+	c.send(t, true, opContinuation, msg[4:])
+	if got := c.reply(t, opBinary); got["output"].(map[string]any)["text"] != "frag" {
+		t.Fatalf("got %v", got)
+	}
+
+	for _, tc := range []struct {
+		name string
+		do   func(*client, *testing.T)
+		code uint16
+	}{
+		{"decompression bomb", func(c *client, t *testing.T) {
+			bomb := deflate(bytes.Repeat([]byte("a"), 8<<20))
+			if len(bomb) > 64<<10 {
+				t.Fatalf("bomb is %d bytes compressed", len(bomb))
+			}
+			c.send(t, true, opText|rsv1Bit, bomb)
+		}, closeTooBig},
+		{"rsv1 on continuation", func(c *client, t *testing.T) {
+			c.send(t, false, opText|rsv1Bit, msg[:4])
+			c.send(t, true, opContinuation|rsv1Bit, msg[4:])
+		}, closeProtocol},
+		{"rsv1 on control", func(c *client, t *testing.T) { c.send(t, true, opPing|rsv1Bit, nil) }, closeProtocol},
+		{"corrupt", func(c *client, t *testing.T) { c.send(t, true, opText|rsv1Bit, []byte{0xff, 0xff, 0xff}) }, closeInvalidData},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := dial(t, srv, deflated)
+			tc.do(c, t)
+			c.expectClose(t, tc.code)
+		})
+	}
+}
+
+// serveWeb runs the app's web server until the returned cancel is called.
+func serveWeb(t *testing.T, cfg web.Config, register func(*core.App)) (addr string, stop func() error) {
+	t.Helper()
+	ready := make(chan string, 1)
+	cfg.Addr, cfg.DisableStartupMessage = "127.0.0.1:0", true
+	cfg.OnReady = func(a string) { ready <- a }
+	app := core.New(core.App{}, web.New(cfg), New(Config{}))
+	register(app)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.Exec(ctx) }()
+	t.Cleanup(cancel)
+	select {
+	case addr = <-ready:
+	case err := <-done:
+		t.Fatal(err)
+	}
+	return addr, func() error {
+		cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("Serve did not return")
+			return nil
+		}
+	}
+}
+
+type waitIn struct {
+	MS int `json:"ms"`
+}
+
+type waitOut struct {
+	Canceled bool `json:"canceled"`
+}
+
+func waitCommand(started chan<- struct{}) func(context.Context, waitIn) (waitOut, core.NoErrors) {
+	return func(ctx context.Context, in waitIn) (waitOut, core.NoErrors) {
+		started <- struct{}{}
+		select {
+		case <-time.After(time.Duration(in.MS) * time.Millisecond):
+			return waitOut{}, nil
+		case <-ctx.Done():
+			return waitOut{Canceled: true}, nil
+		}
+	}
+}
+
+func TestShutdownDrainsCalls(t *testing.T) {
+	started := make(chan struct{}, 1)
+	addr, stop := serveWeb(t, web.Config{ShutdownTimeout: 5 * time.Second}, func(app *core.App) {
+		app.WS("wait").Command(waitCommand(started))
+		app.WS("noop").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+	})
+	c := dialAddr(t, addr, "/ws", nil)
+	idle := dialAddr(t, addr, "/ws", nil)
+	c.send(t, true, opText, []byte(`{"id":1,"method":"wait","input":{"ms":400}}`))
+	<-started
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+
+	idle.expectClose(t, closeGoingAway) // no call running: closes at once
+	c.send(t, true, opText, []byte(`{"id":2,"method":"noop"}`))
+	if got := c.reply(t, opText); got["id"] != 2.0 || got["error"].(map[string]any)["code"] != "shutting_down" ||
+		got["error"].(map[string]any)["category"] != "unavailable" {
+		t.Fatalf("a call during drain: %v", got)
+	}
+	if got := c.reply(t, opText); got["id"] != 1.0 || got["output"].(map[string]any)["canceled"] != false {
+		t.Fatalf("the running call: %v", got)
+	}
+	c.expectClose(t, closeGoingAway)
+	if err := <-stopped; err != nil {
+		t.Fatalf("Serve() = %v", err)
+	}
+}
+
+func TestShutdownCancelsAfterTimeout(t *testing.T) {
+	started := make(chan struct{}, 1)
+	addr, stop := serveWeb(t, web.Config{ShutdownTimeout: 200 * time.Millisecond}, func(app *core.App) {
+		app.WS("wait").Command(waitCommand(started))
+	})
+	c := dialAddr(t, addr, "/ws", nil)
+	c.send(t, true, opText, []byte(`{"id":1,"method":"wait","input":{"ms":60000}}`))
+	<-started
+	begin := time.Now()
+	stopped := make(chan error, 1)
+	go func() { stopped <- stop() }()
+	if got := c.reply(t, opText); got["output"].(map[string]any)["canceled"] != true {
+		t.Fatalf("got %v", got)
+	}
+	if d := time.Since(begin); d < 150*time.Millisecond {
+		t.Fatalf("canceled after %v, before ShutdownTimeout", d)
+	}
+	c.expectClose(t, closeGoingAway)
+	if err := <-stopped; err != nil {
+		t.Fatalf("Serve() = %v", err)
 	}
 }

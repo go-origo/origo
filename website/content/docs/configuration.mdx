@@ -51,10 +51,12 @@ Each channel takes a plain `Config` struct. Zero values select the defaults, so 
 | --- | --- | --- |
 | `Path` | `"/ws"` | Route on the `web` server; `"-"` mounts nothing |
 | `AllowedOrigins` | `nil` | Extra origins besides localhost |
-| `MaxMessageBytes` | `1 MiB` | Largest message across fragments |
+| `MaxMessageBytes` | `1 MiB` | Largest message across fragments, after decompression |
 | `MaxInFlight` | `16` | Concurrent calls per connection |
 | `IdleTimeout` | `60s` | Close silent connections; ping every half |
 | `WriteTimeout` | `10s` | Per-frame write deadline |
+| `Subprotocols` | `nil` | Accepted `Sec-WebSocket-Protocol` values, most preferred first |
+| `Compression` | `false` | Negotiate `permessage-deflate` when the client offers it |
 
 ## gRPC (`grpc.Config`)
 
