@@ -185,3 +185,100 @@ func TestRegisteredTypeSchemaNotMutatedDirectly(t *testing.T) {
 		t.Fatalf("Required mutated: %q", second.Required)
 	}
 }
+
+func TestSchemaNewValidationRules(t *testing.T) {
+	type input struct {
+		IPv4      string   `json:"ipv4" validate:"ipv4"`
+		IPv6      string   `json:"ipv6" validate:"ipv6"`
+		IP        string   `json:"ip" validate:"ip"`
+		CIDR      string   `json:"cidr" validate:"cidr"`
+		Host      string   `json:"host" validate:"hostname"`
+		FQDN      string   `json:"fqdn" validate:"fqdn"`
+		RFC3339   string   `json:"rfc3339" validate:"datetime=RFC3339"`
+		Date      string   `json:"date" validate:"datetime=2006-01-02"`
+		Phone     string   `json:"phone" validate:"e164"`
+		Version   string   `json:"version" validate:"semver"`
+		Color     string   `json:"color" validate:"hexcolor"`
+		Lower     string   `json:"lower" validate:"lowercase"`
+		Upper     string   `json:"upper" validate:"uppercase"`
+		Excludes  string   `json:"excludes" validate:"excludes=bad"`
+		Pattern   string   `json:"pattern" validate:"regexp=^[a-z0-9-]+$"`
+		UniqueTag []string `json:"unique_tag" validate:"unique,min=1"`
+	}
+
+	cli := &testChannel{name: "cli"}
+	app := New(App{}, cli)
+	app.Type[testCustomWidget](Schema{Type: "array", Items: &Schema{Type: "string"}, UniqueItems: true})
+	cmd := app.CLI("check").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	requireBuild(t, app)
+
+	schemas := cli.built.Schemas("#/$defs/")
+	view, _ := cmd.Info().For("cli")
+	p := schemas.Object(view.Fields).Properties
+
+	if p["ipv4"].Format != "ipv4" || p["ipv6"].Format != "ipv6" || p["host"].Format != "hostname" || p["rfc3339"].Format != "date-time" {
+		t.Fatalf("unexpected formats: ipv4=%#v ipv6=%#v host=%#v rfc3339=%#v", p["ipv4"], p["ipv6"], p["host"], p["rfc3339"])
+	}
+	if p["date"].Type != "string" || p["date"].Format != "" {
+		t.Fatalf("custom layout datetime schema = %#v", p["date"])
+	}
+	for _, key := range []string{"ip", "cidr", "fqdn", "phone", "version", "color", "lower", "upper", "excludes"} {
+		if p[key].Type != "string" || p[key].Format != "" {
+			t.Fatalf("%s schema = %#v", key, p[key])
+		}
+	}
+	if p["pattern"].Pattern != "^[a-z0-9-]+$" {
+		t.Fatalf("pattern schema = %#v", p["pattern"])
+	}
+	if !p["unique_tag"].UniqueItems {
+		t.Fatalf("unique_tag schema = %#v, want UniqueItems=true", p["unique_tag"])
+	}
+	assertSchemaInt(t, p["unique_tag"].MinItems, 1)
+
+	cloned := schemas.Type(reflect.TypeFor[testCustomWidget]())
+	if !cloned.UniqueItems {
+		t.Fatalf("cloneSchema dropped UniqueItems: %#v", cloned)
+	}
+}
+
+func TestSchemaWithCrossFieldValidation(t *testing.T) {
+	type window struct {
+		Start time.Time `json:"start" validate:"required"`
+		End   time.Time `json:"end" validate:"required,gtfield=Start"`
+	}
+	type input struct {
+		Password string `json:"password" validate:"required,min=8"`
+		Confirm  string `json:"confirm" validate:"required,min=8,eqfield=Password"`
+		Min      int    `json:"min" validate:"min=1"`
+		Max      int    `json:"max" validate:"lte=100,gtefield=Min"`
+		Window   window `json:"window"`
+	}
+
+	cli := &testChannel{name: "cli"}
+	app := New(App{}, cli)
+	cmd := app.CLI("range").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	requireBuild(t, app)
+
+	schemas := cli.built.Schemas("#/$defs/")
+	view, _ := cmd.Info().For("cli")
+	obj := schemas.Object(view.Fields)
+	p := obj.Properties
+	assertSchemaInt(t, p["confirm"].MinLength, 8)
+	if p["min"].Minimum == nil || *p["min"].Minimum != 1 {
+		t.Fatalf("min schema = %#v", p["min"])
+	}
+	if p["max"].Maximum == nil || *p["max"].Maximum != 100 {
+		t.Fatalf("max schema = %#v", p["max"])
+	}
+	if !slices.Equal(obj.Required, []string{"confirm", "password"}) {
+		t.Fatalf("required = %q", obj.Required)
+	}
+	named := schemas.Named()
+	w := named["window"]
+	if w == nil || w.Properties["end"] == nil || w.Properties["end"].Format != "date-time" {
+		t.Fatalf("named window = %#v", w)
+	}
+	if !slices.Equal(w.Required, []string{"end", "start"}) {
+		t.Fatalf("window required = %q", w.Required)
+	}
+}

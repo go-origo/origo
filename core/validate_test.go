@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -51,6 +52,23 @@ func TestCompiledValidationRules(t *testing.T) {
 		{"startswith=pre", "prefix", "suffix"},
 		{"endswith=fix", "prefix", "fixed"},
 		{"contains=mid", "inmiddle", "outside"},
+		{"ip", "2001:db8::1", "not-an-ip"},
+		{"ipv4", "192.0.2.1", "::1"},
+		{"ipv6", "2001:db8::1", "::ffff:192.0.2.1"},
+		{"cidr", "10.0.0.0/8", "10.0.0.1"},
+		{"hostname", "api-1.example.com", "bad_host.com"},
+		{"fqdn", "sub.example.co.uk", "localhost"},
+		{"datetime=RFC3339", "2026-12-05T10:35:44Z", "2026-12-05"},
+		{"datetime=2006-01-02", "2026-12-05", "12/05/2026"},
+		{"e164", "+14155552671", "14155552671"},
+		{"semver", "1.2.3-alpha.1+build.4", "v1.2.3"},
+		{"hexcolor", "#1a2B3c", "#12345"},
+		{"lowercase", "lower-123", "Lower"},
+		{"uppercase", "UPPER-123", "Upper"},
+		{"excludes=admin", "member", "superadmin"},
+		{"regexp=^[a-z]+-[0-9]+$", "abc-123", "ABC-123"},
+		{"unique", []string{"a", "b"}, []string{"a", "b", "a"}},
+		{"unique", [3]int{1, 2, 3}, [3]int{1, 2, 1}},
 		{"min=9223372036854775807ns", time.Duration(1<<63 - 1), time.Duration(1<<63 - 2)},
 		{"max=1m30s", 90 * time.Second, 91 * time.Second},
 		{"gt=1s", time.Second + 1, time.Second},
@@ -97,11 +115,16 @@ func TestValidationRejectsInvalidRulesAtBuild(t *testing.T) {
 	for rule, value := range map[string]any{
 		"unknown": "", "min=NaN": 0.0, "max=+Inf": 0.0, "len=2": 1,
 		"gt=bad": "", "oneof=": "", "ascii": false, "endswith=": "", "uuid=y": "",
+		"ip=x": "", "ipv4=x": "", "ipv6=x": "", "cidr=x": "", "hostname=x": "",
+		"fqdn=x": "", "e164=x": "", "semver=x": "", "hexcolor=x": "",
+		"lowercase=x": "", "uppercase=x": "", "datetime=": "", "excludes=": "",
+		"regexp=": "", "regexp=[": "", "ip": 1, "unique=x": []string{},
+		"unique": "", "unique ": [][]int{},
 	} {
 		t.Run(rule, func(t *testing.T) {
 			app := New(App{})
 			typ := reflect.StructOf([]reflect.StructField{{
-				Name: "Value", Type: reflect.TypeOf(value), Tag: reflect.StructTag(fmt.Sprintf(`json:"value" validate:"%s"`, rule)),
+				Name: "Value", Type: reflect.TypeOf(value), Tag: reflect.StructTag(fmt.Sprintf(`json:"value" validate:"%s"`, strings.TrimSpace(rule))),
 			}})
 			if _, err := app.n.compileInput(typ, true); err == nil {
 				t.Fatal("invalid rule passed compilation")
@@ -113,8 +136,8 @@ func TestValidationRejectsInvalidRulesAtBuild(t *testing.T) {
 		app.Rule(name, func(string, string) error { return nil })
 		requireError(t, app.Build(), "already exists")
 	}
-	if len(builtinRules) != 20 {
-		t.Fatalf("have %d built-in rules, want 20", len(builtinRules))
+	if len(builtinRules) != 41 {
+		t.Fatalf("have %d built-in rules, want 41", len(builtinRules))
 	}
 }
 
@@ -259,4 +282,265 @@ func TestValidateHookErrorTrees(t *testing.T) {
 	if _, err := cmd.Info().Run(channel.Key{}, failed, "http", req); ExitCode(err) != 4 {
 		t.Fatalf("declared hook failure = %v", err)
 	}
+}
+
+func TestNewFormatAndCollectionValidation(t *testing.T) {
+	maxHost := strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61)
+	if len(maxHost) != 253 {
+		t.Fatalf("maxHost len = %d", len(maxHost))
+	}
+	for _, tc := range []struct {
+		rule string
+		good []string
+		bad  []string
+	}{
+		{"ip", []string{"127.0.0.1", "::1", "::ffff:192.0.2.1"}, []string{"", "999.0.0.1", "10.0.0.0/8", "host"}},
+		{"ipv4", []string{"0.0.0.0", "192.0.2.1"}, []string{"", "::1", "::ffff:192.0.2.1", "256.0.0.1"}},
+		{"ipv6", []string{"::1", "2001:db8::1"}, []string{"", "192.0.2.1", "::ffff:192.0.2.1", "2001:db8:::1"}},
+		{"cidr", []string{"10.0.0.0/8", "2001:db8::/32"}, []string{"", "10.0.0.1", "10.0.0.0/33", "2001:db8::/129"}},
+		{"hostname", []string{"localhost", "a", "api-1.internal", "123.example", maxHost}, []string{"", "example.com.", ".example.com", "a..b", "-a.com", "a-.com", "a_b.com", strings.Repeat("a", 64), maxHost + "x"}},
+		{"fqdn", []string{"example.com", "sub.example.co.uk", "example.xn--p1ai"}, []string{"", "localhost", "example.c", "example.123", "192.168.1.1", "192.168.1.10", "example.1a", "example.com.", ".example.com", "-a.com"}},
+		{"datetime=RFC3339", []string{"2026-12-05T10:35:44Z", "2026-12-05T10:35:44+02:00"}, []string{"", "2026-12-05", "not-a-time"}},
+		{"datetime=2006-01-02", []string{"2026-12-05"}, []string{"", "2026-12-05T10:35:44Z", "12/05/2026"}},
+		{"e164", []string{"+12", "+14155552671", "+442071838750"}, []string{"", "14155552671", "+0123", "+1", "+1234567890123456", "+1-415-555-2671"}},
+		{"semver", []string{"0.0.0", "1.2.3", "1.0.0-alpha.1", "1.0.0+build.1", "1.0.0-beta.2+exp.sha"}, []string{"", "v1.0.0", "01.0.0", "1.0", "1.0.0-", "1.0.0+", "1.0.0-alpha..1"}},
+		{"hexcolor", []string{"#fff", "#FFFF", "#1a2B3c", "#1a2B3c4D"}, []string{"", "fff", "#12", "#12345", "#1234567", "#123456789", "#gggggg"}},
+		{"lowercase", []string{"", "hello", "hello-123"}, []string{"Hello", "HELLO"}},
+		{"uppercase", []string{"", "HELLO", "HELLO-123"}, []string{"Hello", "hello"}},
+		{"excludes=admin", []string{"", "user", "adm"}, []string{"admin", "superadmin"}},
+		{"regexp=^[a-z]+=[0-9]+$", []string{"a=1", "abc=42"}, []string{"", "A=1", "abc=x"}},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			app := New(App{})
+			typ := reflect.StructOf([]reflect.StructField{{
+				Name: "Value", Type: reflect.TypeFor[string](), Tag: reflect.StructTag(fmt.Sprintf(`json:"value" validate:"%s"`, tc.rule)),
+			}})
+			plan, err := app.n.compileInput(typ, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, g := range tc.good {
+				in := reflect.New(typ)
+				in.Elem().Field(0).SetString(g)
+				if err := (&call{src: source{own: in.Elem()}}).fill(t.Context(), in.Interface(), plan); err != nil {
+					t.Fatalf("good %q failed: %v", g, err)
+				}
+			}
+			for _, b := range tc.bad {
+				in := reflect.New(typ)
+				in.Elem().Field(0).SetString(b)
+				err := (&call{src: source{own: in.Elem()}}).fill(t.Context(), in.Interface(), plan)
+				if got := validationFieldNames(t, err); !slices.Equal(got, []string{"value"}) {
+					t.Fatalf("bad %q got %q", b, got)
+				}
+			}
+		})
+	}
+
+	t.Run("unique runtime", func(t *testing.T) {
+		type input struct {
+			Tags []string `json:"tags" validate:"unique"`
+			Any  []any    `json:"any" validate:"unique"`
+		}
+		app := New(App{})
+		cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
+		requireBuild(t, app)
+		if _, err := cmd.Call(t.Context(), input{Tags: nil}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cmd.Call(t.Context(), input{Tags: []string{"only"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cmd.Call(t.Context(), input{Tags: []string{"a", "b"}, Any: []any{1, "1"}}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := cmd.Call(t.Context(), input{Tags: []string{"a", "a"}, Any: []any{[]int{1}, []int{2}}})
+		if got := validationFieldNames(t, err); !slices.Equal(got, []string{"tags", "any"}) {
+			t.Fatalf("invalid fields = %q", got)
+		}
+		requireError(t, err, "must contain unique items")
+	})
+}
+
+func TestCrossFieldValidation(t *testing.T) {
+	type embeddedBounds struct {
+		Min int `json:"min"`
+	}
+	type pair struct {
+		Code int `json:"code"`
+	}
+	type nestedRange struct {
+		embeddedBounds
+		Max   int       `json:"max" validate:"gtefield=Min"`
+		Start time.Time `json:"start"`
+		End   time.Time `json:"end" validate:"gtfield=Start"`
+	}
+	type input struct {
+		embeddedBounds
+		Password    string        `json:"password"`
+		Confirm     string        `json:"confirm" validate:"eqfield=Password"`
+		OldPass     string        `json:"old_pass"`
+		NewPass     string        `json:"new_pass" validate:"nefield=OldPass"`
+		Max         int           `json:"max" validate:"gtfield=Min"`
+		Low         uint          `json:"low"`
+		High        uint          `json:"high" validate:"gtefield=Low"`
+		Ceiling     float64       `json:"ceiling"`
+		Floor       float64       `json:"floor" validate:"ltfield=Ceiling"`
+		MaxDur      time.Duration `json:"max_dur"`
+		CurDur      time.Duration `json:"cur_dur" validate:"ltefield=MaxDur"`
+		StartAt     time.Time     `json:"start_at"`
+		SameInstant time.Time     `json:"same_instant" validate:"eqfield=StartAt"`
+		FlagA       bool          `json:"flag_a"`
+		FlagB       bool          `json:"flag_b" validate:"nefield=FlagA"`
+		PairA       pair          `json:"pair_a"`
+		PairB       pair          `json:"pair_b" validate:"eqfield=PairA"`
+		OptRef      *string       `json:"opt_ref"`
+		OptVal      *string       `json:"opt_val" validate:"eqfield=OptRef"`
+		DoublePtr   **int         `json:"double_ptr" validate:"gtfield=Min"`
+		OptEnd      *time.Time    `json:"opt_end" validate:"omitempty,gtfield=StartAt"`
+		Ranges      []nestedRange `json:"ranges"`
+	}
+
+	app := New(App{})
+	cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	requireBuild(t, app)
+
+	utc := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	plusTwo := utc.In(time.FixedZone("UTC+2", 2*3600))
+	later := utc.Add(time.Hour)
+	var nilInt *int
+	four := 4
+	pFour := &four
+	s1, s2 := "abc", "xyz"
+
+	valid := input{
+		embeddedBounds: embeddedBounds{Min: 5},
+		Password:       "secret",
+		Confirm:        "secret",
+		OldPass:        "old",
+		NewPass:        "new",
+		Max:            10,
+		Low:            3,
+		High:           3,
+		Ceiling:        10.5,
+		Floor:          9.5,
+		MaxDur:         5 * time.Second,
+		CurDur:         5 * time.Second,
+		StartAt:        utc,
+		SameInstant:    plusTwo,
+		FlagA:          false,
+		FlagB:          true,
+		PairA:          pair{Code: 7},
+		PairB:          pair{Code: 7},
+		OptRef:         &s1,
+		OptVal:         nil, // nil pointer skips cross-field rule
+		DoublePtr:      &nilInt,
+		OptEnd:         &later,
+		Ranges:         []nestedRange{{embeddedBounds: embeddedBounds{Min: 2}, Max: 2, Start: utc, End: later}},
+	}
+	if _, err := cmd.Call(t.Context(), valid); err != nil {
+		t.Fatalf("valid input failed: %v", err)
+	}
+
+	// Nil target pointer also skips cleanly when OptVal is non-nil.
+	nilTarget := valid
+	nilTarget.OptRef = nil
+	nilTarget.OptVal = &s2
+	if _, err := cmd.Call(t.Context(), nilTarget); err != nil {
+		t.Fatalf("nil target pointer should skip, got: %v", err)
+	}
+
+	invalid := valid
+	invalid.Confirm = "wrong"
+	invalid.NewPass = "old"
+	invalid.Max = 5
+	invalid.High = 2
+	invalid.Floor = math.NaN()
+	invalid.CurDur = 6 * time.Second
+	invalid.SameInstant = later
+	invalid.FlagB = false
+	invalid.PairB = pair{Code: 8}
+	invalid.OptVal = &s2
+	invalid.DoublePtr = &pFour
+	invalid.OptEnd = &utc
+	invalid.Ranges = []nestedRange{{embeddedBounds: embeddedBounds{Min: 5}, Max: 4, Start: utc, End: utc}}
+
+	_, err := cmd.Call(t.Context(), invalid)
+	want := []string{
+		"confirm", "new_pass", "max", "high", "floor", "cur_dur",
+		"same_instant", "flag_b", "pair_b", "opt_val", "double_ptr",
+		"opt_end", "ranges[0].max", "ranges[0].end",
+	}
+	if got := validationFieldNames(t, err); !slices.Equal(got, want) {
+		t.Fatalf("invalid fields = %q, want %q", got, want)
+	}
+	for _, msg := range []string{
+		"must equal password",
+		"must not equal old_pass",
+		"must be greater than min",
+		"must be at least low",
+		"must be less than ceiling",
+		"must be at most max_dur",
+	} {
+		requireError(t, err, msg)
+	}
+}
+
+func TestCrossFieldValidationBuildErrors(t *testing.T) {
+	type ambigA struct{ Shared int }
+	type ambigB struct{ Shared int }
+	type nonComp struct{ S []int }
+
+	cases := map[string]reflect.Type{
+		"empty arg": reflect.TypeFor[struct {
+			A string `json:"a" validate:"eqfield="`
+		}](),
+		"missing target": reflect.TypeFor[struct {
+			A string `json:"a" validate:"eqfield=Missing"`
+		}](),
+		"self reference": reflect.TypeFor[struct {
+			Self string `json:"different" validate:"eqfield=Self"`
+		}](),
+		"unexported target": reflect.TypeFor[struct {
+			secret string
+			Guess  string `json:"guess" validate:"eqfield=secret"`
+		}](),
+		"ambiguous promoted": reflect.TypeFor[struct {
+			ambigA
+			ambigB
+			Val int `json:"val" validate:"gtfield=Shared"`
+		}](),
+		"mismatched types": reflect.TypeFor[struct {
+			A int   `json:"a"`
+			B int64 `json:"b" validate:"eqfield=A"`
+		}](),
+		"non-comparable eqfield": reflect.TypeFor[struct {
+			A nonComp `json:"a"`
+			B nonComp `json:"b" validate:"eqfield=A"`
+		}](),
+		"non-orderable bool": reflect.TypeFor[struct {
+			A bool `json:"a"`
+			B bool `json:"b" validate:"gtfield=A"`
+		}](),
+		"non-orderable struct": reflect.TypeFor[struct {
+			A struct{ ID int } `json:"a"`
+			B struct{ ID int } `json:"b" validate:"ltfield=A"`
+		}](),
+	}
+	for name, typ := range cases {
+		t.Run(name, func(t *testing.T) {
+			app := New(App{})
+			if _, err := app.n.compileInput(typ, true); err == nil {
+				t.Fatal("expected build-time validation error")
+			}
+		})
+	}
+	t.Run("self reference without index", func(t *testing.T) {
+		_, err := compileRuleWithParent(reflect.TypeFor[struct{ A int }](), Field{Name: "A", Type: reflect.TypeFor[int]()}, rule{"eqfield", "A"}, nil)
+		requireError(t, err, "cannot reference itself")
+	})
+	t.Run("nil parent context", func(t *testing.T) {
+		_, err := compileRule(rule{"gtfield", "Start"}, reflect.TypeFor[int](), nil)
+		requireError(t, err, "requires struct parent context")
+	})
 }

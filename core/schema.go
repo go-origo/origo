@@ -93,6 +93,20 @@ func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
 			o.Format = "uri"
 		case "uuid":
 			o.Format = "uuid"
+		case "ipv4":
+			o.Format = "ipv4"
+		case "ipv6":
+			o.Format = "ipv6"
+		case "hostname":
+			o.Format = "hostname"
+		case "datetime":
+			if r.arg == "RFC3339" {
+				o.Format = "date-time"
+			}
+		case "regexp":
+			o.Pattern = r.arg
+		case "unique":
+			o.UniqueItems = true
 		}
 	}
 	if len(o.Enum) > 0 {

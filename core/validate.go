@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -21,6 +22,11 @@ var builtinRules = map[string]struct{}{
 	"gt": {}, "gte": {}, "lt": {}, "lte": {}, "oneof": {},
 	"email": {}, "url": {}, "uuid": {}, "alpha": {}, "alphanum": {},
 	"numeric": {}, "ascii": {}, "startswith": {}, "endswith": {}, "contains": {},
+	"ip": {}, "ipv4": {}, "ipv6": {}, "cidr": {}, "hostname": {},
+	"fqdn": {}, "datetime": {}, "e164": {}, "semver": {}, "hexcolor": {},
+	"lowercase": {}, "uppercase": {}, "excludes": {}, "regexp": {}, "unique": {},
+	"eqfield": {}, "nefield": {}, "gtfield": {}, "gtefield": {}, "ltfield": {},
+	"ltefield": {},
 }
 
 var (
@@ -28,6 +34,10 @@ var (
 	alphaRule    = regexp.MustCompile(`^[a-zA-Z]+$`)
 	alphanumRule = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
 	numericRule  = regexp.MustCompile(`^[0-9]+$`)
+	e164Rule     = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
+	// Strict SemVer 2.0.0 without a leading "v" prefix.
+	semverRule   = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+	hexcolorRule = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
 )
 
 func readRules(tag reflect.StructTag) []rule {
@@ -48,13 +58,19 @@ type customRule struct {
 
 type compiledRule struct {
 	rule
-	deref    int
-	number   float64
-	length   int
-	duration time.Duration
-	options  []string
-	custom   func(any, string) error
-	message  string
+	deref          int
+	number         float64
+	length         int
+	duration       time.Duration
+	options        []string
+	re             *regexp.Regexp
+	layout         string
+	otherIndex     []int
+	otherSingleIdx int
+	otherDeref     int
+	otherName      string
+	custom         func(any, string) error
+	message        string
 }
 
 func indirectType(t reflect.Type) reflect.Type {
@@ -67,7 +83,12 @@ func indirectType(t reflect.Type) reflect.Type {
 }
 
 func compileRule(r rule, t reflect.Type, rules map[string]customRule) (compiledRule, error) {
-	out := compiledRule{rule: r}
+	return compileRuleWithParent(nil, Field{Type: t}, r, rules)
+}
+
+func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules map[string]customRule) (compiledRule, error) {
+	t := self.Type
+	out := compiledRule{rule: r, otherSingleIdx: -1}
 	base := indirectType(t)
 	for at := t; at != base; at = at.Elem() {
 		out.deref++
@@ -116,7 +137,19 @@ func compileRule(r rule, t reflect.Type, rules map[string]customRule) (compiledR
 			"len": "must be exactly ", "gt": "must be greater than ", "lt": "must be less than ",
 		}
 		out.message = prefix[r.name] + r.arg + unit
-	case "oneof", "email", "url", "uuid", "alpha", "alphanum", "numeric", "ascii", "startswith", "endswith", "contains":
+	case "unique":
+		if r.arg != "" {
+			return out, fmt.Errorf("%s takes no argument", r.name)
+		}
+		if base.Kind() != reflect.Slice && base.Kind() != reflect.Array {
+			return out, fmt.Errorf("%s needs a slice or array field", r.name)
+		}
+		if !base.Elem().Comparable() {
+			return out, fmt.Errorf("%s requires comparable elements, got %v", r.name, base.Elem())
+		}
+		out.message = "must contain unique items"
+	case "oneof", "email", "url", "uuid", "alpha", "alphanum", "numeric", "ascii", "startswith", "endswith", "contains",
+		"ip", "ipv4", "ipv6", "cidr", "hostname", "fqdn", "datetime", "e164", "semver", "hexcolor", "lowercase", "uppercase", "excludes", "regexp":
 		if base.Kind() != reflect.String {
 			return out, fmt.Errorf("%s needs a string field", r.name)
 		}
@@ -127,23 +160,112 @@ func compileRule(r rule, t reflect.Type, rules map[string]customRule) (compiledR
 				return out, fmt.Errorf("oneof needs a space-separated list of options")
 			}
 			out.message = "must be one of " + strings.Join(out.options, ", ")
-		case "startswith", "endswith", "contains":
+		case "startswith", "endswith", "contains", "excludes":
 			if r.arg == "" {
 				return out, fmt.Errorf("%s needs a string argument", r.name)
 			}
-			prefix := map[string]string{"startswith": "must start with ", "endswith": "must end with ", "contains": "must contain "}
+			prefix := map[string]string{
+				"startswith": "must start with ",
+				"endswith":   "must end with ",
+				"contains":   "must contain ",
+				"excludes":   "must not contain ",
+			}
 			out.message = prefix[r.name] + strconv.Quote(r.arg)
+		case "datetime":
+			if r.arg == "" {
+				return out, fmt.Errorf("datetime needs a layout argument")
+			}
+			out.layout = r.arg
+			if r.arg == "RFC3339" {
+				out.layout = time.RFC3339
+			}
+			out.message = "must match datetime format " + r.arg
+		case "regexp":
+			if r.arg == "" {
+				return out, fmt.Errorf("regexp needs a pattern argument")
+			}
+			re, err := regexp.Compile(r.arg)
+			if err != nil {
+				return out, fmt.Errorf("regexp has invalid pattern %q: %w", r.arg, err)
+			}
+			out.re = re
+			out.message = "must match pattern " + r.arg
 		default:
 			if r.arg != "" {
 				return out, fmt.Errorf("%s takes no argument", r.name)
 			}
 			message := map[string]string{
-				"email": "must be a valid email address", "url": "must be a valid URL", "uuid": "must be a valid UUID",
-				"alpha": "must contain only letters", "alphanum": "must contain only letters and digits",
-				"numeric": "must contain only digits", "ascii": "must contain only ASCII characters",
+				"email":     "must be a valid email address",
+				"url":       "must be a valid URL",
+				"uuid":      "must be a valid UUID",
+				"alpha":     "must contain only letters",
+				"alphanum":  "must contain only letters and digits",
+				"numeric":   "must contain only digits",
+				"ascii":     "must contain only ASCII characters",
+				"ip":        "must be a valid IP address",
+				"ipv4":      "must be a valid IPv4 address",
+				"ipv6":      "must be a valid IPv6 address",
+				"cidr":      "must be a valid CIDR block",
+				"hostname":  "must be a valid hostname",
+				"fqdn":      "must be a valid FQDN",
+				"e164":      "must be a valid E.164 phone number",
+				"semver":    "must be a valid semantic version",
+				"hexcolor":  "must be a valid hex color",
+				"lowercase": "must be lowercase",
+				"uppercase": "must be uppercase",
 			}
 			out.message = message[r.name]
 		}
+	case "eqfield", "nefield", "gtfield", "gtefield", "ltfield", "ltefield":
+		if r.arg == "" {
+			return out, fmt.Errorf("%s needs a sibling field name", r.name)
+		}
+		if parentType == nil || parentType.Kind() != reflect.Struct {
+			return out, fmt.Errorf("%s requires struct parent context", r.name)
+		}
+		sf, ok := lookupStructFieldByName(parentType, r.arg)
+		if !ok {
+			return out, fmt.Errorf("%s references unknown or ambiguous field %q on %v", r.name, r.arg, parentType)
+		}
+		if !sf.IsExported() {
+			return out, fmt.Errorf("%s target field %q must be exported", r.name, r.arg)
+		}
+		if len(self.index) > 0 && slices.Equal(sf.Index, self.index) || len(self.index) == 0 && sf.Name == self.Name {
+			return out, fmt.Errorf("%s cannot reference itself (%s)", r.name, r.arg)
+		}
+		rhsBase := indirectType(sf.Type)
+		if base != rhsBase {
+			return out, fmt.Errorf("%s cannot compare %v with %s (%v)", r.name, t, r.arg, sf.Type)
+		}
+		switch r.name {
+		case "eqfield", "nefield":
+			if !base.Comparable() {
+				return out, fmt.Errorf("%s requires comparable field type, got %v", r.name, base)
+			}
+		default:
+			if !isOrderable(base) {
+				return out, fmt.Errorf("%s requires orderable field type, got %v", r.name, base)
+			}
+		}
+		for at := sf.Type; at != rhsBase; at = at.Elem() {
+			out.otherDeref++
+		}
+		out.otherIndex = sf.Index
+		out.otherSingleIdx = singleIndex(sf.Index)
+		targetName, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
+		if targetName == "" || targetName == "-" {
+			targetName = sf.Name
+		}
+		out.otherName = targetName
+		prefix := map[string]string{
+			"eqfield":  "must equal ",
+			"nefield":  "must not equal ",
+			"gtfield":  "must be greater than ",
+			"gtefield": "must be at least ",
+			"ltfield":  "must be less than ",
+			"ltefield": "must be at most ",
+		}
+		out.message = prefix[r.name] + out.otherName
 	default:
 		c, ok := rules[r.name]
 		if !ok {
@@ -159,6 +281,53 @@ func compileRule(r rule, t reflect.Type, rules map[string]customRule) (compiledR
 		out.custom = c.check
 	}
 	return out, nil
+}
+
+func lookupStructFieldByName(t reflect.Type, name string) (reflect.StructField, bool) {
+	type level struct {
+		typ   reflect.Type
+		index []int
+	}
+	cur := []level{{typ: t}}
+	for len(cur) > 0 {
+		var matches []reflect.StructField
+		var next []level
+		for _, item := range cur {
+			for sf := range item.typ.Fields() {
+				index := append(slices.Clone(item.index), sf.Index...)
+				if sf.Name == name {
+					sf.Index = index
+					matches = append(matches, sf)
+				}
+				if sf.Anonymous && sf.Type.Kind() == reflect.Struct {
+					next = append(next, level{typ: sf.Type, index: index})
+				}
+			}
+		}
+		if len(matches) == 1 {
+			return matches[0], true
+		}
+		if len(matches) > 1 {
+			return reflect.StructField{}, false
+		}
+		cur = next
+	}
+	return reflect.StructField{}, false
+}
+
+func isOrderable(t reflect.Type) bool {
+	if t == timeT {
+		return true
+	}
+	switch k := t.Kind(); {
+	case k == reflect.String:
+		return true
+	case k >= reflect.Int && k <= reflect.Uintptr:
+		return true
+	case k == reflect.Float32 || k == reflect.Float64:
+		return true
+	}
+	return false
 }
 
 func sized(t reflect.Type) string {
@@ -188,6 +357,69 @@ func within[T cmp.Ordered](name string, value, limit T) bool {
 	}
 }
 
+func compareOrder[T cmp.Ordered](op string, a, b T) bool {
+	switch op {
+	case "eqfield":
+		return a == b
+	case "nefield":
+		return a != b
+	case "gtfield":
+		return a > b
+	case "gtefield":
+		return a >= b
+	case "ltfield":
+		return a < b
+	case "ltefield":
+		return a <= b
+	}
+	return false
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isHostname(s string) bool {
+	if s == "" || len(s) > 253 || s[len(s)-1] == '.' {
+		return false
+	}
+	for label := range strings.SplitSeq(s, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := range len(label) {
+			c := label[i]
+			if !isASCIILetter(c) && (c < '0' || c > '9') && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isFQDN(s string) bool {
+	if !isHostname(s) {
+		return false
+	}
+	dot := strings.LastIndexByte(s, '.')
+	if dot < 0 {
+		return false
+	}
+	tld := s[dot+1:]
+	if len(tld) < 2 {
+		return false
+	}
+	if len(tld) > 4 && strings.EqualFold(tld[:4], "xn--") {
+		return true
+	}
+	for i := range len(tld) {
+		if !isASCIILetter(tld[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func (r compiledRule) matches(v reflect.Value) bool {
 	switch r.name {
 	case "min", "max", "len", "gt", "gte", "lt", "lte":
@@ -205,6 +437,24 @@ func (r compiledRule) matches(v reflect.Value) bool {
 		default:
 			return within(r.name, v.Float(), r.number)
 		}
+	case "unique":
+		n := v.Len()
+		if n <= 1 {
+			return true
+		}
+		seen := make(map[any]struct{}, n)
+		for i := range n {
+			elem := v.Index(i)
+			if elem.Kind() == reflect.Interface && !elem.IsNil() && !elem.Elem().Type().Comparable() {
+				return false
+			}
+			key := elem.Interface()
+			if _, dup := seen[key]; dup {
+				return false
+			}
+			seen[key] = struct{}{}
+		}
+		return true
 	}
 	s := v.String()
 	switch r.name {
@@ -233,8 +483,88 @@ func (r compiledRule) matches(v reflect.Value) bool {
 		return strings.HasSuffix(s, r.arg)
 	case "contains":
 		return strings.Contains(s, r.arg)
+	case "excludes":
+		return !strings.Contains(s, r.arg)
+	case "ip":
+		_, err := netip.ParseAddr(s)
+		return err == nil
+	case "ipv4":
+		addr, err := netip.ParseAddr(s)
+		return err == nil && addr.Is4()
+	case "ipv6":
+		addr, err := netip.ParseAddr(s)
+		return err == nil && addr.Is6() && !addr.Is4In6()
+	case "cidr":
+		_, err := netip.ParsePrefix(s)
+		return err == nil
+	case "hostname":
+		return isHostname(s)
+	case "fqdn":
+		return isFQDN(s)
+	case "datetime":
+		_, err := time.Parse(r.layout, s)
+		return err == nil
+	case "e164":
+		return e164Rule.MatchString(s)
+	case "semver":
+		return semverRule.MatchString(s)
+	case "hexcolor":
+		return hexcolorRule.MatchString(s)
+	case "lowercase":
+		return s == strings.ToLower(s)
+	case "uppercase":
+		return s == strings.ToUpper(s)
+	case "regexp":
+		return r.re.MatchString(s)
 	}
 	return false
+}
+
+func (r compiledRule) matchesCrossField(lhs, rhs reflect.Value) bool {
+	if lhs.Type() == timeT {
+		t1 := lhs.Interface().(time.Time)
+		t2 := rhs.Interface().(time.Time)
+		return compareOrder(r.name, t1.Compare(t2), 0)
+	}
+	switch k := lhs.Kind(); {
+	case k == reflect.String:
+		return compareOrder(r.name, lhs.String(), rhs.String())
+	case k >= reflect.Int && k <= reflect.Int64:
+		return compareOrder(r.name, lhs.Int(), rhs.Int())
+	case k >= reflect.Uint && k <= reflect.Uintptr:
+		return compareOrder(r.name, lhs.Uint(), rhs.Uint())
+	case k == reflect.Float32 || k == reflect.Float64:
+		return compareOrder(r.name, lhs.Float(), rhs.Float())
+	case k == reflect.Bool:
+		switch r.name {
+		case "eqfield":
+			return lhs.Bool() == rhs.Bool()
+		case "nefield":
+			return lhs.Bool() != rhs.Bool()
+		}
+		return false
+	default:
+		switch r.name {
+		case "eqfield":
+			return lhs.Interface() == rhs.Interface()
+		case "nefield":
+			return lhs.Interface() != rhs.Interface()
+		}
+		return false
+	}
+}
+
+func derefValue(v reflect.Value, n int) (reflect.Value, bool) {
+	for range n {
+		if !v.IsValid() || v.Kind() != reflect.Pointer || v.IsNil() {
+			return reflect.Value{}, false
+		}
+		v = v.Elem()
+	}
+	if !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
+		return reflect.Value{}, false
+	}
+	return v, true
 }
 
 type fieldValidation struct {
@@ -253,7 +583,7 @@ type valueValidation struct {
 func (s *shared) compileFieldValidation(t reflect.Type, f Field, seen map[reflect.Type]*valueValidation) (fieldValidation, error) {
 	v := fieldValidation{name: f.Name, index: f.index, singleIdx: f.singleIdx}
 	for _, r := range f.rules {
-		c, err := compileRule(r, f.Type, s.rules)
+		c, err := compileRuleWithParent(t, f, r, s.rules)
 		if err != nil {
 			return v, fmt.Errorf("%v.%s: %w", t, f.Name, err)
 		}
@@ -285,7 +615,7 @@ func (s *shared) compileValueValidation(t reflect.Type, seen map[reflect.Type]*v
 		return v, err
 	}
 	var err error
-	v.fields, err = s.compileStructValidation(t, nil, seen)
+	v.fields, err = s.compileStructValidation(t, t, nil, seen)
 	if len(v.fields) == 0 {
 		seen[t] = nil
 		return nil, err
@@ -293,7 +623,7 @@ func (s *shared) compileValueValidation(t reflect.Type, seen map[reflect.Type]*v
 	return v, err
 }
 
-func (s *shared) compileStructValidation(t reflect.Type, at []int, seen map[reflect.Type]*valueValidation) ([]fieldValidation, error) {
+func (s *shared) compileStructValidation(root, t reflect.Type, at []int, seen map[reflect.Type]*valueValidation) ([]fieldValidation, error) {
 	var fields []fieldValidation
 	for sf := range t.Fields() {
 		name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
@@ -302,7 +632,7 @@ func (s *shared) compileStructValidation(t reflect.Type, at []int, seen map[refl
 		}
 		index := append(slices.Clone(at), sf.Index...)
 		if sf.Anonymous && name == "" && sf.Type.Kind() == reflect.Struct {
-			embedded, err := s.compileStructValidation(sf.Type, index, seen)
+			embedded, err := s.compileStructValidation(root, sf.Type, index, seen)
 			if err != nil {
 				return nil, err
 			}
@@ -316,7 +646,7 @@ func (s *shared) compileStructValidation(t reflect.Type, at []int, seen map[refl
 			name = sf.Name
 		}
 		f := Field{Name: name, Type: sf.Type, index: index, singleIdx: singleIndex(index), rules: readRules(sf.Tag)}
-		v, err := s.compileFieldValidation(t, f, seen)
+		v, err := s.compileFieldValidation(root, f, seen)
 		if err != nil {
 			return nil, err
 		}
@@ -364,6 +694,7 @@ func (p inputChannel) validate(v reflect.Value) error {
 }
 
 func (f fieldValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldError, active *map[validationVisit]bool) {
+	parent := v
 	v = fieldAt(v, f.singleIdx, f.index)
 	for _, r := range f.rules {
 		switch r.name {
@@ -377,22 +708,26 @@ func (f fieldValidation) check(v reflect.Value, path []pathSeg, bad *[]FieldErro
 				return
 			}
 		default:
-			value := v
-			for range r.deref {
-				value = value.Elem()
-				if !value.IsValid() {
-					break
-				}
-			}
-			if !value.IsValid() || value.Kind() == reflect.Pointer && value.IsNil() {
+			value, ok := derefValue(v, r.deref)
+			if !ok {
 				continue
 			}
-			if r.custom != nil {
+			switch {
+			case r.custom != nil:
 				if err := r.custom(value.Interface(), r.arg); err != nil {
 					*bad = append(*bad, FieldError{formatPath(path), err.Error()})
 					return
 				}
-			} else if !r.matches(value) {
+			case len(r.otherIndex) > 0:
+				otherVal, ok := derefValue(fieldAt(parent, r.otherSingleIdx, r.otherIndex), r.otherDeref)
+				if !ok {
+					continue
+				}
+				if !r.matchesCrossField(value, otherVal) {
+					*bad = append(*bad, FieldError{formatPath(path), r.message})
+					return
+				}
+			case !r.matches(value):
 				*bad = append(*bad, FieldError{formatPath(path), r.message})
 				return
 			}

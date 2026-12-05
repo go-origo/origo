@@ -98,5 +98,6 @@ type Schema struct {
 	MaxLength            *int               `json:"maxLength,omitzero"`
 	MinItems             *int               `json:"minItems,omitzero"`
 	MaxItems             *int               `json:"maxItems,omitzero"`
+	UniqueItems          bool               `json:"uniqueItems,omitzero"`
 	Defs                 map[string]*Schema `json:"$defs,omitempty"`
 }
