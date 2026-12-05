@@ -139,6 +139,9 @@ func TestFlagForms(t *testing.T) {
 		{"positional skips supplied", []string{"--title", "Milk", "a"}, createOut{Title: "Milk", Tags: []string{"a"}}},
 		{"duration", []string{"Milk", "--wait", "1m30s"}, createOut{Title: "Milk", Wait: 90 * time.Second}},
 		{"outside flag", []string{"Milk", "--trace-id", "t1"}, createOut{Title: "Milk", Trace: "t1"}},
+		{"single-dash flag value", []string{"-title", "Milk"}, createOut{Title: "Milk"}},
+		{"single-dash flag=value", []string{"-title=Milk", "-dryRun", "-trace-id=t2"}, createOut{Title: "Milk", DryRun: true, Trace: "t2"}},
+		{"negative positional preserved", []string{"-1"}, createOut{Title: "-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := create(t, tc.args...)
@@ -235,6 +238,8 @@ func TestHelp(t *testing.T) {
 		{"help after bool", []string{"todo", "create", "--dryRun", "--help"}, []string{"todo create"}, nil},
 		{"longest command only", []string{"todo", "list", "--help"}, []string{"todo list"}, []string{"todo list all", "todo create"}},
 		{"global --help", []string{"--help"}, []string{"todo create", "admin ban"}, nil},
+		{"global -help", []string{"-help"}, []string{"todo create", "admin ban"}, nil},
+		{"command -help", []string{"todo", "create", "-help"}, []string{"todo create"}, []string{"todo list"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out, err := exec(t, tc.args...)
@@ -281,6 +286,12 @@ func TestHelpIsNotTriggered(t *testing.T) {
 		t.Errorf("title = %q", got.Title)
 	}
 	if got := create(t, "--title", "-h"); got.Title != "-h" {
+		t.Errorf("title = %q", got.Title)
+	}
+	if got := create(t, "--title", "-help"); got.Title != "-help" {
+		t.Errorf("title = %q", got.Title)
+	}
+	if got := create(t, "-title", "--help"); got.Title != "--help" {
 		t.Errorf("title = %q", got.Title)
 	}
 	if got := create(t, "--", "--help"); got.Title != "--help" {
@@ -470,5 +481,44 @@ func TestPositionalArgumentsPreferCommandFieldsOverMiddleware(t *testing.T) {
 	}
 	if gotCmd != (cmdIn{"uno", "dos", "tres"}) || gotMwSecond != "dos" || gotEnv != "prod" {
 		t.Fatalf("flag+positional got cmd=%+v mw=(%q,%q)", gotCmd, gotEnv, gotMwSecond)
+	}
+}
+
+func TestHelpIncludesMCPAndPrefixSuggestsSubcommands(t *testing.T) {
+	buf := &bytes.Buffer{}
+	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}), mcp.New(mcp.Config{}))
+	app.CLI("todo create").Doc(core.Doc{
+		Summary:     "Create a todo",
+		Description: "Creates and stores a new todo item.",
+	}).Command(func(_ context.Context, in createIn) (createOut, core.NoErrors) {
+		return createOut(in), nil
+	})
+	app.CLI("todo list").Command(func(_ context.Context, in listIn) (listOut, core.NoErrors) {
+		return listOut{"list", in.Filter}, nil
+	})
+
+	for _, args := range [][]string{{"--help"}, {"help"}, {"help", "mcp"}, {"mcp", "--help"}, {"mcp", "-help"}, {"mcp", "-h"}} {
+		buf.Reset()
+		if err := app.Exec(t.Context(), args...); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		if !strings.Contains(buf.String(), "mcp") {
+			t.Fatalf("%v: missing mcp in help output:\n%s", args, buf.String())
+		}
+	}
+
+	buf.Reset()
+	if err := app.Exec(t.Context(), "todo", "create", "--help"); err != nil {
+		t.Fatalf("todo create --help: %v", err)
+	}
+	if !strings.Contains(buf.String(), "Creates and stores a new todo item.") {
+		t.Fatalf("missing Doc.Description in command help:\n%s", buf.String())
+	}
+
+	buf.Reset()
+	err := app.Exec(t.Context(), "todo")
+	if core.ExitCode(err) != 2 || !strings.Contains(err.Error(), "unknown command: todo") ||
+		!strings.Contains(err.Error(), "todo create") || !strings.Contains(err.Error(), "todo list") {
+		t.Fatalf("prefix err = %v", err)
 	}
 }

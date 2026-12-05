@@ -67,6 +67,27 @@ func TestExecRouting(t *testing.T) {
 		t.Fatalf("Exec = %v, want context cancellation", err)
 	}
 	requireError(t, New(App{}).Exec(context.Background()), "nothing to serve")
+
+	helpShown := false
+	cliOnly := New(App{}, &helpOnlyChannel{
+		testChannel: &testChannel{name: "cli"},
+		help: func(args []string) bool {
+			helpShown = slices.Equal(args, []string{"--help"})
+			return helpShown
+		},
+	})
+	if err := cliOnly.Exec(context.Background()); err != nil || !helpShown {
+		t.Fatalf("cli-only Exec() = (%v, helpShown=%v), want (nil, true)", err, helpShown)
+	}
+}
+
+type helpOnlyChannel struct {
+	*testChannel
+	help func([]string) bool
+}
+
+func (c *helpOnlyChannel) Help(_ channel.Key, args []string) bool {
+	return c.help != nil && c.help(args)
 }
 
 func TestRunPreservesUnrelatedCancellation(t *testing.T) {

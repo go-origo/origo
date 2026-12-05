@@ -89,6 +89,11 @@ func (c *Core[S]) Exec(ctx context.Context, args ...string) error {
 	}
 	switch len(servers) {
 	case 0:
+		for _, ch := range c.n.channels {
+			if h, ok := ch.(helper); ok && h.Help(k, []string{"--help"}) {
+				return nil
+			}
+		}
 		return errors.New("gowuwu: nothing to serve: use a command, or pass web.New to New")
 	case 1:
 		return servers[0].Serve(k, ctx)

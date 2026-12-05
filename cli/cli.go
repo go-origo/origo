@@ -54,6 +54,7 @@ type CommandLine struct {
 	out    io.Writer
 	errOut io.Writer
 	yes    bool
+	hasMCP bool
 	cmds   []*command
 }
 
@@ -178,6 +179,7 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 		}
 		cmds = append(cmds, cmd)
 	}
+	c.hasMCP = hasMCP
 	c.cmds = cmds
 	return nil
 }
@@ -203,14 +205,32 @@ func collectOwnFields(t reflect.Type, order map[string]int) {
 	}
 }
 
-// Help answers "help", "--help" and "-h" for the app, for "todo" or for "todo create".
+const mcpHelpSummary = "Run the MCP JSON-RPC 2.0 server over stdio"
+
+// Help answers "help", "--help", "-help" and "-h" for the app, for "todo" or for "todo create".
 // It returns false when the arguments are not a help request, or name nothing known.
 func (c *CommandLine) Help(_ channel.Key, args []string) bool {
-	var show []*command
+	var (
+		show       []*command
+		includeMCP bool
+	)
 	switch {
 	case len(args) > 0 && args[0] == "help":
-		show = c.withPrefix(args[1:])
+		prefix := args[1:]
+		switch {
+		case len(prefix) == 0:
+			show = slices.Clone(c.cmds)
+			includeMCP = c.hasMCP
+		case c.hasMCP && len(prefix) == 1 && prefix[0] == "mcp":
+			includeMCP = true
+		default:
+			show = c.withPrefix(prefix)
+		}
 	default:
+		if c.hasMCP && len(args) >= 2 && args[0] == "mcp" && hasHelpArg(args[1:]) {
+			includeMCP = true
+			break
+		}
 		cmd, rest := c.find(args)
 		if cmd != nil {
 			if cmd.helpAt(rest) < 0 {
@@ -223,27 +243,78 @@ func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 		if at < 0 || !isHelp(args[at]) {
 			return false
 		}
-		show = c.withPrefix(args[:at])
+		prefix := args[:at]
+		show = c.withPrefix(prefix)
+		if len(prefix) == 0 {
+			includeMCP = c.hasMCP
+		}
 	}
-	if len(show) == 0 {
+	if len(show) == 0 && !includeMCP {
 		return false
 	}
-	usages := make([]string, len(show))
-	width := 0
-	for i, cmd := range show {
-		usages[i] = cmd.usage()
-		width = max(width, len(usages[i]))
-	}
-	var b strings.Builder
-	b.WriteString("Commands:\n")
-	for i, cmd := range show {
-		fmt.Fprintf(&b, "  %-*s  %s\n", width, usages[i], cmd.Doc.Summary)
-	}
-	_, _ = io.WriteString(c.out, b.String()) // Help can only say true or false: a broken pipe is not a reason to run the command
+	_, _ = io.WriteString(c.out, formatHelp(show, includeMCP)) // Help can only say true or false: a broken pipe is not a reason to run the command
 	return true
 }
 
-func isHelp(a string) bool { return a == "--help" || a == "-h" }
+func formatHelp(show []*command, includeMCP bool) string {
+	usages := make([]string, len(show))
+	summaries := make([]string, len(show))
+	width := 0
+	for i, cmd := range show {
+		usages[i] = cmd.usage()
+		summaries[i] = cmd.Doc.Summary
+		width = max(width, len(usages[i]))
+	}
+	if includeMCP {
+		usages = append(usages, "mcp")
+		summaries = append(summaries, mcpHelpSummary)
+		width = max(width, len("mcp"))
+	}
+	var b strings.Builder
+	b.WriteString("Commands:\n")
+	for i, usage := range usages {
+		if summaries[i] != "" {
+			fmt.Fprintf(&b, "  %-*s  %s\n", width, usage, summaries[i])
+		} else {
+			fmt.Fprintf(&b, "  %s\n", usage)
+		}
+	}
+	if len(show) == 1 && !includeMCP && show[0].Doc.Description != "" {
+		fmt.Fprintf(&b, "\n  %s\n", show[0].Doc.Description)
+	}
+	return b.String()
+}
+
+func isHelp(a string) bool { return a == "--help" || a == "-h" || a == "-help" }
+
+func hasHelpArg(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			return false
+		}
+		if isHelp(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseFlagToken(cmd *command, arg string) (name, value string, hasValue, isFlag bool) {
+	if after, ok := strings.CutPrefix(arg, "--"); ok {
+		if after == "" {
+			return "", "", false, false
+		}
+		name, value, hasValue = strings.Cut(after, "=")
+		return name, value, hasValue, true
+	}
+	if after, ok := strings.CutPrefix(arg, "-"); ok && after != "" {
+		name, value, hasValue = strings.Cut(after, "=")
+		if cmd.lookup(name) != nil {
+			return name, value, hasValue, true
+		}
+	}
+	return "", "", false, false
+}
 
 func (c *CommandLine) withPrefix(prefix []string) []*command {
 	return slices.DeleteFunc(slices.Clone(c.cmds), func(x *command) bool {
@@ -260,8 +331,8 @@ func (cmd *command) helpAt(args []string) int {
 		case isHelp(arg):
 			return i
 		}
-		name, ok := strings.CutPrefix(arg, "--")
-		if !ok || strings.Contains(name, "=") {
+		name, _, has, isFlag := parseFlagToken(cmd, arg)
+		if !isFlag || has {
 			continue
 		}
 		if f := cmd.lookup(name); f != nil && !f.isBool {
@@ -307,6 +378,10 @@ func (c *CommandLine) find(args []string) (found *command, rest []string) {
 func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (bool, error) {
 	cmd, rest := c.find(args)
 	if cmd == nil {
+		if show := c.withPrefix(args); len(show) > 0 {
+			msg := fmt.Sprintf("unknown command: %s\n%s", strings.Join(args, " "), strings.TrimSuffix(formatHelp(show, false), "\n"))
+			return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)
+		}
 		return false, nil
 	}
 	normal, outside, yesSet, err := cmd.parse(rest)
@@ -423,12 +498,11 @@ func (cmd *command) parse(args []string) (normal map[string]channel.Raw, outside
 			plain = append(plain, args...)
 			break
 		}
-		name, isFlag := strings.CutPrefix(arg, "--")
+		name, value, has, isFlag := parseFlagToken(cmd, arg)
 		if !isFlag {
 			plain = append(plain, arg)
 			continue
 		}
-		name, value, has := strings.Cut(name, "=")
 		f := cmd.lookup(name)
 		switch {
 		case f == nil:
