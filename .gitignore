@@ -6,3 +6,5 @@ dist/
 website/node_modules/
 website/dist/
 website/.astro/
+/examples/todoapp/todoapp
+/examples/grpcapp/grpcapp
