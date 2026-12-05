@@ -14,8 +14,10 @@ import (
 
 	"github.com/gowuwu/gowuwu/cli"
 	"github.com/gowuwu/gowuwu/core"
+	"github.com/gowuwu/gowuwu/internal/channel"
 	"github.com/gowuwu/gowuwu/mcp"
 	"github.com/gowuwu/gowuwu/web"
+	"github.com/gowuwu/gowuwu/ws"
 )
 
 type integrationApp struct {
@@ -38,7 +40,7 @@ type callerUser struct {
 type authCtxKey struct{}
 
 type tokenInput struct {
-	Token string `http:"header=Authorization" cli:"flag=token" mcp:"header=Authorization"`
+	Token string `http:"header=Authorization" cli:"flag=token" mcp:"header=Authorization" ws:"header=Authorization"`
 }
 
 type jobIn struct {
@@ -75,12 +77,13 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 	})
 	cliSrv := cli.New(cli.Config{Out: cliOut})
 	mcpSrv := mcp.New(mcp.Config{Path: "/mcp", Name: "integration-mcp", Version: "0.4.0"})
+	wsSrv := ws.New(ws.Config{})
 
 	var app *integrationApp
 	if mcpFirst {
-		app = core.New(integrationApp{}, mcpSrv, cliSrv, webSrv)
+		app = core.New(integrationApp{}, wsSrv, mcpSrv, cliSrv, webSrv)
 	} else {
-		app = core.New(integrationApp{}, webSrv, cliSrv, mcpSrv)
+		app = core.New(integrationApp{}, webSrv, cliSrv, mcpSrv, wsSrv)
 	}
 
 	app.Resolver("auth", func(ctx context.Context, in tokenInput) (callerUser, core.Err[needLogin]) {
@@ -100,7 +103,7 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 	}, next core.Next) core.NoErrors {
 		return next(ctx)
 	}
-	jobs := app.HTTP("/api").CLI("app").MCP("app").
+	jobs := app.HTTP("/api").CLI("app").MCP("app").WS("app").
 		With(requireAuth).
 		WithHTTP(func(ctx context.Context, in struct {
 			Client string `http:"header=X-Client"`
@@ -129,7 +132,7 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 		}).
 		Branch()
 
-	create := jobs.HTTP("POST /jobs").CLI("job create").MCP("job_create").
+	create := jobs.HTTP("POST /jobs").CLI("job create").MCP("job_create").WS("job.create").
 		Doc(core.Doc{Summary: "Create a job"}).
 		Command(func(_ context.Context, in jobIn) (jobOut, core.NoErrors) {
 			return jobOut{
@@ -139,7 +142,7 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 			}, nil
 		})
 
-	public := app.HTTP("/api").CLI("app").MCP("app").Branch()
+	public := app.HTTP("/api").CLI("app").MCP("app").WS("app").Branch()
 	public.HTTP("GET /export").CLI("export").MCP("export").
 		Command(func(context.Context, core.NoInput) (exportOut, core.NoErrors) {
 			return exportOut{Body: "id,name\n1,demo\n"}, nil
@@ -148,7 +151,7 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 	public.CLI("fail forbidden").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[deniedRole]) {
 		return core.NoOutput{}, deniedRole{}
 	})
-	public.CLI("fail missing").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[missingItem]) {
+	public.CLI("fail missing").HTTP("GET /missing").MCP("fail_missing").WS("fail.missing").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[missingItem]) {
 		return core.NoOutput{}, missingItem{}
 	})
 
@@ -314,5 +317,137 @@ func TestIntegrationServeAndGracefulShutdown(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not shut down cleanly")
+	}
+}
+
+// TestTransportParity runs the same commands over every transport and checks that outputs
+// and failures agree.
+func TestTransportParity(t *testing.T) {
+	var cliOut bytes.Buffer
+	app, create, _ := buildIntegrationApp(t, &cliOut, ":0", false, nil)
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	want := jobSummary{Name: "sync", Delay: 500 * time.Millisecond, By: "ada"}
+
+	post := func(path, sid, body string) (*http.Response, []byte) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "ada")
+		if sid != "" {
+			req.Header.Set("Mcp-Session-Id", sid)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp, b
+	}
+	decode := func(name string, b []byte, v any) {
+		t.Helper()
+		if err := channel.UnmarshalJSON(b, v); err != nil {
+			t.Fatalf("%s: %v: %s", name, err, b)
+		}
+	}
+
+	outputs := map[string]jobSummary{}
+	_, body := post("/api/jobs", "", `{"name":"sync","delay":"250ms"}`)
+	var httpOut jobSummary
+	decode("HTTP", body, &httpOut)
+	outputs["HTTP"] = httpOut
+
+	initResp, _ := post("/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`)
+	sid := initResp.Header.Get("Mcp-Session-Id")
+	_, body = post("/mcp", sid, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","reason":"audit"}}}`)
+	var mcpOut struct {
+		Result struct {
+			StructuredContent jobSummary `json:"structuredContent"`
+		} `json:"result"`
+	}
+	decode("MCP", body, &mcpOut)
+	outputs["MCP"] = mcpOut.Result.StructuredContent
+
+	sock := dialWS(t, srv.Listener.Addr().String(), "/ws", "ada")
+	var wsOut struct {
+		Output jobSummary `json:"output"`
+	}
+	decode("WS", sock.call(t, `{"id":1,"method":"app.job.create","input":{"name":"sync","delay":"250ms"}}`), &wsOut)
+	outputs["WS"] = wsOut.Output
+
+	cliOut.Reset()
+	if err := app.Exec(context.Background(), "app", "job", "create", "sync", "--delay=250ms", "--token=ada"); err != nil {
+		t.Fatal(err)
+	}
+	var cliRes jobSummary
+	decode("CLI", cliOut.Bytes(), &cliRes)
+	outputs["CLI"] = cliRes
+
+	out, err := create.Call(context.WithValue(context.Background(), authCtxKey{}, callerUser{Name: "ada"}), jobIn{Name: "sync", Delay: 250 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outputs["Call"] = out.Result
+
+	for name, got := range outputs {
+		if got != want {
+			t.Errorf("%s output = %+v, want %+v", name, got, want)
+		}
+	}
+
+	// A typed failure: every transport reports the category and code that Call returns.
+	missing := app.Exec(context.Background(), "app", "fail", "missing")
+	pub, ok := errors.AsType[*core.Error](missing)
+	if !ok {
+		t.Fatalf("CLI failure %v is not a *core.Error", missing)
+	}
+
+	resp, body := func() (*http.Response, []byte) {
+		r, err := http.Get(srv.URL + "/api/missing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		return r, b
+	}()
+	var problem struct {
+		Code string `json:"code"`
+	}
+	decode("HTTP failure", body, &problem)
+	if resp.StatusCode != http.StatusNotFound || problem.Code != pub.Code {
+		t.Errorf("HTTP failure = %d %q, want 404 %q", resp.StatusCode, problem.Code, pub.Code)
+	}
+
+	var wsErr struct {
+		Error struct {
+			Category core.Category `json:"category"`
+			Code     string        `json:"code"`
+		} `json:"error"`
+	}
+	decode("WS failure", sock.call(t, `{"id":2,"method":"app.fail.missing"}`), &wsErr)
+	if wsErr.Error.Category != pub.Category || wsErr.Error.Code != pub.Code {
+		t.Errorf("WS failure = %+v, want %s/%s", wsErr.Error, pub.Category, pub.Code)
+	}
+
+	_, body = post("/mcp", sid, `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app_fail_missing","arguments":{"reason":"audit"}}}`)
+	var mcpErr struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	decode("MCP failure", body, &mcpErr)
+	if !mcpErr.Result.IsError || len(mcpErr.Result.Content) != 1 || mcpErr.Result.Content[0].Text != pub.Message {
+		t.Errorf("MCP failure = %+v, want isError with %q", mcpErr.Result, pub.Message)
+	}
+	if core.ExitCode(missing) != 5 || pub.Category != core.CategoryNotFound {
+		t.Errorf("CLI failure = exit %d, category %s", core.ExitCode(missing), pub.Category)
 	}
 }
