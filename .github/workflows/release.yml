@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*"
+      - "grpc/v*"
 
 permissions:
   contents: write
@@ -26,10 +27,13 @@ jobs:
 
       - name: Run test suite
         run: |
-          go test -race -count=1 ./...
-          go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
+          for module in . grpc examples/grpcapp; do
+            go -C "$module" test -race -count=1 ./...
+            go -C "$module" test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
+          done
 
       - name: Run GoReleaser
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser

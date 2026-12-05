@@ -10,7 +10,7 @@ On an interactive terminal the `cli` channel renders help inside rounded boxes w
 Color is on only when all of these hold:
 
 - the destination stream is a TTY,
-- `NO_COLOR` is unset and `TERM` is not `dumb`,
+- `NO_COLOR` is empty or unset and `TERM` is not `dumb`,
 - `cli.Config{NoColor: true}` was not set.
 
 The default palette adapts to light and dark terminals by reading `COLORFGBG` (dark is assumed when it is missing).

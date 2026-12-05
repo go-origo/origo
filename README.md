@@ -1,15 +1,15 @@
 # gowuwu
 
-**Write typed Go commands once and run them over HTTP (+ OpenAPI 3.1.0), CLI, MCP, and direct Go `Call`.**
+**Write typed Go commands once and run them over HTTP (+ OpenAPI 3.1.0), CLI, MCP, WebSocket, gRPC, and direct Go `Call`.**
 
-`gowuwu` (`github.com/gowuwu/gowuwu/core`) builds Go commands with zero external dependencies. Each command is a Go function taking `(context.Context, Input)` and returning `(Output, core.Result[...])`. Call `Build()` once. It inspects struct tags and compiles input binding, resolver injection, middleware stacks, validation, JSON Schemas, and typed error translation into one execution pipeline shared across HTTP, CLI, MCP, and `Call`.
+`gowuwu` (`github.com/gowuwu/gowuwu/core`) builds Go commands with zero external dependencies. Each command is a Go function taking `(context.Context, Input)` and returning `(Output, core.Result[...])`. Call `Build()` once. It inspects struct tags and compiles input binding, resolver injection, middleware stacks, validation, JSON Schemas, and typed error translation into one execution pipeline shared across HTTP, CLI, MCP, WebSocket, gRPC, Cron, and `Call`.
 
 ## Why gowuwu?
 
 Services end up wiring the same domain logic across multiple surfaces: REST routes with OpenAPI docs, an operator CLI, an MCP server for AI tools, scheduled jobs, and background workers running in-process. Write your domain commands once. Keep them in plain Go packages, separate from `web`, `cli`, `mcp`, and `cron`.
 
 - **One execution pipeline**: Middleware, resolvers, `InTransform`, validation, and typed failures behave identically on HTTP, CLI, MCP, Cron, and typed Go `Call`.
-- **Zero external runtime dependencies**: Built on the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`, `iter`, `slices`, `maps`).
+- **Zero external runtime dependencies in the root module**: Built on the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`, `iter`, `slices`, `maps`).
 - **Compiled once at `Build()`**: Struct tags, resolver graphs, 41-rule validation trees, cron schedules, HTTP routes, OpenAPI 3.1.0 specs, and MCP tool schemas are checked and prebuilt when `Build()` runs.
 - **Fail-closed defaults**: Clients can never supply `ext:"..."` fields. JSON-accepting endpoints and tools reject unknown keys, while commands without JSON body fields and `NoInput` tools skip body decoding. Undeclared errors turn into safe `500` responses, mixed tagged and untagged outputs fail `Build()`, and extensions enforce global build rules with `Set` and `OnBuild`.
 - **Commands and transports only**: `gowuwu` owns commands and channels. Application resources (databases, queues, mailers) stay regular Go fields passed into your services or initialized on demand via `core.Lazy[T]`.
@@ -202,7 +202,21 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
 - **CLI (`cli`)**: `cli.New(cli.Config{In, Out, Err, Yes})`. Supports named flags (`--title Milk`, `--title=Milk`, boolean flags), positional fallback for non-outside fields, `--` end-of-flags separator, built-in `help` / `--help` / `-h` for root, prefixes, and commands, interactive confirmation prompts via `Set(cli.Confirm, "prompt")` or `CLIConfirm(context.Context) string` (adding `--yes` and returning `CategoryInvalid` with exit code `2` on decline), custom output formatting via `CLIFormat(io.Writer) error`, plus indented JSON output.
 - **MCP (`mcp`)**: `mcp.New(mcp.Config{...})`, `mcp.Handler(app)`. Implements MCP `2025-03-26` JSON-RPC 2.0 (`initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`, `prompts/list`, `prompts/get`) over stdio (`<app> mcp`) and Streamable HTTP (`POST` + `DELETE`, JSON-RPC batch arrays up to 64 requests, HTTP `202 Accepted` on client responses). Emits `outputSchema` and `structuredContent` for object-typed tool results, checks `Origin` against localhost/loopback plus `AllowedOrigins`, tracks `Mcp-Session-Id` sessions, optionally requires `RequireInitialize`, and mounts onto `web` when `Config.Path` is set.
 - **Cron (`cron`)**: `cron.New(cron.Config{Location, Overlap, OnError})`, `cron.ParseSchedule(spec)`, and `cron.Trigger(ctx, app, info)`. Schedules `.Cron(spec)` commands using standard 5-field expressions or `@every` / `@hourly` / `@daily` / `@midnight` / `@weekly` / `@monthly` / `@yearly` / `@annually`, with DST/leap-year-safe tick calculation, overlap control, fail-closed `Attach` checks, and coordinated shutdown alongside `web` in `Exec`.
-- **Application runner**: `app.Run() error` catches `SIGINT` and `SIGTERM`, dispatches CLI or MCP subcommands, starts `web` and `cron` server channels concurrently when no arguments are passed, and returns errors to `main` so `defer` statements still run (pair with `os.Exit(core.ExitCode(err))`).
+- **WebSocket (`ws`)**: Mounts on `web` at `/ws` by default. Clients can multiplex JSON calls and discover methods with `$methods`. The channel supports binary frames, subprotocols, compression, and graceful drain.
+
+  ```go
+  app := core.New(core.App{}, web.New(web.Config{}), ws.New(ws.Config{}))
+  app.WS("todo.list").Command(listTodos)
+  ```
+
+- **gRPC (`grpc`)**: Exposes unary commands with generated protobuf descriptors, metadata, optional reflection and health checks, TLS, and gzip. Install the separate module with `go get github.com/gowuwu/gowuwu/grpc`.
+
+  ```go
+  app := core.New(core.App{}, grpc.New(grpc.Config{Reflection: true}))
+  app.GRPC("todo.v1.Todos/List").Command(listTodos)
+  ```
+
+- **Application runner**: `app.Run() error` catches `SIGINT` and `SIGTERM`, dispatches CLI or MCP subcommands, starts `web`, `cron`, and `grpc` server channels concurrently when no arguments are passed, and returns errors to `main` so `defer` statements still run (pair with `os.Exit(core.ExitCode(err))`).
 
 ## Verification & Benchmarks
 

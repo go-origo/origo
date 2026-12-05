@@ -5,7 +5,7 @@ For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
 
 ## Project Architecture & Package Boundaries
 
-`gowuwu` is a zero-dependency Go 1.27 command execution framework that binds typed Go functions once and runs them consistently across HTTP (+ OpenAPI 3.1.0), CLI, MCP (stdio & Streamable HTTP), and direct typed `Call`.
+`gowuwu` is a zero-dependency Go 1.27 command execution framework that binds typed Go functions once and runs them consistently across HTTP (+ OpenAPI 3.1.0), CLI, MCP (stdio & Streamable HTTP), WebSocket, gRPC, and direct typed `Call`.
 
 | Package | Path | Responsibility | Dependency Rules |
 | --- | --- | --- | --- |
@@ -18,16 +18,17 @@ For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
 | `cron` | `cron/cron.go`, `cron/schedule.go` | Scheduled job channel (`cron.New`, `ParseSchedule`, `Trigger`), 5-field and `@every`/`@daily` cron expressions, DST/leap-year-safe scheduling, overlap policies, and coordinated shutdown alongside `web` in `Exec` | Imports `core`, `internal/channel`, and stdlib. |
 | `ws` | `ws/ws.go`, `ws/frame.go` | Zero-dependency RFC 6455 WebSocket channel (`ws.New`, `ws.Handler`): JSON `{"id","method","input"}` calls multiplexed per connection with `MaxInFlight` backpressure, `ws:"header=..."`/`ws:"cookie=..."` handshake inputs, `Origin` checks, ping/idle timeout, close codes, `HTTPMounter` integration with `web` | Imports `core`, `internal/channel`, and stdlib. |
 | `grpc` (nested module) | `grpc/` (`grpc.go`, `schema.go`, `convert.go`, `proto.go`, own `go.mod`) | Unary gRPC channel on grpc-go: dynamic protobuf descriptors from Go types, `grpc:"field=N"` / `grpc:"header=..."` tags, category→status mapping (`google.rpc.BadRequest` details), metadata, optional reflection, `grpc.Proto`/`ProtoFiles` export, graceful stop | Separate module so grpc-go stays out of the root `go.mod`; imports `core`, `internal/channel`. Run its checks with `cd grpc && go test ./...` (the `Justfile` does this). |
+| `examples/grpcapp` (nested module) | `examples/grpcapp/` | Reference HTTP and unary gRPC app with reflection, health checks, and proto export | Uses local module replacements for the framework and gRPC channel. |
 | `cmd/gowuwu-check` | `cmd/gowuwu-check/` (`main.go`, `analyzer.go`) | Zero-dependency Go stdlib static analyzer flagging exported unregistered command functions and unclosed chain builders (`//gowuwu:ignore unregistered` opt-out) | Stdlib only. |
 | `examples/todoapp` | `examples/todoapp/` (`app`, `auth`, `money`, `ops`, `todos`, `main.go`, `ui.go`, `index.html`) | Reference multi-channel application demonstrating extensions, fail-closed auth (`Set` + `OnBuild`), custom `Type`/`Rule`, `InTransform`, `Validate`, `time.Duration`, cookies, CSV export, nested `Call`, `Decorate`, `Lazy`, `SetResponseHeader`, `Cron`, raw `Handler`, `cli.Confirm`, `CLIFormat`, MCP resources/prompts, minimal web UI, and `ExitCode` | Example consumer; demonstrates strict separation of domain commands from transport packages. |
 
 ## Development Workflow & `just` Commands
 
-All standard developer tasks are defined in [`Justfile`](Justfile):
+All standard developer tasks are defined in [`Justfile`](Justfile). Format, analysis, lint, test, race, coverage, benchmarks, fuzz discovery, builds, and CI cover the root, `grpc/`, and `examples/grpcapp/` modules.
 
 | Command | Purpose |
 | --- | --- |
-| `just test` | Run `go test ./...` |
+| `just test` | Run `go test ./...` in each module |
 | `just test-race` | Run `go test -race -count=1 ./...` |
 | `just test-cover` | Run race-enabled tests with atomic coverage and print per-function summary |
 | `just bench` | Run all benchmarks with `-benchmem` |
@@ -85,7 +86,7 @@ go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
 ## Testing Requirements
 
-- **Unit & integration tests**: Keep table-driven tests beside each package (`*_test.go`) and cross-transport parity tests in `core/transport_integration_test.go`.
+- **Unit & integration tests**: Keep table-driven tests beside each package (`*_test.go`) and cross-transport parity tests in `core/transport_integration_test.go` and `grpc/parity_test.go`. Run `just test` to include both nested modules.
 - **Race safety**: Run `just test-race` before committing; concurrent execution tests (including concurrent `Call`, resolver caching, and HTTP/MCP sessions) must be race-free.
 - **Error identity**: Run `go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...`.
 - **Fuzzing & benchmarks**: Run `just fuzz` when modifying parsers, tag checkers, validators, HTTP/CLI/MCP decoders, or JSON handling; run `just bench` to check allocation regressions on hot paths.

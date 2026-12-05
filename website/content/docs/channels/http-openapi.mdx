@@ -30,7 +30,7 @@ srv := web.New(web.Config{
 
 ### Startup Banner
 
-When `Serve` binds, it prints a short banner to `os.Stderr`: the URL, OpenAPI and docs routes, mounted handlers such as MCP, active channels, and the Go runtime. It is colored on a TTY and plain otherwise.
+When `Serve` binds, it prints a short banner to `os.Stderr`: the URL, OpenAPI and docs routes, mounted handlers such as MCP and WebSocket, active channels, and the Go runtime. It is colored on a TTY and plain otherwise.
 
 ```go
 web.New(web.Config{
@@ -43,8 +43,8 @@ web.New(web.Config{
 
 On `SIGINT` or `SIGTERM`:
 
-1. `web.Serve` stops accepting new connections and waits up to `ShutdownTimeout` using `http.Server.Shutdown` while in-flight requests keep an active context and drain normally.
-2. If handlers remain after `ShutdownTimeout`, `web` cancels their `BaseContext` (and calls `Close()` on timeout), then waits briefly (`min(ShutdownTimeout/2, 2s)`) for tracked `inFlight` requests to unwind before returning `web.ErrShutdownTimeout`.
+1. `web.Serve` tells mounted channels such as `ws` to drain, then stops accepting new connections. HTTP requests and hijacked handlers can finish during `ShutdownTimeout` with their contexts still active.
+2. If handlers remain after `ShutdownTimeout`, `web` cancels their `BaseContext` (and calls `Close()` on timeout), then waits briefly (`min(ShutdownTimeout/2, 2s)`) for tracked handlers to return. It returns `web.ErrShutdownTimeout` if any remain.
 
 ## Path Params, Queries, Headers, Cookies & Bodies
 
@@ -59,7 +59,7 @@ Errors serialize via pooled `bytes.Buffer` and `*jsontext.Encoder` instances int
 
 ```json
 {
-  "title": "Unprocessable Content",
+  "title": "Bad Request",
   "status": 400,
   "code": "invalid_input",
   "detail": "the input is not valid",

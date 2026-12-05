@@ -210,7 +210,11 @@ In the follow-up feature pass, `cron` scheduling (with multi-server coordination
 
 Unary gRPC lives in the nested `github.com/gowuwu/gowuwu/grpc` Go module. Its grpc-go and protobuf dependencies stay out of the root module. The channel builds protobuf descriptors when the app builds and uses explicit field numbers for stable schemas. The root and nested modules run in CI.
 
-Unary WebSocket lives in the root `ws` package as a stdlib-only RFC 6455 implementation: each text message is one call, so it reuses the unary pipeline unchanged.
+The gRPC channel supports TLS, gzip, and the optional standard health service. It reports `NOT_SERVING` before draining RPCs.
+
+Unary WebSocket lives in the root `ws` package. Each text or binary JSON message is a unary call. The channel supports `$methods` discovery, subprotocol negotiation, and permessage-deflate without context takeover.
+
+On shutdown, `web` calls `channel.HTTPDrainer` on mounted channels before shutting down HTTP. The mounted WebSocket server stops accepting calls and closes each connection with `1001` once its calls finish. It rejects new handshakes with HTTP `503` for the rest of its lifetime. A standalone `ws.Handler` closes with `1001` and cancels its calls when its request context ends. Hijacked handlers, including raw HTTP handlers, can use the full `web.ShutdownTimeout` before request contexts are cancelled.
 
 Streaming lifecycles remain deferred.
 

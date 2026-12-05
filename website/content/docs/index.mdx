@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: Define typed Go commands once and run them across HTTP (+ OpenAPI 3.1.0), CLI, MCP, and in-process Go Call.
+description: Define typed Go commands once and run them across HTTP (+ OpenAPI 3.1.0), CLI, MCP, WebSocket, gRPC, and in-process Go Call.
 ---
 
 **gowuwu** is a dependency-free Go 1.27 command framework (`package core` at `github.com/gowuwu/gowuwu/core`).
@@ -21,13 +21,15 @@ Call `Build()` once. It inspects struct tags and compiles input plans, dependenc
 | `web` | `github.com/gowuwu/gowuwu/web` | HTTP transport over `net/http`, OpenAPI 3.1.0 generation (`web.Spec`), RFC 9457 `application/problem+json` errors, drain-then-cancel shutdown |
 | `cli` | `github.com/gowuwu/gowuwu/cli` | CLI transport with `--flag`, positional args, `--`, built-in `help`/`--help`/`-h`, `cli.Confirm`/`CLIConfirm` (`--yes`), `CLIFormat`, indented JSON output, `core.ExitCode` |
 | `mcp` | `github.com/gowuwu/gowuwu/mcp` | MCP `2025-03-26` JSON-RPC 2.0 over stdio (`<app> mcp`) and Streamable HTTP (`POST`/`DELETE`, batch arrays, `202` responses, `outputSchema`/`structuredContent`, resources, prompts, Origin check, TTL/LRU sessions) |
+| `ws` | `github.com/gowuwu/gowuwu/ws` | WebSocket JSON commands, method discovery, and mounted shutdown drain |
+| `grpc` | `github.com/gowuwu/gowuwu/grpc` | Unary protobuf RPCs in a separate Go module |
 | `cron` | `github.com/gowuwu/gowuwu/cron` | Scheduled job channel (`cron.New`, `ParseSchedule`, `Trigger`) supporting 5-field expressions, macros, overlap policies, and coordinated shutdown alongside `web` |
 | `cmd/gowuwu-check` | `github.com/gowuwu/gowuwu/cmd/gowuwu-check` | Zero-dependency stdlib static analyzer flagging exported unregistered command functions and unclosed builder chains |
 | `openapi` | `github.com/gowuwu/gowuwu/openapi` | Shared OpenAPI 3.1.0 and JSON Schema 2020-12 structs |
 | `internal/channel` | *(sealed internal)* | `channel.Key` capability token preventing third-party packages from forging `core.Channel`, plus shared `encoding/json/v2` helpers |
 
 <Callout type="info">
-  <strong>Zero external dependencies:</strong> <code>go list -m all</code> contains only{' '}
+  <strong>Zero external dependencies in the root module.</strong> <code>go list -m all</code> contains only{' '}
   <code>github.com/gowuwu/gowuwu</code>. Package <code>core</code> never imports <code>web</code>,{' '}
   <code>cli</code>, <code>mcp</code>, or <code>cron</code>.
 </Callout>

@@ -11,6 +11,8 @@ Every exported field on an input struct (commands, middleware, and resolvers) mu
 - `http:"path|query|body|header=...|cookie=..."`: HTTP-specific source (`omitempty` rules apply to optional text fields)
 - `cli:"flag=..."`: custom CLI flag name
 - `mcp:"header=..."`: HTTP header on Streamable HTTP MCP requests
+- `ws:"header=..."` or `ws:"cookie=..."`: WebSocket handshake header or cookie
+- `grpc:"field=N"` or `grpc:"header=..."`: protobuf field number or incoming gRPC metadata
 - `ext:"resolverName"`: server-side resolver value (never accepted from clients)
 - `json:"-"`: internal field computed by `InTransform` or methods (never exposed to clients)
 
@@ -18,7 +20,7 @@ Missing tags, malformed tags (even for unattached channels), duplicate case-inse
 
 ## Execution Order Per Call
 
-For every invocation (`Call`, HTTP, CLI, MCP), `core` prepares inputs in this fixed order:
+For every invocation, `core` prepares inputs in this fixed order:
 
 1. **Resolve `ext` fields**: Execute needed resolvers (memoized once per call).
 2. **Decode client fields**: Parse JSON (`UnmarshalJSONStrict` rejects unknown JSON members) or textual sources (`path`, `query`, `header`, `cookie`, CLI flags/args).
@@ -65,7 +67,7 @@ func (in *WindowInput) Validate(context.Context) error {
 
 ## First-Class `time.Duration`
 
-Across HTTP, CLI, MCP, JSON Schema, and `Call`, `time.Duration` uses Go duration strings such as `"500ms"` or `"1m30s"`:
+JSON and textual inputs use Go duration strings such as `"500ms"` or `"1m30s"`. The gRPC wire type is `google.protobuf.Duration`. A typed `Call` takes the Go value directly.
 
 - JSON marshaling/unmarshaling uses shared `encoding/json/v2` helpers in `internal/channel`.
 - Validation rules accept duration literals (`validate:"gte=10ms,lte=1m"`).
