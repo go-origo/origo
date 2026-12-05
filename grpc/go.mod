@@ -3,7 +3,7 @@ module github.com/gowuwu/gowuwu/grpc
 go 1.27
 
 require (
-	github.com/gowuwu/gowuwu v0.0.0-20261205121904-9671bd3c9bd6
+	github.com/gowuwu/gowuwu v0.0.0-20261205122445-e69abd41100c
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.11
