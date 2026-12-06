@@ -45,7 +45,7 @@ This serves HTTP at `localhost:9000`, publishes the OpenAPI document at `/openap
 | `In`, `Out`, `Err` | `os.Stdin`, `os.Stdout`, `os.Stderr` | Streams |
 | `Yes` | `false` | Auto-accept every `cli.Confirm` prompt |
 | `NoColor` | `false` | Plain help output even on a TTY |
-| `Name` | `"gowuwu CLI"` | Title of the styled help overview |
+| `Name` | `"origo CLI"` | Title of the styled help overview |
 | `ColorScheme` | `nil` | `func(cli.LightDarkFunc) cli.ColorScheme` theme override, see [Help & Theming](/docs/channels/cli-styling) |
 
 ## MCP (`mcp.Config`)
@@ -54,7 +54,7 @@ This serves HTTP at `localhost:9000`, publishes the OpenAPI document at `/openap
 | --- | --- | --- |
 | `In`, `Out` | `os.Stdin`, `os.Stdout` | stdio transport streams |
 | `Path` | `""` | Mount Streamable HTTP on the `web` mux (e.g. `"/mcp"`) |
-| `Name`, `Version` | `"gowuwu"`, `"0.4.0"` | `serverInfo` |
+| `Name`, `Version` | `"origo"`, `"0.4.0"` | `serverInfo` |
 | `AllowedOrigins` | `nil` | Extra origins besides localhost |
 | `RequireInitialize` | `false` | Reject calls before `initialize` |
 | `SessionTTL` | `30m` | Idle HTTP session expiry |

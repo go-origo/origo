@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/openapi"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/openapi"
 )
 
 type testChannel struct {
@@ -190,8 +190,8 @@ func TestBuildDuringSetupAndChain(t *testing.T) {
 		chainErr = chain.Build()
 		chain.With(passThrough)
 	}).Command(emptyCommand)
-	requireError(t, setupErr, "gowuwu: cannot call Build inside Setup or Chain")
-	requireError(t, chainErr, "gowuwu: cannot call Build inside Setup or Chain")
+	requireError(t, setupErr, "origo: cannot call Build inside Setup or Chain")
+	requireError(t, chainErr, "origo: cannot call Build inside Setup or Chain")
 	requireBuild(t, app)
 }
 

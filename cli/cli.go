@@ -18,9 +18,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/internal/term"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/internal/term"
 )
 
 // Config configures the command line channel.
@@ -30,7 +30,7 @@ type Config struct {
 	Err     io.Writer // default: os.Stderr
 	Yes     bool      // skip interactive confirmation prompts
 	NoColor bool      // disable ANSI styling even on interactive terminals
-	Name    string    // title shown in the help overview (default: "gowuwu CLI")
+	Name    string    // title shown in the help overview (default: "origo CLI")
 	// ColorScheme overrides the default help colors; return only the fields to change.
 	ColorScheme func(LightDarkFunc) ColorScheme
 }

@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/web"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/web"
 )
 
 type rhAuthErr struct {

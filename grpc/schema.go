@@ -19,8 +19,8 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 const (

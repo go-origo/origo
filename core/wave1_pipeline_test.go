@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 func TestTextFloatsRejectNonfinite(t *testing.T) {

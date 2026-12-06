@@ -2,13 +2,13 @@
 package app
 
 import (
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
-	"github.com/gowuwu/gowuwu/examples/todoapp/money"
-	"github.com/gowuwu/gowuwu/examples/todoapp/ops"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/examples/todoapp/auth"
+	"github.com/origo-go/origo/examples/todoapp/money"
+	"github.com/origo-go/origo/examples/todoapp/ops"
 )
 
-// App composes gowuwu core with auth, ops, and money extensions.
+// App composes origo core with auth, ops, and money extensions.
 type App struct {
 	core.Core[App]
 	auth.Auth[App]

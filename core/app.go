@@ -21,8 +21,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/openapi"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/openapi"
 )
 
 type (
@@ -39,7 +39,7 @@ type (
 // Doc describes a command.
 type Doc struct{ Summary, Description, OperationID string }
 
-// Channel is HTTP, CLI or MCP. Only gowuwu can write one.
+// Channel is HTTP, CLI or MCP. Only origo can write one.
 type Channel interface {
 	Name() string
 	Attach(channel.Key, *Built) error
@@ -293,10 +293,10 @@ func (s *shared) isInsideFrame(fn string) bool {
 
 func (e *Ext[S]) change() *node {
 	if e.n == nil {
-		panic("gowuwu: this app was not made by New")
+		panic("origo: this app was not made by New")
 	}
 	if e.n.frozen.Load() {
-		panic("gowuwu: " + e.n.caller() + ": the app is already built, so it can't change")
+		panic("origo: " + e.n.caller() + ": the app is already built, so it can't change")
 	}
 	return e.n
 }
@@ -780,17 +780,17 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 // deadlocks on the in-progress Build.
 func (c *Core[S]) Build() error {
 	if c == nil || c.n == nil {
-		return errors.New("gowuwu: this app was not made by New")
+		return errors.New("origo: this app was not made by New")
 	}
 	s := c.n.shared
 	if s.setupDepth > 0 {
-		return errors.New("gowuwu: cannot call Build inside Setup or Chain")
+		return errors.New("origo: cannot call Build inside Setup or Chain")
 	}
 	s.buildOnce.Do(func() {
 		defer s.done.Store(true)
 		defer func() {
 			if p := recover(); p != nil {
-				s.buildErr = fmt.Errorf("gowuwu: panic during Build: %v\n%s", p, debug.Stack())
+				s.buildErr = fmt.Errorf("origo: panic during Build: %v\n%s", p, debug.Stack())
 			}
 		}()
 		s.frozen.Store(true)
@@ -816,7 +816,7 @@ func (c *Core[S]) Channel(_ channel.Key, name string) (Channel, error) {
 	if ch := c.n.channelNames[name]; ch != nil {
 		return ch, nil
 	}
-	return nil, fmt.Errorf("gowuwu: the app has no channel %q", name)
+	return nil, fmt.Errorf("origo: the app has no channel %q", name)
 }
 
 func (s *shared) validateBuild() error {

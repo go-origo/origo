@@ -6,11 +6,11 @@ description: Expose Go commands as unary RPCs with protobuf and server reflectio
 ## Set up the channel
 
 ```sh
-go get github.com/gowuwu/gowuwu/grpc
+go get github.com/origo-go/origo/grpc
 ```
 
 ```go
-import "github.com/gowuwu/gowuwu/grpc"
+import "github.com/origo-go/origo/grpc"
 
 app := core.New(App{}, grpc.New(grpc.Config{
     Addr:       "127.0.0.1:9090",
@@ -100,7 +100,7 @@ Incoming metadata keys are case-insensitive. Use `core.AddResponseHeader` to app
 
 ## Error codes
 
-| gowuwu category | gRPC status |
+| Origo category | gRPC status |
 | --- | --- |
 | Invalid | `InvalidArgument` |
 | Unauthenticated | `Unauthenticated` |
@@ -146,7 +146,7 @@ Set `TLS` to configure the server certificate. Clients need to trust the issuing
 err := client.Invoke(ctx, method, request, response, grpc.UseCompressor(gzip.Name))
 ```
 
-The example uses `google.golang.org/grpc` and `google.golang.org/grpc/encoding/gzip` on the client. The gowuwu server accepts gzip requests automatically and replies with gzip when the client sends a gzip request.
+The example uses `google.golang.org/grpc` and `google.golang.org/grpc/encoding/gzip` on the client. The Origo server accepts gzip requests automatically and replies with gzip when the client sends a gzip request.
 
 ## Health checks
 

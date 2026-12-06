@@ -26,9 +26,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/internal/term"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/internal/term"
 )
 
 // ErrShutdownTimeout is returned by Serve when handlers are still running after

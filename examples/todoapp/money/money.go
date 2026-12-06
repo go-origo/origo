@@ -1,4 +1,4 @@
-// Package money teaches gowuwu a custom textual Money type and a positive validation rule.
+// Package money teaches origo a custom textual Money type and a positive validation rule.
 package money
 
 import (
@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 // Money represents a non-negative currency amount formatted as "10.50".

@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/gowuwu/gowuwu/internal/term"
+	"github.com/origo-go/origo/internal/term"
 )
 
 func formatListenURL(addr string) string {
@@ -33,7 +33,7 @@ func (s *Server) startupBanner(boundAddr string, color bool) string {
 	}
 	listenURL := formatListenURL(boundAddr)
 
-	headline := term.Paint(color, term.Bold+term.Violet, "gowuwu") + "  " + term.Paint(color, term.Bold, title)
+	headline := term.Paint(color, term.Bold+term.Brand, "◎ origo") + "  " + term.Paint(color, term.Bold, title)
 	if s.cfg.Version != "" {
 		headline += "  " + term.Paint(color, term.Cyan, "v"+s.cfg.Version)
 	}

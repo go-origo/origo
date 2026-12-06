@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 // Category says what kind of error this is. It has no numbers: each channel has its own.
@@ -334,7 +334,7 @@ func readErrorType(t reflect.Type) *errorType {
 		}
 	}
 	if e.categoryFields != 1 {
-		e.err = errors.Join(e.err, fmt.Errorf("%v must embed exactly one gowuwu error category by value", t))
+		e.err = errors.Join(e.err, fmt.Errorf("%v must embed exactly one origo error category by value", t))
 	}
 	if !codeRule.MatchString(e.code) {
 		e.err = errors.Join(e.err, fmt.Errorf("%v has the code %q: use only a-z, 0-9 and _", t, e.code))

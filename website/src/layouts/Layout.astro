@@ -7,9 +7,10 @@ interface Props {
   title: string;
   description?: string;
   image?: string;
+  noindex?: boolean;
 }
 
-const { title, description, image } = Astro.props;
+const { title, description, image, noindex } = Astro.props;
 ---
 
 <html lang="en" transition:animate="none">
@@ -20,6 +21,7 @@ const { title, description, image } = Astro.props;
     <title>{title}</title>
     {description && <meta name="description" content={description} />}
     {image && <meta property="og:image" content={image} />}
+    {noindex && <meta name="robots" content="noindex, nofollow" />}
     <ClientRouter />
   </head>
   <body class="flex flex-col min-h-screen">

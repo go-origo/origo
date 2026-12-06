@@ -1,10 +1,10 @@
-module github.com/gowuwu/gowuwu/examples/grpcapp
+module github.com/origo-go/origo/examples/grpcapp
 
 go 1.27
 
 require (
-	github.com/gowuwu/gowuwu v0.0.0
-	github.com/gowuwu/gowuwu/grpc v0.0.0
+	github.com/origo-go/origo v0.0.0
+	github.com/origo-go/origo/grpc v0.0.0
 	google.golang.org/grpc v1.84.0
 	google.golang.org/protobuf v1.36.11
 )
@@ -16,6 +16,6 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800 // indirect
 )
 
-replace github.com/gowuwu/gowuwu => ../..
+replace github.com/origo-go/origo => ../..
 
-replace github.com/gowuwu/gowuwu/grpc => ../../grpc
+replace github.com/origo-go/origo/grpc => ../../grpc

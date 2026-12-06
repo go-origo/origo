@@ -1,6 +1,6 @@
-# gowuwu Roadmap
+# Origo Roadmap
 
-Status of **`gowuwu` v0.4**: shipped features, items deferred past v0.4, and open design questions.
+Status of **`origo` v0.4**: shipped features, items deferred past v0.4, and open design questions.
 
 See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the reasoning behind v0.4 trade-offs.
 
@@ -36,7 +36,7 @@ See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the r
 - **Cron (`cron`)**: scheduled job execution via `cron.New`, 5-field expressions and macros (`@every`, `@hourly`, `@daily`, `@midnight`, `@weekly`, `@monthly`, `@yearly`, `@annually`), DST/leap-year-safe next-tick calculation, overlap control, `cron.Trigger` (with `cron.ErrJobRunning`), and fail-closed `Attach` checks
 
 ### Example, Tooling & DX
-- Zero-dependency static analyzer [`cmd/gowuwu-check`](cmd/gowuwu-check/main.go) (`just check-commands`): unregistered commands, unclosed chains, discarded `.Branch()` results, and the Go 1.27.4 `return f(...)` `Result[L]` pattern; cgo-aware via `CompiledGoFiles`; `//gowuwu:ignore unregistered` and `//gowuwu:ignore unclosed` opt-outs
+- Zero-dependency static analyzer [`cmd/origo-check`](cmd/origo-check/main.go) (`just check-commands`): unregistered commands, unclosed chains, discarded `.Branch()` results, and the Go 1.27.4 `return f(...)` `Result[L]` pattern; cgo-aware via `CompiledGoFiles`; `//origo:ignore unregistered` and `//origo:ignore unclosed` opt-outs
 - OpenAPI 3.1.0 client TypeScript codegen verification (`just openapi-codegen-check` with `openapi-typescript` + `tsc --noEmit`)
 - Working multi-channel example in [`examples/todoapp`](examples/todoapp/main.go) (`auth`, `money`, `ops`, `todos`) with web playground UI
 - `Justfile`, `staticcheck.conf`, `.golangci.yml` (v2), `.goreleaser.yml` (v2), GitHub Actions CI & release workflows, ADRs, Fumadocs website, and contributor/agent guides
@@ -46,7 +46,7 @@ See [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) for the r
 Candidates that keep the zero-dependency, one-command-every-channel design.
 
 ### Low cost
-- **Testing package** (`gowuwutest`): a client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP, with a small set of assertions (status, JSON path, `ErrorIs[T]`, category), so apps can verify cross-channel parity.
+- **Testing package** (`origotest`): a client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP, with a small set of assertions (status, JSON path, `ErrorIs[T]`, category), so apps can verify cross-channel parity.
 - **Per-command timeout**: `.Timeout(d)` on a chain that cancels the command context and returns `CategoryTimeout` on every channel.
 - **Presence-aware input** (`core.Opt[T]`): tells an absent field apart from a zero value (for PATCH-style updates), generated as a non-required schema property.
 - **Per-command body limit**: override `web.Config.MaxBodyBytes` for one command.

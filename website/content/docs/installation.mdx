@@ -16,32 +16,32 @@ The root module uses the standard library. The optional gRPC channel adds grpc-g
 
 ```bash
 go mod init example.com/myapp
-go get github.com/gowuwu/gowuwu
+go get github.com/origo-go/origo
 ```
 
 Import only the channels you use:
 
 | Import | Use it for |
 | --- | --- |
-| `github.com/gowuwu/gowuwu/core` | Commands, middleware, validation, errors (always) |
-| `github.com/gowuwu/gowuwu/web` | HTTP + OpenAPI 3.1.0 |
-| `github.com/gowuwu/gowuwu/cli` | Command line |
-| `github.com/gowuwu/gowuwu/mcp` | Model Context Protocol (stdio and Streamable HTTP) |
-| `github.com/gowuwu/gowuwu/cron` | Scheduled jobs |
-| `github.com/gowuwu/gowuwu/ws` | WebSocket (RFC 6455) |
+| `github.com/origo-go/origo/core` | Commands, middleware, validation, errors (always) |
+| `github.com/origo-go/origo/web` | HTTP + OpenAPI 3.1.0 |
+| `github.com/origo-go/origo/cli` | Command line |
+| `github.com/origo-go/origo/mcp` | Model Context Protocol (stdio and Streamable HTTP) |
+| `github.com/origo-go/origo/cron` | Scheduled jobs |
+| `github.com/origo-go/origo/ws` | WebSocket (RFC 6455) |
 
-For unary gRPC, install the separate module with `go get github.com/gowuwu/gowuwu/grpc`.
+For unary gRPC, install the separate module with `go get github.com/origo-go/origo/grpc`.
 
 ## Check command registrations
 
-`gowuwu-check` flags exported command functions that are never registered and chain builders left unclosed:
+`origo-check` flags exported command functions that are never registered and chain builders left unclosed:
 
 ```bash
-go run github.com/gowuwu/gowuwu/cmd/gowuwu-check ./...
+go run github.com/origo-go/origo/cmd/origo-check ./...
 ```
 
-Silence a deliberate case with `//gowuwu:ignore unregistered`.
+Silence a deliberate case with `//origo:ignore unregistered`.
 
 ## Contributor tools
 
-The repository's [`Justfile`](https://github.com/gowuwu/gowuwu/blob/main/Justfile) wraps the daily commands. `just check` needs [`just`](https://github.com/casey/just), `staticcheck`, and `golangci-lint` v2. See [Testing & Benchmarks](/docs/guides/testing-and-benchmarks).
+The repository's [`Justfile`](https://github.com/origo-go/origo/blob/main/Justfile) wraps the daily commands. `just check` needs [`just`](https://github.com/casey/just), `staticcheck`, and `golangci-lint` v2. See [Testing & Benchmarks](/docs/guides/testing-and-benchmarks).

@@ -34,8 +34,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 type testApp struct{ core.Core[testApp] }
@@ -196,7 +196,7 @@ func TestUnary(t *testing.T) {
 				t.Fatalf("details = %v", details)
 			}
 			info, ok := details[1].(*errdetails.ErrorInfo)
-			if !ok || info.GetReason() != "invalid_input" || info.GetDomain() != "gowuwu" {
+			if !ok || info.GetReason() != "invalid_input" || info.GetDomain() != "origo" {
 				t.Errorf("details = %v, want invalid_input", details)
 			}
 			bad, ok := details[0].(*errdetails.BadRequest)
@@ -263,7 +263,7 @@ func TestErrorCodes(t *testing.T) {
 				t.Fatalf("details = %v", details)
 			}
 			info, ok := details[0].(*errdetails.ErrorInfo)
-			if !ok || info.Domain != "gowuwu" || info.Reason == "" {
+			if !ok || info.Domain != "origo" || info.Reason == "" {
 				t.Errorf("details = %v", details)
 			}
 		})
@@ -538,7 +538,7 @@ func TestResponseMetadataAndErrorInfo(t *testing.T) {
 				t.Fatalf("status = %v", st)
 			}
 			info, ok := st.Details()[0].(*errdetails.ErrorInfo)
-			if !ok || info.GetReason() != "order_conflict" || info.GetDomain() != "gowuwu" ||
+			if !ok || info.GetReason() != "order_conflict" || info.GetDomain() != "origo" ||
 				!reflect.DeepEqual(info.GetMetadata(), map[string]string{"name": "ada", "ids": "[1,2]"}) {
 				t.Errorf("details = %v", st.Details())
 			}

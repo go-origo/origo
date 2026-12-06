@@ -16,10 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/cron"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/web"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/cron"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/web"
 )
 
 func emptyCmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gowuwu/gowuwu/internal/term"
+	"github.com/origo-go/origo/internal/term"
 )
 
 const (
@@ -116,7 +116,7 @@ func formatStyledMultiHelp(name string, prefix []string, show []*command, includ
 	if includeMCP {
 		count++
 	}
-	title := term.Paint(true, term.Bold+th.title, "gowuwu") + " " + term.Paint(true, th.subtitle, "CLI")
+	title := term.Paint(true, term.Bold+th.subtitle, "◎") + " " + term.Paint(true, term.Bold+th.title, "origo") + " " + term.Paint(true, th.subtitle, "CLI")
 	if name != "" {
 		title = term.Paint(true, term.Bold+th.title, term.Sanitize(name))
 	}

@@ -1,4 +1,4 @@
-// Package grpc exposes gowuwu commands as unary gRPC methods.
+// Package grpc exposes origo commands as unary gRPC methods.
 package grpc
 
 import (
@@ -36,8 +36,8 @@ import (
 	pb "google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 // Config configures a unary gRPC server.
@@ -85,7 +85,7 @@ func New(cfg Config) *Server {
 // Name returns the channel name.
 func (*Server) Name() string { return "grpc" }
 
-// App is a gowuwu app with a gRPC channel.
+// App is a origo app with a gRPC channel.
 type App interface {
 	Channel(channel.Key, string) (core.Channel, error)
 }
@@ -521,7 +521,7 @@ func rpcError(ctx context.Context, err error) error {
 		return status.Error(codes.Internal, "internal error")
 	}
 	st := status.New(errorCodes[e.Category], e.Message)
-	info := &errdetails.ErrorInfo{Reason: e.Code, Domain: "gowuwu"}
+	info := &errdetails.ErrorInfo{Reason: e.Code, Domain: "origo"}
 	for _, f := range e.Body() {
 		value := e.Value(f)
 		var encoded string

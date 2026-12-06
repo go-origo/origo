@@ -55,7 +55,7 @@ Use a distinct named type for each injected value. Client input cannot supply a 
 
 Combining `Set(key, value)` (inherited along branches) with `OnBuild(func(*core.Info) error)` lets extensions check security policies on every command before the server binds a port.
 
-For instance, [`examples/todoapp/auth`](https://github.com/gowuwu/gowuwu/blob/main/examples/todoapp/auth/auth.go) rejects any command at `Build()` unless it calls `.WithAuth()`, takes `auth.User` or `auth.OptionalUser`, or opts out with `.Public()`.
+For instance, [`examples/todoapp/auth`](https://github.com/origo-go/origo/blob/main/examples/todoapp/auth/auth.go) rejects any command at `Build()` unless it calls `.WithAuth()`, takes `auth.User` or `auth.OptionalUser`, or opts out with `.Public()`.
 
 ## Custom Types, Rules & OpenAPI Hooks
 

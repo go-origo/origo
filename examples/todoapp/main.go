@@ -1,4 +1,4 @@
-// Command todoapp demonstrates a complete gowuwu v0.4 multi-channel application
+// Command todoapp demonstrates a complete origo v0.4 multi-channel application
 // serving HTTP (with OpenAPI and mounted MCP), CLI, and stdio MCP from one command graph.
 package main
 
@@ -13,15 +13,15 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/gowuwu/gowuwu/cli"
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/cron"
-	"github.com/gowuwu/gowuwu/examples/todoapp/app"
-	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
-	"github.com/gowuwu/gowuwu/examples/todoapp/todos"
-	"github.com/gowuwu/gowuwu/mcp"
-	"github.com/gowuwu/gowuwu/web"
-	"github.com/gowuwu/gowuwu/ws"
+	"github.com/origo-go/origo/cli"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/cron"
+	"github.com/origo-go/origo/examples/todoapp/app"
+	"github.com/origo-go/origo/examples/todoapp/auth"
+	"github.com/origo-go/origo/examples/todoapp/todos"
+	"github.com/origo-go/origo/mcp"
+	"github.com/origo-go/origo/web"
+	"github.com/origo-go/origo/ws"
 )
 
 // DEMO ONLY: two fixed accounts whose tokens default to "ada" and "root" for local runs.
@@ -206,9 +206,9 @@ func resolveStorePath() string {
 	case "":
 		// A per-user directory: a file in the shared temp dir is readable or replaceable by others.
 		if dir, err := os.UserCacheDir(); err == nil {
-			return filepath.Join(dir, "gowuwu-todoapp", "todos.json") // the save creates the directory
+			return filepath.Join(dir, "origo-todoapp", "todos.json") // the save creates the directory
 		}
-		return filepath.Join(os.TempDir(), "gowuwu-todoapp.json")
+		return filepath.Join(os.TempDir(), "origo-todoapp.json")
 	case "memory":
 		return ""
 	default:

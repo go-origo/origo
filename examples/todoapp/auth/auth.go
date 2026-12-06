@@ -8,8 +8,8 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/openapi"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/openapi"
 )
 
 // User represents an authenticated user resolved from request credentials or context.

@@ -16,9 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
-	"github.com/gowuwu/gowuwu/examples/todoapp/money"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/examples/todoapp/auth"
+	"github.com/origo-go/origo/examples/todoapp/money"
 )
 
 // Todo represents a todo item.

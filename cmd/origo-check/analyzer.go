@@ -22,7 +22,7 @@ import (
 	"strings"
 )
 
-const corePkgPath = "github.com/gowuwu/gowuwu/core"
+const corePkgPath = "github.com/origo-go/origo/core"
 
 var registrationMethods = map[string]bool{
 	"Command":  true,
@@ -237,7 +237,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 						}
 					}
 				}
-				if sel.Sel.Name == "Chain" && isGowuwuChainMethod(fn) && len(call.Args) > 0 {
+				if sel.Sel.Name == "Chain" && isOrigoChainMethod(fn) && len(call.Args) > 0 {
 					recordChainParam(cp.info, call.Args[0], chainParams, chainHelpers)
 				}
 				return true
@@ -276,7 +276,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 			File:    relPath(baseDir, c.pos.Filename),
 			Line:    c.pos.Line,
 			Column:  c.pos.Column,
-			Message: "unregistered gowuwu command " + c.name,
+			Message: "unregistered origo command " + c.name,
 		})
 	}
 
@@ -301,9 +301,9 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 				var msg string
 				switch {
 				case isDiscardedBranch(cp.info, sel):
-					msg = "discarded gowuwu branch (assign the result of .Branch() or chain from it)"
+					msg = "discarded origo branch (assign the result of .Branch() or chain from it)"
 				case isUnclosedChainCall(cp.info, sel) && !usesChainParam(cp.info, call, chainParams):
-					msg = "unclosed gowuwu chain (missing .Command, .Branch, or .Handler)"
+					msg = "unclosed origo chain (missing .Command, .Branch, or .Handler)"
 				default:
 					return true
 				}
@@ -462,7 +462,7 @@ func hasIgnoreUnregistered(fset *token.FileSet, file *ast.File, decl *ast.FuncDe
 	return hasIgnoreComment(fset, file, decl.Pos(), end, "unregistered")
 }
 
-// hasIgnoreComment reports a //gowuwu:ignore <kind> comment inside start..end, or on its own
+// hasIgnoreComment reports a //origo:ignore <kind> comment inside start..end, or on its own
 // line right above start (aligned with it, so a trailing comment of the previous line doesn't count).
 func hasIgnoreComment(fset *token.FileSet, file *ast.File, start, end token.Pos, kind string) bool {
 	first, last := fset.Position(start), fset.Position(end).Line
@@ -490,7 +490,7 @@ func isIgnoreComment(text, kind string) bool {
 		return false
 	}
 	fields := strings.Fields(body)
-	return len(fields) >= 2 && fields[0] == "gowuwu:ignore" &&
+	return len(fields) >= 2 && fields[0] == "origo:ignore" &&
 		(fields[1] == kind || strings.HasPrefix(fields[1], kind+":"))
 }
 
@@ -589,7 +589,7 @@ func isCoreOrExtMethod(fn *types.Func) bool {
 	return embedsCoreExtOrCore(sig.Recv().Type(), make(map[*types.TypeName]bool))
 }
 
-func isGowuwuChainMethod(fn *types.Func) bool {
+func isOrigoChainMethod(fn *types.Func) bool {
 	if !isCoreOrExtMethod(fn) {
 		return false
 	}
@@ -610,7 +610,7 @@ func isGowuwuChainMethod(fn *types.Func) bool {
 
 func isUnclosedChainCall(info *types.Info, sel *ast.SelectorExpr) bool {
 	fn := selectionFunc(info, sel)
-	if fn == nil || !isGowuwuChainMethod(fn) {
+	if fn == nil || !isOrigoChainMethod(fn) {
 		return false
 	}
 	if chainBuilderMethods[sel.Sel.Name] {
@@ -624,7 +624,7 @@ func isUnclosedChainCall(info *types.Info, sel *ast.SelectorExpr) bool {
 
 // isDiscardedBranch reports a .Branch() whose result is dropped: its prefix and middleware reach nothing.
 func isDiscardedBranch(info *types.Info, sel *ast.SelectorExpr) bool {
-	return sel.Sel.Name == "Branch" && isGowuwuChainMethod(selectionFunc(info, sel))
+	return sel.Sel.Name == "Branch" && isOrigoChainMethod(selectionFunc(info, sel))
 }
 
 var errorType = types.Universe.Lookup("error").Type()
@@ -720,7 +720,7 @@ func hasChainBuilderAncestor(info *types.Info, expr ast.Expr) bool {
 			return false
 		}
 		fn := selectionFunc(info, sel)
-		if fn != nil && chainBuilderMethods[sel.Sel.Name] && isGowuwuChainMethod(fn) {
+		if fn != nil && chainBuilderMethods[sel.Sel.Name] && isOrigoChainMethod(fn) {
 			return true
 		}
 		expr = sel.X

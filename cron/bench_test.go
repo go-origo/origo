@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/cron"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/cron"
 )
 
 func BenchmarkScheduleNext(b *testing.B) {

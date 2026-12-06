@@ -19,5 +19,30 @@ export default defineConfig({
   ],
   vite: {
     plugins: [tailwindcss()],
+    build: {
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'd3-vendor',
+                test: /[\\/]node_modules[\\/](d3-|victory-vendor)/,
+                priority: 20,
+              },
+              {
+                name: 'recharts-deps',
+                test: /[\\/]node_modules[\\/](@reduxjs|redux|react-redux|reselect|immer|es-toolkit|react-is|clsx|tiny-invariant)/,
+                priority: 15,
+              },
+              {
+                name: 'recharts',
+                test: /[\\/]node_modules[\\/]recharts[\\/]/,
+                priority: 10,
+              },
+            ],
+          },
+        },
+      },
+    },
   },
 });

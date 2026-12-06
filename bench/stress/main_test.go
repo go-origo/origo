@@ -1,12 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/web"
+	"github.com/origo-go/origo/web"
 )
 
 func TestStressAppEndpoints(t *testing.T) {
@@ -23,6 +24,21 @@ func TestStressAppEndpoints(t *testing.T) {
 		status int
 		want   string
 	}{
+		{name: "ping", method: http.MethodGet, target: "/ping", status: http.StatusOK, want: "true"},
+		{
+			name: "echo large", method: http.MethodPost, target: "/echo/large",
+			body: `{"items":[{"id":42,"name":"alpha"}]}`, status: http.StatusOK,
+			want: `"items":[{"id":42,"name":"alpha"}]`,
+		},
+		{
+			name: "list", method: http.MethodGet, target: "/list?n=1000",
+			status: http.StatusOK, want: `{"id":999,"name":"benchmark item"}`,
+		},
+		{
+			name: "middleware and resolver", method: http.MethodGet, target: "/mw/example",
+			status: http.StatusOK, want: `"job":"EXAMPLE","depth":5`,
+		},
+
 		{
 			name:   "get job",
 			method: http.MethodGet,
@@ -68,5 +84,25 @@ func TestStressAppEndpoints(t *testing.T) {
 				t.Fatalf("body = %s, want %q", rec.Body, tc.want)
 			}
 		})
+	}
+}
+
+func TestStressMetrics(t *testing.T) {
+	server, listener, err := listenMetrics("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	for _, path := range []string{"/metrics", "/metrics/gc"} {
+		resp, err := http.Get("http://" + listener.Addr().String() + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot map[string]json.RawMessage
+		err = json.NewDecoder(resp.Body).Decode(&snapshot)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK || len(snapshot) != 9 {
+			t.Fatalf("%s status=%d metrics=%d error=%v", path, resp.StatusCode, len(snapshot), err)
+		}
 	}
 }

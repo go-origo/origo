@@ -28,8 +28,8 @@ jobs:
       - name: Require a published root module for gRPC releases
         if: startsWith(github.ref, 'refs/tags/grpc/v')
         run: |
-          if grep -nE '^[[:space:]]*replace[[:space:]]|github\.com/gowuwu/gowuwu v0\.0\.0-' grpc/go.mod; then
-            echo "grpc/go.mod must require a released github.com/gowuwu/gowuwu version without replace directives" >&2
+          if grep -nE '^[[:space:]]*replace[[:space:]]|github\.com/origo/origo v0\.0\.0-' grpc/go.mod; then
+            echo "grpc/go.mod must require a released github.com/origo-go/origo version without replace directives" >&2
             exit 1
           fi
 

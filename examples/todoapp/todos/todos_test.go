@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
+	"github.com/origo-go/origo/examples/todoapp/auth"
 )
 
 func TestServiceLifecycle(t *testing.T) {

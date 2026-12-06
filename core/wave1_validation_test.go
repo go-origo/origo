@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 func TestValidationTraversalLimits(t *testing.T) {

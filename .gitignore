@@ -8,3 +8,5 @@ website/dist/
 website/.astro/
 /examples/todoapp/todoapp
 /examples/grpcapp/grpcapp
+
+/bench/results/

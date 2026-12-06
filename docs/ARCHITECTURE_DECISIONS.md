@@ -1,6 +1,6 @@
 # Architecture Decisions (v0.4)
 
-Nine core design decisions behind `gowuwu` v0.4, covering the problem context, chosen design, and rejected alternatives.
+Nine core design decisions behind `origo` v0.4, covering the problem context, chosen design, and rejected alternatives.
 
 ---
 
@@ -16,9 +16,9 @@ Look at `todoapp --help`. If `main()` connects to a database eagerly before `app
 
 ### Decision
 
-`gowuwu` takes the **Direttore d'orchestra** scope:
+`origo` takes the **Direttore d'orchestra** scope:
 
-- `gowuwu` manages **commands, execution pipelines, and transport channels** (`http`, `cli`, `mcp`, and `Call`).
+- `origo` manages **commands, execution pipelines, and transport channels** (`http`, `cli`, `mcp`, and `Call`).
 - **Per-call dependencies** (such as the authenticated `auth.User`) enter through `ext:"..."` resolvers and live inside command inputs.
 - **Application-scoped dependencies** (databases, mailers, HTTP clients) remain plain Go struct fields on user services (e.g., `todos.Service`). User code constructs, lazily initializes, and closes them in `main()`.
 - `Extension.Setup(*core.App)` stays side-effect-free (no network connections) so `Build()`, `web.Spec(app)`, and CLI `--help` can always run offline.
@@ -26,7 +26,7 @@ Look at `todoapp --help`. If `main()` connects to a database eagerly before `app
 ### Rationale & Alternatives
 
 - **Rejected: Full DI container ("padrone del teatro")**: Commands would have to register every resource dependency with the framework, bloating signatures or pulling in string/reflect service locators and adding heavy code to `core`.
-- **Trade-off**: User code handles lazy resource setup when CLI `--help` must skip external connections. In exchange, `gowuwu` stays small, idiomatic, and dependency-free.
+- **Trade-off**: User code handles lazy resource setup when CLI `--help` must skip external connections. In exchange, `origo` stays small, idiomatic, and dependency-free.
 
 ---
 
@@ -60,7 +60,7 @@ Commands run over HTTP, CLI, MCP, WebSocket, gRPC, Cron, and in-process `Call`. 
 
 ### Context
 
-`gowuwu` ships first-party channels (`web`, `cli`, `mcp`, `cron`, `ws`, and the nested-module `grpc`) while preventing external packages from forging half-wired custom transports that skip tag checks, schema generation, or security rules.
+`origo` ships first-party channels (`web`, `cli`, `mcp`, `cron`, `ws`, and the nested-module `grpc`) while preventing external packages from forging half-wired custom transports that skip tag checks, schema generation, or security rules.
 
 ### Decision
 
@@ -194,7 +194,7 @@ Signatures carry declared failures at compile time through `type Result[L failur
   ```bash
   go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
   ```
-- `cmd/gowuwu-check` (`just check-commands`) flags the direct `return f(...)` form wherever the returned `Result` mentions a type parameter and the function returns `error` in that position. It does not flag the named-result assignment form; `TestErrorIdentity` covers that.
+- `cmd/origo-check` (`just check-commands`) flags the direct `return f(...)` form wherever the returned `Result` mentions a type parameter and the function returns `error` in that position. It does not flag the named-result assignment form; `TestErrorIdentity` covers that.
 - The reproducer's `TestDirectReturnIdentityMismatch` asserts the broken behavior, so it starts failing on a fixed toolchain. That is the signal to drop this rule.
 
 ### Rationale & Alternatives
@@ -215,7 +215,7 @@ In the follow-up feature pass, `cron` scheduling (with multi-server coordination
 
 ### Decision
 
-Unary gRPC lives in the nested `github.com/gowuwu/gowuwu/grpc` Go module. Its grpc-go and protobuf dependencies stay out of the root module. The channel builds protobuf descriptors when the app builds and uses explicit field numbers for stable schemas. The root and nested modules run in CI.
+Unary gRPC lives in the nested `github.com/origo-go/origo/grpc` Go module. Its grpc-go and protobuf dependencies stay out of the root module. The channel builds protobuf descriptors when the app builds and uses explicit field numbers for stable schemas. The root and nested modules run in CI.
 
 The gRPC channel supports TLS, gzip, and the optional standard health service. It reports `NOT_SERVING` before draining RPCs.
 

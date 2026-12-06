@@ -1,0 +1,17 @@
+---
+import Layout from '@/layouts/Layout.astro';
+import { Home } from '@/components/home';
+import { InternalBenchLab } from '@/components/bench/InternalBenchLab';
+---
+
+<Layout
+  title="Internal Benchmarks — Origo"
+  description="Internal team benchmark telemetry, microbenchmarks, and resource timelines."
+  noindex
+>
+  <Home client:load pathname={Astro.url.pathname} params={Astro.params}>
+    <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
+      <InternalBenchLab client:load />
+    </main>
+  </Home>
+</Layout>

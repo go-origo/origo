@@ -29,10 +29,10 @@ func NewLazy[T any](init func(context.Context) (T, error), closeFn func(T) error
 func (l *Lazy[T]) Get(ctx context.Context) (T, error) {
 	var zero T
 	if l == nil {
-		return zero, errors.New("gowuwu: nil Lazy")
+		return zero, errors.New("origo: nil Lazy")
 	}
 	if l.initFn == nil {
-		return zero, errors.New("gowuwu: Lazy init function is nil")
+		return zero, errors.New("origo: Lazy init function is nil")
 	}
 	if p := l.ptr.Load(); p != nil {
 		return *p, nil

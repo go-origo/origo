@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 type cache[V any] struct{ m sync.Map }

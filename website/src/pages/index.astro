@@ -2,89 +2,331 @@
 import Layout from '@/layouts/Layout.astro';
 import { Home } from '@/components/home';
 import { docsRoute } from '@/lib/shared';
+
+const transports = [
+  { label: 'HTTP + OpenAPI 3.1', href: `${docsRoute}/channels/http-openapi` },
+  { label: 'CLI', href: `${docsRoute}/channels/cli` },
+  { label: 'MCP', href: `${docsRoute}/channels/mcp` },
+  { label: 'WebSocket', href: `${docsRoute}/channels/websocket` },
+  { label: 'gRPC', href: `${docsRoute}/channels/grpc` },
+  { label: 'Cron', href: `${docsRoute}/channels/cron` },
+  { label: 'Direct Go Call', href: `${docsRoute}/core/composition` },
+];
+
+const invocations = [
+  {
+    surface: 'HTTP + OpenAPI',
+    command: `curl -X POST localhost:8080/greet -d '{"name":"Ada"}'`,
+  },
+  {
+    surface: 'CLI',
+    command: `myapp greet --name Ada`,
+  },
+  {
+    surface: 'MCP (JSON-RPC)',
+    command: `{"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}`,
+  },
+  {
+    surface: 'Direct Go Call',
+    command: `out, err := greet.Call(ctx, GreetInput{Name: "Ada"})`,
+  },
+];
 ---
 
 <Layout
-  title="gowuwu: Write Go commands once, serve everywhere"
-  description="Zero-dependency Go 1.27 command execution framework for HTTP (+ OpenAPI 3.1.0), CLI, MCP, and typed in-process Call."
+  title="Origo — One origin. Every transport."
+  description="Zero-dependency Go 1.27 command execution framework. Define typed Go commands once and run them across HTTP (+ OpenAPI 3.1.0), CLI, MCP, WebSocket, gRPC, Cron, and direct Go Call."
 >
   <Home client:load pathname={Astro.url.pathname} params={Astro.params}>
-    <main class="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-6 py-16">
-      <div class="mx-auto max-w-3xl text-center">
-        <span class="inline-flex items-center rounded-full border border-fd-border bg-fd-secondary px-3 py-1 text-xs font-medium text-fd-secondary-foreground">
-          v0.4 · Zero external runtime dependencies · Go 1.27+
-        </span>
-        <h1 class="mt-6 text-4xl font-bold tracking-tight sm:text-5xl">
-          Define typed Go commands once.
-          <span class="block text-fd-muted-foreground mt-2 text-2xl sm:text-3xl font-semibold">
-            Run them over HTTP, OpenAPI 3.1, CLI, MCP, Cron, and direct Call.
-          </span>
-        </h1>
-        <p class="mt-6 text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
-          Write plain Go commands. <code>gowuwu</code> compiles input binding, resolvers, middleware
-          stacks, 41-rule recursive validation, JSON Schemas, and typed errors once during{' '}
-          <code>Build()</code>, keeping your domain code separate from every transport.
-        </p>
+    <div class="origo-hero-stage flex flex-1 flex-col">
+      <div class="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col px-6 pb-20 pt-14 sm:pt-20">
+        <section class="mx-auto max-w-3xl text-center">
+          <div class="origo-logo-aura mx-auto mb-6 inline-flex items-center justify-center">
+            <svg
+              aria-label="Origo Gopher logo"
+              viewBox="0 0 128 128"
+              fill="none"
+              class="relative size-24 sm:size-28"
+            >
+              <defs>
+                <linearGradient id="origo-hero-gopher" x1="64" y1="26" x2="64" y2="112" gradientUnits="userSpaceOnUse">
+                  <stop offset="0%" stop-color="#89E4EE" />
+                  <stop offset="48%" stop-color="#69D7E4" />
+                  <stop offset="100%" stop-color="#3BBCD0" />
+                </linearGradient>
+                <clipPath id="origo-hero-clip">
+                  <circle cx="64" cy="64" r="44" />
+                </clipPath>
+              </defs>
+              <circle cx="64" cy="64" r="56" stroke="var(--origo-accent)" stroke-opacity="0.26" stroke-width="2.2" />
+              <g stroke="var(--origo-accent)" stroke-opacity="0.36" stroke-width="2" stroke-linecap="round">
+                <line x1="64" y1="20" x2="64" y2="11" />
+                <line x1="102.1" y1="42" x2="109.9" y2="37.5" />
+                <line x1="102.1" y1="86" x2="109.9" y2="90.5" />
+                <line x1="64" y1="108" x2="64" y2="117" />
+                <line x1="25.9" y1="86" x2="18.1" y2="90.5" />
+                <line x1="25.9" y1="42" x2="18.1" y2="37.5" />
+              </g>
+              <g fill="var(--origo-accent)">
+                <circle cx="64" cy="8" r="3.6" />
+                <circle cx="112.5" cy="36" r="3.6" />
+                <circle cx="112.5" cy="92" r="3.6" />
+                <circle cx="64" cy="120" r="3.6" />
+                <circle cx="15.5" cy="92" r="3.6" />
+                <circle cx="15.5" cy="36" r="3.6" />
+              </g>
+              <circle cx="64" cy="64" r="44" fill="var(--origo-ring-bg)" stroke="var(--origo-accent)" stroke-width="3" />
+              <g clip-path="url(#origo-hero-clip)">
+                <circle cx="37" cy="46.5" r="9.2" fill="#69D7E4" stroke="#0A1F28" stroke-width="3" />
+                <circle cx="37" cy="46.5" r="4.1" fill="#134E5E" />
+                <circle cx="91" cy="46.5" r="9.2" fill="#69D7E4" stroke="#0A1F28" stroke-width="3" />
+                <circle cx="91" cy="46.5" r="4.1" fill="#134E5E" />
+                <path
+                  d="M32.5 112V68.5C32.5 47.5 46 34 64 34C82 34 95.5 47.5 95.5 68.5V112H32.5Z"
+                  fill="url(#origo-hero-gopher)"
+                  stroke="#0A1F28"
+                  stroke-width="3.2"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M46.5 43.2C51.8 39.2 57.8 37.5 64 37.5C70.2 37.5 76.2 39.2 81.5 43.2"
+                  stroke="#ECFBFE"
+                  stroke-opacity="0.72"
+                  stroke-width="2.8"
+                  stroke-linecap="round"
+                />
+                <circle cx="51" cy="60.5" r="10.6" fill="#FFFFFF" stroke="#0A1F28" stroke-width="2.8" />
+                <circle cx="77" cy="60.5" r="10.6" fill="#FFFFFF" stroke="#0A1F28" stroke-width="2.8" />
+                <circle cx="53.3" cy="60" r="4.7" fill="#0A1F28" />
+                <circle cx="74.7" cy="60" r="4.7" fill="#0A1F28" />
+                <circle cx="55.1" cy="57.8" r="1.8" fill="#FFFFFF" />
+                <circle cx="76.5" cy="57.8" r="1.8" fill="#FFFFFF" />
+                <path
+                  d="M58.8 81.5H64V90.8C64 92.3 62.8 93.5 61.4 93.5C60 93.5 58.8 92.3 58.8 90.8V81.5Z"
+                  fill="#FFFFFF"
+                  stroke="#0A1F28"
+                  stroke-width="2.5"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M64 81.5H69.2V90.8C69.2 92.3 68 93.5 66.6 93.5C65.2 93.5 64 92.3 64 90.8V81.5Z"
+                  fill="#FFFFFF"
+                  stroke="#0A1F28"
+                  stroke-width="2.5"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M51 77.8C51 73.2 55.8 70.4 64 70.4C72.2 70.4 77 73.2 77 77.8C77 82 72.8 84.3 68.2 84.3C66.2 84.3 64.9 83.6 64 82.5C63.1 83.6 61.8 84.3 59.8 84.3C55.2 84.3 51 82 51 77.8Z"
+                  fill="#F4DEC7"
+                  stroke="#0A1F28"
+                  stroke-width="2.6"
+                  stroke-linejoin="round"
+                />
+                <ellipse cx="64" cy="72.8" rx="6" ry="4.1" fill="#0A1F28" />
+                <ellipse cx="62.2" cy="71.6" rx="1.9" ry="1" fill="#69D7E4" fill-opacity="0.6" />
+              </g>
+            </svg>
+          </div>
 
-        <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
-          <a
-            class="rounded-full bg-fd-primary px-5 py-2.5 text-sm font-medium text-fd-primary-foreground transition-opacity hover:opacity-90"
-            href={docsRoute}
-          >
-            Read the Docs
-          </a>
-          <a
-            class="rounded-full border border-fd-border bg-fd-background px-5 py-2.5 text-sm font-medium text-fd-foreground transition-colors hover:bg-fd-accent"
-            href={`${docsRoute}/quickstart`}
-          >
-            Quick Start
-          </a>
-          <a
-            class="rounded-full border border-fd-border bg-fd-background px-5 py-2.5 text-sm font-medium text-fd-muted-foreground transition-colors hover:text-fd-foreground"
-            href="https://pkg.go.dev/github.com/gowuwu/gowuwu/core"
-            target="_blank"
-            rel="noreferrer"
-          >
-            GoDoc (pkg.go.dev)
-          </a>
-        </div>
+          <div>
+            <span class="inline-flex items-center gap-2 rounded-full border border-fd-border bg-fd-card/80 px-3.5 py-1 text-xs font-medium text-fd-muted-foreground backdrop-blur-xs">
+              <span class="size-1.5 rounded-full bg-[var(--origo-brand)]" aria-hidden="true"></span>
+              <span class="text-fd-foreground"><em>ŏrīgo</em> · origin, source</span>
+              <span class="opacity-35">·</span>
+              <span>v0.4 · Zero dependencies · Go 1.27+</span>
+            </span>
+          </div>
 
-        <div class="mt-8 inline-block rounded-lg border border-fd-border bg-fd-card px-4 py-2.5 font-mono text-sm text-fd-card-foreground">
-          go get github.com/gowuwu/gowuwu
-        </div>
+          <h1 class="mt-6 text-4xl font-bold tracking-tight sm:text-5xl lg:text-[3.35rem] lg:leading-[1.08]">
+            One origin.{' '}
+            <span class="text-[var(--origo-accent)]">Every transport.</span>
+          </h1>
+          <p class="mt-3 text-xl font-medium tracking-tight text-fd-muted-foreground sm:text-2xl">
+            Define typed Go commands once and run them everywhere.
+          </p>
+          <p class="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-fd-muted-foreground">
+            Write plain Go commands at the origin of your domain. <strong class="font-semibold text-fd-foreground">Origo</strong>{' '}
+            compiles input binding, resolvers, middleware stacks, 41-rule recursive validation, JSON
+            Schemas, and typed errors once during <code class="rounded bg-fd-secondary px-1.5 py-0.5 text-[0.875em] text-fd-foreground">Build()</code> — keeping your domain logic separate from every transport.
+          </p>
+
+          <div class="mt-7 flex flex-wrap items-center justify-center gap-2">
+            {transports.map((t) => (
+              <a
+                href={t.href}
+                class="origo-card inline-flex items-center gap-1.5 rounded-full border border-fd-border bg-fd-card/75 px-3 py-1 font-mono text-xs text-fd-muted-foreground transition-colors hover:text-fd-foreground"
+              >
+                <span class="size-1.5 rounded-full bg-[var(--origo-accent)] opacity-80" aria-hidden="true"></span>
+                {t.label}
+              </a>
+            ))}
+          </div>
+
+          <div class="mt-8 flex flex-wrap items-center justify-center gap-3">
+            <a
+              class="rounded-full bg-fd-primary px-6 py-2.5 text-sm font-semibold text-fd-primary-foreground shadow-xs transition-opacity hover:opacity-90"
+              href={docsRoute}
+            >
+              Read the Docs
+            </a>
+            <a
+              class="rounded-full border border-fd-border bg-fd-background/80 px-5 py-2.5 text-sm font-medium text-fd-foreground transition-colors hover:bg-fd-accent"
+              href={`${docsRoute}/quickstart`}
+            >
+              Quick Start
+            </a>
+            <a
+              class="rounded-full border border-fd-border bg-fd-background/80 px-5 py-2.5 text-sm font-medium text-fd-muted-foreground transition-colors hover:bg-fd-accent hover:text-fd-foreground"
+              href="https://pkg.go.dev/github.com/origo-go/origo/core"
+              target="_blank"
+              rel="noreferrer"
+            >
+              GoDoc
+            </a>
+          </div>
+
+          <div class="mt-7 flex justify-center">
+            <button
+              type="button"
+              id="origo-copy-install"
+              data-copy="go get github.com/origo-go/origo"
+              class="origo-card group inline-flex items-center gap-3 rounded-xl border border-fd-border bg-fd-card/90 px-4 py-2.5 font-mono text-sm text-fd-card-foreground"
+              title="Copy install command"
+            >
+              <span class="select-none text-[var(--origo-accent)]">$</span>
+              <span>go get github.com/origo-go/origo</span>
+              <span
+                id="origo-copy-label"
+                class="rounded-md border border-fd-border bg-fd-secondary px-2 py-0.5 font-sans text-[11px] font-medium text-fd-muted-foreground transition-colors group-hover:text-fd-foreground"
+              >
+                Copy
+              </span>
+            </button>
+          </div>
+        </section>
+
+        <section class="mt-14 grid gap-4 lg:grid-cols-12">
+          <div class="origo-code-panel overflow-hidden rounded-2xl lg:col-span-7">
+            <div class="origo-code-bar flex items-center justify-between px-4 py-2.5 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="size-2.5 rounded-full bg-[#69D7E4]/80"></span>
+                <span class="font-mono text-[#a4ebf3]">main.go</span>
+              </div>
+              <span class="font-mono text-[11px] text-[#7ea7b5]">One command · 4 channels</span>
+            </div>
+            <pre class="overflow-x-auto p-4 font-mono text-[12.5px] leading-relaxed"><code><span class="text-[#7ea7b5]">// 1. Plain Go domain command</span>
+<span class="text-[#69D7E4]">func</span> Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) &#123;
+    <span class="text-[#69D7E4]">return</span> Greeting&#123;Message: <span class="text-[#F4DEC7]">"Hello, "</span> + in.Name + <span class="text-[#F4DEC7]">"!"</span>&#125;, <span class="text-[#82E1EC]">nil</span>
+&#125;
+
+<span class="text-[#7ea7b5]">// 2. Bind once at the origin</span>
+greet := app.
+    <span class="text-[#69D7E4]">HTTP</span>(<span class="text-[#F4DEC7]">"POST /greet"</span>).
+    <span class="text-[#69D7E4]">CLI</span>(<span class="text-[#F4DEC7]">"greet"</span>).
+    <span class="text-[#69D7E4]">MCP</span>(<span class="text-[#F4DEC7]">"greet"</span>).
+    <span class="text-[#69D7E4]">WS</span>(<span class="text-[#F4DEC7]">"greet"</span>).
+    <span class="text-[#69D7E4]">Command</span>(Greet)</code></pre>
+          </div>
+
+          <div class="flex flex-col justify-between gap-2.5 lg:col-span-5">
+            {invocations.map((item) => (
+              <div class="origo-card rounded-xl border border-fd-border bg-fd-card/85 px-4 py-3">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-semibold tracking-tight text-fd-foreground">
+                    {item.surface}
+                  </span>
+                  <span class="font-mono text-[10px] uppercase tracking-wider text-[var(--origo-accent)]">
+                    Same pipeline
+                  </span>
+                </div>
+                <code class="mt-1.5 block truncate font-mono text-xs text-fd-muted-foreground">
+                  {item.command}
+                </code>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section class="mt-12 grid gap-4 sm:grid-cols-2">
+          <div class="origo-card rounded-xl border border-fd-border bg-fd-card/85 p-5">
+            <div class="mb-3 inline-flex size-8 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary text-[var(--origo-accent)]">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M12 2v4m0 12v4M4.93 4.93l2.83 2.83m8.48 8.48 2.83 2.83M2 12h4m12 0h4M4.93 19.07l2.83-2.83m8.48-8.48 2.83-2.83" stroke-linecap="round" />
+              </svg>
+            </div>
+            <h2 class="font-semibold tracking-tight">Single Execution Pipeline</h2>
+            <p class="mt-1.5 text-sm leading-relaxed text-fd-muted-foreground">
+              Resolvers, <code>InTransform</code>, recursive validation, <code>Validate()</code>, and
+              typed failures behave identically across HTTP, CLI, MCP, WebSocket, gRPC, Cron, and
+              in-process <code>Call</code>.
+            </p>
+          </div>
+          <div class="origo-card rounded-xl border border-fd-border bg-fd-card/85 p-5">
+            <div class="mb-3 inline-flex size-8 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary text-[var(--origo-accent)]">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4">
+                <path d="M12 3 5 6v6c0 4.5 3 7.7 7 9 4-1.3 7-4.5 7-9V6l-7-3Z" stroke-linejoin="round" />
+                <path d="m9.5 12 1.8 1.8 3.7-3.8" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <h2 class="font-semibold tracking-tight">Fail-Closed by Construction</h2>
+            <p class="mt-1.5 text-sm leading-relaxed text-fd-muted-foreground">
+              Untrusted callers cannot forge <code>ext:"..."</code> fields, unknown JSON keys fail
+              decoding, and extensions enforce startup rules via <code>Set</code> and{' '}
+              <code>OnBuild</code>.
+            </p>
+          </div>
+          <div class="origo-card rounded-xl border border-fd-border bg-fd-card/85 p-5">
+            <div class="mb-3 inline-flex size-8 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary text-[var(--origo-accent)]">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4">
+                <path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <h2 class="font-semibold tracking-tight">Build-Time Compilation</h2>
+            <p class="mt-1.5 text-sm leading-relaxed text-fd-muted-foreground">
+              Struct tags, dependency cycles, validation trees, OpenAPI 3.1.0 docs, protobuf
+              descriptors, and MCP tool schemas build once in <code>Build()</code> with exact{' '}
+              <code>file:line</code> errors.
+            </p>
+          </div>
+          <div class="origo-card rounded-xl border border-fd-border bg-fd-card/85 p-5">
+            <div class="mb-3 inline-flex size-8 items-center justify-center rounded-lg border border-fd-border bg-fd-secondary text-[var(--origo-accent)]">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" class="size-4">
+                <rect x="4" y="4" width="16" height="16" rx="3" />
+                <path d="M9 9h6v6H9z" />
+              </svg>
+            </div>
+            <h2 class="font-semibold tracking-tight">Zero Dependencies</h2>
+            <p class="mt-1.5 text-sm leading-relaxed text-fd-muted-foreground">
+              The root module uses only the Go 1.27 standard library (<code>encoding/json/v2</code>,{' '}
+              <code>net/http</code>, <code>errors.AsType</code>, <code>reflect.TypeFor</code>).
+            </p>
+          </div>
+        </section>
       </div>
-
-      <section class="mt-16 grid gap-4 sm:grid-cols-2">
-        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
-          <h2 class="font-semibold">Single Execution Pipeline</h2>
-          <p class="mt-1.5 text-sm text-fd-muted-foreground">
-            Resolvers, <code>InTransform</code>, recursive validation, <code>Validate()</code>, and
-            typed failures behave identically across HTTP, CLI, MCP, and in-process <code>Call</code>.
-          </p>
-        </div>
-        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
-          <h2 class="font-semibold">Fail-Closed by Construction</h2>
-          <p class="mt-1.5 text-sm text-fd-muted-foreground">
-            Untrusted callers cannot forge <code>ext:"..."</code> fields, unknown JSON keys fail
-            decoding, and extensions enforce startup rules via <code>Set</code> and{' '}
-            <code>OnBuild</code>.
-          </p>
-        </div>
-        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
-          <h2 class="font-semibold">Build-Time Compilation</h2>
-          <p class="mt-1.5 text-sm text-fd-muted-foreground">
-            Struct tags, dependency cycles, validation trees, OpenAPI 3.1.0 docs, and MCP tool
-            schemas build once in <code>Build()</code> with exact <code>file:line</code> errors.
-          </p>
-        </div>
-        <div class="rounded-xl border border-fd-border bg-fd-card p-5">
-          <h2 class="font-semibold">Zero Dependencies</h2>
-          <p class="mt-1.5 text-sm text-fd-muted-foreground">
-            Uses only the Go 1.27 standard library (<code>encoding/json/v2</code>,{' '}
-            <code>net/http</code>, <code>errors.AsType</code>, <code>reflect.TypeFor</code>).
-          </p>
-        </div>
-      </section>
-    </main>
+    </div>
   </Home>
 </Layout>
+
+<script>
+  function bindCopyInstall() {
+    const btn = document.getElementById('origo-copy-install');
+    const label = document.getElementById('origo-copy-label');
+    if (!btn || !label || btn.dataset.bound === '1') return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', async () => {
+      const cmd = btn.dataset.copy ?? 'go get github.com/origo-go/origo';
+      try {
+        await navigator.clipboard.writeText(cmd);
+        label.textContent = 'Copied';
+        window.setTimeout(() => {
+          label.textContent = 'Copy';
+        }, 1600);
+      } catch {
+        label.textContent = 'Copy failed';
+      }
+    });
+  }
+  bindCopyInstall();
+  document.addEventListener('astro:page-load', bindCopyInstall);
+</script>

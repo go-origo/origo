@@ -1,11 +1,11 @@
 # AGENTS.md
 
-Operational guide for AI coding agents and contributors working on `github.com/gowuwu/gowuwu`.
+Operational guide for AI coding agents and contributors working on `github.com/origo-go/origo`.
 For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
 
 ## Project Architecture & Package Boundaries
 
-`gowuwu` is a zero-dependency Go 1.27 command execution framework that binds typed Go functions once and runs them consistently across HTTP (+ OpenAPI 3.1.0), CLI, MCP (stdio & Streamable HTTP), WebSocket, gRPC, and direct typed `Call`.
+`origo` is a zero-dependency Go 1.27 command execution framework that binds typed Go functions once and runs them consistently across HTTP (+ OpenAPI 3.1.0), CLI, MCP (stdio & Streamable HTTP), WebSocket, gRPC, and direct typed `Call`.
 
 | Package | Path | Responsibility | Dependency Rules |
 | --- | --- | --- | --- |
@@ -20,7 +20,7 @@ For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
 | `ws` | `ws/ws.go`, `ws/frame.go` | Zero-dependency RFC 6455 WebSocket channel (`ws.New`, `ws.Handler`): JSON `{"id","method","input"}` calls multiplexed per connection with `MaxInFlight` backpressure, `ws:"header=..."`/`ws:"cookie=..."` handshake inputs, `Origin` checks, ping/idle timeout, close codes, `$methods` discovery (`DisableMethods`), `HTTPMounter` integration with `web` | Imports `core`, `internal/channel`, and stdlib. |
 | `grpc` (nested module) | `grpc/` (`grpc.go`, `schema.go`, `convert.go`, `proto.go`, own `go.mod`) | Unary gRPC channel on grpc-go: dynamic protobuf descriptors from Go types, `grpc:"field=N"` / `grpc:"header=..."` tags, unknown fields rejected unless `AllowUnknownFields`, category→status mapping (`google.rpc.BadRequest` details), metadata, optional reflection, `grpc.Proto`/`ProtoFiles` export, graceful stop | Separate module so grpc-go stays out of the root `go.mod`; imports `core`, `internal/channel`. Run its checks with `cd grpc && go test ./...` (the `Justfile` does this). |
 | `examples/grpcapp` (nested module) | `examples/grpcapp/` | Reference HTTP and unary gRPC app with reflection, health checks, and proto export | Uses local module replacements for the framework and gRPC channel. |
-| `cmd/gowuwu-check` | `cmd/gowuwu-check/` (`main.go`, `analyzer.go`) | Zero-dependency Go stdlib static analyzer flagging exported unregistered command functions, unclosed chain builders, discarded `.Branch()` results, and the Go 1.27.4 `return f(...)` `Result[L]` pattern (opt-outs: `//gowuwu:ignore unregistered`, `//gowuwu:ignore unclosed`) | Stdlib only. |
+| `cmd/origo-check` | `cmd/origo-check/` (`main.go`, `analyzer.go`) | Zero-dependency Go stdlib static analyzer flagging exported unregistered command functions, unclosed chain builders, discarded `.Branch()` results, and the Go 1.27.4 `return f(...)` `Result[L]` pattern (opt-outs: `//origo:ignore unregistered`, `//origo:ignore unclosed`) | Stdlib only. |
 | `examples/todoapp` | `examples/todoapp/` (`app`, `auth`, `money`, `ops`, `todos`, `main.go`, `ui.go`, `index.html`) | Reference multi-channel application demonstrating extensions, fail-closed auth (`Set` + `OnBuild`), custom `Type`/`Rule`, `InTransform`, `Validate`, `time.Duration`, cookies, CSV export, nested `Call`, `Decorate`, `Lazy`, `SetResponseHeader`, `Cron`, raw `Handler`, `cli.Confirm`, `CLIFormat`, MCP resources/prompts, minimal web UI, and `ExitCode` | Example consumer; demonstrates strict separation of domain commands from transport packages. |
 
 ## Development Workflow & `just` Commands
@@ -37,7 +37,7 @@ All standard developer tasks are defined in [`Justfile`](Justfile). Format, anal
 | `just fmt` / `just fmt-check` | Format Go files with `gofmt` or fail with a diff if unformatted |
 | `just staticcheck` | Run `staticcheck ./...` using `staticcheck.conf` |
 | `just lint` | Run `golangci-lint run ./...` using `.golangci.yml` (v2 schema) |
-| `just check-commands` | Run `go run ./cmd/gowuwu-check ./...` to check for unregistered commands and unclosed chains |
+| `just check-commands` | Run `go run ./cmd/origo-check ./...` to check for unregistered commands and unclosed chains |
 | `just openapi-codegen-check` | Dump `examples/todoapp` OpenAPI spec and verify `openapi-typescript` + `tsc --noEmit` compatibility |
 | `just check` | Fast local gate: `fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands` |
 | `just build` | Verify `go build ./...` and `go build -o /dev/null ./examples/todoapp` |

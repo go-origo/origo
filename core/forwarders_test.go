@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/openapi"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/openapi"
 )
 
 func forwarding[F any](useCore bool, onCore, onExt F) F {

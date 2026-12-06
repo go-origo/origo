@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="origo-gopher-body" x1="64" y1="26" x2="64" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#89E4EE" />
+      <stop offset="48%" stop-color="#69D7E4" />
+      <stop offset="100%" stop-color="#3BBCD0" />
+    </linearGradient>
+    <clipPath id="origo-logo-clip">
+      <circle cx="64" cy="64" r="44" />
+    </clipPath>
+  </defs>
+  <circle class="orbit" cx="64" cy="64" r="56" stroke-width="2.2" />
+  <g class="spokes" stroke-width="2" stroke-linecap="round">
+    <line x1="64" y1="20" x2="64" y2="11" />
+    <line x1="102.1" y1="42" x2="109.9" y2="37.5" />
+    <line x1="102.1" y1="86" x2="109.9" y2="90.5" />
+    <line x1="64" y1="108" x2="64" y2="117" />
+    <line x1="25.9" y1="86" x2="18.1" y2="90.5" />
+    <line x1="25.9" y1="42" x2="18.1" y2="37.5" />
+  </g>
+  <g class="nodes">
+    <circle cx="64" cy="8" r="3.6" />
+    <circle cx="112.5" cy="36" r="3.6" />
+    <circle cx="112.5" cy="92" r="3.6" />
+    <circle cx="64" cy="120" r="3.6" />
+    <circle cx="15.5" cy="92" r="3.6" />
+    <circle cx="15.5" cy="36" r="3.6" />
+  </g>
+  <circle class="medallion" cx="64" cy="64" r="44" stroke-width="3" />
+  <g clip-path="url(#origo-logo-clip)">
+    <circle cx="37" cy="46.5" r="9.2" fill="#69D7E4" stroke="#0A1F28" stroke-width="3" />
+    <circle cx="37" cy="46.5" r="4.1" fill="#134E5E" />
+    <circle cx="91" cy="46.5" r="9.2" fill="#69D7E4" stroke="#0A1F28" stroke-width="3" />
+    <circle cx="91" cy="46.5" r="4.1" fill="#134E5E" />
+    <path
+      d="M32.5 112V68.5C32.5 47.5 46 34 64 34C82 34 95.5 47.5 95.5 68.5V112H32.5Z"
+      fill="url(#origo-gopher-body)"
+      stroke="#0A1F28"
+      stroke-width="3.2"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M46.5 43.2C51.8 39.2 57.8 37.5 64 37.5C70.2 37.5 76.2 39.2 81.5 43.2"
+      stroke="#ECFBFE"
+      stroke-opacity="0.72"
+      stroke-width="2.8"
+      stroke-linecap="round"
+    />
+    <circle cx="51" cy="60.5" r="10.6" fill="#FFFFFF" stroke="#0A1F28" stroke-width="2.8" />
+    <circle cx="77" cy="60.5" r="10.6" fill="#FFFFFF" stroke="#0A1F28" stroke-width="2.8" />
+    <circle cx="53.3" cy="60" r="4.7" fill="#0A1F28" />
+    <circle cx="74.7" cy="60" r="4.7" fill="#0A1F28" />
+    <circle cx="55.1" cy="57.8" r="1.8" fill="#FFFFFF" />
+    <circle cx="76.5" cy="57.8" r="1.8" fill="#FFFFFF" />
+    <path
+      d="M58.8 81.5H64V90.8C64 92.3 62.8 93.5 61.4 93.5C60 93.5 58.8 92.3 58.8 90.8V81.5Z"
+      fill="#FFFFFF"
+      stroke="#0A1F28"
+      stroke-width="2.5"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M64 81.5H69.2V90.8C69.2 92.3 68 93.5 66.6 93.5C65.2 93.5 64 92.3 64 90.8V81.5Z"
+      fill="#FFFFFF"
+      stroke="#0A1F28"
+      stroke-width="2.5"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M51 77.8C51 73.2 55.8 70.4 64 70.4C72.2 70.4 77 73.2 77 77.8C77 82 72.8 84.3 68.2 84.3C66.2 84.3 64.9 83.6 64 82.5C63.1 83.6 61.8 84.3 59.8 84.3C55.2 84.3 51 82 51 77.8Z"
+      fill="#F4DEC7"
+      stroke="#0A1F28"
+      stroke-width="2.6"
+      stroke-linejoin="round"
+    />
+    <ellipse cx="64" cy="72.8" rx="6" ry="4.1" fill="#0A1F28" />
+    <ellipse cx="62.2" cy="71.6" rx="1.9" ry="1" fill="#69D7E4" fill-opacity="0.6" />
+  </g>
+  <style>
+    .orbit { stroke: #1D99AE; stroke-opacity: 0.28; }
+    .spokes { stroke: #1D99AE; stroke-opacity: 0.38; }
+    .nodes { fill: #1D99AE; }
+    .medallion { fill: #ECFBFE; stroke: #1D99AE; }
+    @media (prefers-color-scheme: dark) {
+      .orbit { stroke: #69D7E4; stroke-opacity: 0.24; }
+      .spokes { stroke: #69D7E4; stroke-opacity: 0.34; }
+      .nodes { fill: #69D7E4; }
+      .medallion { fill: #0E222B; stroke: #69D7E4; }
+    }
+  </style>
+</svg>

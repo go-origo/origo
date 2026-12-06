@@ -8,14 +8,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/cli"
-	"github.com/gowuwu/gowuwu/cron"
-	"github.com/gowuwu/gowuwu/examples/todoapp/app"
-	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
-	"github.com/gowuwu/gowuwu/examples/todoapp/todos"
-	"github.com/gowuwu/gowuwu/mcp"
-	"github.com/gowuwu/gowuwu/web"
-	"github.com/gowuwu/gowuwu/ws"
+	"github.com/origo-go/origo/cli"
+	"github.com/origo-go/origo/cron"
+	"github.com/origo-go/origo/examples/todoapp/app"
+	"github.com/origo-go/origo/examples/todoapp/auth"
+	"github.com/origo-go/origo/examples/todoapp/todos"
+	"github.com/origo-go/origo/mcp"
+	"github.com/origo-go/origo/web"
+	"github.com/origo-go/origo/ws"
 )
 
 func TestPlaygroundUI(t *testing.T) {

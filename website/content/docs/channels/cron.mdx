@@ -3,7 +3,7 @@ title: Scheduled Jobs (cron)
 description: Schedule commands with 5-field expressions and macros, timezone and overlap control, fail-closed build checks, and deterministic Trigger tests.
 ---
 
-The `cron` package (`github.com/gowuwu/gowuwu/cron`) schedules commands annotated with `.Cron(spec)` and runs them inside `app.Run()` alongside any HTTP server channels.
+The `cron` package (`github.com/origo-go/origo/cron`) schedules commands annotated with `.Cron(spec)` and runs them inside `app.Run()` alongside any HTTP server channels.
 
 ```go
 cron.New(cron.Config{

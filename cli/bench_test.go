@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 type benchJob struct {

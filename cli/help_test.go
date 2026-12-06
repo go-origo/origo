@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/internal/term"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/internal/term"
 )
 
 func TestStyledHelpAndSuggestionRendering(t *testing.T) {
@@ -28,7 +28,7 @@ func TestStyledHelpAndSuggestionRendering(t *testing.T) {
 	}
 
 	multi := formatHelp("", nil, c.cmds, true, false, true, c.theme)
-	for _, want := range []string{"╭", "╰", term.Violet, term.Cyan, "gowuwu", "CLI", "todo reset", "mcp", `Run "<command> --help"`} {
+	for _, want := range []string{"╭", "╰", term.Brand, term.Cyan, "origo", "CLI", "todo reset", "mcp", `Run "<command> --help"`} {
 		if !strings.Contains(multi, want) {
 			t.Fatalf("styled multi help missing %q:\n%s", want, multi)
 		}
@@ -78,7 +78,7 @@ func TestStyledHelpName(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := formatHelp(c.name, nil, c.cmds, false, false, true, c.theme)
-	if !strings.Contains(out, "todoapp") || strings.Contains(out, "gowuwu") {
+	if !strings.Contains(out, "todoapp") || strings.Contains(out, "origo") {
 		t.Fatalf("styled help title:\n%s", out)
 	}
 }

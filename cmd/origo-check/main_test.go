@@ -26,7 +26,7 @@ func setupTempModule(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	root := repoRoot(t)
-	goMod := fmt.Sprintf("module example.com/testapp\n\ngo 1.27\n\nrequire github.com/gowuwu/gowuwu v0.0.0\n\nreplace github.com/gowuwu/gowuwu => %s\n", strconv.Quote(root))
+	goMod := fmt.Sprintf("module example.com/testapp\n\ngo 1.27\n\nrequire github.com/origo-go/origo v0.0.0\n\nreplace github.com/origo-go/origo => %s\n", strconv.Quote(root))
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestAnalyze(t *testing.T) {
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 type MyErr struct{ core.NotFound[MyErr] }
@@ -89,7 +89,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func TestIgnoredFile(_ *testing.T) {}
@@ -102,7 +102,7 @@ func TestHelperNotFlagged(_ context.Context, _ In) (Out, core.NoErrors) {
 
 import (
 	"example.com/testapp/cmds"
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func main() {
@@ -114,8 +114,8 @@ func main() {
 `,
 			},
 			want: []string{
-				"cmds/cmds.go:19: unregistered gowuwu command OrphanFunc",
-				"cmds/cmds.go:27: unregistered gowuwu command OrphanMethod",
+				"cmds/cmds.go:19: unregistered origo command OrphanFunc",
+				"cmds/cmds.go:27: unregistered origo command OrphanMethod",
 			},
 		},
 		{
@@ -126,7 +126,7 @@ func main() {
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 type User struct{ Name string ` + "`json:\"name\"`" + ` }
@@ -142,12 +142,12 @@ func RealMiddleware(ctx context.Context, _ core.NoInput, next core.Next) core.No
 	return next(ctx)
 }
 
-//gowuwu:ignore unregistered
+//origo:ignore unregistered
 func DocIgnored(_ context.Context, _ core.NoInput) (core.NoOutput, AliasErr) {
 	return core.NoOutput{}, nil
 }
 
-func InlineIgnored(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) { //gowuwu:ignore unregistered
+func InlineIgnored(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) { //origo:ignore unregistered
 	return core.NoOutput{}, nil
 }
 
@@ -184,7 +184,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 type CustomExt[S any] struct{ core.Ext[S] }
@@ -231,14 +231,14 @@ func setup() {
 `,
 			},
 			want: []string{
-				"app.go:38: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"app.go:39: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"app.go:42: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"app.go:43: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"app.go:44: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"app.go:45: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"app.go:46: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"app.go:47: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
+				"app.go:38: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:39: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:42: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:43: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:44: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:45: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:46: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:47: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 			},
 		},
 		{
@@ -249,7 +249,7 @@ func setup() {
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 type Repo[T any] struct{}
@@ -277,7 +277,7 @@ func UnusedSecond(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErro
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func FirstUnregistered(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -294,10 +294,10 @@ func setupRoutes() {
 `,
 			},
 			want: []string{
-				"a_routes.go:9: unregistered gowuwu command FirstUnregistered",
-				"a_routes.go:18: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
-				"z_cmds.go:16: unregistered gowuwu command UnusedFetch",
-				"z_cmds.go:25: unregistered gowuwu command UnusedSecond",
+				"a_routes.go:9: unregistered origo command FirstUnregistered",
+				"a_routes.go:18: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"z_cmds.go:16: unregistered origo command UnusedFetch",
+				"z_cmds.go:25: unregistered origo command UnusedSecond",
 			},
 		},
 		{
@@ -308,7 +308,7 @@ func setupRoutes() {
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
@@ -319,17 +319,17 @@ func setup() {
 	v1.HTTP("GET /a").Command(cmd)
 	app.HTTP("/v2").Branch()
 	app.HTTP("/v3").CLI("v3").Branch()
-	//gowuwu:ignore unclosed: built by a plugin later
+	//origo:ignore unclosed: built by a plugin later
 	app.HTTP("GET /later")
-	app.HTTP("/v4").Branch() //gowuwu:ignore unclosed
-	app.HTTP("GET /still") //gowuwu:ignore unregistered
+	app.HTTP("/v4").Branch() //origo:ignore unclosed
+	app.HTTP("GET /still") //origo:ignore unregistered
 }
 `,
 			},
 			want: []string{
-				"app.go:15: discarded gowuwu branch (assign the result of .Branch() or chain from it)",
-				"app.go:16: discarded gowuwu branch (assign the result of .Branch() or chain from it)",
-				"app.go:20: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)",
+				"app.go:15: discarded origo branch (assign the result of .Branch() or chain from it)",
+				"app.go:16: discarded origo branch (assign the result of .Branch() or chain from it)",
+				"app.go:20: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 			},
 		},
 		{
@@ -340,7 +340,7 @@ func setup() {
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 type In struct{ Name string ` + "`json:\"name\"`" + ` }
@@ -423,7 +423,7 @@ func TestRunCLI(t *testing.T) {
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func Ping(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -450,7 +450,7 @@ func main() {
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -467,7 +467,7 @@ func main() {
 	if code := run(context.Background(), nil, dirtyDir, &dirtyErr); code != 1 {
 		t.Fatalf("dirty run exit code = %d, want 1 (stderr=%q)", code, dirtyErr.String())
 	}
-	want := "main.go:9: unregistered gowuwu command Orphan\nmain.go:15: unclosed gowuwu chain (missing .Command, .Branch, or .Handler)\n"
+	want := "main.go:9: unregistered origo command Orphan\nmain.go:15: unclosed origo chain (missing .Command, .Branch, or .Handler)\n"
 	if dirtyErr.String() != want {
 		t.Fatalf("dirty run stderr:\ngot:\n%s\nwant:\n%s", dirtyErr.String(), want)
 	}
@@ -508,7 +508,7 @@ import "C"
 import (
 	"context"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func Answer(context.Context, core.NoInput) (int, core.NoErrors) { return int(C.answer()), nil }
@@ -524,7 +524,7 @@ func main() {
 	if err != nil {
 		t.Fatalf("analyze: %v", err)
 	}
-	if len(diags) != 1 || diags[0].String() != "main.go:14: unregistered gowuwu command Orphan" {
+	if len(diags) != 1 || diags[0].String() != "main.go:14: unregistered origo command Orphan" {
 		t.Fatalf("diagnostics = %v", diags)
 	}
 }

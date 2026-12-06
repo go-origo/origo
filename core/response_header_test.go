@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 func TestResponseHeaderHelpers(t *testing.T) {

@@ -1,0 +1,10 @@
+---
+import rawData from '@/data/bench/latest.json';
+import type { BenchReport } from './types';
+import { toPublicBenchReport } from './publicData';
+import { PublicBenchmarks } from './public/PublicBenchmarks';
+
+const publicReport = toPublicBenchReport(rawData as BenchReport);
+---
+
+<PublicBenchmarks client:load report={publicReport} />

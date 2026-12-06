@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/cli"
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/cli"
+	"github.com/origo-go/origo/core"
 )
 
 func TestHelpOfHelp(t *testing.T) {

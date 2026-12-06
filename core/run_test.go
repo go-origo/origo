@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 type execChannel struct {
@@ -93,7 +93,7 @@ func (c *helpOnlyChannel) Help(_ channel.Key, args []string) bool {
 func TestRunPreservesUnrelatedCancellation(t *testing.T) {
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
-	os.Args = []string{"gowuwu-test"}
+	os.Args = []string{"origo-test"}
 	app := New(App{}, &execChannel{
 		testChannel: &testChannel{name: "http"},
 		serve:       func(context.Context) error { return context.Canceled },
@@ -104,10 +104,10 @@ func TestRunPreservesUnrelatedCancellation(t *testing.T) {
 }
 
 func TestRunSignalCancellation(t *testing.T) {
-	const env = "GOWUWU_TEST_RUN_SIGNAL"
+	const env = "ORIGO_TEST_RUN_SIGNAL"
 	if mode := os.Getenv(env); mode != "" {
 		unrelated := errors.New("shutdown failure")
-		os.Args = []string{"gowuwu-signal-test"}
+		os.Args = []string{"origo-signal-test"}
 		app := New(App{}, &execChannel{
 			testChannel: &testChannel{name: "http"},
 			serve: func(ctx context.Context) error {

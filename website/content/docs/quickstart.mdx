@@ -6,10 +6,10 @@ description: Run the same Go command from HTTP, the terminal, MCP, and a typed G
 ## Create a module
 
 ```bash
-mkdir hello-gowuwu
-cd hello-gowuwu
+mkdir hello-origo
+cd hello-origo
 go mod init example.com/hello
-go get github.com/gowuwu/gowuwu
+go get github.com/origo-go/origo
 ```
 
 ## Register a command
@@ -24,10 +24,10 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/gowuwu/gowuwu/cli"
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/mcp"
-	"github.com/gowuwu/gowuwu/web"
+	"github.com/origo-go/origo/cli"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/mcp"
+	"github.com/origo-go/origo/web"
 )
 
 type App struct{ core.Core[App] }
@@ -125,4 +125,4 @@ if err != nil {
 fmt.Println(out.Message)
 ```
 
-See [composition](/docs/core/composition) for middleware and branches, or browse the [todo app](https://github.com/gowuwu/gowuwu/tree/main/examples/todoapp) for a larger application with auth, persistence, and scheduled jobs.
+See [composition](/docs/core/composition) for middleware and branches, or browse the [todo app](https://github.com/origo-go/origo/tree/main/examples/todoapp) for a larger application with auth, persistence, and scheduled jobs.

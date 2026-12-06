@@ -158,4 +158,4 @@ formatters:
   settings:
     goimports:
       local-prefixes:
-        - github.com/gowuwu/gowuwu
+        - github.com/origo-go/origo

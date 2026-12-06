@@ -3,20 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>todoapp — gowuwu Playground</title>
+<title>todoapp — Origo Playground</title>
 <style>
   :root {
-    --bg: #0f172a;
-    --surface: #1e293b;
-    --surface-2: #0b1220;
-    --border: #334155;
-    --text: #e2e8f0;
-    --muted: #94a3b8;
-    --accent: #38bdf8;
-    --accent-hover: #0ea5e9;
-    --ok: #22c55e;
+    --bg: #081217;
+    --surface: #0e1e26;
+    --surface-2: #060e12;
+    --border: #1c3540;
+    --text: #eaf6f8;
+    --muted: #8cb1bc;
+    --accent: #69d7e4;
+    --accent-hover: #3bbcd0;
+    --ok: #2dd4bf;
     --warn: #f59e0b;
-    --err: #ef4444;
+    --err: #fb7185;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   }
@@ -163,7 +163,7 @@
   textarea { width: 100%; resize: vertical; min-height: 54px; }
   button {
     background: var(--accent);
-    color: #082f49;
+    color: #082f3a;
     border: none;
     border-radius: 6px;
     padding: 5px 10px;
@@ -279,7 +279,7 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">todoapp <small>gowuwu playground</small></div>
+    <div class="brand">todoapp <small>Origo playground</small></div>
     <div class="auth-bar">
       <label for="auth-token">Authorization</label>
       <input id="auth-token" type="text" placeholder="token (e.g. ada, root)" value="ada" style="width: 170px;">
@@ -401,7 +401,7 @@
           <input id="rel-confirm" style="width: 105px;" type="text" value="1.2.3" placeholder="confirmVersion">
           <input id="rel-channel" style="width: 90px;" type="text" value="stable" placeholder="channel">
           <input id="rel-slug" style="width: 120px;" type="text" value="v1-launch" placeholder="slug">
-          <input id="rel-color" style="width: 90px;" type="text" value="#38bdf8" placeholder="color">
+          <input id="rel-color" style="width: 90px;" type="text" value="#69d7e4" placeholder="color">
           <input id="rel-host" style="width: 140px;" type="text" value="api.example.com" placeholder="host">
         </div>
         <div class="row">
@@ -645,7 +645,7 @@
       document.getElementById("rel-confirm").value = "1.2.3";
       document.getElementById("rel-channel").value = "stable";
       document.getElementById("rel-slug").value = "v1-launch";
-      document.getElementById("rel-color").value = "#38bdf8";
+      document.getElementById("rel-color").value = "#69d7e4";
       document.getElementById("rel-host").value = "api.example.com";
       document.getElementById("rel-ip").value = "127.0.0.1";
       document.getElementById("rel-cidr").value = "10.0.0.0/8";

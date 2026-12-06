@@ -49,3 +49,145 @@ html>body[data-scroll-locked] {
     padding-block-start: 0;
     border-block-start: 0;
 }
+
+:root {
+    /* Origo Cyan scale anchored on #69D7E4 (origo-400) */
+    --origo-50: #ecfbfe;
+    --origo-100: #cff5f9;
+    --origo-200: #a4ebf3;
+    --origo-300: #82e1ec;
+    --origo-400: #69d7e4;
+    --origo-500: #3bbcd0;
+    --origo-600: #1d99ae;
+    --origo-700: #177a8d;
+    --origo-800: #156172;
+    --origo-900: #134e5e;
+    --origo-950: #082f3a;
+    --origo-sand: #f4dec7;
+    --origo-ink: #0a1f28;
+
+    /* Semantic brand tokens (light mode — WCAG AA contrast) */
+    --origo-brand: #69d7e4;
+    --origo-accent: #1d99ae;
+    --origo-ring-bg: #ecfbfe;
+    --origo-accent-soft: rgba(105, 215, 228, 0.22);
+    --origo-accent-ring: rgba(29, 153, 174, 0.28);
+
+    /* Fumadocs theme alignment */
+    --color-fd-primary: #177a8d;
+    --color-fd-primary-foreground: #ffffff;
+    --color-fd-ring: #3bbcd0;
+
+    /* Benchmark chart series */
+    --bench-series-origo: #1d99ae;
+    --bench-series-baseline: #71717a;
+    --bench-series-1: #059669;
+    --bench-series-2: #d97706;
+    --bench-series-3: #6366f1;
+    --bench-series-4: #e11d48;
+    --bench-series-5: #0284c7;
+    --bench-series-6: #ea580c;
+    --bench-grid: hsla(0, 0%, 50%, 0.16);
+    --bench-axis: hsl(0, 0%, 40%);
+}
+
+.dark {
+    /* Semantic brand tokens (dark mode — luminous #69D7E4) */
+    --origo-brand: #69d7e4;
+    --origo-accent: #69d7e4;
+    --origo-ring-bg: #0e222b;
+    --origo-accent-soft: rgba(105, 215, 228, 0.14);
+    --origo-accent-ring: rgba(105, 215, 228, 0.28);
+
+    /* Fumadocs theme alignment */
+    --color-fd-primary: #69d7e4;
+    --color-fd-primary-foreground: #082f3a;
+    --color-fd-ring: #69d7e4;
+
+    /* Benchmark chart series */
+    --bench-series-origo: #69d7e4;
+    --bench-series-baseline: #a1a1aa;
+    --bench-series-1: #34d399;
+    --bench-series-2: #fbbf24;
+    --bench-series-3: #818cf8;
+    --bench-series-4: #fb7185;
+    --bench-series-5: #38bdf8;
+    --bench-series-6: #fb923c;
+    --bench-grid: hsla(0, 0%, 70%, 0.14);
+    --bench-axis: hsl(0, 0%, 66%);
+}
+
+.origo-hero-stage {
+    position: relative;
+    width: 100%;
+    overflow-x: clip;
+}
+
+.origo-hero-stage::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+        radial-gradient(ellipse 68% 420px at 50% -40px, var(--origo-accent-soft), transparent 72%);
+}
+
+.origo-hero-stage::after {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 460px;
+    pointer-events: none;
+    background-image: radial-gradient(circle, var(--origo-accent-ring) 1px, transparent 1px);
+    background-size: 26px 26px;
+    -webkit-mask-image: radial-gradient(ellipse 56% 78% at 50% 18%, #000 0%, transparent 74%);
+    mask-image: radial-gradient(ellipse 56% 78% at 50% 18%, #000 0%, transparent 74%);
+    opacity: 0.65;
+}
+
+.origo-logo-aura {
+    position: relative;
+}
+
+.origo-logo-aura::before {
+    content: '';
+    position: absolute;
+    inset: -18px;
+    border-radius: 9999px;
+    background: radial-gradient(circle, rgba(105, 215, 228, 0.24) 0%, transparent 68%);
+    filter: blur(10px);
+    pointer-events: none;
+}
+
+.origo-card {
+    transition: border-color 180ms ease, background-color 180ms ease, transform 180ms ease;
+}
+
+.origo-card:hover {
+    border-color: var(--origo-accent-ring);
+}
+
+.origo-code-panel {
+    background: #091318;
+    border: 1px solid #1b313c;
+    color: #e4f4f7;
+}
+
+.origo-code-bar {
+    background: #0d1a21;
+    border-bottom: 1px solid #1b313c;
+}
+
+table.bench-table {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+}
+
+.bench-table :is(th, td) {
+    padding: 0.5rem 0.65rem;
+    vertical-align: middle;
+}
+
+.bench-table tbody tr:nth-child(even) {
+    background: transparent;
+}

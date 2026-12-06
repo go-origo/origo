@@ -16,6 +16,7 @@ const (
 	Reset  = "\x1b[0m"
 	Bold   = "\x1b[1m"
 	Dim    = "\x1b[2m"
+	Brand  = "\x1b[38;5;80m" // Origo cyan (#69D7E4 in ANSI 256)
 	Violet = "\x1b[38;5;99m"
 	Pink   = "\x1b[38;5;205m"
 	Cyan   = "\x1b[38;5;86m"

@@ -1,10 +1,17 @@
-# gowuwu
+<p align="center">
+  <img src="website/public/logo.svg" alt="Origo Gopher logo" width="112" height="112" />
+</p>
 
-**Write typed Go commands once and run them over HTTP (+ OpenAPI 3.1.0), CLI, MCP, WebSocket, gRPC, and direct Go `Call`.**
+# Origo
 
-`gowuwu` (`github.com/gowuwu/gowuwu/core`) builds Go commands with zero external dependencies. Each command is a Go function taking `(context.Context, Input)` and returning `(Output, core.Result[...])`. Call `Build()` once. It inspects struct tags and compiles input binding, resolver injection, middleware stacks, validation, JSON Schemas, and typed error translation into one execution pipeline shared across HTTP, CLI, MCP, WebSocket, gRPC, Cron, and `Call`.
+> *ŏrīgo, originis* (Latin) — origin, source, beginning.
+> **One origin. Every transport.**
 
-## Why gowuwu?
+**Write typed Go commands once and run them over HTTP (+ OpenAPI 3.1.0), CLI, MCP, WebSocket, gRPC, Cron, and direct Go `Call`.**
+
+`Origo` (`github.com/origo-go/origo/core`) builds Go commands with zero external dependencies. Each command is a Go function taking `(context.Context, Input)` and returning `(Output, core.Result[...])`. Call `Build()` once. It inspects struct tags and compiles input binding, resolver injection, middleware stacks, validation, JSON Schemas, and typed error translation into one execution pipeline shared across HTTP, CLI, MCP, WebSocket, gRPC, Cron, and `Call`.
+
+## Why Origo?
 
 Services end up wiring the same domain logic across multiple surfaces: REST routes with OpenAPI docs, an operator CLI, an MCP server for AI tools, scheduled jobs, and background workers running in-process. Write your domain commands once. Keep them in plain Go packages, separate from `web`, `cli`, `mcp`, `cron`, `ws`, and `grpc`.
 
@@ -12,14 +19,14 @@ Services end up wiring the same domain logic across multiple surfaces: REST rout
 - **Zero external runtime dependencies in the root module**: Built on the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`, `iter`, `slices`, `maps`).
 - **Compiled once at `Build()`**: Struct tags, resolver graphs, 41-rule validation trees, cron schedules, HTTP routes, OpenAPI 3.1.0 specs, and MCP tool schemas are checked and prebuilt when `Build()` runs.
 - **Fail-closed defaults**: Clients can never supply `ext:"..."` fields. JSON-accepting endpoints and tools reject unknown keys, while commands without JSON body fields and `NoInput` tools skip body decoding. Undeclared errors turn into safe `500` responses, mixed tagged and untagged outputs fail `Build()`, and extensions enforce global build rules with `Set` and `OnBuild`.
-- **Commands and transports only**: `gowuwu` owns commands and channels. Application resources (databases, queues, mailers) stay regular Go fields passed into your services or initialized on demand via `core.Lazy[T]`.
+- **Commands and transports only**: Origo owns commands and channels. Application resources (databases, queues, mailers) stay regular Go fields passed into your services or initialized on demand via `core.Lazy[T]`.
 
 ## Installation
 
 Requires **Go 1.27+** (developed with Go 1.27.4):
 
 ```bash
-go get github.com/gowuwu/gowuwu
+go get github.com/origo-go/origo
 ```
 
 ## Quick Start & Complete Example
@@ -32,10 +39,10 @@ See [`examples/todoapp`](examples/todoapp/main.go) for a working multi-channel e
 package app
 
 import (
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
-	"github.com/gowuwu/gowuwu/examples/todoapp/money"
-	"github.com/gowuwu/gowuwu/examples/todoapp/ops"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/examples/todoapp/auth"
+	"github.com/origo-go/origo/examples/todoapp/money"
+	"github.com/origo-go/origo/examples/todoapp/ops"
 )
 
 type App struct {
@@ -87,7 +94,7 @@ type NameTaken struct {
 func (e NameTaken) Error() string { return fmt.Sprintf("%q is taken", e.Name) }
 
 func (s *Service) Create(_ context.Context, in NewTodo) (Created, core.Err2[NoCredit, NameTaken]) {
-	// Plain Go domain logic, directly unit-testable without gowuwu.
+	// Plain Go domain logic, directly unit-testable without Origo.
 }
 ```
 
@@ -112,7 +119,7 @@ func main() {
 	admin := v1.HTTP("/admin").CLI("admin").MCP("admin").WithRole("admin").Branch()
 	admin.HTTP("DELETE /todos").CLI("delete-all").MCP("delete_all").Command(todo.DeleteAll)
 
-	// Pass create.Call directly to background queues without coupling them to gowuwu:
+	// Pass create.Call directly to background queues without coupling them to Origo:
 	// _, _ = create.Call(auth.WithUser(ctx, user), todos.NewTodo{Title: "Milk"})
 	_ = create
 
@@ -211,7 +218,7 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
   app.WS("todo.list").Command(listTodos)
   ```
 
-- **gRPC (`grpc`)**: Exposes unary commands with generated protobuf descriptors, metadata, optional reflection and health checks, TLS, and gzip. Unknown request fields fail with `InvalidArgument` unless `AllowUnknownFields` is set. Install the separate module with `go get github.com/gowuwu/gowuwu/grpc`.
+- **gRPC (`grpc`)**: Exposes unary commands with generated protobuf descriptors, metadata, optional reflection and health checks, TLS, and gzip. Unknown request fields fail with `InvalidArgument` unless `AllowUnknownFields` is set. Install the separate module with `go get github.com/origo-go/origo/grpc`.
 
   ```go
   app := core.New(core.App{}, grpc.New(grpc.Config{Reflection: true}))
@@ -225,8 +232,8 @@ Errors embed one of 8 public categories (`Invalid`, `Unauthenticated`, `Forbidde
 Development tasks run via [`Justfile`](Justfile):
 
 ```bash
-just check                # gofmt check, staticcheck, golangci-lint, go vet, go test, gowuwu-check
-just check-commands       # zero-dep cmd/gowuwu-check: unregistered commands, unclosed chains, discarded .Branch(), Go 1.27.4 Result returns
+just check                # gofmt check, staticcheck, golangci-lint, go vet, go test, origo-check
+just check-commands       # zero-dep cmd/origo-check: unregistered commands, unclosed chains, discarded .Branch(), Go 1.27.4 Result returns
 just openapi-codegen-check # dumps example OpenAPI spec and verifies openapi-typescript + tsc --noEmit
 just ci                   # full local CI parity: check gates, one -race run with coverage (+ coverage.html), build, non-optimized error identity test
 just bench                # measures command dispatch, input decoding, validation, and HTTP/CLI/MCP throughput & allocations

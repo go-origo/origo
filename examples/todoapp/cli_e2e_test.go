@@ -295,6 +295,6 @@ func TestTodoAppCLIE2E(t *testing.T) {
 			t.Fatalf("server exit: %v\n%s", err, lines.String())
 		}
 		banner := lines.String()
-		has(t, banner, "╭", "╰", "gowuwu", "Todos", "v0.4.0", "http://127.0.0.1:", "/openapi.json", "/docs", "MCP", "/mcp", "http, cli, mcp, cron")
+		has(t, banner, "╭", "╰", "origo", "Todos", "v0.4.0", "http://127.0.0.1:", "/openapi.json", "/docs", "MCP", "/mcp", "http, cli, mcp, cron")
 	})
 }

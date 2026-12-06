@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 func TestHandlerRegistrationAndRunRaw(t *testing.T) {

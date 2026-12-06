@@ -1,6 +1,6 @@
 version: 2
 
-project_name: gowuwu
+project_name: origo
 
 builds:
   - skip: true
@@ -47,7 +47,7 @@ changelog:
 
 release:
   github:
-    owner: gowuwu
-    name: gowuwu
+    owner: origo-go
+    name: origo
   draft: false
   prerelease: auto

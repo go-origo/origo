@@ -3,7 +3,7 @@ title: WebSocket (ws)
 description: Call commands over one persistent RFC 6455 connection, with concurrent calls, method discovery, compression, graceful shutdown, and typed errors.
 ---
 
-The `ws` package (`github.com/gowuwu/gowuwu/ws`) exposes every command with a `.WS(...)` address as a method on a single WebSocket connection. It is a zero-dependency RFC 6455 implementation and reuses the same pipeline as every other channel: middleware, resolvers, validation, and typed failures behave exactly as over HTTP.
+The `ws` package (`github.com/origo-go/origo/ws`) exposes every command with a `.WS(...)` address as a method on a single WebSocket connection. It is a zero-dependency RFC 6455 implementation and reuses the same pipeline as every other channel: middleware, resolvers, validation, and typed failures behave exactly as over HTTP.
 
 ## Setup
 
@@ -163,7 +163,7 @@ On a custom mux, `ws.Handler` closes with `1001` and cancels active calls when i
 - **Handshake**: `GET` with `Connection: Upgrade`, `Upgrade: websocket`, `Sec-WebSocket-Version: 13`, and a valid key. Anything else gets `426`, `400`, `405`, or `403` for a foreign `Origin`. Writers without HTTP hijacking support get `505` after the handshake headers pass validation.
 - **Close codes**: too big → `1009`, invalid UTF-8 in a text message or corrupt compressed data → `1007`, protocol violations (including RSV1 without negotiated compression) → `1002`, idle timeout or server shutdown → `1001`. A client close is echoed.
 
-Not supported yet: server push and compression context takeover. Streaming commands are on the [roadmap](https://github.com/gowuwu/gowuwu/blob/main/ROADMAP.md).
+Not supported yet: server push and compression context takeover. Streaming commands are on the [roadmap](https://github.com/origo-go/origo/blob/main/ROADMAP.md).
 
 ## Testing
 

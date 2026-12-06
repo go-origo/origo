@@ -10,11 +10,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/examples/todoapp/auth"
-	"github.com/gowuwu/gowuwu/examples/todoapp/todos"
-	"github.com/gowuwu/gowuwu/grpc"
-	"github.com/gowuwu/gowuwu/web"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/examples/todoapp/auth"
+	"github.com/origo-go/origo/examples/todoapp/todos"
+	"github.com/origo-go/origo/grpc"
+	"github.com/origo-go/origo/web"
 )
 
 type windowInput struct {

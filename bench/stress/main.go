@@ -1,4 +1,4 @@
-// Command stress runs a stateless gowuwu HTTP and Streamable HTTP MCP server
+// Command stress runs a stateless origo HTTP and Streamable HTTP MCP server
 // for load and stress benchmarking with tools such as oha.
 package main
 
@@ -10,12 +10,13 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/mcp"
-	"github.com/gowuwu/gowuwu/web"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/mcp"
+	"github.com/origo-go/origo/web"
 )
 
 type stressApp struct {
@@ -43,22 +44,71 @@ type jobMissing struct {
 	ID string `json:"id"`
 }
 
+type item struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+type largePayload struct {
+	Items []item `json:"items"`
+}
+
+type listIn struct {
+	N int `json:"n" http:"query=n" validate:"gte=1,lte=1000"`
+}
+
+type middlewareDepth struct{}
+
+func ping(context.Context, core.NoInput) (bool, core.NoErrors) { return true, nil }
+
+func countDepth(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	depth, _ := ctx.Value(middlewareDepth{}).(int)
+	return next(context.WithValue(ctx, middlewareDepth{}, depth+1))
+}
+
 func newStressApp(addr string, onReady func(string)) *stressApp {
 	app := core.New(
 		stressApp{},
 		web.New(web.Config{
 			Addr:                  addr,
-			Title:                 "gowuwu Stress",
+			Title:                 "Origo Stress",
 			Version:               "0.4.0",
 			DisableStartupMessage: true,
 			OnReady:               onReady,
 		}),
 		mcp.New(mcp.Config{
 			Path:    "/mcp",
-			Name:    "gowuwu-stress",
+			Name:    "origo-stress",
 			Version: "0.4.0",
 		}),
 	)
+	app.HTTP("GET /ping").Command(ping)
+	app.HTTP("POST /echo/large").Command(func(_ context.Context, in largePayload) (largePayload, core.NoErrors) {
+		return in, nil
+	})
+	app.HTTP("GET /list").Command(func(_ context.Context, in listIn) ([]item, core.NoErrors) {
+		items := make([]item, in.N)
+		for i := range items {
+			items[i] = item{ID: i, Name: "benchmark item"}
+		}
+		return items, nil
+	})
+	app.Resolver("job", func(_ context.Context, in jobGetIn) (string, core.NoErrors) {
+		return strings.ToUpper(in.ID), nil
+	})
+	app.HTTP("GET /mw/{id}").With(countDepth).With(countDepth).With(countDepth).With(countDepth).With(countDepth).
+		Command(func(ctx context.Context, in struct {
+			Job string `ext:"job"`
+		}) (struct {
+			Job   string `json:"job"`
+			Depth int    `json:"depth"`
+		}, core.NoErrors) {
+			depth, _ := ctx.Value(middlewareDepth{}).(int)
+			return struct {
+				Job   string `json:"job"`
+				Depth int    `json:"depth"`
+			}{in.Job, depth}, nil
+		})
 	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in jobGetIn) (jobPage, core.NoErrors) {
 		return jobPage(in), nil
 	})
@@ -76,6 +126,7 @@ func newStressApp(addr string, onReady func(string)) *stressApp {
 
 func run() error {
 	addr := flag.String("addr", "127.0.0.1:0", "HTTP listen address")
+	metricsAddr := flag.String("metrics-addr", "", "optional separate metrics listen address")
 	quiet := flag.Bool("quiet", true, "discard default slog output")
 	flag.Parse()
 
@@ -87,8 +138,20 @@ func run() error {
 	defer stop()
 	context.AfterFunc(ctx, stop)
 
+	var boundMetrics string
+	if *metricsAddr != "" {
+		server, listener, err := listenMetrics(*metricsAddr)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = server.Close() }()
+		boundMetrics = listener.Addr().String()
+	}
 	app := newStressApp(*addr, func(bound string) {
 		_, _ = fmt.Println(bound)
+		if boundMetrics != "" {
+			_, _ = fmt.Println(boundMetrics)
+		}
 	})
 	err := app.Exec(ctx)
 	if errors.Is(err, context.Canceled) {

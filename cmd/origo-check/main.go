@@ -1,4 +1,4 @@
-// Command gowuwu-check statically analyzes gowuwu applications for unregistered
+// Command origo-check statically analyzes origo applications for unregistered
 // commands and unclosed registration chains.
 package main
 
@@ -16,10 +16,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, dir string, stderr io.Writer) int {
-	fs := flag.NewFlagSet("gowuwu-check", flag.ContinueOnError)
+	fs := flag.NewFlagSet("origo-check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: gowuwu-check [packages...]")
+		_, _ = fmt.Fprintln(stderr, "usage: origo-check [packages...]")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -33,7 +33,7 @@ func run(ctx context.Context, args []string, dir string, stderr io.Writer) int {
 	}
 	diags, err := analyze(ctx, dir, patterns...)
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "gowuwu-check: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "origo-check: %v\n", err)
 		return 2
 	}
 	for _, d := range diags {

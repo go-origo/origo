@@ -14,7 +14,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	"github.com/gowuwu/gowuwu/core"
+	"github.com/origo-go/origo/core"
 )
 
 func TestShutdown(t *testing.T) {

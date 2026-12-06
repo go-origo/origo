@@ -1,6 +1,6 @@
 package cli
 
-import "github.com/gowuwu/gowuwu/internal/term"
+import "github.com/origo-go/origo/internal/term"
 
 // Color specifies a terminal color using hex ("#RRGGBB" or "#RGB"), an ANSI 256
 // palette index ("0" to "255"), or a raw SGR escape sequence.
@@ -25,23 +25,23 @@ type ColorScheme struct {
 	SuggestCmd  Color
 }
 
-// DefaultColorScheme returns the built-in adaptive color scheme inspired by Charmbracelet Fang.
+// DefaultColorScheme returns the built-in adaptive Origo color scheme anchored on #69D7E4.
 // When ld is nil, dark-background colors are selected.
 func DefaultColorScheme(ld LightDarkFunc) ColorScheme {
 	if ld == nil {
 		ld = func(_, dark Color) Color { return dark }
 	}
 	return ColorScheme{
-		Title:       ld("57", "99"),
-		Subtitle:    ld("30", "86"),
-		Command:     ld("57", "99"),
+		Title:       ld("30", "80"),
+		Subtitle:    ld("24", "117"),
+		Command:     ld("30", "80"),
 		Flag:        ld("30", "86"),
 		FlagType:    ld("130", "214"),
 		Required:    ld("162", "205"),
 		Muted:       ld("241", "245"),
 		Border:      ld("248", "240"),
 		SuggestHead: ld("130", "214"),
-		SuggestCmd:  ld("30", "86"),
+		SuggestCmd:  ld("30", "80"),
 	}
 }
 

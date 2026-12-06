@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/internal/term"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/internal/term"
 )
 
 func TestFormatListenURL(t *testing.T) {
@@ -53,7 +53,7 @@ func TestStartupBannerRenderAndServe(t *testing.T) {
 	}
 
 	got := out.String()
-	for _, want := range []string{"╭", "╰", "gowuwu", "Todos", "v0.4.0", "http://" + bound, "/openapi.json", "/docs", "Channels", "http", "Runtime", "Handlers 1"} {
+	for _, want := range []string{"╭", "╰", "◎", "origo", "Todos", "v0.4.0", "http://" + bound, "/openapi.json", "/docs", "Channels", "http", "Runtime", "Handlers 1"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("startup banner missing %q:\n%s", want, got)
 		}
@@ -63,7 +63,7 @@ func TestStartupBannerRenderAndServe(t *testing.T) {
 	srv.mounts = []mountedRoute{{label: "MCP", path: "/mcp"}}
 	srv.channels = []string{"http", "cli", "mcp", "cron"}
 	colored := srv.startupBanner("[::]:8080", true)
-	for _, want := range []string{term.Violet, term.Green, term.Cyan, term.Pink, "MCP", "http, cli, mcp, cron", "http://127.0.0.1:8080", "([::]:8080)"} {
+	for _, want := range []string{term.Brand, term.Green, term.Cyan, term.Pink, "MCP", "http, cli, mcp, cron", "http://127.0.0.1:8080", "([::]:8080)"} {
 		if !strings.Contains(colored, want) {
 			t.Fatalf("colored banner missing %q:\n%s", want, colored)
 		}

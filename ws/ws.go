@@ -38,8 +38,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 // Config configures the WebSocket channel. Zero values select the defaults.

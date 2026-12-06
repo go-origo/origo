@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/web"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/web"
 )
 
 type echoIn struct {
@@ -582,10 +582,10 @@ func TestMethodsList(t *testing.T) {
 }
 
 func TestSubprotocols(t *testing.T) {
-	srv := newTestServer(t, Config{Subprotocols: []string{"v2.gowuwu", "v1.gowuwu"}})
+	srv := newTestServer(t, Config{Subprotocols: []string{"v2.origo", "v1.origo"}})
 	for _, tc := range []struct{ offer, want string }{
-		{"v1.gowuwu, v2.gowuwu", "v2.gowuwu"}, // the server's preference wins
-		{"other, v1.gowuwu", "v1.gowuwu"},
+		{"v1.origo, v2.origo", "v2.origo"}, // the server's preference wins
+		{"other, v1.origo", "v1.origo"},
 		{"other", ""},
 		{"", ""},
 	} {

@@ -28,8 +28,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 const (
@@ -47,7 +47,7 @@ type Config struct {
 	Out io.Writer // default: os.Stdout
 	// Path mounts MCP on the web server's mux. Empty means "do not mount".
 	Path string
-	// Name and Version are reported in serverInfo. Defaults: "gowuwu" and "0.4.0".
+	// Name and Version are reported in serverInfo. Defaults: "origo" and "0.4.0".
 	Name, Version string
 	// AllowedOrigins lists additional permitted HTTP origins.
 	AllowedOrigins []string
@@ -93,7 +93,7 @@ func New(cfg Config) *Server {
 		cfg.Out = os.Stdout
 	}
 	if cfg.Name == "" {
-		cfg.Name = "gowuwu"
+		cfg.Name = "origo"
 	}
 	if cfg.Version == "" {
 		cfg.Version = "0.4.0"

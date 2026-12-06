@@ -1,8 +1,8 @@
-// Package channel defines internal transport contracts shared between core gowuwu
+// Package channel defines internal transport contracts shared between core origo
 // and its first-party channel packages (web, cli, mcp).
 //
 // Because it lives under internal/, external packages cannot import it or
-// construct a channel.Key, keeping the Channel interface sealed to gowuwu.
+// construct a channel.Key, keeping the Channel interface sealed to origo.
 package channel
 
 import (
@@ -22,7 +22,7 @@ import (
 )
 
 // Key is an unforgeable capability token required by methods that only
-// first-party gowuwu channels may implement or invoke.
+// first-party origo channels may implement or invoke.
 type Key struct{}
 
 // Raw carries a single input field value as received by a channel:
@@ -84,7 +84,7 @@ const (
 	Output
 	// Error marks payload/header fields inside Failure error structs.
 	Error
-	// ErrorStatus marks the embedded gowuwu category field inside Failure error structs.
+	// ErrorStatus marks the embedded origo category field inside Failure error structs.
 	ErrorStatus
 )
 

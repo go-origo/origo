@@ -12,9 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/mcp"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/mcp"
 )
 
 type node struct {
@@ -185,7 +185,7 @@ func TestInitializeAndPing(t *testing.T) {
 		t.Fatalf("ping = %s", w.Body)
 	}
 	w = post(httpServer(t, mcp.Config{}), initReq)
-	if !strings.Contains(w.Body.String(), `"name":"gowuwu"`) || !strings.Contains(w.Body.String(), `"version":"0.4.0"`) {
+	if !strings.Contains(w.Body.String(), `"name":"origo"`) || !strings.Contains(w.Body.String(), `"version":"0.4.0"`) {
 		t.Fatalf("defaults: %s", w.Body)
 	}
 }

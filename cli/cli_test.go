@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gowuwu/gowuwu/cli"
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/mcp"
+	"github.com/origo-go/origo/cli"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/mcp"
 )
 
 // stubChannel lets a command exist without a CLI address.

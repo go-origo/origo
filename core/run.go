@@ -10,7 +10,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 // What a channel can also do. Every method asks for a Key, so only channels can have them.
@@ -94,7 +94,7 @@ func (c *Core[S]) Exec(ctx context.Context, args ...string) error {
 				return nil
 			}
 		}
-		return errors.New("gowuwu: nothing to serve: use a command, or pass web.New to New")
+		return errors.New("origo: nothing to serve: use a command, or pass web.New to New")
 	case 1:
 		return servers[0].Serve(k, ctx)
 	default:
@@ -115,7 +115,7 @@ func (c *Core[S]) Exec(ctx context.Context, args ...string) error {
 					if serveCtx.Err() != nil {
 						return
 					}
-					err = fmt.Errorf("gowuwu: server %T stopped before shutdown", srv)
+					err = fmt.Errorf("origo: server %T stopped before shutdown", srv)
 				}
 				causedBySibling := siblingFailed && ctx.Err() == nil && onlyCanceled(err)
 				if !causedBySibling {

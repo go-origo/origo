@@ -7,13 +7,13 @@ export function withBase(path: string): string {
   return rawBase ? `${rawBase}${path}` : path;
 }
 
-export const appName = 'gowuwu';
+export const appName = 'Origo';
 export const docsRoute = withBase('/docs');
 export const docsImageRoute = withBase('/og/docs');
 
 export const gitConfig = {
-  user: 'gowuwu',
-  repo: 'gowuwu',
+  user: 'origo-go',
+  repo: 'origo',
   branch: 'main',
 };
 

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/gowuwu/gowuwu/internal/channel"
+	"github.com/origo-go/origo/internal/channel"
 )
 
 // Command is a registered operation with a typed input and output.
@@ -29,7 +29,7 @@ func (c *Command[I, O]) Info() *Info { return c.info }
 // error and replaces ext fields with their resolved values.
 func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 	if !c.info.s.done.Load() {
-		return out, fmt.Errorf("gowuwu: %s: Call needs Build first", c.info.At)
+		return out, fmt.Errorf("origo: %s: Call needs Build first", c.info.At)
 	}
 	if err := c.info.s.buildErr; err != nil {
 		return out, err
@@ -255,7 +255,7 @@ func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(co
 		return err
 	}
 	if !callState.cmdCompleted {
-		return errors.New("gowuwu: middleware returned success without completing the command")
+		return errors.New("origo: middleware returned success without completing the command")
 	}
 	return nil
 }
@@ -466,7 +466,7 @@ func nextAt(index int) Next {
 	return func(ctx context.Context) error {
 		frame, ok := ctx.Value(stepKey{}).(*stepFrame)
 		if !ok || frame.index != index {
-			return errors.New("gowuwu: next() needs the middleware context or a context derived from it")
+			return errors.New("origo: next() needs the middleware context or a context derived from it")
 		}
 		c := frame.call
 		var active *atomic.Bool
@@ -476,13 +476,13 @@ func nextAt(index int) Next {
 			active = &c.extraActive[index-len(c.stepActive)]
 		}
 		if !active.CompareAndSwap(false, true) {
-			return errors.New("gowuwu: concurrent next() calls are not supported")
+			return errors.New("origo: concurrent next() calls are not supported")
 		}
 		defer active.Store(false)
 		frame.mu.Lock()
 		defer frame.mu.Unlock()
 		if frame.closed {
-			return errors.New("gowuwu: next() called after middleware returned")
+			return errors.New("origo: next() called after middleware returned")
 		}
 		return c.step(ctx, index+1)
 	}

@@ -1,4 +1,4 @@
-# Task runner for github.com/gowuwu/gowuwu
+# Task runner for github.com/origo-go/origo
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 # List available recipes.
@@ -36,6 +36,77 @@ bench:
     go test -run='^$' -bench=. -benchmem ./...
     go -C grpc test -run='^$' -bench=. -benchmem ./...
     go -C examples/grpcapp test -run='^$' -bench=. -benchmem ./...
+
+[doc("Measure startup, microbenchmarks, and HTTP/MCP workloads and write a JSON report.")]
+[group("Testing")]
+[positional-arguments]
+bench-report *args:
+    go run ./bench/runner "$@"
+
+[doc("Generate a short benchmark report for an end-to-end smoke test.")]
+[group("Testing")]
+bench-quick:
+    just bench-report -warmup 1s -duration 2s -runs 2 -micro-count 1 -micro-time 300ms -scaling 1,32 -scaling-duration 2s -scaling-runs 2
+
+[doc("Copy the latest benchmark report into the documentation site.")]
+[group("Testing")]
+bench-publish:
+    mkdir -p website/src/data/bench
+    cp bench/results/latest.json website/src/data/bench/latest.json
+
+[doc("Check Linux host readiness for reproducible benchmarking.")]
+[group("Testing")]
+bench-check:
+    ./bench/scripts/check-env.sh
+
+[doc("Verify endpoint contract parity across all competitor servers.")]
+[group("Testing")]
+bench-competitors-test:
+    go -C bench/competitors test -v ./...
+
+[doc("Run the full multi-framework benchmark suite across origo and 6 rivals.")]
+[group("Testing")]
+[positional-arguments]
+bench-competitors *args:
+    go run ./bench/runner -frameworks all "$@"
+
+[doc("Run a quick multi-framework smoke benchmark across origo and 6 rivals.")]
+[group("Testing")]
+[positional-arguments]
+bench-competitors-quick *args:
+    go run ./bench/runner -frameworks all -warmup 1s -duration 2s -runs 2 -scaling 1,32 -scaling-duration 2s -scaling-runs 2 -skip-micro "$@"
+
+[doc("Compare HEAD and a base revision with benchstat and gate sec/op regressions.")]
+[group("Testing")]
+[positional-arguments]
+bench-compare base="main":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    base_commit=$(git rev-parse --verify --end-of-options "$1^{commit}")
+    tmpdir=$(mktemp -d)
+    cleanup() {
+        git worktree remove "$tmpdir/base" 2>/dev/null || true
+        git worktree remove "$tmpdir/head" 2>/dev/null || true
+        rm -rf "$tmpdir"
+    }
+    trap cleanup EXIT
+    git worktree add --detach "$tmpdir/base" "$base_commit"
+    git worktree add --detach "$tmpdir/head" HEAD
+
+    # Interleave base/head rounds so CPU frequency and thermal drift hit both sides equally.
+    for _ in $(seq 1 10); do
+        for side in base head; do
+            checkout="$tmpdir/$side"
+            go -C "$checkout" test -run='^$' -bench=. -benchmem -count=1 ./... >> "$tmpdir/$side.txt"
+            if [ -f "$checkout/grpc/go.mod" ]; then
+                go -C "$checkout/grpc" test -run='^$' -bench=. -benchmem -count=1 ./... >> "$tmpdir/$side.txt"
+            fi
+        done
+    done
+
+    mkdir -p bench/results
+    go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261117185222-4febdb082b2c -format csv "$tmpdir/base.txt" "$tmpdir/head.txt" | tee bench/results/benchstat.csv
+    go run ./bench/runner check-benchstat bench/results/benchstat.csv
 
 [doc("Run HTTP/MCP stress tests against bench/stress using oha (max throughput).")]
 [group("Testing")]
@@ -191,10 +262,10 @@ ci: fmt-check staticcheck lint vet check-commands test-cover build
     go -C grpc test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
     go -C examples/grpcapp test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
-[doc("Run gowuwu static command and chain analyzer across all packages.")]
+[doc("Run origo static command and chain analyzer across all packages.")]
 [group("Quality")]
 check-commands:
-    go run ./cmd/gowuwu-check ./...
+    go run ./cmd/origo-check ./...
 
 [doc("Export OpenAPI 3.1.0 from todoapp and verify real TypeScript client codegen via openapi-typescript.")]
 [group("Testing")]
@@ -207,7 +278,7 @@ openapi-codegen-check:
     fi
     tmpdir=$(mktemp -d)
     trap 'rm -rf "$tmpdir"' EXIT
-    GOWUWU_DUMP_OPENAPI="$tmpdir/openapi.json" go test -count=1 -run '^TestOpenAPI$' ./examples/todoapp >/dev/null
+    ORIGO_DUMP_OPENAPI="$tmpdir/openapi.json" go test -count=1 -run '^TestOpenAPI$' ./examples/todoapp >/dev/null
     bunx openapi-typescript "$tmpdir/openapi.json" -o "$tmpdir/api.d.ts"
     cat <<'EOF' > "$tmpdir/client.ts"
     import type { paths, operations } from "./api";

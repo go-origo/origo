@@ -1,4 +1,4 @@
-module github.com/gowuwu/gowuwu
+module github.com/origo-go/origo
 
 go 1.27
 

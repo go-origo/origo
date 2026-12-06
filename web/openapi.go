@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gowuwu/gowuwu/core"
-	"github.com/gowuwu/gowuwu/internal/channel"
-	"github.com/gowuwu/gowuwu/openapi"
+	"github.com/origo-go/origo/core"
+	"github.com/origo-go/origo/internal/channel"
+	"github.com/origo-go/origo/openapi"
 )
 
 func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) {

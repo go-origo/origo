@@ -4,7 +4,7 @@ Standalone minimal reproducer for the Go 1.27.4 compiler bug documented in [ADR-
 
 ## Background
 
-`gowuwu` encodes declared command and middleware error sets in return types using a parameterized interface (`core/errors.go`):
+`origo` encodes declared command and middleware error sets in return types using a parameterized interface (`core/errors.go`):
 
 ```go
 type Result[L failures] interface{ error }
