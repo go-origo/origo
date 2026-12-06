@@ -182,11 +182,11 @@ echo "    Logging output to $log_file"
 go run ./bench/runner "${runner_args[@]}" 2>&1 | tee "$log_file"
 
 if [ "$PUBLISH" -eq 1 ]; then
+  if ! command -v bun >/dev/null 2>&1; then
+    echo "error: bun not found in PATH" >&2
+    exit 1
+  fi
   echo "==> Publishing latest report and rebuilding website..."
   just bench-publish
-  if command -v bun >/dev/null 2>&1; then
-    just docs-build
-  else
-    npm --prefix website run build
-  fi
+  just docs-build
 fi

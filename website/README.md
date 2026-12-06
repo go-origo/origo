@@ -2,12 +2,12 @@
 
 This is an Astro application generated with [Create Fumadocs](https://github.com/fuma-nama/fumadocs).
 
-Run development server:
+Install dependencies and run the development server with Bun:
 
 ```bash
-npm run dev
-# or
-pnpm dev
-# or
-yarn dev
+bun install
+bun run dev
+# Type-check & production build
+bun run types:check
+bun run build
 ```
