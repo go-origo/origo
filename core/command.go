@@ -34,21 +34,27 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 	if err := c.info.s.buildErr; err != nil {
 		return out, err
 	}
-	return c.run(ctx, source{own: reflect.ValueOf(in)}, c.info.views[""])
+	v := c.info.views[""]
+	var src source
+	if !c.info.input.isEmpty || len(v.mws) != 0 || len(v.ext) != 0 {
+		src.own = reflect.ValueOf(in)
+	}
+	return c.run(ctx, src, v)
 }
 
 // View describes the inputs and errors visible to one channel.
 type View struct {
-	Fields  []Field
-	Outside []Outside
-	Errors  []*Error
-	ext     []resolverKey
-	slots   map[*resolver]int
-	errMap  map[reflect.Type]*Error
-	mws     []*middleware
-	nexts   []Next
-	copies  map[reflect.Type][]fieldCopy
-	running any
+	Fields       []Field
+	Outside      []Outside
+	Errors       []*Error
+	ext          []resolverKey
+	slots        map[*resolver]int
+	errMap       map[reflect.Type]*Error
+	mws          []*middleware
+	nexts        []Next
+	copies       map[reflect.Type][]fieldCopy
+	running      any
+	directBodyOK bool
 }
 
 // UsesExt reports whether a resolver is used by this view.
@@ -115,7 +121,7 @@ func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
 			return
 		}
 		state := validationState{zeroInput: p}
-		p.channels[ch].check(reflect.Zero(p.typ), &state)
+		p.channel(ch).check(reflect.Zero(p.typ), &state)
 		if len(state.bad) != 0 {
 			errs = append(errs, fmt.Errorf("%v: %w", p.typ, validationErrors(c, state.bad...)))
 		}
@@ -187,7 +193,7 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		if err := fillInput(ctx, src, c, &in, info.input); err != nil {
 			return zero, err
 		}
-		if check := src.req.CheckEmpty; check != nil && !info.input.channels[src.channel].hasNormal {
+		if check := src.req.CheckEmpty; check != nil && !info.input.channel(src.channel).hasNormal {
 			if err := check(); err != nil {
 				return zero, err
 			}
@@ -204,43 +210,75 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		out, failed := f(ctx, in)
 		return out, failed
 	}
-	cmd.run = func(ctx context.Context, src source, v View) (out O, err error) {
-		err = info.runPipeline(ctx, src, v, func(ctx context.Context, src source, c *call) error {
-			var failed error
-			out, failed = execute(ctx, src, c)
-			return failed
-		})
-		if err != nil {
-			var zero O
-			return zero, err
-		}
-		return out, nil
+	cmd.run = func(ctx context.Context, src source, v View) (O, error) {
+		return runTyped(ctx, info, src, v, execute)
 	}
 	info.run = func(ctx context.Context, src source, v View) (any, error) { return cmd.run(ctx, src, v) }
 	n.cmds = append(n.cmds, info)
 	return cmd
 }
 
-func publicContext(ctx context.Context, c *Info, ch string, v View) context.Context {
-	running := v.running
-	if running == nil {
-		running = Running{ch, c}
+type runCtxKey struct{}
+
+type runCtx struct {
+	context.Context
+	running  Running
+	sink     channel.ResponseHeaderSink
+	headerFn func(string, string, bool)
+}
+
+func (r *runCtx) Value(key any) any {
+	switch key.(type) {
+	case runCtxKey:
+		return r
+	case currentKey:
+		return r.running
+	case responseHeaderSinkKey:
+		if r.sink == nil {
+			return nil
+		}
+		return r.sink
+	case responseHeaderKey:
+		if r.headerFn == nil {
+			return nil
+		}
+		return r.headerFn
 	}
-	return context.WithValue(ctx, currentKey{}, running)
+	return r.Context.Value(key)
 }
 
 func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request, v View) context.Context {
-	ctx = publicContext(ctx, c, ch, v)
-	return context.WithValue(ctx, responseHeaderKey{}, req.ResponseHeader)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	running, ok := v.running.(Running)
+	if !ok {
+		running = Running{ch, c}
+	}
+	return &runCtx{
+		Context:  ctx,
+		running:  running,
+		sink:     req.ResponseHeaderSink,
+		headerFn: req.ResponseHeader,
+	}
 }
 
-func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(context.Context, source, *call) error) (err error) {
+func runTyped[O any](ctx context.Context, c *Info, src source, v View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
 	ctx = withRunContext(ctx, c, src.channel, src.req, v)
 	src.origin = c
 	if len(v.mws) == 0 && len(v.ext) == 0 {
 		defer recoverCall(&err)
-		return exec(ctx, src, nil)
+		out, err = execute(ctx, src, nil)
+		if err != nil {
+			var zero O
+			return zero, err
+		}
+		return out, nil
 	}
+	return runPipelineTyped(ctx, src, v, execute)
+}
+
+func runPipelineTyped[O any](ctx context.Context, src source, v View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
 	callState := &call{src: src, copies: v.copies, resolverSlots: v.slots, mws: v.mws, nexts: v.nexts}
 	if n := len(v.ext) - len(callState.slots); n > 0 {
 		callState.extraSlots = make([]resolverSlot, n)
@@ -248,16 +286,23 @@ func (c *Info) runPipeline(ctx context.Context, src source, v View, exec func(co
 	if n := len(callState.mws) - len(callState.stepActive); n > 0 {
 		callState.extraActive = make([]atomic.Bool, n)
 	}
-	callState.execute = func(ctx context.Context) error {
-		return exec(ctx, callState.src, callState)
+	if n := len(callState.mws) - len(callState.stepFrames); n > 0 {
+		callState.extraFrames = make([]stepFrame, n)
 	}
-	if err := callState.step(ctx, 0); err != nil {
-		return err
+	callState.execute = func(ctx context.Context) error {
+		var failed error
+		out, failed = execute(ctx, callState.src, callState)
+		return failed
+	}
+	if err = callState.step(ctx, 0); err != nil {
+		var zero O
+		return zero, err
 	}
 	if !callState.cmdCompleted {
-		return errors.New("origo: middleware returned success without completing the command")
+		var zero O
+		return zero, errors.New("origo: middleware returned success without completing the command")
 	}
-	return nil
+	return out, nil
 }
 
 func recoverCall(err *error) {
@@ -297,14 +342,14 @@ func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel
 	if !ok || ch == "" {
 		return Internal
 	}
-	err := c.runPipeline(ctx, source{channel: ch, req: req}, v, func(ctx context.Context, _ source, _ *call) error {
+	_, err := runTyped(ctx, c, source{channel: ch, req: req}, v, func(ctx context.Context, _ source, _ *call) (struct{}, error) {
 		if fn != nil {
 			fn(ctx)
 		}
-		return nil
+		return struct{}{}, nil
 	})
 	if err != nil {
-		return c.public(publicContext(ctx, c, ch, v), err, req.OnRawError)
+		return c.public(ctx, ch, v, err, req.OnRawError)
 	}
 	return nil
 }
@@ -318,9 +363,9 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	if !ok || ch == "" {
 		return nil, Internal
 	}
-	out, err := c.run(ctx, source{channel: ch, req: req}, v)
+	out, err := c.run(ctx, source{channel: ch, req: req, directBody: v.directBodyOK}, v)
 	if err != nil {
-		return nil, c.public(publicContext(ctx, c, ch, v), err, req.OnRawError)
+		return nil, c.public(ctx, ch, v, err, req.OnRawError)
 	}
 	return out, nil
 }
@@ -376,6 +421,15 @@ type Running struct {
 
 // Current returns the invocation associated with ctx, if any.
 func Current(ctx context.Context) Running {
+	if ctx == nil {
+		return Running{}
+	}
+	if rc, ok := ctx.(*runCtx); ok {
+		return rc.running
+	}
+	if rc, ok := ctx.Value(runCtxKey{}).(*runCtx); ok && rc != nil {
+		return rc.running
+	}
 	c, _ := ctx.Value(currentKey{}).(Running)
 	return c
 }
@@ -398,6 +452,8 @@ type call struct {
 	nexts         []Next
 	stepActive    [8]atomic.Bool
 	extraActive   []atomic.Bool
+	stepFrames    [8]stepFrame
+	extraFrames   []stepFrame
 	execute       Next
 	cmdCompleted  bool
 }
@@ -501,7 +557,22 @@ func (c *call) step(ctx context.Context, index int) (err error) {
 		c.cmdCompleted = err == nil
 		return err
 	}
-	frame := &stepFrame{Context: ctx, call: c, index: index}
+	var frame *stepFrame
+	if index < len(c.stepFrames) {
+		frame = &c.stepFrames[index]
+	} else {
+		frame = &c.extraFrames[index-len(c.stepFrames)]
+	}
+	if frame.call != nil {
+		frame.mu.Lock()
+		frame.Context = ctx
+		frame.closed = false
+		frame.mu.Unlock()
+	} else {
+		frame.Context = ctx
+		frame.call = c
+		frame.index = index
+	}
 	defer func() {
 		frame.mu.Lock()
 		frame.closed = true
@@ -544,6 +615,24 @@ func (c *Info) plan() error {
 			}
 		}
 		errs = append(errs, p.input(c.input), p.declare(c.failed))
+		directBodyOK := c.input != nil && c.input.directJSON
+		if directBodyOK {
+			for _, m := range p.view.mws {
+				if m.input != nil && m.input.channel(ch).hasNormal {
+					directBodyOK = false
+					break
+				}
+			}
+		}
+		if directBodyOK {
+			for _, key := range p.view.ext {
+				if r := c.s.resolvers[key]; r != nil && r.input != nil && r.input.channel(ch).hasNormal {
+					directBodyOK = false
+					break
+				}
+			}
+		}
+		p.view.directBodyOK = directBodyOK
 		if ch == "http" {
 			errs = append(errs, c.checkHTTP(p.view))
 		}

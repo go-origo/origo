@@ -25,14 +25,22 @@ import (
 // first-party origo channels may implement or invoke.
 type Key struct{}
 
+// ResponseHeaderSink records response headers without allocating a per-request closure.
+type ResponseHeaderSink interface {
+	WriteResponseHeader(name, value string, add bool)
+}
+
 // Raw carries a single input field value as received by a channel:
-// either raw JSON bytes (JSON body / MCP arguments / CLI non-textual flag)
+// either raw JSON bytes (JSON body / MCP arguments / CLI non-textual flag),
 // one or more plain text strings (query, path, header, cookie, CLI args),
+// a single unboxed text string (when HasSingle is true),
 // or a value already decoded into the declared Go field type.
 type Raw struct {
-	JSON  []byte
-	Text  []string
-	Value reflect.Value
+	JSON      []byte
+	Text      []string
+	Value     reflect.Value
+	Single    string
+	HasSingle bool
 }
 
 // Request supplies input values and transport hooks for a single command invocation from a channel.
@@ -41,6 +49,8 @@ type Request struct {
 	OnRawError func(error)
 	// Read retrieves a normal input field by its canonical json name.
 	Read func(field string) (Raw, bool, error)
+	// ReadBody lazily returns raw JSON object bytes when all inputs come from the JSON body.
+	ReadBody func() ([]byte, error)
 	// CheckEmpty checks unused input after middleware and resolvers have run.
 	CheckEmpty func() error
 	// Outside retrieves values bound exclusively from transport-specific
@@ -48,6 +58,8 @@ type Request struct {
 	Outside func(kind, name string) ([]string, bool)
 	// ResponseHeader sets or appends a response header when supported by the channel.
 	ResponseHeader func(name, value string, add bool)
+	// ResponseHeaderSink is an optional allocation-free sink preferred over ResponseHeader when non-nil.
+	ResponseHeaderSink ResponseHeaderSink
 	// Confirm prompts the user for interactive confirmation before executing the command.
 	Confirm func(prompt string) error
 }

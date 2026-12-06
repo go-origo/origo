@@ -265,10 +265,11 @@ func textType(t reflect.Type, path []reflect.Type, element bool) bool {
 }
 
 type source struct {
-	origin  *Info
-	channel string
-	req     channel.Request
-	own     reflect.Value
+	origin     *Info
+	channel    string
+	req        channel.Request
+	own        reflect.Value
+	directBody bool
 }
 
 type inTransformer interface{ InTransform(context.Context) error }
@@ -279,10 +280,54 @@ type inputPlan struct {
 	typ            reflect.Type
 	fields         []Field
 	resolvers      []inputResolver
+	channelArr     [7]inputChannel
+	extraChannels  map[string]inputChannel
 	channels       map[string]inputChannel
+	fieldSet       *FieldSet
 	hasInTransform bool
 	hasValidate    bool
 	isEmpty        bool
+	directJSON     bool
+}
+
+func channelIndex(ch string) int {
+	switch ch {
+	case "":
+		return 0
+	case "http":
+		return 1
+	case "cli":
+		return 2
+	case "mcp":
+		return 3
+	case "cron":
+		return 4
+	case "ws":
+		return 5
+	case "grpc":
+		return 6
+	default:
+		return -1
+	}
+}
+
+func (p *inputPlan) channel(ch string) inputChannel {
+	if i := channelIndex(ch); i >= 0 {
+		return p.channelArr[i]
+	}
+	return p.extraChannels[ch]
+}
+
+func (p *inputPlan) setChannel(ch string, ic inputChannel) {
+	if i := channelIndex(ch); i >= 0 {
+		p.channelArr[i] = ic
+	} else {
+		if p.extraChannels == nil {
+			p.extraChannels = map[string]inputChannel{}
+		}
+		p.extraChannels[ch] = ic
+	}
+	p.channels[ch] = ic
 }
 
 type inputResolver struct {
@@ -302,6 +347,7 @@ type fieldSource struct {
 	outside, target string
 	shown, want     string
 	setText         textSetter
+	setSingle       singleSetter
 }
 
 func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
@@ -335,18 +381,80 @@ func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
 		if !own && f.Name != "" && channel.IsOutside(f.Tag) {
 			errs = append(errs, fmt.Errorf("%v.%s: a middleware or resolver header, cookie or flag cannot also have json", t, f.Name))
 		}
-		sources = append(sources, fieldSource{field: f, want: "must be " + describe(f.Type), setText: compileText(f.Type, nil)})
+		setText, setSingle := compileTextSetters(f.Type, nil)
+		sources = append(sources, fieldSource{field: f, want: "must be " + describe(f.Type), setText: setText, setSingle: setSingle})
 		v, err := s.compileFieldValidation(t, *f, nested)
 		errs = append(errs, err)
 		validation = append(validation, v)
 	}
-	for _, ch := range append([]string{""}, channel.Names...) {
-		p.channels[ch] = compileInputChannel(ch, sources, validation)
+	p.setChannel("", compileInputChannel("", sources, validation))
+	for _, ch := range channel.Names {
+		p.setChannel(ch, compileInputChannel(ch, sources, validation))
 	}
 	// A typed Call can carry private or JSON-ignored state even when there are no bound fields.
 	p.isEmpty = t.Kind() == reflect.Struct && t.NumField() == 0 && len(p.fields) == 0 &&
 		len(p.resolvers) == 0 && !p.hasInTransform && !p.hasValidate
+	noErrors := !slices.ContainsFunc(errs, func(err error) bool { return err != nil })
+	p.directJSON = noErrors && len(p.resolvers) == 0 && len(p.fields) > 0 && isDirectJSONStruct(t)
+	if p.directJSON {
+		p.fieldSet = NewFieldSet(p.fields)
+	}
 	return p, errors.Join(errs...)
+}
+
+func isDirectJSONStruct(t reflect.Type) bool {
+	if t.Kind() != reflect.Struct || reads(t) {
+		return false
+	}
+	return checkDirectJSONFields(t)
+}
+
+func checkDirectJSONFields(t reflect.Type) bool {
+	for sf := range t.Fields() {
+		ext, isExt := sf.Tag.Lookup("ext")
+		name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
+		tagged := channel.Tagged(sf.Tag)
+		if sf.Anonymous {
+			if sf.Type.Kind() == reflect.Pointer {
+				return false
+			}
+			if !isExt && name == "" && !tagged {
+				if sf.Type.Kind() != reflect.Struct || !checkDirectJSONFields(sf.Type) {
+					return false
+				}
+				continue
+			}
+		}
+		if !sf.IsExported() {
+			if isExt || name != "" || tagged {
+				return false
+			}
+			continue
+		}
+		if isExt || ext != "" || name == "" || name == "-" || hasSpecialJSONOption(opts) {
+			return false
+		}
+		for _, ch := range channel.Names {
+			kind, _, ok := channel.Tag(sf.Tag, ch)
+			if ok && (ch != "http" || kind != "body") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func hasSpecialJSONOption(opts string) bool {
+	if opts == "" {
+		return false
+	}
+	for opt := range strings.SplitSeq(opts, ",") {
+		switch opt {
+		case "nocase", "case:ignore", "inline", "embed", "unknown":
+			return true
+		}
+	}
+	return false
 }
 
 func compileInputChannel(ch string, sources []fieldSource, validation []fieldValidation) inputChannel {
@@ -364,6 +472,10 @@ func compileInputChannel(ch string, sources []fieldSource, validation []fieldVal
 			if ch == "grpc" && channel.GRPCBinaryHeader(f.Tag) && f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Uint8 {
 				src.setText = func(v reflect.Value, text []string) error {
 					v.SetBytes([]byte(text[0]))
+					return nil
+				}
+				src.setSingle = func(v reflect.Value, s string) error {
+					v.SetBytes([]byte(s))
 					return nil
 				}
 			}
@@ -413,7 +525,7 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 		return nil
 	}
 	v := reflect.ValueOf(in).Elem()
-	ch := plan.channels[src.channel]
+	ch := plan.channel(src.channel)
 	for _, binding := range plan.resolvers {
 		if _, err := c.resolve(ctx, binding.resolver); err != nil {
 			return err
@@ -425,18 +537,26 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 			copies = c.copies[plan.typ]
 		}
 		src.fromCall(ctx, v, copies)
+	} else if src.directBody && plan.directJSON && src.req.ReadBody != nil {
+		if err := src.decodeDirectJSON(v, in, ch.sources, plan.fieldSet); err != nil {
+			return err
+		}
 	} else if err := src.decode(v, ch.sources); err != nil {
 		return err
 	}
-	if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
-		return err
+	if len(plan.resolvers) > 0 {
+		if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
+			return err
+		}
 	}
 	if plan.hasInTransform {
 		if err := in.(inTransformer).InTransform(ctx); err != nil {
 			return err
 		}
-		if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
-			return err
+		if len(plan.resolvers) > 0 {
+			if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
+				return err
+			}
 		}
 	}
 	if err := ch.validate(v, src.origin); err != nil {
@@ -444,6 +564,37 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 	}
 	if plan.hasValidate {
 		return ch.validateHook(ctx, in.(inValidator), src.origin)
+	}
+	return nil
+}
+
+func (src *source) decodeDirectJSON(v reflect.Value, in any, fields []fieldSource, set *FieldSet) error {
+	data, err := src.req.ReadBody()
+	if err != nil {
+		if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
+			return err
+		}
+		return &readError{err}
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	if trimmed[0] != '{' {
+		return invalidJSONObject()
+	}
+	if err := channel.UnmarshalJSONStrict(trimmed, in); err != nil {
+		v.SetZero()
+		read, readErr := ReadJSONSet(channel.Key{}, trimmed, set)
+		if readErr != nil {
+			if bad, ok := errors.AsType[*Error](readErr); ok && bad != nil && bad.builtin {
+				return readErr
+			}
+			return &readError{readErr}
+		}
+		fallback := *src
+		fallback.req.Read = read
+		return fallback.decode(v, fields)
 	}
 	return nil
 }
@@ -548,6 +699,12 @@ func (f fieldSource) set(v reflect.Value, raw channel.Raw) error {
 	if raw.JSON != nil {
 		return channel.UnmarshalJSONStrict(raw.JSON, v.Addr().Interface())
 	}
+	if raw.HasSingle {
+		if f.setSingle == nil {
+			return errors.New("cannot be read from text")
+		}
+		return f.setSingle(v, raw.Single)
+	}
 	if len(raw.Text) == 0 {
 		return errors.New("no value")
 	}
@@ -557,73 +714,98 @@ func (f fieldSource) set(v reflect.Value, raw channel.Raw) error {
 	return f.setText(v, raw.Text)
 }
 
-type textSetter func(reflect.Value, []string) error
+type (
+	textSetter   func(reflect.Value, []string) error
+	singleSetter func(reflect.Value, string) error
+)
 
-func compileText(t reflect.Type, path []reflect.Type) textSetter {
+func singleAsText(single singleSetter) textSetter {
+	return func(v reflect.Value, text []string) error {
+		return single(v, text[0])
+	}
+}
+
+func compileTextSetters(t reflect.Type, path []reflect.Type) (textSetter, singleSetter) {
 	switch {
 	case slices.Contains(path, t):
-		return nil
+		return nil, nil
 	case reflect.PointerTo(t).Implements(textUnmarshalerT):
-		return func(v reflect.Value, text []string) error {
-			return v.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(text[0]))
+		single := func(v reflect.Value, s string) error {
+			return v.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText([]byte(s))
 		}
+		return singleAsText(single), single
 	case t == durationT:
-		return func(v reflect.Value, text []string) error {
-			d, err := time.ParseDuration(text[0])
+		single := func(v reflect.Value, s string) error {
+			d, err := time.ParseDuration(s)
 			v.SetInt(int64(d))
 			return err
 		}
+		return singleAsText(single), single
 	}
 	switch k := t.Kind(); {
 	case k == reflect.Pointer || k == reflect.Slice:
-		elem := compileText(t.Elem(), append(path, t))
-		if elem == nil {
-			return nil
+		elemText, elemSingle := compileTextSetters(t.Elem(), append(path, t))
+		if elemText == nil || elemSingle == nil {
+			return nil, nil
 		}
 		if k == reflect.Pointer {
-			return func(v reflect.Value, text []string) error {
+			text := func(v reflect.Value, text []string) error {
 				v.Set(reflect.New(t.Elem()))
-				return elem(v.Elem(), text)
+				return elemText(v.Elem(), text)
 			}
+			single := func(v reflect.Value, s string) error {
+				v.Set(reflect.New(t.Elem()))
+				return elemSingle(v.Elem(), s)
+			}
+			return text, single
 		}
-		return func(v reflect.Value, text []string) error {
+		single := func(v reflect.Value, s string) error {
+			v.Set(reflect.MakeSlice(t, 1, 1))
+			return elemSingle(v.Index(0), s)
+		}
+		text := func(v reflect.Value, text []string) error {
 			v.Set(reflect.MakeSlice(t, len(text), len(text)))
 			for i := range text {
-				if err := elem(v.Index(i), text[i:i+1]); err != nil {
+				if err := elemSingle(v.Index(i), text[i]); err != nil {
 					return err
 				}
 			}
 			return nil
 		}
+		return text, single
 	case k == reflect.String:
-		return func(v reflect.Value, text []string) error {
-			v.SetString(text[0])
+		single := func(v reflect.Value, s string) error {
+			v.SetString(s)
 			return nil
 		}
+		return singleAsText(single), single
 	case k == reflect.Bool:
-		return func(v reflect.Value, text []string) error {
-			b, err := strconv.ParseBool(text[0])
+		single := func(v reflect.Value, s string) error {
+			b, err := strconv.ParseBool(s)
 			v.SetBool(b)
 			return err
 		}
+		return singleAsText(single), single
 	case k >= reflect.Int && k <= reflect.Int64:
 		bits := t.Bits()
-		return func(v reflect.Value, text []string) error {
-			n, err := strconv.ParseInt(text[0], 10, bits)
+		single := func(v reflect.Value, s string) error {
+			n, err := strconv.ParseInt(s, 10, bits)
 			v.SetInt(n)
 			return err
 		}
+		return singleAsText(single), single
 	case k >= reflect.Uint && k <= reflect.Uintptr:
 		bits := t.Bits()
-		return func(v reflect.Value, text []string) error {
-			n, err := strconv.ParseUint(text[0], 10, bits)
+		single := func(v reflect.Value, s string) error {
+			n, err := strconv.ParseUint(s, 10, bits)
 			v.SetUint(n)
 			return err
 		}
+		return singleAsText(single), single
 	case k == reflect.Float32 || k == reflect.Float64:
 		bits := t.Bits()
-		return func(v reflect.Value, text []string) error {
-			n, err := strconv.ParseFloat(text[0], bits)
+		single := func(v reflect.Value, s string) error {
+			n, err := strconv.ParseFloat(s, bits)
 			if err != nil {
 				return err
 			}
@@ -633,8 +815,9 @@ func compileText(t reflect.Type, path []reflect.Type) textSetter {
 			v.SetFloat(n)
 			return nil
 		}
+		return singleAsText(single), single
 	}
-	return nil
+	return nil, nil
 }
 
 func describe(t reflect.Type) string {

@@ -3,9 +3,14 @@ package core
 import (
 	"context"
 	"strings"
+
+	"github.com/origo-go/origo/internal/channel"
 )
 
-type responseHeaderKey struct{}
+type (
+	responseHeaderKey     struct{}
+	responseHeaderSinkKey struct{}
+)
 
 // SetResponseHeader sets a response header on the current invocation when supported by the channel.
 func SetResponseHeader(ctx context.Context, name, value string) {
@@ -19,6 +24,24 @@ func AddResponseHeader(ctx context.Context, name, value string) {
 
 func writeResponseHeader(ctx context.Context, name, value string, add bool) {
 	if ctx == nil || !validHeaderName(name) || !validHeaderValue(value) {
+		return
+	}
+	rc, ok := ctx.(*runCtx)
+	if !ok {
+		rc, _ = ctx.Value(runCtxKey{}).(*runCtx)
+	}
+	if rc != nil {
+		if rc.sink != nil {
+			rc.sink.WriteResponseHeader(name, value, add)
+			return
+		}
+		if rc.headerFn != nil {
+			rc.headerFn(name, value, add)
+		}
+		return
+	}
+	if sink, _ := ctx.Value(responseHeaderSinkKey{}).(channel.ResponseHeaderSink); sink != nil {
+		sink.WriteResponseHeader(name, value, add)
 		return
 	}
 	sink, _ := ctx.Value(responseHeaderKey{}).(func(name, value string, add bool))

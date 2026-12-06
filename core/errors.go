@@ -312,7 +312,7 @@ func readErrorType(t reflect.Type) *errorType {
 		}
 		e.err = errors.Join(e.err, wrapField(t, f, channel.Check(f.Tag, channel.Error)))
 		jsonName, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		x := Field{Name: jsonName, Type: f.Type, Tag: f.Tag, index: f.Index}
+		x := Field{Name: jsonName, Type: f.Type, Tag: f.Tag, index: f.Index, singleIdx: singleIndex(f.Index)}
 		_, _, isHTTP := channel.Tag(f.Tag, "http")
 		switch {
 		case isHTTP && jsonName == "":
@@ -403,55 +403,92 @@ func declare(f Failure) (*Error, error) {
 }
 
 // public is what a channel gets. An undeclared error is only in the log.
-func (c *Info) public(ctx context.Context, err error, onRawError func(error)) (result error) {
-	report := func(msg string, args ...any) {
-		if onRawError == nil {
-			slog.ErrorContext(ctx, msg, args...)
-		}
-	}
+func (c *Info) public(ctx context.Context, ch string, v View, err error, onRawError func(error)) (result error) {
 	defer func() {
 		if p := recover(); p != nil {
-			report("panic translating command error", "command", c.String(), slog.Group("panic", "value", p, "stack", string(debug.Stack())))
+			if onRawError == nil {
+				slog.ErrorContext(ctx, "panic translating command error", "command", c.String(), slog.Group("panic", "value", p, "stack", string(debug.Stack())))
+			}
 			result = Internal
 		}
 	}()
 	if onRawError != nil {
 		onRawError(err)
 	}
-	if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
-		if bad.origin == nil || bad.origin == c {
-			return bad
+	switch x := err.(type) {
+	case *Error:
+		if x != nil && x.builtin {
+			return c.publicBuiltin(ctx, ch, x, err, onRawError)
 		}
-		report("nested command failed", "command", c.String(), "channel", Current(ctx).Channel,
-			"origin", bad.origin.String(), "error", err)
-		return Internal
-	}
-	if read, ok := errors.AsType[*readError](err); ok && read != nil {
-		return read.error
-	}
-	ch := Current(ctx).Channel
-	if p, ok := errors.AsType[*invocationPanic](err); ok && p != nil {
-		report("command panicked", "command", c.String(), "channel", ch,
-			slog.Group("panic", "value", p.value, "stack", p.stack))
-		return Internal
-	}
-	if f, ok := errors.AsType[Failure](err); ok {
-		t := reflect.TypeOf(f)
-		if t.Kind() == reflect.Pointer {
-			if reflect.ValueOf(f).IsNil() {
-				report("command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
-				return Internal
+	case *readError:
+		if x != nil {
+			return x.error
+		}
+	case *invocationPanic:
+		if x != nil {
+			if onRawError == nil {
+				slog.ErrorContext(ctx, "command panicked", "command", c.String(), "channel", ch,
+					slog.Group("panic", "value", x.value, "stack", x.stack))
 			}
-			t = t.Elem()
+			return Internal
 		}
-		if declared := c.views[ch].errMap[t]; declared != nil {
-			e := *declared
-			e.Message, e.Data = f.Error(), f
-			return &e
+	case Failure:
+		return c.publicFailure(ctx, ch, v, x, err, onRawError)
+	default:
+		if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
+			return c.publicBuiltin(ctx, ch, bad, err, onRawError)
 		}
-		err = fmt.Errorf("%v isn't declared by the command, middleware or resolvers: %w", t, err)
+		if read, ok := errors.AsType[*readError](err); ok && read != nil {
+			return read.error
+		}
+		if p, ok := errors.AsType[*invocationPanic](err); ok && p != nil {
+			if onRawError == nil {
+				slog.ErrorContext(ctx, "command panicked", "command", c.String(), "channel", ch,
+					slog.Group("panic", "value", p.value, "stack", p.stack))
+			}
+			return Internal
+		}
+		if f, ok := errors.AsType[Failure](err); ok {
+			return c.publicFailure(ctx, ch, v, f, err, onRawError)
+		}
 	}
-	report("command failed", "command", c.String(), "channel", ch, "error", err)
+	if onRawError == nil {
+		slog.ErrorContext(ctx, "command failed", "command", c.String(), "channel", ch, "error", err)
+	}
+	return Internal
+}
+
+func (c *Info) publicBuiltin(ctx context.Context, ch string, bad *Error, err error, onRawError func(error)) error {
+	if bad.origin == nil || bad.origin == c {
+		return bad
+	}
+	if onRawError == nil {
+		slog.ErrorContext(ctx, "nested command failed", "command", c.String(), "channel", ch,
+			"origin", bad.origin.String(), "error", err)
+	}
+	return Internal
+}
+
+func (c *Info) publicFailure(ctx context.Context, ch string, v View, f Failure, origErr error, onRawError func(error)) error {
+	t := reflect.TypeOf(f)
+	if t.Kind() == reflect.Pointer {
+		if reflect.ValueOf(f).IsNil() {
+			if onRawError == nil {
+				slog.ErrorContext(ctx, "command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
+			}
+			return Internal
+		}
+		t = t.Elem()
+	}
+	if declared := v.errMap[t]; declared != nil {
+		e := *declared
+		e.Message, e.Data = f.Error(), f
+		return &e
+	}
+	if onRawError == nil {
+		slog.ErrorContext(ctx, "command failed", "command", c.String(), "channel", ch,
+			"error", fmt.Errorf("%v isn't declared by the command, middleware or resolvers: %w", t, origErr))
+	}
 	return Internal
 }
 
@@ -475,21 +512,38 @@ func (e *Error) Headers() []Field {
 
 // Value retrieves a payload or header field from the original failure.
 func (e *Error) Value(f Field) reflect.Value {
-	return reflect.Indirect(reflect.ValueOf(e.Data)).FieldByIndex(f.index)
+	return fieldAt(reflect.Indirect(reflect.ValueOf(e.Data)), f.singleIdx, f.index)
 }
 
 // WriteBody writes the fields of Body inside an open JSON object.
 func (e *Error) WriteBody(enc *jsontext.Encoder) error {
-	if e.typ == nil {
+	if e.typ == nil || len(e.typ.body) == 0 {
 		return nil
 	}
+	v := reflect.Indirect(reflect.ValueOf(e.Data))
 	for _, f := range e.typ.body {
 		if err := enc.WriteToken(jsontext.String(f.Name)); err != nil {
 			return err
 		}
-		if err := channel.MarshalJSONEncode(enc, e.Value(f).Interface()); err != nil {
+		if err := writeErrorBodyValue(enc, f.Type, fieldAt(v, f.singleIdx, f.index)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func writeErrorBodyValue(enc *jsontext.Encoder, t reflect.Type, fv reflect.Value) error {
+	if t.PkgPath() == "" {
+		switch k := t.Kind(); {
+		case k == reflect.String:
+			return enc.WriteToken(jsontext.String(fv.String()))
+		case k >= reflect.Int && k <= reflect.Int64:
+			return enc.WriteToken(jsontext.Int(fv.Int()))
+		case k >= reflect.Uint && k <= reflect.Uint64:
+			return enc.WriteToken(jsontext.Uint(fv.Uint()))
+		case k == reflect.Bool:
+			return enc.WriteToken(jsontext.Bool(fv.Bool()))
+		}
+	}
+	return channel.MarshalJSONEncode(enc, fv.Interface())
 }

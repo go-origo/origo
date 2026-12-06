@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -929,5 +931,368 @@ func TestDefaultOpenAPIInfo(t *testing.T) {
 	spec := specOf(t, app)
 	if at(t, spec, "info", "title") != "API" || at(t, spec, "info", "version") != "0.0.0" {
 		t.Errorf("info = %v", spec["info"])
+	}
+}
+
+func TestStaticRoutingAndMuxSemantics(t *testing.T) {
+	m := &mockMount{"/sub/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, "mounted:"+r.Method+":"+r.URL.Path)
+	})}
+
+	var streamFlusher, streamHijacker, streamDeadlineOK bool
+	app, srv := build(t, Config{}, func(app *API) {
+		app.HTTP("HEAD /head-first").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+		app.HTTP("GET /head-first").Command(ok)
+
+		app.HTTP("GET /get-first").Command(ok)
+		app.HTTP("HEAD /get-first").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+
+		app.HTTP("GET /ping").Command(ok)
+		app.HTTP("GET /exact/").Command(ok)
+		app.HTTP("GET /sub/item").Command(ok)
+		app.HTTP("GET /stream/{id}").Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, streamFlusher = w.(http.Flusher)
+			_, streamHijacker = w.(http.Hijacker)
+			rc := http.NewResponseController(w)
+			streamDeadlineOK = rc.SetWriteDeadline(time.Now().Add(time.Second)) == nil
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "stream:"+r.PathValue("id"))
+		}))
+	}, m)
+
+	if srv.staticRoutes[methodIndex(http.MethodHead)]["/head-first"] == srv.staticRoutes[methodIndex(http.MethodGet)]["/head-first"] {
+		t.Fatal("GET /head-first overwrote explicit HEAD /head-first in staticRoutes")
+	}
+	if srv.staticRoutes[methodIndex(http.MethodHead)]["/get-first"] == srv.staticRoutes[methodIndex(http.MethodGet)]["/get-first"] {
+		t.Fatal("explicit HEAD /get-first did not override implicit GET->HEAD in staticRoutes")
+	}
+	if srv.staticRoutes[methodIndex(http.MethodHead)]["/ping"] != srv.staticRoutes[methodIndex(http.MethodGet)]["/ping"] {
+		t.Fatal("GET /ping did not populate HEAD /ping in staticRoutes")
+	}
+	if srv.staticRoutes[methodIndex(http.MethodGet)]["/sub/item"] != nil {
+		t.Fatal("Mount(/sub/) did not drop overlapping static route /sub/item")
+	}
+
+	h := handler(t, app)
+	// Explicit HEAD returns 204 (from HEAD handler), implicit HEAD returns 200 (from GET handler).
+	wantStatus(t, do(h, http.MethodHead, "/head-first", ""), http.StatusNoContent)
+	wantStatus(t, do(h, http.MethodHead, "/get-first", ""), http.StatusNoContent)
+	wantStatus(t, do(h, http.MethodHead, "/ping", ""), http.StatusOK)
+
+	// Mounted subtree + overlapping command route preserve ServeMux precedence.
+	wantStatus(t, do(h, http.MethodGet, "/sub/item", ""), http.StatusOK)
+	postSub := do(h, http.MethodPost, "/sub/item", "")
+	wantStatus(t, postSub, http.StatusAccepted)
+	if postSub.Body.String() != "mounted:POST:/sub/item" {
+		t.Fatalf("POST /sub/item = %q", postSub.Body.String())
+	}
+
+	// Trailing slash static route keeps exact-only + redirect semantics.
+	wantStatus(t, do(h, http.MethodGet, "/exact/", ""), http.StatusOK)
+	wantStatus(t, do(h, http.MethodGet, "/exact/more", ""), http.StatusNotFound)
+	redir := do(h, http.MethodGet, "/exact", "")
+	if redir.Code != http.StatusTemporaryRedirect || redir.Header().Get("Location") != "/exact/" {
+		t.Fatalf("GET /exact = %d Location=%q", redir.Code, redir.Header().Get("Location"))
+	}
+
+	// Unclean paths always fall back to s.mux for canonical redirects.
+	for _, tc := range []struct {
+		rawPath string
+		wantLoc string
+	}{
+		{"/a/../ping", "/ping"},
+		{"/./ping", "/ping"},
+		{"//ping", "/ping"},
+		{"/ping/.", "/ping"},
+		{"/ping/..", "/"},
+	} {
+		rec := do(h, http.MethodGet, tc.rawPath, "")
+		if rec.Code/100 != 3 || rec.Header().Get("Location") != tc.wantLoc {
+			t.Fatalf("GET %s = %d Location=%q, want redirect to %s", tc.rawPath, rec.Code, rec.Header().Get("Location"), tc.wantLoc)
+		}
+	}
+
+	// Percent-encoded static path goes through ServeMux too.
+	encReq := httptest.NewRequest(http.MethodGet, "/%70ing", nil)
+	encRec := httptest.NewRecorder()
+	h.ServeHTTP(encRec, encReq)
+	wantStatus(t, encRec, http.StatusOK)
+
+	// Escaped slash %2F must not match /sub/item.
+	escSlashReq := httptest.NewRequest(http.MethodGet, "/sub%2Fitem", nil)
+	escSlashRec := httptest.NewRecorder()
+	h.ServeHTTP(escSlashRec, escSlashReq)
+	wantStatus(t, escSlashRec, http.StatusNotFound)
+
+	// OPTIONS * keeps net/http ServeMux handling.
+	optReq := httptest.NewRequest(http.MethodOptions, "/", nil)
+	optReq.RequestURI = "*"
+	optRec := httptest.NewRecorder()
+	h.ServeHTTP(optRec, optReq)
+	wantStatus(t, optRec, http.StatusBadRequest)
+	if optRec.Header().Get("Connection") != "close" {
+		t.Fatalf("OPTIONS * Connection = %q, want close", optRec.Header().Get("Connection"))
+	}
+
+	// 404/405 keep nosniff and problem+json, and HEAD 405 has no body.
+	notAllowed := do(h, http.MethodDelete, "/ping", "")
+	wantStatus(t, notAllowed, http.StatusMethodNotAllowed)
+	if notAllowed.Header().Get("X-Content-Type-Options") != "nosniff" || notAllowed.Header().Get("Allow") != "GET, HEAD" {
+		t.Fatalf("405 headers = %v", notAllowed.Header())
+	}
+	head405 := do(h, http.MethodHead, "/exact/more", "")
+	wantStatus(t, head405, http.StatusNotFound)
+	if head405.Body.Len() != 0 || head405.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("HEAD 404 = len:%d headers:%v", head405.Body.Len(), head405.Header())
+	}
+
+	// probeWriter unwraps to the untouched real ResponseWriter on parameterized routes.
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+	resp, err := http.Get(ts.URL + "/stream/42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "stream:42" {
+		t.Fatalf("GET /stream/42 = %d %q", resp.StatusCode, body)
+	}
+	if !streamFlusher || !streamHijacker || !streamDeadlineOK {
+		t.Fatalf("stream capabilities: flusher=%v hijacker=%v deadline=%v", streamFlusher, streamHijacker, streamDeadlineOK)
+	}
+}
+
+func TestScanSingleQueryAndFallback(t *testing.T) {
+	cases := []struct {
+		rawQuery string
+		name     string
+	}{
+		{"", "limit"},
+		{"limit=10", "limit"},
+		{"foo=1&limit=25&bar=2", "limit"},
+		{"flag=", "flag"},
+		{"flag", "flag"},
+		{"&&flag=ok&&", "flag"},
+		{"tag=a&tag=b", "tag"},
+		{"q=hello%20world", "q"},
+		{"q=hello+world", "q"},
+		{"%6cimit=10", "limit"},
+		{"limit=10&%6cimit=20", "limit"},
+		{"a=1;b=2", "a"},
+		{"limit=10&bad;x=1", "limit"},
+		{"limit=%ZZ", "limit"},
+		{"other=x%ZZy&limit=7", "limit"},
+		{"other=hello%20world&limit=7", "limit"},
+	}
+	for _, tc := range cases {
+		parsed, _ := url.ParseQuery(tc.rawQuery)
+		wantVals, wantFound := parsed[tc.name]
+		val, found, ok := scanSingleQuery(tc.rawQuery, tc.name)
+		if ok {
+			if found != wantFound {
+				t.Errorf("scanSingleQuery(%q, %q) found=%v, want %v", tc.rawQuery, tc.name, found, wantFound)
+				continue
+			}
+			if found && (len(wantVals) != 1 || val != wantVals[0]) {
+				t.Errorf("scanSingleQuery(%q, %q) = %q, want %v", tc.rawQuery, tc.name, val, wantVals)
+			}
+		}
+	}
+
+	// Over 1000 parameters falls back cleanly.
+	many := strings.Repeat("a=1&", 1005) + "limit=5"
+	if _, _, ok := scanSingleQuery(many, "limit"); ok {
+		t.Fatal("expected >1000 params to fall back")
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		v, found, ok := scanSingleQuery("foo=bar&limit=42&baz=qux", "limit")
+		if !ok || !found || v != "42" {
+			t.Fatalf("unexpected result: %q %v %v", v, found, ok)
+		}
+	}); allocs != 0 {
+		t.Fatalf("scanSingleQuery allocs = %v, want 0", allocs)
+	}
+
+	type qIn struct {
+		Q    string   `json:"q" http:"query=q"`
+		Flag *string  `json:"flag" http:"query=flag"`
+		Tags []string `json:"tags" http:"query=tag"`
+	}
+	type qOut struct {
+		Q    string   `json:"q"`
+		Flag *string  `json:"flag"`
+		Tags []string `json:"tags"`
+	}
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /search").Command(func(_ context.Context, in qIn) (qOut, core.NoErrors) {
+			return qOut(in), nil
+		})
+	})
+	h := handler(t, app)
+
+	rec := do(h, http.MethodGet, "/search?q=hello+world%21&flag=&tag=a&tag=b", "")
+	wantStatus(t, rec, http.StatusOK)
+	got := decode(t, rec)
+	if got["q"] != "hello world!" {
+		t.Errorf("q = %v, want %q", got["q"], "hello world!")
+	}
+	if flag, present := got["flag"]; !present || flag != "" {
+		t.Errorf("flag = %#v (present=%v), want empty string", flag, present)
+	}
+	tags, _ := got["tags"].([]any)
+	if len(tags) != 2 || tags[0] != "a" || tags[1] != "b" {
+		t.Errorf("tags = %v, want [a b]", got["tags"])
+	}
+
+	absent := do(h, http.MethodGet, "/search", "")
+	wantStatus(t, absent, http.StatusOK)
+	absentGot := decode(t, absent)
+	if absentGot["flag"] != nil {
+		t.Errorf("absent flag = %v, want nil", absentGot["flag"])
+	}
+}
+
+func TestBodyReadPathsAndLargeBody(t *testing.T) {
+	type bodyOnlyIn struct {
+		Name string `json:"name"`
+	}
+	app, _ := build(t, Config{MaxBodyBytes: 128 << 10}, func(app *API) {
+		app.WithHTTP(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+			if err := next(ctx); err != nil {
+				return err
+			}
+			return next(ctx) // verify ReadBody/loadBody caches across middleware retries
+		}).HTTP("POST /retry").Command(func(_ context.Context, in bodyOnlyIn) (string, core.NoErrors) {
+			return in.Name, nil
+		})
+		app.HTTP("POST /big").Command(func(_ context.Context, in bodyOnlyIn) (int, core.NoErrors) {
+			return len(in.Name), nil
+		})
+	})
+	h := handler(t, app)
+
+	rec := do(h, http.MethodPost, "/retry", `{"name":"twice"}`)
+	wantStatus(t, rec, http.StatusOK)
+	if rec.Body.String() != `"twice"` {
+		t.Fatalf("retry body = %s", rec.Body.String())
+	}
+
+	// Large body (>64 KiB, <= MaxBodyBytes) with known Content-Length.
+	largeName := strings.Repeat("a", 80<<10)
+	largePayload := `{"name":"` + largeName + `"}`
+	bigRec := do(h, http.MethodPost, "/big", largePayload)
+	wantStatus(t, bigRec, http.StatusOK)
+	if bigRec.Body.String() != fmt.Sprint(len(largeName)) {
+		t.Fatalf("big body len = %s, want %d", bigRec.Body.String(), len(largeName))
+	}
+
+	// Large body with unknown Content-Length (-1) still obeys buffer pool cap <= 64 KiB.
+	chunkedReq := httptest.NewRequest(http.MethodPost, "/big", io.NopCloser(strings.NewReader(largePayload)))
+	chunkedReq.ContentLength = -1
+	chunkedReq.Header.Set("Content-Type", "application/json")
+	chunkedRec := httptest.NewRecorder()
+	h.ServeHTTP(chunkedRec, chunkedReq)
+	wantStatus(t, chunkedRec, http.StatusOK)
+	if buf := getBuffer(); buf.Cap() > 64<<10 {
+		putBuffer(buf)
+		t.Fatalf("pooled buffer exceeded 64 KiB cap: %d", buf.Cap())
+	} else {
+		putBuffer(buf)
+	}
+
+	// Oversized body (> MaxBodyBytes) with matching Content-Length returns 413 without OOM.
+	tooBigPayload := `{"name":"` + strings.Repeat("b", 130<<10) + `"}`
+	tooBigRec := do(h, http.MethodPost, "/big", tooBigPayload)
+	wantStatus(t, tooBigRec, http.StatusRequestEntityTooLarge)
+	if p := decode(t, tooBigRec); p["code"] != "body_too_large" {
+		t.Fatalf("problem = %v", p)
+	}
+}
+
+func TestHeaderSinkAndErrorTypeSwitch(t *testing.T) {
+	sink := &headerSink{}
+	if got := sink.snapshot(); got != nil {
+		t.Fatalf("empty snapshot = %v, want nil", got)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			sink.WriteResponseHeader("X-Item", fmt.Sprint(i), true)
+			_ = sink.snapshot()
+		})
+	}
+	wg.Wait()
+	if snap := sink.snapshot(); len(snap) != 8 {
+		t.Fatalf("snapshot len = %d, want 8", len(snap))
+	}
+	sink.close()
+	sink.WriteResponseHeader("X-After-Close", "ignored", false)
+	if snap := sink.snapshot(); len(snap) != 0 {
+		t.Fatalf("snapshot after close = %v, want empty", snap)
+	}
+
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /check").Command(gone)
+	})
+	e, err := newEndpoint(app.Commands()[0], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"direct httpError", &httpError{http.StatusTeapot, "teapot", "short"}, http.StatusTeapot},
+		{"wrapped httpError", fmt.Errorf("wrap: %w", &httpError{http.StatusUnsupportedMediaType, "bad", "bad"}), http.StatusUnsupportedMediaType},
+		{"typed nil httpError", (*httpError)(nil), http.StatusInternalServerError},
+		{"direct core.Error", &core.Error{Category: core.CategoryConflict, Code: "conflict", Message: "dup"}, http.StatusConflict},
+		{"wrapped core.Error", fmt.Errorf("wrap: %w", &core.Error{Category: core.CategoryForbidden, Code: "no", Message: "no"}), http.StatusForbidden},
+		{"typed nil core.Error", (*core.Error)(nil), http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			e.writeError(rec, tc.err)
+			wantStatus(t, rec, tc.want)
+		})
+	}
+}
+
+func TestShardedInFlightCount(t *testing.T) {
+	srv := New(Config{})
+	const workers = 32
+	entered := make(chan struct{}, workers)
+	release := make(chan struct{})
+	h := srv.track(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		entered <- struct{}{}
+		<-release
+	}))
+	var wg sync.WaitGroup
+	for i := range workers {
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/%d", i), nil)
+		wg.Go(func() {
+			h.ServeHTTP(httptest.NewRecorder(), req)
+		})
+	}
+	for range workers {
+		<-entered
+	}
+	if got := srv.inFlightCount(); got != workers {
+		close(release)
+		wg.Wait()
+		t.Fatalf("inFlightCount = %d, want %d", got, workers)
+	}
+	close(release)
+	wg.Wait()
+	if got := srv.inFlightCount(); got != 0 {
+		t.Fatalf("inFlightCount after completion = %d, want 0", got)
 	}
 }

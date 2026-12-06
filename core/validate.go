@@ -32,11 +32,8 @@ var builtinRules = map[string]struct{}{
 const prereleaseIdentifier = `(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
 
 var (
-	uuidRule     = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	alphaRule    = regexp.MustCompile(`^[a-zA-Z]+$`)
-	alphanumRule = regexp.MustCompile(`^[a-zA-Z0-9]+$`)
-	numericRule  = regexp.MustCompile(`^[0-9]+$`)
-	e164Rule     = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
+	uuidRule = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	e164Rule = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
 	// Strict SemVer 2.0.0 without a leading "v" prefix.
 	semverRule   = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
 	hexcolorRule = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
@@ -397,6 +394,44 @@ func isASCIILetter(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+func isAlpha(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if !isASCIILetter(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isAlphanum(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !isASCIILetter(c) && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func isNumeric(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func isHostname(s string) bool {
 	if s == "" || len(s) > 253 || s[len(s)-1] == '.' {
 		return false
@@ -494,11 +529,11 @@ func (r compiledRule) matches(v reflect.Value) bool {
 	case "uuid":
 		return uuidRule.MatchString(s)
 	case "alpha":
-		return alphaRule.MatchString(s)
+		return isAlpha(s)
 	case "alphanum":
-		return alphanumRule.MatchString(s)
+		return isAlphanum(s)
 	case "numeric":
-		return numericRule.MatchString(s)
+		return isNumeric(s)
 	case "ascii":
 		return !strings.ContainsFunc(s, func(r rune) bool { return r > 127 })
 	case "startswith":
@@ -600,8 +635,10 @@ type fieldValidation struct {
 }
 
 type valueValidation struct {
-	fields []fieldValidation
-	elem   *valueValidation
+	fields   []fieldValidation
+	elem     *valueValidation
+	mayCycle bool
+	building bool
 }
 
 func (s *shared) compileFieldValidation(t reflect.Type, f Field, seen map[reflect.Type]*valueValidation) (fieldValidation, error) {
@@ -620,6 +657,9 @@ func (s *shared) compileFieldValidation(t reflect.Type, f Field, seen map[reflec
 
 func (s *shared) compileValueValidation(t reflect.Type, seen map[reflect.Type]*valueValidation) (*valueValidation, error) {
 	if v, ok := seen[t]; ok {
+		if v != nil && v.building {
+			v.mayCycle = true
+		}
 		return v, nil
 	}
 	switch t.Kind() {
@@ -627,28 +667,38 @@ func (s *shared) compileValueValidation(t reflect.Type, seen map[reflect.Type]*v
 	default:
 		return nil, nil
 	}
-	v := &valueValidation{}
+	v := &valueValidation{building: true}
 	seen[t] = v
 	if t.Kind() != reflect.Struct {
 		var err error
 		v.elem, err = s.compileValueValidation(t.Elem(), seen)
+		v.building = false
 		if v.elem == nil {
 			seen[t] = nil
 			return nil, err
 		}
+		if t.Kind() == reflect.Pointer || t.Kind() == reflect.Map || v.elem.mayCycle {
+			v.mayCycle = true
+		}
 		return v, err
 	}
+	var structMayCycle bool
 	var err error
-	v.fields, err = s.compileStructValidation(t, t, nil, seen)
+	v.fields, structMayCycle, err = s.compileStructValidation(t, t, nil, seen)
+	v.building = false
 	if len(v.fields) == 0 {
 		seen[t] = nil
 		return nil, err
 	}
+	if structMayCycle {
+		v.mayCycle = true
+	}
 	return v, err
 }
 
-func (s *shared) compileStructValidation(root, t reflect.Type, at []int, seen map[reflect.Type]*valueValidation) ([]fieldValidation, error) {
+func (s *shared) compileStructValidation(root, t reflect.Type, at []int, seen map[reflect.Type]*valueValidation) ([]fieldValidation, bool, error) {
 	var fields []fieldValidation
+	mayCycle := false
 	for sf := range t.Fields() {
 		name, _, _ := strings.Cut(sf.Tag.Get("json"), ",")
 		if name == "-" {
@@ -656,9 +706,12 @@ func (s *shared) compileStructValidation(root, t reflect.Type, at []int, seen ma
 		}
 		index := append(slices.Clone(at), sf.Index...)
 		if sf.Anonymous && name == "" && sf.Type.Kind() == reflect.Struct {
-			embedded, err := s.compileStructValidation(root, sf.Type, index, seen)
+			embedded, embCycle, err := s.compileStructValidation(root, sf.Type, index, seen)
 			if err != nil {
-				return nil, err
+				return nil, false, err
+			}
+			if embCycle {
+				mayCycle = true
 			}
 			fields = append(fields, embedded...)
 			continue
@@ -672,13 +725,16 @@ func (s *shared) compileStructValidation(root, t reflect.Type, at []int, seen ma
 		f := Field{Name: name, Type: sf.Type, index: index, singleIdx: singleIndex(index), rules: readRules(sf.Tag)}
 		v, err := s.compileFieldValidation(root, f, seen)
 		if err != nil {
-			return nil, err
+			return nil, false, err
+		}
+		if v.nested != nil && v.nested.mayCycle {
+			mayCycle = true
 		}
 		if len(v.rules) != 0 || v.nested != nil {
 			fields = append(fields, v)
 		}
 	}
-	return fields, nil
+	return fields, mayCycle, nil
 }
 
 type pathSeg struct {
@@ -730,12 +786,18 @@ type validationState struct {
 }
 
 func (p inputChannel) validate(v reflect.Value, origin *Info) error {
+	if len(p.validation) == 0 {
+		return nil
+	}
 	var state validationState
 	p.check(v, &state)
 	return validationErrors(origin, state.bad...)
 }
 
 func (p inputChannel) check(v reflect.Value, state *validationState) {
+	if len(p.validation) == 0 {
+		return
+	}
 	var pathBuf [8]pathSeg
 	for _, f := range p.validation {
 		if len(state.bad) >= maxValidationErrors {
@@ -816,6 +878,10 @@ func (p *valueValidation) check(v reflect.Value, path []pathSeg, depth int, stat
 	}
 	if depth >= maxValidationDepth {
 		state.bad = append(state.bad, FieldError{formatPath(path), "exceeds maximum validation depth"})
+		return
+	}
+	if !p.mayCycle {
+		p.checkChildren(v, path, depth+1, state)
 		return
 	}
 	switch v.Kind() {

@@ -13,6 +13,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"mime"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unsafe"
 
 	"github.com/origo-go/origo/core"
 	"github.com/origo-go/origo/internal/channel"
@@ -67,15 +69,21 @@ type mountedRoute struct {
 	path  string
 }
 
+type paddedCounter struct {
+	v atomic.Int64
+	_ [56]byte
+}
+
 // Server is the HTTP channel. Pass it to core.New.
 type Server struct {
 	cfg          Config
 	attached     atomic.Bool
 	mux          *http.ServeMux
+	staticRoutes [7]map[string]http.Handler
 	handler      http.Handler
 	spec         []byte
 	paths        map[string]string
-	inFlight     atomic.Int64
+	inFlight     [64]paddedCounter
 	routeCount   int
 	openAPIRoute string
 	docsRoute    string
@@ -184,6 +192,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return errors.New("web: this Server is already attached to an app; call web.New for each app")
 	}
 	s.mux = http.NewServeMux()
+	s.staticRoutes = [7]map[string]http.Handler{}
 	s.paths = map[string]string{}
 	s.mounts = nil
 	s.openAPIRoute = ""
@@ -207,6 +216,24 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		}
 		if err := s.registerRoute(cmd.At, routePattern(e.method, e.path), e.path, e); err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if e.method != "" && !strings.Contains(e.path, "{") {
+			if idx := methodIndex(e.method); idx >= 0 {
+				if s.staticRoutes[idx] == nil {
+					s.staticRoutes[idx] = map[string]http.Handler{}
+				}
+				s.staticRoutes[idx][e.path] = e
+				if e.method == http.MethodGet {
+					const headIdx = 1
+					if s.staticRoutes[headIdx] == nil {
+						s.staticRoutes[headIdx] = map[string]http.Handler{}
+					}
+					if s.staticRoutes[headIdx][e.path] == nil {
+						s.staticRoutes[headIdx][e.path] = e
+					}
+				}
+			}
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -247,63 +274,136 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	return nil
 }
 
-// route serves the mux, but answers the mux's own 404 and 405 as problem+json.
-// Matched routes, raw Handlers and mounted channels are served untouched.
-// Matches twice per request (Handler, then ServeHTTP); ~100ns overhead, profile before adding caching.
-func (s *Server) route(w http.ResponseWriter, r *http.Request) {
-	if r.RequestURI != "*" {
-		if h, pattern := s.mux.Handler(r); pattern == "" {
-			unrouted(w, r, h)
-			return
-		}
+func methodIndex(method string) int {
+	switch method {
+	case http.MethodGet:
+		return 0
+	case http.MethodHead:
+		return 1
+	case http.MethodPost:
+		return 2
+	case http.MethodPut:
+		return 3
+	case http.MethodPatch:
+		return 4
+	case http.MethodDelete:
+		return 5
+	case http.MethodOptions:
+		return 6
+	default:
+		return -1
 	}
-	s.mux.ServeHTTP(w, r)
 }
 
-// unrouted runs the mux's fallback, which may also be a redirect to a cleaned path, and rewrites 404/405.
-func unrouted(w http.ResponseWriter, r *http.Request, h http.Handler) {
-	rec := &fallbackWriter{header: http.Header{}}
-	h.ServeHTTP(rec, r)
+func isCleanPath(p string) bool {
+	return p != "" && p[0] == '/' &&
+		!strings.Contains(p, "//") &&
+		!strings.Contains(p, "/.") &&
+		strings.IndexByte(p, '%') < 0
+}
+
+// route serves exact static routes directly and falls back to the mux via a pooled probeWriter
+// so unmatched 404/405 responses can be rewritten as problem+json without matching twice.
+func (s *Server) route(w http.ResponseWriter, r *http.Request) {
+	if r.RequestURI == "*" {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
+	if r.URL != nil && (r.URL.RawPath == "" || r.URL.RawPath == r.URL.Path) && isCleanPath(r.URL.Path) {
+		if idx := methodIndex(r.Method); idx >= 0 {
+			if h := s.staticRoutes[idx][r.URL.Path]; h != nil {
+				h.ServeHTTP(w, r)
+				return
+			}
+		}
+	}
+	pw := getProbeWriter(w)
+	defer putProbeWriter(pw)
+	s.mux.ServeHTTP(pw, r)
+	if !pw.handled {
+		writeUnrouted(w, r, pw)
+	}
+}
+
+// writeUnrouted writes the mux's unmatched response: 404/405 become problem+json, while redirects pass through.
+func writeUnrouted(w http.ResponseWriter, r *http.Request, pw *probeWriter) {
 	var code, detail string
-	switch rec.code {
+	switch pw.code {
 	case http.StatusNotFound:
 		code, detail = "not_found", "no route matches the request"
 	case http.StatusMethodNotAllowed:
 		code, detail = "method_not_allowed", "the method is not allowed for this path"
-		w.Header().Set("Allow", rec.header.Get("Allow"))
+		w.Header().Set("Allow", pw.header.Get("Allow"))
 	default:
-		maps.Copy(w.Header(), rec.header)
-		w.WriteHeader(rec.code)
-		_, _ = w.Write(rec.body.Bytes())
+		if len(pw.header) > 0 {
+			maps.Copy(w.Header(), pw.header)
+		}
+		if pw.code != 0 {
+			w.WriteHeader(pw.code)
+		}
+		if pw.body.Len() > 0 {
+			_, _ = w.Write(pw.body.Bytes())
+		}
 		return
 	}
 	buf := getBuffer()
 	defer putBuffer(buf)
-	_ = encodeProblem(buf, rec.code, code, detail, nil, false)
+	_ = encodeProblem(buf, pw.code, code, detail, nil, false)
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(rec.code)
+	w.WriteHeader(pw.code)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(buf.Bytes())
 	}
 }
 
-type fallbackWriter struct {
-	header http.Header
-	code   int
-	body   bytes.Buffer
+type probeWriter struct {
+	http.ResponseWriter
+	header  http.Header
+	body    bytes.Buffer
+	code    int
+	handled bool
 }
 
-func (w *fallbackWriter) Header() http.Header { return w.header }
+var probePool = sync.Pool{New: func() any { return new(probeWriter) }}
 
-func (w *fallbackWriter) WriteHeader(code int) {
+func getProbeWriter(w http.ResponseWriter) *probeWriter {
+	pw := probePool.Get().(*probeWriter)
+	pw.ResponseWriter = w
+	return pw
+}
+
+func putProbeWriter(pw *probeWriter) {
+	pw.ResponseWriter = nil
+	clear(pw.header)
+	if pw.body.Cap() > 4<<10 {
+		pw.body = bytes.Buffer{}
+	} else {
+		pw.body.Reset()
+	}
+	pw.code = 0
+	pw.handled = false
+	probePool.Put(pw)
+}
+
+func (w *probeWriter) Header() http.Header {
+	if w.header == nil {
+		w.header = make(http.Header, 4)
+	}
+	return w.header
+}
+
+func (w *probeWriter) WriteHeader(code int) {
 	if w.code == 0 {
 		w.code = code
 	}
 }
 
-func (w *fallbackWriter) Write(p []byte) (int, error) {
+func (w *probeWriter) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
+	if w.code == http.StatusNotFound || w.code == http.StatusMethodNotAllowed {
+		return len(p), nil
+	}
 	return w.body.Write(p)
 }
 
@@ -328,8 +428,18 @@ func (s *Server) checkExclusivePath(path, label string) error {
 	return nil
 }
 
+func (*Server) markHandled(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pw, ok := w.(*probeWriter); ok {
+			pw.handled = true
+			w = pw.ResponseWriter
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) registerRoute(at, pattern, path string, h http.Handler) error {
-	if err := s.handle(at, pattern, h); err != nil {
+	if err := s.handle(at, pattern, s.markHandled(h)); err != nil {
 		return err
 	}
 	if _, taken := s.paths[path]; !taken {
@@ -404,6 +514,7 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 			errs = append(errs, err)
 			continue
 		}
+		s.dropStaticRoutes(path)
 		label := "Mount"
 		if named, ok := m.(interface{ Name() string }); ok && named.Name() != "" {
 			label = strings.ToUpper(named.Name())
@@ -416,13 +527,49 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 	return errors.Join(errs...)
 }
 
+func (s *Server) dropStaticRoutes(mountPath string) {
+	trimmed := strings.TrimSuffix(mountPath, "/")
+	prefix, _, hasWild := strings.Cut(mountPath, "{")
+	isSubtree := strings.HasSuffix(mountPath, "/")
+	for i := range s.staticRoutes {
+		m := s.staticRoutes[i]
+		if len(m) == 0 {
+			continue
+		}
+		delete(m, mountPath)
+		if isSubtree {
+			delete(m, trimmed)
+		}
+		if isSubtree || hasWild {
+			p := mountPath
+			if hasWild {
+				p = prefix
+			}
+			for k := range m {
+				if strings.HasPrefix(k, p) {
+					delete(m, k)
+				}
+			}
+		}
+	}
+}
+
 // track counts running requests, middleware included, so Serve can tell what is left.
 func (s *Server) track(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.inFlight.Add(1)
-		defer s.inFlight.Add(-1)
+		idx := (uintptr(unsafe.Pointer(r)) >> 6) & 63
+		s.inFlight[idx].v.Add(1)
+		defer s.inFlight[idx].v.Add(-1)
 		next.ServeHTTP(w, r)
 	})
+}
+
+func (s *Server) inFlightCount() int64 {
+	var total int64
+	for i := range s.inFlight {
+		total += s.inFlight[i].v.Load()
+	}
+	return total
 }
 
 // Serve runs until ctx ends. Then it takes no new requests, tells mounted channels that hold
@@ -477,7 +624,7 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	}
 	shutdownErr := srv.Shutdown(grace)
 	// Shutdown doesn't wait for hijacked connections; their handlers get the rest of the grace period.
-	for shutdownErr == nil && s.inFlight.Load() > 0 && grace.Err() == nil {
+	for shutdownErr == nil && s.inFlightCount() > 0 && grace.Err() == nil {
 		time.Sleep(5 * time.Millisecond)
 	}
 	cancelReqs() // handlers that outlived the grace period learn it
@@ -486,10 +633,10 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	}
 	// Poll the counter because a WaitGroup would race with requests starting on open connections.
 	deadline := time.Now().Add(min(s.cfg.ShutdownTimeout/2, 2*time.Second))
-	for s.inFlight.Load() > 0 && time.Now().Before(deadline) {
+	for s.inFlightCount() > 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if n := s.inFlight.Load(); n > 0 {
+	if n := s.inFlightCount(); n > 0 {
 		return fmt.Errorf("%w: %d remaining", ErrShutdownTimeout, n)
 	}
 	return nil
@@ -604,39 +751,107 @@ type respHeader struct {
 	add         bool
 }
 
+type headerSink struct {
+	mu     sync.Mutex
+	has    atomic.Bool
+	closed bool
+	hdrs   []respHeader
+}
+
+func (s *headerSink) WriteResponseHeader(name, value string, add bool) {
+	s.mu.Lock()
+	if !s.closed {
+		s.hdrs = append(s.hdrs, respHeader{name: name, value: value, add: add})
+		s.has.Store(true)
+	}
+	s.mu.Unlock()
+}
+
+func (s *headerSink) snapshot() []respHeader {
+	if !s.has.Load() {
+		return nil
+	}
+	s.mu.Lock()
+	out := slices.Clone(s.hdrs)
+	s.mu.Unlock()
+	return out
+}
+
+func (s *headerSink) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.hdrs = nil
+	s.mu.Unlock()
+}
+
 type request struct {
 	e           *endpoint
 	w           http.ResponseWriter
 	r           *http.Request
 	query       map[string][]string
+	rawQuery    string
+	hasQuery    bool
 	body        func(string) (channel.Raw, bool, error)
+	bodyBuf     *bytes.Buffer
+	rawBody     []byte
+	rawBodyRead bool
 	bodyErr     error
 	bodyRead    bool
-	mu          sync.Mutex
-	respHeaders []respHeader
+
+	readFn     func(string) (channel.Raw, bool, error)
+	readBodyFn func() ([]byte, error)
+	outsideFn  func(string, string) ([]string, bool)
 }
 
-func (q *request) channelRequest() channel.Request {
-	req := channel.Request{ResponseHeader: q.recordResponseHeader}
+var requestPool = sync.Pool{
+	New: func() any {
+		q := &request{}
+		q.readFn = q.read
+		q.readBodyFn = q.readRawBody
+		q.outsideFn = q.outside
+		return q
+	},
+}
+
+func getRequest(e *endpoint, w http.ResponseWriter, r *http.Request) *request {
+	q := requestPool.Get().(*request)
+	q.e = e
+	q.w = w
+	q.r = r
+	return q
+}
+
+func putRequest(q *request) {
+	if q.bodyBuf != nil {
+		putBuffer(q.bodyBuf)
+		q.bodyBuf = nil
+	}
+	q.e = nil
+	q.w = nil
+	q.r = nil
+	q.query = nil
+	q.rawQuery = ""
+	q.hasQuery = false
+	q.body = nil
+	q.rawBody = nil
+	q.rawBodyRead = false
+	q.bodyErr = nil
+	q.bodyRead = false
+	requestPool.Put(q)
+}
+
+func (q *request) channelRequest(sink *headerSink) channel.Request {
+	req := channel.Request{ResponseHeaderSink: sink}
 	if q.e.hasPath || q.e.hasQuery || q.e.hasBody {
-		req.Read = q.read
+		req.Read = q.readFn
+	}
+	if q.e.hasBody && !q.e.hasPath && !q.e.hasQuery {
+		req.ReadBody = q.readBodyFn
 	}
 	if q.e.hasOutside {
-		req.Outside = q.outside
+		req.Outside = q.outsideFn
 	}
 	return req
-}
-
-func (q *request) recordResponseHeader(name, value string, add bool) {
-	q.mu.Lock()
-	q.respHeaders = append(q.respHeaders, respHeader{name: name, value: value, add: add})
-	q.mu.Unlock()
-}
-
-func (q *request) snapshotResponseHeaders() []respHeader {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return slices.Clone(q.respHeaders)
 }
 
 func applyResponseHeaders(w http.ResponseWriter, hdrs []respHeader) {
@@ -650,13 +865,17 @@ func applyResponseHeaders(w http.ResponseWriter, hdrs []respHeader) {
 }
 
 func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	q := &request{e: e, w: w, r: r}
-	req := q.channelRequest()
+	q := getRequest(e, w, r)
+	defer putRequest(q)
+	// Do not pool headerSink so lingering goroutines cannot affect later requests.
+	sink := &headerSink{}
+	defer sink.close()
+	req := q.channelRequest(sink)
 	if e.raw != nil {
 		ran, applied := false, 0
 		rw := &rawWriter{ResponseWriter: w}
 		err := e.cmd.RunRaw(channel.Key{}, r.Context(), "http", req, func(ctx context.Context) {
-			hdrs := q.snapshotResponseHeaders()
+			hdrs := sink.snapshot()
 			applyResponseHeaders(w, hdrs)
 			ran, applied = true, len(hdrs)
 			e.raw.ServeHTTP(rw.wrap(), r.WithContext(ctx))
@@ -667,15 +886,15 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if ran {
 			w.Header().Del("Content-Length") // the handler's, for a body it never wrote
 		}
-		e.writeErrorWithHeaders(w, err, q.snapshotResponseHeaders()[applied:])
+		e.writeErrorWithHeaders(w, err, sink.snapshot()[applied:])
 		return
 	}
 	out, err := e.cmd.Run(channel.Key{}, r.Context(), "http", req)
 	if err == nil {
-		err = e.reply(w, out, q.snapshotResponseHeaders())
+		err = e.reply(w, out, sink.snapshot())
 	}
 	if err != nil {
-		e.writeErrorWithHeaders(w, err, q.snapshotResponseHeaders())
+		e.writeErrorWithHeaders(w, err, sink.snapshot())
 	}
 }
 
@@ -695,12 +914,70 @@ func (q *request) outside(kind, name string) ([]string, bool) {
 	return nil, false
 }
 
+func scanSingleQuery(rawQuery, name string) (val string, found bool, ok bool) {
+	if rawQuery == "" {
+		return "", false, true
+	}
+	if strings.IndexByte(rawQuery, ';') >= 0 {
+		return "", false, false
+	}
+	rest := rawQuery
+	count := 0
+	for rest != "" {
+		count++
+		if count > 1000 {
+			return "", false, false
+		}
+		var pair string
+		if i := strings.IndexByte(rest, '&'); i >= 0 {
+			pair, rest = rest[:i], rest[i+1:]
+		} else {
+			pair, rest = rest, ""
+		}
+		if pair == "" {
+			continue
+		}
+		var k, v string
+		if eq := strings.IndexByte(pair, '='); eq >= 0 {
+			k, v = pair[:eq], pair[eq+1:]
+		} else {
+			k = pair
+		}
+		if strings.IndexByte(k, '%') >= 0 || strings.IndexByte(k, '+') >= 0 {
+			return "", false, false
+		}
+		if k == name {
+			if found {
+				return "", false, false
+			}
+			if strings.IndexByte(v, '%') >= 0 || strings.IndexByte(v, '+') >= 0 {
+				return "", false, false
+			}
+			val = v
+			found = true
+		}
+	}
+	return val, found, true
+}
+
 func (q *request) read(field string) (channel.Raw, bool, error) {
 	if p, ok := q.e.source[field]; ok {
 		if p.from == "path" {
-			return channel.Raw{Text: []string{q.r.PathValue(p.name)}}, true, nil
+			return channel.Raw{Single: q.r.PathValue(p.name), HasSingle: true}, true, nil
 		}
 		if q.query == nil {
+			if !q.hasQuery {
+				if q.r.URL != nil {
+					q.rawQuery = q.r.URL.RawQuery
+				}
+				q.hasQuery = true
+			}
+			if val, found, ok := scanSingleQuery(q.rawQuery, p.name); ok {
+				if !found {
+					return channel.Raw{}, false, nil
+				}
+				return channel.Raw{Single: val, HasSingle: true}, true, nil
+			}
 			q.query = q.r.URL.Query()
 		}
 		v, ok := q.query[p.name]
@@ -716,17 +993,48 @@ func (q *request) read(field string) (channel.Raw, bool, error) {
 	return q.body(field)
 }
 
-func (q *request) readBody() (func(string) (channel.Raw, bool, error), error) {
+func (q *request) readRawBody() ([]byte, error) {
+	if !q.rawBodyRead {
+		q.rawBodyRead = true
+		q.rawBody, q.bodyErr = q.loadBody()
+	}
+	return q.rawBody, q.bodyErr
+}
+
+func (q *request) loadBody() ([]byte, error) {
 	// A missing type is refused too: browsers send cross-site bodies without one, no preflight.
-	if kind, _, _ := mime.ParseMediaType(q.r.Header.Get("Content-Type")); kind != "application/json" && !strings.HasSuffix(kind, "+json") {
-		return nil, &httpError{http.StatusUnsupportedMediaType, "unsupported_body", "send JSON"}
+	ct := q.r.Header.Get("Content-Type")
+	if ct != "application/json" {
+		if kind, _, _ := mime.ParseMediaType(ct); kind != "application/json" && !strings.HasSuffix(kind, "+json") {
+			return nil, &httpError{http.StatusUnsupportedMediaType, "unsupported_body", "send JSON"}
+		}
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(q.w, q.r.Body, q.e.maxBody))
-	if _, large := errors.AsType[*http.MaxBytesError](err); large {
-		return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
+	var buf *bytes.Buffer
+	cl := q.r.ContentLength
+	if cl > 64<<10 && cl <= q.e.maxBody && cl <= int64(math.MaxInt-bytes.MinRead) {
+		buf = bytes.NewBuffer(make([]byte, 0, int(cl)+bytes.MinRead))
+	} else {
+		buf = getBuffer()
+		q.bodyBuf = buf
+		if cl > 0 && cl <= 64<<10 {
+			if want := min(int(cl)+bytes.MinRead, 64<<10); buf.Cap() < want {
+				buf.Grow(want)
+			}
+		}
 	}
-	if err != nil {
+	if _, err := buf.ReadFrom(http.MaxBytesReader(q.w, q.r.Body, q.e.maxBody)); err != nil {
+		if _, large := errors.AsType[*http.MaxBytesError](err); large {
+			return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
+		}
 		return nil, &httpError{http.StatusBadRequest, "invalid_body", "the body can't be read"}
+	}
+	return buf.Bytes(), nil
+}
+
+func (q *request) readBody() (func(string) (channel.Raw, bool, error), error) {
+	data, err := q.readRawBody()
+	if err != nil {
+		return nil, err
 	}
 	return core.ReadJSONSet(channel.Key{}, data, q.e.bodySet)
 }
@@ -935,16 +1243,28 @@ func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs []respHeader) {
 	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
 	var pub *core.Error
-	if x, ok := errors.AsType[*httpError](err); ok {
-		status, code, detail = x.status, x.code, x.message
-	} else if p, ok := errors.AsType[*core.Error](err); ok && p != nil {
-		pub, code, detail = p, p.Code, p.Message
+	switch x := err.(type) {
+	case *httpError:
+		if x != nil {
+			status, code, detail = x.status, x.code, x.message
+		}
+	case *core.Error:
+		pub = x
+	default:
+		if x, ok := errors.AsType[*httpError](err); ok && x != nil {
+			status, code, detail = x.status, x.code, x.message
+		} else if p, ok := errors.AsType[*core.Error](err); ok {
+			pub = p
+		}
+	}
+	if pub != nil {
+		code, detail = pub.Code, pub.Message
 		var known bool
-		if p.Data != nil {
+		if pub.Data != nil {
 			status, known = e.errStatus[code]
 		}
 		if !known {
-			status = statusOf(p)
+			status = statusOf(pub)
 		}
 	}
 	buf := getBuffer()
