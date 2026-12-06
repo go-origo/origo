@@ -76,20 +76,24 @@ type paddedCounter struct {
 
 // Server is the HTTP channel. Pass it to core.New.
 type Server struct {
-	cfg          Config
-	attached     atomic.Bool
-	mux          *http.ServeMux
-	staticRoutes [7]map[string]http.Handler
-	handler      http.Handler
-	spec         []byte
-	paths        map[string]string
-	inFlight     [64]paddedCounter
-	routeCount   int
-	openAPIRoute string
-	docsRoute    string
-	mounts       []mountedRoute
-	drainers     []channel.HTTPDrainer
-	channels     []string
+	cfg           Config
+	attached      atomic.Bool
+	mux           *http.ServeMux
+	staticRoutes  [7]map[string]http.Handler
+	paramRoutes   [7]*routeNode
+	disableParam  [7]bool
+	mountExact    map[string]bool
+	mountSubtrees []string
+	handler       http.Handler
+	spec          []byte
+	paths         map[string]string
+	inFlight      [64]paddedCounter
+	routeCount    int
+	openAPIRoute  string
+	docsRoute     string
+	mounts        []mountedRoute
+	drainers      []channel.HTTPDrainer
+	channels      []string
 }
 
 // New returns the HTTP channel.
@@ -192,7 +196,8 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return errors.New("web: this Server is already attached to an app; call web.New for each app")
 	}
 	s.mux = http.NewServeMux()
-	s.staticRoutes = [7]map[string]http.Handler{}
+	s.mountExact = nil
+	s.mountSubtrees = nil
 	s.paths = map[string]string{}
 	s.mounts = nil
 	s.openAPIRoute = ""
@@ -205,6 +210,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	var errs []error
 	var endpoints []*endpoint
+	var getParams []*endpoint
+	registered := map[[2]string]bool{}
+	hasHeadWildcard := false
 	for _, cmd := range b.Commands {
 		e, err := newEndpoint(cmd, s.cfg.MaxBodyBytes)
 		if err != nil {
@@ -218,21 +226,27 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			errs = append(errs, err)
 			continue
 		}
-		if e.method != "" && !strings.Contains(e.path, "{") {
-			if idx := methodIndex(e.method); idx >= 0 {
-				if s.staticRoutes[idx] == nil {
-					s.staticRoutes[idx] = map[string]http.Handler{}
-				}
-				s.staticRoutes[idx][e.path] = e
-				if e.method == http.MethodGet {
-					const headIdx = 1
-					if s.staticRoutes[headIdx] == nil {
-						s.staticRoutes[headIdx] = map[string]http.Handler{}
-					}
-					if s.staticRoutes[headIdx][e.path] == nil {
-						s.staticRoutes[headIdx][e.path] = e
-					}
-				}
+		registered[[2]string{e.method, e.path}] = true
+		hasWildcard := strings.Contains(e.path, "{")
+		hasHeadWildcard = hasHeadWildcard || e.method == http.MethodHead && hasWildcard
+		if !hasWildcard && !strings.Contains(e.path, "%") {
+			s.addStaticRoute(e.method, e.path, e)
+			continue
+		}
+		idx := methodIndex(e.method)
+		if hasWildcard && idx >= 0 && s.addParamRoute(idx, e) {
+			if e.method == http.MethodGet {
+				getParams = append(getParams, e)
+			}
+			continue
+		}
+		s.disableParamFor(e.method)
+	}
+	const headIdx = 1
+	if !s.disableParam[headIdx] && !hasHeadWildcard {
+		for _, e := range getParams {
+			if !registered[[2]string{http.MethodHead, e.path}] {
+				s.addParamRoute(headIdx, e)
 			}
 		}
 	}
@@ -250,12 +264,13 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			return err
 		}
 		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
+			w.Header()["Content-Type"] = contentTypeJSON
 			_, _ = w.Write(s.spec)
 		})
 		if err := s.registerRoute("OpenAPI", routePattern("GET", p), p, h); err != nil {
 			return err
 		}
+		s.addStaticRoute(http.MethodGet, p, h)
 		s.openAPIRoute = p
 	}
 	if err := s.attachDocs(); err != nil {
@@ -272,6 +287,58 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	s.handler = s.track(h)
 	return nil
+}
+
+func (s *Server) addStaticRoute(method, path string, h http.Handler) {
+	if strings.ContainsAny(path, "{%") {
+		s.disableParamFor(method)
+		return
+	}
+	idx := methodIndex(method)
+	if idx < 0 {
+		return
+	}
+	if s.staticRoutes[idx] == nil {
+		s.staticRoutes[idx] = map[string]http.Handler{}
+	}
+	s.staticRoutes[idx][path] = h
+	const headIdx = 1
+	if method == http.MethodGet && s.staticRoutes[headIdx][path] == nil {
+		s.addStaticRoute(http.MethodHead, path, h)
+	}
+}
+
+func (s *Server) addParamRoute(idx int, e *endpoint) bool {
+	if s.paramRoutes[idx] == nil {
+		s.paramRoutes[idx] = new(routeNode)
+	}
+	return s.paramRoutes[idx].add(e.path, e)
+}
+
+// disableParamFor lets ServeMux arbitrate routes the trie cannot represent.
+func (s *Server) disableParamFor(method string) {
+	if method == "" {
+		for i := range s.disableParam {
+			s.disableParam[i] = true
+		}
+	} else if idx := methodIndex(method); idx >= 0 {
+		s.disableParam[idx] = true
+		if method == http.MethodGet {
+			s.disableParam[1] = true
+		}
+	}
+}
+
+func (s *Server) matchesMount(path string) bool {
+	if len(s.mountExact) > 0 && s.mountExact[path] {
+		return true
+	}
+	for _, prefix := range s.mountSubtrees {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 func methodIndex(method string) int {
@@ -302,7 +369,7 @@ func isCleanPath(p string) bool {
 		strings.IndexByte(p, '%') < 0
 }
 
-// route serves exact static routes directly and falls back to the mux via a pooled probeWriter
+// route serves static and single-segment parameter routes directly and falls back to the mux via a pooled probeWriter
 // so unmatched 404/405 responses can be rewritten as problem+json without matching twice.
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	if r.RequestURI == "*" {
@@ -314,6 +381,17 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			if h := s.staticRoutes[idx][r.URL.Path]; h != nil {
 				h.ServeHTTP(w, r)
 				return
+			}
+			if root := s.paramRoutes[idx]; root != nil && !s.disableParam[idx] && !s.matchesMount(r.URL.Path) {
+				// Canonical escapes such as %20 leave URL.RawPath empty.
+				target, _, _ := strings.Cut(r.RequestURI, "?")
+				if strings.IndexByte(target, '%') < 0 {
+					var vals [maxFastParams]string
+					if ep, n := root.match(r.URL.Path, &vals); ep != nil {
+						ep.serveMatched(w, r, vals[:n])
+						return
+					}
+				}
 			}
 		}
 	}
@@ -349,8 +427,8 @@ func writeUnrouted(w http.ResponseWriter, r *http.Request, pw *probeWriter) {
 	buf := getBuffer()
 	defer putBuffer(buf)
 	_ = encodeProblem(buf, pw.code, code, detail, nil, false)
-	w.Header().Set("Content-Type", "application/problem+json")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header()["Content-Type"] = contentTypeProblem
+	w.Header()["X-Content-Type-Options"] = nosniffHeader
 	w.WriteHeader(pw.code)
 	if r.Method != http.MethodHead {
 		_, _ = w.Write(buf.Bytes())
@@ -483,13 +561,16 @@ func (s *Server) attachDocs() error {
 	if docs == nil {
 		return errors.New("web: Docs.Renderer returned a nil handler")
 	}
+	pattern := routePattern(http.MethodGet, docsPath)
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Pattern = pattern
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		docs.ServeHTTP(w, r)
 	})
-	if err := s.registerRoute("OpenAPI Docs", routePattern("GET", docsPath), docsPath, h); err != nil {
+	if err := s.registerRoute("OpenAPI Docs", pattern, docsPath, h); err != nil {
 		return err
 	}
+	s.addStaticRoute(http.MethodGet, docsPath, h)
 	s.docsRoute = docsPath
 	return nil
 }
@@ -515,6 +596,16 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 			continue
 		}
 		s.dropStaticRoutes(path)
+		if strings.HasSuffix(path, "/") {
+			s.mountSubtrees = append(s.mountSubtrees, path)
+		}
+		if s.mountExact == nil {
+			s.mountExact = map[string]bool{}
+		}
+		s.mountExact[strings.TrimSuffix(path, "/")] = true
+		if strings.ContainsAny(path, "{%") {
+			s.disableParamFor("")
+		}
 		label := "Mount"
 		if named, ok := m.(interface{ Name() string }); ok && named.Name() != "" {
 			label = strings.ToUpper(named.Name())
@@ -643,19 +734,22 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 }
 
 type endpoint struct {
-	cmd          *core.Info
-	view         core.View
-	out          *core.Output
-	raw          http.Handler
-	method, path string
-	params       []param
-	source       map[string]param
-	body         []core.Field
-	bodySet      *core.FieldSet
-	maxBody      int64
-	status       int
-	errStatus    map[string]int
-	contentType  bool
+	cmd             *core.Info
+	view            core.View
+	out             *core.Output
+	raw             http.Handler
+	method, path    string
+	params          []param
+	source          map[string]param
+	body            []core.Field
+	bodySet         *core.FieldSet
+	maxBody         int64
+	status          int
+	errStatus       map[string]int
+	contentType     bool
+	needsReq        bool
+	singleErrCode   string
+	singleErrStatus int
 
 	hasPath, hasQuery, hasBody, hasOutside bool
 }
@@ -663,6 +757,7 @@ type endpoint struct {
 type param struct {
 	core.Field
 	from, name string
+	pathIdx    int
 }
 
 func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
@@ -675,10 +770,10 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 		method: cmd.Method("http"), path: cmd.Address("http"),
 		source: map[string]param{}, errStatus: map[string]int{},
 	}
-	inPath := map[string]bool{}
+	pathPos := map[string]int{}
 	for seg := range strings.SplitSeq(e.path, "/") {
 		if name, _, ok := channel.PathParam(seg); ok {
-			inPath[name] = true
+			pathPos[name] = len(pathPos)
 		}
 	}
 	var errs []error
@@ -691,8 +786,9 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 		if name == "" {
 			name = f.Name
 		}
+		idx, inPath := pathPos[name]
 		switch {
-		case from == "" && inPath[name]:
+		case from == "" && inPath:
 			from = "path"
 		case from == "" && slices.Contains([]string{"GET", "DELETE", "HEAD", "OPTIONS"}, e.method):
 			from = "query"
@@ -703,7 +799,7 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 		case "body":
 			e.body = append(e.body, f)
 		case "path", "query":
-			if from == "path" && !inPath[name] {
+			if from == "path" && !inPath {
 				errs = append(errs, fmt.Errorf("%q comes from the path, but %s has no {%s}", f.Name, e.path, name))
 				continue
 			}
@@ -712,7 +808,10 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 				continue
 			}
 			seen[[2]string{from, name}] = f.Name
-			p := param{f, from, name}
+			if from == "query" {
+				idx = -1
+			}
+			p := param{f, from, name, idx}
 			e.params = append(e.params, p)
 			e.source[f.Name] = p
 			e.hasPath = e.hasPath || from == "path"
@@ -729,8 +828,14 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 		e.bodySet = core.NewFieldSet(e.body)
 	}
 	e.hasOutside = slices.ContainsFunc(view.Outside, func(o core.Outside) bool { return o.Channel == "http" })
+	e.needsReq = e.hasPath || e.hasQuery || e.hasBody || e.hasOutside
 	for _, x := range view.Errors {
 		e.errStatus[x.Code] = statusOf(x)
+	}
+	if len(e.errStatus) == 1 {
+		for code, status := range e.errStatus {
+			e.singleErrCode, e.singleErrStatus = code, status
+		}
 	}
 	if e.raw == nil {
 		e.contentType = slices.ContainsFunc(e.out.Headers, isContentType)
@@ -746,29 +851,38 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	return e, errors.Join(errs...)
 }
 
-type respHeader struct {
-	name, value string
-	add         bool
+func (e *endpoint) findParam(field string) (param, bool) {
+	if len(e.params) > 8 {
+		p, ok := e.source[field]
+		return p, ok
+	}
+	for _, p := range e.params {
+		if p.Name == field {
+			return p, true
+		}
+	}
+	return param{}, false
 }
 
 type headerSink struct {
-	mu     sync.Mutex
-	has    atomic.Bool
-	closed bool
-	hdrs   []respHeader
+	mu    sync.Mutex
+	state atomic.Int32 // 0=open and empty, 1=active, 2=closed
+	hdrs  []channel.ResponseHeader
 }
 
 func (s *headerSink) WriteResponseHeader(name, value string, add bool) {
-	s.mu.Lock()
-	if !s.closed {
-		s.hdrs = append(s.hdrs, respHeader{name: name, value: value, add: add})
-		s.has.Store(true)
+	if s.state.Load() == 2 {
+		return
 	}
-	s.mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.state.CompareAndSwap(0, 1) || s.state.Load() == 1 {
+		s.hdrs = append(s.hdrs, channel.ResponseHeader{Name: name, Value: value, Add: add})
+	}
 }
 
-func (s *headerSink) snapshot() []respHeader {
-	if !s.has.Load() {
+func (s *headerSink) snapshot() []channel.ResponseHeader {
+	if s.state.Load() != 1 {
 		return nil
 	}
 	s.mu.Lock()
@@ -778,25 +892,31 @@ func (s *headerSink) snapshot() []respHeader {
 }
 
 func (s *headerSink) close() {
+	if s.state.CompareAndSwap(0, 2) {
+		return
+	}
 	s.mu.Lock()
-	s.closed = true
+	s.state.Store(2)
 	s.hdrs = nil
 	s.mu.Unlock()
 }
 
 type request struct {
-	e           *endpoint
-	w           http.ResponseWriter
-	r           *http.Request
-	query       map[string][]string
-	rawQuery    string
-	hasQuery    bool
-	body        func(string) (channel.Raw, bool, error)
-	bodyBuf     *bytes.Buffer
-	rawBody     []byte
-	rawBodyRead bool
-	bodyErr     error
-	bodyRead    bool
+	e             *endpoint
+	w             http.ResponseWriter
+	r             *http.Request
+	query         map[string][]string
+	rawQuery      string
+	hasQuery      bool
+	body          func(string) (channel.Raw, bool, error)
+	bodyBuf       *bytes.Buffer
+	rawBody       []byte
+	rawBodyRead   bool
+	bodyErr       error
+	bodyRead      bool
+	paramVals     [maxFastParams]string
+	paramCount    int
+	hasFastParams bool
 
 	readFn     func(string) (channel.Raw, bool, error)
 	readBodyFn func() ([]byte, error)
@@ -837,11 +957,14 @@ func putRequest(q *request) {
 	q.rawBodyRead = false
 	q.bodyErr = nil
 	q.bodyRead = false
+	clear(q.paramVals[:q.paramCount])
+	q.paramCount = 0
+	q.hasFastParams = false
 	requestPool.Put(q)
 }
 
-func (q *request) channelRequest(sink *headerSink) channel.Request {
-	req := channel.Request{ResponseHeaderSink: sink}
+func (q *request) channelRequestNoSink() channel.Request {
+	var req channel.Request
 	if q.e.hasPath || q.e.hasQuery || q.e.hasBody {
 		req.Read = q.readFn
 	}
@@ -854,47 +977,61 @@ func (q *request) channelRequest(sink *headerSink) channel.Request {
 	return req
 }
 
-func applyResponseHeaders(w http.ResponseWriter, hdrs []respHeader) {
+func applyResponseHeaders(w http.ResponseWriter, hdrs []channel.ResponseHeader) {
 	for _, h := range hdrs {
-		if h.add {
-			w.Header().Add(h.name, h.value)
+		if h.Add {
+			w.Header().Add(h.Name, h.Value)
 		} else {
-			w.Header().Set(h.name, h.value)
+			w.Header().Set(h.Name, h.Value)
 		}
 	}
 }
 
 func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if e.raw == nil {
+		e.serveMatched(w, r, nil)
+		return
+	}
 	q := getRequest(e, w, r)
 	defer putRequest(q)
 	// Do not pool headerSink so lingering goroutines cannot affect later requests.
 	sink := &headerSink{}
 	defer sink.close()
-	req := q.channelRequest(sink)
-	if e.raw != nil {
-		ran, applied := false, 0
-		rw := &rawWriter{ResponseWriter: w}
-		err := e.cmd.RunRaw(channel.Key{}, r.Context(), "http", req, func(ctx context.Context) {
-			hdrs := sink.snapshot()
-			applyResponseHeaders(w, hdrs)
-			ran, applied = true, len(hdrs)
-			e.raw.ServeHTTP(rw.wrap(), r.WithContext(ctx))
-		})
-		if err == nil || rw.wrote || rw.hijacked {
-			return // once the handler has answered, the status can't change
-		}
-		if ran {
-			w.Header().Del("Content-Length") // the handler's, for a body it never wrote
-		}
-		e.writeErrorWithHeaders(w, err, sink.snapshot()[applied:])
-		return
+	req := q.channelRequestNoSink()
+	req.ResponseHeaderSink = sink
+	ran, applied := false, 0
+	rw := &rawWriter{ResponseWriter: w}
+	err := e.cmd.RunRaw(channel.Key{}, r.Context(), "http", req, func(ctx context.Context) {
+		hdrs := sink.snapshot()
+		applyResponseHeaders(w, hdrs)
+		ran, applied = true, len(hdrs)
+		e.raw.ServeHTTP(rw.wrap(), r.WithContext(ctx))
+	})
+	if err == nil || rw.wrote || rw.hijacked {
+		return // once the handler has answered, the status can't change
 	}
-	out, err := e.cmd.Run(channel.Key{}, r.Context(), "http", req)
+	if ran {
+		w.Header().Del("Content-Length") // the handler's, for a body it never wrote
+	}
+	e.writeErrorWithHeaders(w, err, sink.snapshot()[applied:])
+}
+
+// serveMatched runs a typed endpoint with captures from the trie, if present.
+func (e *endpoint) serveMatched(w http.ResponseWriter, r *http.Request, fastParams []string) {
+	var req channel.Request
+	if e.needsReq {
+		q := getRequest(e, w, r)
+		defer putRequest(q)
+		q.paramCount = copy(q.paramVals[:], fastParams)
+		q.hasFastParams = q.paramCount > 0
+		req = q.channelRequestNoSink()
+	}
+	out, hdrs, err := e.cmd.RunWithHeaders(channel.Key{}, r.Context(), "http", req)
 	if err == nil {
-		err = e.reply(w, out, sink.snapshot())
+		err = e.reply(w, out, hdrs)
 	}
 	if err != nil {
-		e.writeErrorWithHeaders(w, err, sink.snapshot())
+		e.writeErrorWithHeaders(w, err, hdrs)
 	}
 }
 
@@ -961,8 +1098,11 @@ func scanSingleQuery(rawQuery, name string) (val string, found bool, ok bool) {
 }
 
 func (q *request) read(field string) (channel.Raw, bool, error) {
-	if p, ok := q.e.source[field]; ok {
+	if p, ok := q.e.findParam(field); ok {
 		if p.from == "path" {
+			if q.hasFastParams && p.pathIdx >= 0 && p.pathIdx < q.paramCount {
+				return channel.Raw{Single: q.paramVals[p.pathIdx], HasSingle: true}, true, nil
+			}
 			return channel.Raw{Single: q.r.PathValue(p.name), HasSingle: true}, true, nil
 		}
 		if q.query == nil {
@@ -1039,6 +1179,12 @@ func (q *request) readBody() (func(string) (channel.Raw, bool, error), error) {
 	return core.ReadJSONSet(channel.Key{}, data, q.e.bodySet)
 }
 
+var (
+	contentTypeJSON    = []string{"application/json"}[:1:1]
+	contentTypeProblem = []string{"application/problem+json"}[:1:1]
+	nosniffHeader      = []string{"nosniff"}[:1:1]
+)
+
 var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 func getBuffer() *bytes.Buffer {
@@ -1055,7 +1201,7 @@ func putBuffer(b *bytes.Buffer) {
 
 func isContentType(f core.Field) bool { return strings.EqualFold(f.Name, "Content-Type") }
 
-func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []respHeader) error {
+func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.ResponseHeader) error {
 	info := e.out
 	status := e.status
 	if n := info.Status(out); n != 0 {
@@ -1080,7 +1226,13 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []respHeader) erro
 		if !raw {
 			buf := getBuffer()
 			defer putBuffer(buf)
-			if err := channel.MarshalJSONWrite(buf, result); err != nil { // before the status
+			var err error
+			if info.NoDuration {
+				err = channel.MarshalJSONWritePlain(buf, result)
+			} else {
+				err = channel.MarshalJSONWrite(buf, result)
+			}
+			if err != nil { // before the status
 				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
 				return core.Internal
 			}
@@ -1089,7 +1241,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []respHeader) erro
 	}
 	applyResponseHeaders(w, hdrs)
 	if setJSONContentType {
-		w.Header().Set("Content-Type", "application/json")
+		w.Header()["Content-Type"] = contentTypeJSON
 	}
 	for _, f := range info.Headers {
 		writeHeader(w, f.Name, info.Value(out, f), f.Tag.Get("default"))
@@ -1240,7 +1392,7 @@ func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 	e.writeErrorWithHeaders(w, err, nil)
 }
 
-func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs []respHeader) {
+func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs []channel.ResponseHeader) {
 	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
 	var pub *core.Error
 	switch x := err.(type) {
@@ -1261,7 +1413,11 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 		code, detail = pub.Code, pub.Message
 		var known bool
 		if pub.Data != nil {
-			status, known = e.errStatus[code]
+			if e.singleErrStatus != 0 && code == e.singleErrCode {
+				status, known = e.singleErrStatus, true
+			} else {
+				status, known = e.errStatus[code]
+			}
 		}
 		if !known {
 			status = statusOf(pub)
@@ -1284,7 +1440,7 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 			writeHeader(w, f.Name, pub.Value(f), f.Tag.Get("default"))
 		}
 	}
-	w.Header().Set("Content-Type", "application/problem+json")
+	w.Header()["Content-Type"] = contentTypeProblem
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }

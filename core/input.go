@@ -526,37 +526,50 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 	}
 	v := reflect.ValueOf(in).Elem()
 	ch := plan.channel(src.channel)
-	for _, binding := range plan.resolvers {
-		if _, err := c.resolve(ctx, binding.resolver); err != nil {
-			return err
+	var inlineResolved [4]reflect.Value
+	var resolved []reflect.Value
+	if n := len(plan.resolvers); n > 0 {
+		if n <= len(inlineResolved) {
+			resolved = inlineResolved[:n]
+		} else {
+			resolved = make([]reflect.Value, n)
+		}
+		for i, binding := range plan.resolvers {
+			val, err := c.resolve(ctx, binding.resolver)
+			if err != nil {
+				return err
+			}
+			resolved[i] = val
 		}
 	}
-	if src.own.IsValid() {
-		var copies []fieldCopy
-		if c != nil {
-			copies = c.copies[plan.typ]
+	if !src.own.IsValid() && len(ch.sources) == 0 {
+		if len(resolved) > 0 {
+			writeResolvedValues(v, plan.resolvers, resolved)
 		}
-		src.fromCall(ctx, v, copies)
-	} else if src.directBody && plan.directJSON && src.req.ReadBody != nil {
-		if err := src.decodeDirectJSON(v, in, ch.sources, plan.fieldSet); err != nil {
+	} else {
+		if src.own.IsValid() {
+			var copies []fieldCopy
+			if c != nil {
+				copies = c.copies[plan.typ]
+			}
+			src.fromCall(ctx, v, copies)
+		} else if src.directBody && plan.directJSON && src.req.ReadBody != nil {
+			if err := src.decodeDirectJSON(v, in, ch.sources, plan.fieldSet); err != nil {
+				return err
+			}
+		} else if err := src.decode(v, ch.sources); err != nil {
 			return err
 		}
-	} else if err := src.decode(v, ch.sources); err != nil {
-		return err
-	}
-	if len(plan.resolvers) > 0 {
-		if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
-			return err
+		if len(resolved) > 0 {
+			writeResolvedValues(v, plan.resolvers, resolved)
 		}
 	}
 	if plan.hasInTransform {
 		if err := in.(inTransformer).InTransform(ctx); err != nil {
 			return err
 		}
-		if len(plan.resolvers) > 0 {
-			if err := c.writeResolved(ctx, v, plan.resolvers); err != nil {
-				return err
-			}
+		if len(resolved) > 0 {
+			writeResolvedValues(v, plan.resolvers, resolved)
 		}
 	}
 	if err := ch.validate(v, src.origin); err != nil {
@@ -599,16 +612,11 @@ func (src *source) decodeDirectJSON(v reflect.Value, in any, fields []fieldSourc
 	return nil
 }
 
-func (c *call) writeResolved(ctx context.Context, v reflect.Value, bindings []inputResolver) error {
-	for _, binding := range bindings {
-		value, err := c.resolve(ctx, binding.resolver)
-		if err != nil {
-			return err
-		}
+func writeResolvedValues(v reflect.Value, bindings []inputResolver, values []reflect.Value) {
+	for i, binding := range bindings {
 		f := binding.field
-		fieldAt(v, f.singleIdx, f.index).Set(value)
+		fieldAt(v, f.singleIdx, f.index).Set(values[i])
 	}
-	return nil
 }
 
 func outsideKind(kind string) bool {

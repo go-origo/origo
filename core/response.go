@@ -31,6 +31,10 @@ func writeResponseHeader(ctx context.Context, name, value string, add bool) {
 		rc, _ = ctx.Value(runCtxKey{}).(*runCtx)
 	}
 	if rc != nil {
+		if rc.captureHeaders {
+			rc.writeHeader(name, value, add)
+			return
+		}
 		if rc.sink != nil {
 			rc.sink.WriteResponseHeader(name, value, add)
 			return

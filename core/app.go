@@ -381,8 +381,10 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 	mw := &middleware{channel: ch, at: x.n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
 	mw.run = func(ctx context.Context, c *call, next Next) error {
 		var in I
-		if err := c.fill(ctx, &in, mw.input); err != nil {
-			return err
+		if mw.input != nil && !mw.input.isEmpty {
+			if err := c.fill(ctx, &in, mw.input); err != nil {
+				return err
+			}
 		}
 		// The local assignment preserves the interface identity on Go 1.27.4.
 		err := m(ctx, in, next)
@@ -545,8 +547,10 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 	r := &resolver{key: key, at: n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
 	r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
 		var in I
-		if err := c.fill(ctx, &in, r.input); err != nil {
-			return reflect.Value{}, err
+		if r.input != nil && !r.input.isEmpty {
+			if err := c.fill(ctx, &in, r.input); err != nil {
+				return reflect.Value{}, err
+			}
 		}
 		v, err := f(ctx, in)
 		return reflect.ValueOf(&v).Elem(), err

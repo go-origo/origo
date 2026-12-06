@@ -14,12 +14,13 @@ import (
 
 // Output says which part of an output is the result, and which fields have a tag of HTTP.
 type Output struct {
-	Result   reflect.Type // nil without a result
-	Headers  []Field      // Name is the header
-	Statuses []int
-	status   []int
-	index    []int
-	err      error
+	Result     reflect.Type // nil without a result
+	NoDuration bool         // true when Result's static type graph cannot contain time.Duration
+	Headers    []Field      // Name is the header
+	Statuses   []int
+	status     []int
+	index      []int
+	err        error
 }
 
 // Output returns the response metadata validated during Build.
@@ -60,6 +61,9 @@ func readOutputType(t reflect.Type) *Output {
 	if t.Kind() != reflect.Struct || !replyTags(t, false, map[reflect.Type]bool{}) {
 		if replyTags(t, true, map[reflect.Type]bool{}) {
 			whole.err = fmt.Errorf("%v has tags of a reply inside a list or another struct: they would be ignored", t)
+		}
+		if whole.err == nil && whole.Result != nil {
+			whole.NoDuration = !containsDurationOrInterface(whole.Result, map[reflect.Type]bool{})
 		}
 		return whole
 	}
@@ -117,7 +121,39 @@ func readOutputType(t reflect.Type) *Output {
 	if len(untagged) > 0 {
 		fail("%v.%s has no tag, but other fields do: add result:\"*\" if it is the result, or the tag of a channel", t, untagged[0])
 	}
+	if o.err == nil && o.Result != nil {
+		o.NoDuration = !containsDurationOrInterface(o.Result, map[reflect.Type]bool{})
+	}
 	return o
+}
+
+func containsDurationOrInterface(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if t == durationT || t.Kind() == reflect.Interface {
+		return true
+	}
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		return containsDurationOrInterface(t.Elem(), seen)
+	case reflect.Map:
+		return containsDurationOrInterface(t.Key(), seen) || containsDurationOrInterface(t.Elem(), seen)
+	case reflect.Struct:
+		for f := range t.Fields() {
+			if !f.IsExported() && !f.Anonymous {
+				continue
+			}
+			if f.Tag.Get("json") == "-" && !f.Anonymous {
+				continue
+			}
+			if containsDurationOrInterface(f.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func checkOutputEmbedding(t reflect.Type, seen map[reflect.Type]bool) error {

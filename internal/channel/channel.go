@@ -25,6 +25,12 @@ import (
 // first-party origo channels may implement or invoke.
 type Key struct{}
 
+// ResponseHeader records a single response header mutation from core.SetResponseHeader or AddResponseHeader.
+type ResponseHeader struct {
+	Name, Value string
+	Add         bool
+}
+
 // ResponseHeaderSink records response headers without allocating a per-request closure.
 type ResponseHeaderSink interface {
 	WriteResponseHeader(name, value string, add bool)
@@ -297,6 +303,12 @@ func MarshalJSONWrite(w io.Writer, v any, opts ...json.Options) error {
 		return json.MarshalWrite(w, v, jsonOpts)
 	}
 	return json.MarshalWrite(w, v, withJSONOpts(opts)...)
+}
+
+// MarshalJSONWritePlain encodes v to w using encoding/json/v2 without custom duration marshalers.
+// Callers may use it only when v's static type graph cannot contain time.Duration.
+func MarshalJSONWritePlain(w io.Writer, v any) error {
+	return json.MarshalWrite(w, v)
 }
 
 // MarshalJSONEncode encodes v to enc using encoding/json/v2 with shared framework JSONOptions.

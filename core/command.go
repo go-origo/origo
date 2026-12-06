@@ -7,6 +7,7 @@ import (
 	"iter"
 	"net/http"
 	"reflect"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
@@ -44,17 +45,19 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 
 // View describes the inputs and errors visible to one channel.
 type View struct {
-	Fields       []Field
-	Outside      []Outside
-	Errors       []*Error
-	ext          []resolverKey
-	slots        map[*resolver]int
-	errMap       map[reflect.Type]*Error
-	mws          []*middleware
-	nexts        []Next
-	copies       map[reflect.Type][]fieldCopy
-	running      any
-	directBodyOK bool
+	Fields        []Field
+	Outside       []Outside
+	Errors        []*Error
+	ext           []resolverKey
+	slots         map[*resolver]int
+	errMap        map[reflect.Type]*Error
+	singleErrType reflect.Type
+	singleErr     *Error
+	mws           []*middleware
+	nexts         []Next
+	copies        map[reflect.Type][]fieldCopy
+	running       any
+	directBodyOK  bool
 }
 
 // UsesExt reports whether a resolver is used by this view.
@@ -74,6 +77,8 @@ type Info struct {
 	output  *Output
 	failed  []Failure
 	run     func(context.Context, source, View) (any, error)
+	execAny func(context.Context, source, *call) (any, error)
+	runAny  func(*runCtx, source, View) (any, error)
 	rawHTTP http.Handler
 }
 
@@ -190,8 +195,10 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 	execute := func(ctx context.Context, src source, c *call) (O, error) {
 		var in I
 		var zero O
-		if err := fillInput(ctx, src, c, &in, info.input); err != nil {
-			return zero, err
+		if info.input != nil && !info.input.isEmpty {
+			if err := fillInput(ctx, src, c, &in, info.input); err != nil {
+				return zero, err
+			}
 		}
 		if check := src.req.CheckEmpty; check != nil && !info.input.channel(src.channel).hasNormal {
 			if err := check(); err != nil {
@@ -214,6 +221,16 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return runTyped(ctx, info, src, v, execute)
 	}
 	info.run = func(ctx context.Context, src source, v View) (any, error) { return cmd.run(ctx, src, v) }
+	info.execAny = func(ctx context.Context, src source, c *call) (any, error) {
+		out, err := execute(ctx, src, c)
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	info.runAny = func(rc *runCtx, src source, v View) (any, error) {
+		return runAnyWith(rc, src, v, info.execAny)
+	}
 	n.cmds = append(n.cmds, info)
 	return cmd
 }
@@ -222,9 +239,43 @@ type runCtxKey struct{}
 
 type runCtx struct {
 	context.Context
-	running  Running
-	sink     channel.ResponseHeaderSink
-	headerFn func(string, string, bool)
+	running        Running
+	sink           channel.ResponseHeaderSink
+	headerFn       func(string, string, bool)
+	captureHeaders bool
+	hState         atomic.Int32 // 0=open+empty, 1=active (hMu guards hdrs/hClosed), 2=closed+empty
+	hMu            sync.Mutex
+	hClosed        bool
+	hdrs           []channel.ResponseHeader
+}
+
+func (r *runCtx) writeHeader(name, value string, add bool) {
+	state := r.hState.Load()
+	if state == 2 {
+		return
+	}
+	if state == 0 && !r.hState.CompareAndSwap(0, 1) {
+		if r.hState.Load() == 2 {
+			return
+		}
+	}
+	r.hMu.Lock()
+	if !r.hClosed {
+		r.hdrs = append(r.hdrs, channel.ResponseHeader{Name: name, Value: value, Add: add})
+	}
+	r.hMu.Unlock()
+}
+
+func (r *runCtx) closeAndTakeHeaders() []channel.ResponseHeader {
+	if r.hState.CompareAndSwap(0, 2) {
+		return nil
+	}
+	r.hMu.Lock()
+	r.hClosed = true
+	out := r.hdrs
+	r.hdrs = nil
+	r.hMu.Unlock()
+	return out
 }
 
 func (r *runCtx) Value(key any) any {
@@ -247,7 +298,7 @@ func (r *runCtx) Value(key any) any {
 	return r.Context.Value(key)
 }
 
-func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request, v View) context.Context {
+func withRunContextCapture(ctx context.Context, c *Info, ch string, req channel.Request, v View, capture bool) *runCtx {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -256,11 +307,16 @@ func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request
 		running = Running{ch, c}
 	}
 	return &runCtx{
-		Context:  ctx,
-		running:  running,
-		sink:     req.ResponseHeaderSink,
-		headerFn: req.ResponseHeader,
+		Context:        ctx,
+		running:        running,
+		sink:           req.ResponseHeaderSink,
+		headerFn:       req.ResponseHeader,
+		captureHeaders: capture,
 	}
+}
+
+func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request, v View) context.Context {
+	return withRunContextCapture(ctx, c, ch, req, v, false)
 }
 
 func runTyped[O any](ctx context.Context, c *Info, src source, v View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
@@ -283,9 +339,6 @@ func runPipelineTyped[O any](ctx context.Context, src source, v View, execute fu
 	if n := len(v.ext) - len(callState.slots); n > 0 {
 		callState.extraSlots = make([]resolverSlot, n)
 	}
-	if n := len(callState.mws) - len(callState.stepActive); n > 0 {
-		callState.extraActive = make([]atomic.Bool, n)
-	}
 	if n := len(callState.mws) - len(callState.stepFrames); n > 0 {
 		callState.extraFrames = make([]stepFrame, n)
 	}
@@ -303,6 +356,35 @@ func runPipelineTyped[O any](ctx context.Context, src source, v View, execute fu
 		return zero, errors.New("origo: middleware returned success without completing the command")
 	}
 	return out, nil
+}
+
+func runAnyWith(rc *runCtx, src source, v View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
+	if len(v.mws) == 0 && len(v.ext) == 0 {
+		defer recoverCall(&err)
+		out, err = execAny(rc, src, nil)
+		if err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	return runPipelineAny(rc, src, v, execAny)
+}
+
+func runPipelineAny(ctx context.Context, src source, v View, execAny func(context.Context, source, *call) (any, error)) (any, error) {
+	callState := &call{src: src, copies: v.copies, resolverSlots: v.slots, mws: v.mws, nexts: v.nexts, execAny: execAny}
+	if n := len(v.ext) - len(callState.slots); n > 0 {
+		callState.extraSlots = make([]resolverSlot, n)
+	}
+	if n := len(callState.mws) - len(callState.stepFrames); n > 0 {
+		callState.extraFrames = make([]stepFrame, n)
+	}
+	if err := callState.step(ctx, 0); err != nil {
+		return nil, err
+	}
+	if !callState.cmdCompleted {
+		return nil, errors.New("origo: middleware returned success without completing the command")
+	}
+	return callState.outAny, nil
 }
 
 func recoverCall(err *error) {
@@ -363,11 +445,31 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	if !ok || ch == "" {
 		return nil, Internal
 	}
-	out, err := c.run(ctx, source{channel: ch, req: req, directBody: v.directBodyOK}, v)
+	rc := withRunContextCapture(ctx, c, ch, req, v, false)
+	out, err := c.runAny(rc, source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}, v)
 	if err != nil {
-		return nil, c.public(ctx, ch, v, err, req.OnRawError)
+		return nil, c.public(rc, ch, v, err, req.OnRawError)
 	}
 	return out, nil
+}
+
+// RunWithHeaders invokes a command through ch, capturing SetResponseHeader/AddResponseHeader
+// calls inside runCtx without an extra sink allocation or fast-path mutex.
+func (c *Info) RunWithHeaders(_ channel.Key, ctx context.Context, ch string, req channel.Request) (any, []channel.ResponseHeader, error) {
+	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil {
+		return nil, nil, Internal
+	}
+	v, ok := c.views[ch]
+	if !ok || ch == "" {
+		return nil, nil, Internal
+	}
+	rc := withRunContextCapture(ctx, c, ch, req, v, true)
+	out, err := c.runAny(rc, source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}, v)
+	hdrs := rc.closeAndTakeHeaders()
+	if err != nil {
+		return nil, hdrs, c.public(rc, ch, v, err, req.OnRawError)
+	}
+	return out, hdrs, nil
 }
 
 // Method returns the method for an HTTP command.
@@ -446,15 +548,15 @@ type call struct {
 	resolverSlots map[*resolver]int
 	confirmDone   bool
 	confirmErr    error
-	slots         [4]resolverSlot
+	slots         [2]resolverSlot
 	extraSlots    []resolverSlot
 	mws           []*middleware
 	nexts         []Next
-	stepActive    [8]atomic.Bool
-	extraActive   []atomic.Bool
-	stepFrames    [8]stepFrame
+	stepFrames    [6]stepFrame
 	extraFrames   []stepFrame
 	execute       Next
+	execAny       func(context.Context, source, *call) (any, error)
+	outAny        any
 	cmdCompleted  bool
 }
 
@@ -501,14 +603,21 @@ func (c *call) resolve(ctx context.Context, r *resolver) (val reflect.Value, err
 
 type stepKey struct{}
 
+const (
+	frameOpen    int32 = 0
+	frameRunning int32 = 1
+	frameClosing int32 = 2
+	frameClosed  int32 = 3
+)
+
 // stepFrame identifies the Next owner even while deeper middleware is running.
-// Its lock also synchronizes with an in-flight Next when the owner returns.
+// Its atomic state machine rejects concurrent/post-return next() calls and waits
+// for any in-flight next() if the owner returns early, without mutex overhead.
 type stepFrame struct {
 	context.Context
-	call   *call
-	index  int
-	mu     sync.Mutex
-	closed bool
+	call  *call
+	index int
+	state atomic.Int32
 }
 
 func (f *stepFrame) Value(key any) any {
@@ -518,42 +627,69 @@ func (f *stepFrame) Value(key any) any {
 	return f.Context.Value(key)
 }
 
+func releaseStepFrame(frame *stepFrame) {
+	if !frame.state.CompareAndSwap(frameRunning, frameOpen) {
+		frame.state.Store(frameClosed)
+	}
+}
+
+func closeStepFrame(frame *stepFrame) {
+	if frame.state.CompareAndSwap(frameOpen, frameClosed) {
+		return
+	}
+	for {
+		if frame.state.CompareAndSwap(frameOpen, frameClosed) {
+			return
+		}
+		if frame.state.CompareAndSwap(frameRunning, frameClosing) {
+			for frame.state.Load() != frameClosed {
+				runtime.Gosched()
+			}
+			return
+		}
+		if frame.state.Load() == frameClosed {
+			return
+		}
+		runtime.Gosched()
+	}
+}
+
 func nextAt(index int) Next {
 	return func(ctx context.Context) error {
 		frame, ok := ctx.Value(stepKey{}).(*stepFrame)
 		if !ok || frame.index != index {
 			return errors.New("origo: next() needs the middleware context or a context derived from it")
 		}
-		c := frame.call
-		var active *atomic.Bool
-		if index < len(c.stepActive) {
-			active = &c.stepActive[index]
-		} else {
-			active = &c.extraActive[index-len(c.stepActive)]
-		}
-		if !active.CompareAndSwap(false, true) {
-			return errors.New("origo: concurrent next() calls are not supported")
-		}
-		defer active.Store(false)
-		frame.mu.Lock()
-		defer frame.mu.Unlock()
-		if frame.closed {
+		if !frame.state.CompareAndSwap(frameOpen, frameRunning) {
+			if frame.state.Load() == frameRunning {
+				return errors.New("origo: concurrent next() calls are not supported")
+			}
 			return errors.New("origo: next() called after middleware returned")
 		}
-		return c.step(ctx, index+1)
+		defer releaseStepFrame(frame)
+		return frame.call.step(ctx, index+1)
 	}
 }
 
 func (c *call) step(ctx context.Context, index int) (err error) {
 	c.cmdCompleted = false
-	defer func() {
-		if err != nil {
-			c.cmdCompleted = false
-		}
-	}()
-	defer recoverCall(&err)
 	if index == len(c.mws) {
-		err = c.execute(ctx)
+		defer func() {
+			if p := recover(); p != nil {
+				if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+					panic(p)
+				}
+				err = panicError(p)
+			}
+			if err != nil {
+				c.cmdCompleted = false
+			}
+		}()
+		if c.execAny != nil {
+			c.outAny, err = c.execAny(ctx, c.src, c)
+		} else {
+			err = c.execute(ctx)
+		}
 		c.cmdCompleted = err == nil
 		return err
 	}
@@ -563,20 +699,21 @@ func (c *call) step(ctx context.Context, index int) (err error) {
 	} else {
 		frame = &c.extraFrames[index-len(c.stepFrames)]
 	}
-	if frame.call != nil {
-		frame.mu.Lock()
-		frame.Context = ctx
-		frame.closed = false
-		frame.mu.Unlock()
-	} else {
-		frame.Context = ctx
-		frame.call = c
-		frame.index = index
-	}
+	frame.Context = ctx
+	frame.call = c
+	frame.index = index
+	frame.state.Store(frameOpen)
 	defer func() {
-		frame.mu.Lock()
-		frame.closed = true
-		frame.mu.Unlock()
+		closeStepFrame(frame)
+		if p := recover(); p != nil {
+			if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+				panic(p)
+			}
+			err = panicError(p)
+		}
+		if err != nil {
+			c.cmdCompleted = false
+		}
 	}()
 	return c.mws[index].run(frame, c, c.nexts[index])
 }
@@ -615,6 +752,12 @@ func (c *Info) plan() error {
 			}
 		}
 		errs = append(errs, p.input(c.input), p.declare(c.failed))
+		if len(p.view.errMap) == 1 {
+			for t, e := range p.view.errMap {
+				p.view.singleErrType = t
+				p.view.singleErr = e
+			}
+		}
 		directBodyOK := c.input != nil && c.input.directJSON
 		if directBodyOK {
 			for _, m := range p.view.mws {

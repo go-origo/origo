@@ -480,7 +480,13 @@ func (c *Info) publicFailure(ctx context.Context, ch string, v View, f Failure, 
 		}
 		t = t.Elem()
 	}
-	if declared := v.errMap[t]; declared != nil {
+	var declared *Error
+	if v.singleErr != nil && t == v.singleErrType {
+		declared = v.singleErr
+	} else {
+		declared = v.errMap[t]
+	}
+	if declared != nil {
 		e := *declared
 		e.Message, e.Data = f.Error(), f
 		return &e

@@ -324,3 +324,52 @@ func TestConcurrentNestedCallsWithInput(t *testing.T) {
 		}
 	})
 }
+
+func TestMiddlewareEarlyReturnAndPostReturnNext(t *testing.T) {
+	app := core.New(core.App{})
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	bgDone := make(chan error, 1)
+	var savedMu sync.Mutex
+	var savedCtx context.Context
+	var savedNext core.Next
+	cmdFinished := false
+
+	earlyErr := errors.New("middleware returned early")
+	cmd := app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+		savedMu.Lock()
+		savedCtx = ctx
+		savedNext = next
+		savedMu.Unlock()
+		go func() {
+			bgDone <- next(ctx)
+		}()
+		<-entered
+		time.AfterFunc(25*time.Millisecond, func() { close(release) })
+		return earlyErr
+	}).Command(func(context.Context, core.NoInput) (int, core.NoErrors) {
+		close(entered)
+		<-release
+		cmdFinished = true
+		return 42, nil
+	})
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); !errors.Is(err, earlyErr) {
+		t.Fatalf("Call err = %v, want %v", err, earlyErr)
+	}
+	if !cmdFinished {
+		t.Fatal("Call returned before active next() finished")
+	}
+	if bgErr := <-bgDone; bgErr != nil {
+		t.Fatalf("in-flight next err = %v", bgErr)
+	}
+	savedMu.Lock()
+	ctx, next := savedCtx, savedNext
+	savedMu.Unlock()
+	if err := next(ctx); err == nil || !strings.Contains(err.Error(), "next() called after middleware returned") {
+		t.Fatalf("post-return next() err = %v, want post-return rejection", err)
+	}
+}
