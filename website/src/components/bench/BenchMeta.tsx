@@ -1,5 +1,5 @@
 import type { Meta } from './types';
-import { CARD_CLASS } from './format';
+import { CARD_CLASS, formatBytes } from './format';
 
 export interface BenchMetaProps {
   meta: Meta;
@@ -9,6 +9,12 @@ function formatGeneratedAt(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+}
+
+function formatOhaVersion(version: string): string {
+  const trimmed = version.trim();
+  if (!trimmed || trimmed === 'unavailable') return 'unavailable';
+  return /^oha\b/i.test(trimmed) ? trimmed : `oha ${trimmed}`;
 }
 
 export function BenchMeta({ meta }: BenchMetaProps) {
@@ -29,6 +35,9 @@ export function BenchMeta({ meta }: BenchMetaProps) {
         .join(' · '),
       mono: true,
     },
+    ...(meta.memoryBytes
+      ? [{ label: 'Memory', value: formatBytes(meta.memoryBytes), mono: true }]
+      : []),
     {
       label: 'Governor',
       value: meta.governor ?? 'unknown',
@@ -46,7 +55,7 @@ export function BenchMeta({ meta }: BenchMetaProps) {
     },
     {
       label: 'Load Generator',
-      value: `oha ${meta.ohaVersion}`,
+      value: formatOhaVersion(meta.ohaVersion),
       mono: true,
     },
     {

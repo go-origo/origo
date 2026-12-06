@@ -176,3 +176,15 @@ func TestSupportsWorkload(t *testing.T) {
 		}
 	}
 }
+
+func TestParseMemTotal(t *testing.T) {
+	if got, want := parseMemTotal("MemTotal:       32845120 kB\nMemFree: 1234 kB\n"), uint64(32845120)*1024; got != want {
+		t.Fatalf("parseMemTotal(valid) = %d, want %d", got, want)
+	}
+	if got := parseMemTotal("MemFree: 1234 kB\n"); got != 0 {
+		t.Fatalf("parseMemTotal(missing) = %d, want 0", got)
+	}
+	if got := parseMemTotal("MemTotal: not-a-number kB\n"); got != 0 {
+		t.Fatalf("parseMemTotal(malformed) = %d, want 0", got)
+	}
+}

@@ -175,6 +175,18 @@ func parseConfig() (config, error) {
 	return cfg, nil
 }
 
+func parseMemTotal(contents string) uint64 {
+	raw := procField(contents, "MemTotal")
+	if raw == "" {
+		return 0
+	}
+	var kb uint64
+	if n, err := fmt.Sscanf(raw, "%d kB", &kb); err != nil || n != 1 {
+		return 0
+	}
+	return kb * 1024
+}
+
 func metadata(ctx context.Context, cfg config, now time.Time) (Meta, error) {
 	commit, err := exec.CommandContext(ctx, "git", "rev-parse", "HEAD").Output()
 	if err != nil {
@@ -199,6 +211,7 @@ func metadata(ctx context.Context, cfg config, now time.Time) (Meta, error) {
 	if err != nil {
 		return Meta{}, err
 	}
+	rawMem, _ := os.ReadFile("/proc/meminfo")
 	rawGovernor, _ := os.ReadFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
 	governor := strings.TrimSpace(string(rawGovernor))
 	if governor != "performance" {
@@ -214,7 +227,8 @@ func metadata(ctx context.Context, cfg config, now time.Time) (Meta, error) {
 	return Meta{
 		GeneratedAt: now.Format(time.RFC3339), Commit: strings.TrimSpace(string(commit)), Dirty: len(status) > 0,
 		GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, Kernel: strings.TrimSpace(string(kernel)),
-		CPUModel: cpuModel, CPUs: runtime.NumCPU(), Governor: governor, ServerCPUs: cfg.serverCPUs, LoadCPUs: cfg.loadCPUs,
+		CPUModel: cpuModel, CPUs: runtime.NumCPU(), MemoryBytes: parseMemTotal(string(rawMem)),
+		Governor: governor, ServerCPUs: cfg.serverCPUs, LoadCPUs: cfg.loadCPUs,
 		OhaVersion: strings.TrimSpace(string(oha)),
 		Notes: fmt.Sprintf("Linux /proc USER_HZ=%d. Latency stddev is estimated from oha histogram buckets. "+
 			"Scaling (%s): %s warmup, %d runs at %s. Micro: count=%d, benchtime=%s. Startup: %d runs. Scenario filter: %s. Frameworks: %s.",

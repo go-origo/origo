@@ -38,6 +38,7 @@ export interface Meta {
   cpuModel: string;
   cpus: number;
   gomaxprocs: number;
+  memoryBytes?: number;
   governor?: string; // e.g. "performance"
   serverCPUs?: string; // taskset list, e.g. "0-3"
   loadCPUs?: string;
@@ -183,9 +184,14 @@ export interface PublicMeta {
   goVersion: string;
   os: string;
   arch: string;
+  kernel: string;
   cpuModel: string;
   cpus: number;
+  gomaxprocs: number;
+  memoryBytes?: number;
   governor?: string;
+  serverCPUs?: string;
+  loadCPUs?: string;
   ohaVersion: string;
   notes?: string;
   config: Meta['config'];

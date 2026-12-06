@@ -40,6 +40,7 @@ type Meta struct {
 	CPUModel    string       `json:"cpuModel"`
 	CPUs        int          `json:"cpus"`
 	GOMAXPROCS  int          `json:"gomaxprocs"`
+	MemoryBytes uint64       `json:"memoryBytes,omitempty"`
 	Governor    string       `json:"governor,omitempty"`
 	ServerCPUs  string       `json:"serverCPUs,omitempty"`
 	LoadCPUs    string       `json:"loadCPUs,omitempty"`

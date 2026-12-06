@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import type { PublicBenchReport, PublicScenario } from '../types';
 import {
+  CARD_CLASS,
   PRIMARY_FRAMEWORK,
   formatBytes,
   formatLatencyMs,
@@ -33,6 +34,12 @@ function formatShortDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return d.toISOString().slice(0, 10);
+}
+
+function formatOhaVersion(version: string): string {
+  const trimmed = version.trim();
+  if (!trimmed || trimmed === 'unavailable') return 'unavailable';
+  return /^oha\b/i.test(trimmed) ? trimmed : `oha ${trimmed}`;
 }
 
 export function PublicBenchmarks({ report }: PublicBenchmarksProps) {
@@ -113,6 +120,36 @@ export function PublicBenchmarks({ report }: PublicBenchmarksProps) {
   ];
 
   const shortCommit = meta.commit.slice(0, 7);
+  const ohaLabel = formatOhaVersion(meta.ohaVersion);
+  const pinningParts = [
+    `${meta.cpus} threads · GOMAXPROCS=${meta.gomaxprocs}`,
+    meta.serverCPUs && meta.loadCPUs
+      ? `server ${meta.serverCPUs} / load ${meta.loadCPUs}`
+      : meta.serverCPUs
+        ? `server ${meta.serverCPUs}`
+        : meta.loadCPUs
+          ? `load ${meta.loadCPUs}`
+          : null,
+  ].filter(Boolean);
+
+  const hwItems: { label: string; value: string; mono?: boolean }[] = [
+    { label: 'CPU', value: meta.cpuModel },
+    { label: 'Cores / Pinning', value: pinningParts.join(' · '), mono: true },
+    ...(meta.memoryBytes
+      ? [{ label: 'RAM', value: formatBytes(meta.memoryBytes), mono: true }]
+      : []),
+    { label: 'OS & Kernel', value: `${meta.os}/${meta.arch} · ${meta.kernel}`, mono: true },
+    {
+      label: 'Go & Governor',
+      value: `${meta.goVersion}${meta.governor ? ` · ${meta.governor}` : ''}`,
+      mono: true,
+    },
+    {
+      label: 'Load Profile',
+      value: `${ohaLabel} · c=${meta.config.concurrency} × ${meta.config.runs} runs (${meta.config.duration})`,
+      mono: true,
+    },
+  ];
 
   return (
     <div className="not-prose my-6 space-y-5">
@@ -152,6 +189,34 @@ export function PublicBenchmarks({ report }: PublicBenchmarksProps) {
         </div>
       </section>
 
+      <section aria-label="Test hardware and environment" className={CARD_CLASS}>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="m-0 text-sm font-semibold tracking-tight text-fd-foreground">
+            Test Machine &amp; Run Environment
+          </h3>
+          <span className="font-mono text-[11px] text-fd-muted-foreground">
+            {shortCommit}
+            {meta.dirty ? '*' : ''} · {formatShortDate(meta.generatedAt)}
+          </span>
+        </div>
+        <dl className="m-0 grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-3">
+          {hwItems.map((item) => (
+            <div key={item.label} className="min-w-0">
+              <dt className="text-[11px] font-medium uppercase tracking-wider text-fd-muted-foreground">
+                {item.label}
+              </dt>
+              <dd
+                className={`m-0 mt-0.5 break-words text-xs text-fd-foreground ${
+                  item.mono ? 'font-mono' : 'font-medium'
+                }`}
+              >
+                {item.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+
       <WorkloadOverviewChart scenarios={scenarios} allFrameworks={allFrameworks} />
 
       <PublicLatencyChart scenarios={scenarios} allFrameworks={allFrameworks} />
@@ -166,16 +231,8 @@ export function PublicBenchmarks({ report }: PublicBenchmarksProps) {
       <PublicSummaryTable scenarios={scenarios} allFrameworks={allFrameworks} />
 
       <footer className="rounded-lg border border-fd-border bg-fd-card/40 px-3.5 py-2 font-mono text-[11px] text-fd-muted-foreground">
-        {[
-          meta.cpuModel,
-          meta.goVersion,
-          meta.ohaVersion,
-          `c=${meta.config.concurrency} × ${meta.config.runs} runs`,
-          `${shortCommit}${meta.dirty ? '*' : ''}`,
-          formatShortDate(meta.generatedAt),
-        ]
-          .filter(Boolean)
-          .join(' · ')}
+        Commit {shortCommit}
+        {meta.dirty ? ' (dirty)' : ''} · Generated {formatShortDate(meta.generatedAt)}
       </footer>
     </div>
   );
