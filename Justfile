@@ -46,7 +46,7 @@ bench-report *args:
 [doc("Generate a short benchmark report for an end-to-end smoke test.")]
 [group("Testing")]
 bench-quick:
-    just bench-report -warmup 1s -duration 2s -runs 2 -micro-count 1 -micro-time 300ms -scaling 1,32 -scaling-duration 2s -scaling-runs 2
+    just bench-report -warmup 500ms -duration 1s -runs 2 -micro-count 1 -micro-time 300ms -scaling 1,64 -scaling-warmup 500ms -scaling-duration 1s -scaling-runs 1
 
 [doc("Copy the latest benchmark report into the documentation site.")]
 [group("Testing")]
@@ -64,17 +64,17 @@ bench-check:
 bench-competitors-test:
     go -C bench/competitors test -v ./...
 
-[doc("Run the full multi-framework benchmark suite across origo and 6 rivals.")]
+[doc("Run the full multi-framework benchmark suite across origo and 5 rivals.")]
 [group("Testing")]
 [positional-arguments]
 bench-competitors *args:
     go run ./bench/runner -frameworks all "$@"
 
-[doc("Run a quick multi-framework smoke benchmark across origo and 6 rivals.")]
+[doc("Run a quick multi-framework smoke benchmark across origo and 5 rivals.")]
 [group("Testing")]
 [positional-arguments]
 bench-competitors-quick *args:
-    go run ./bench/runner -frameworks all -warmup 1s -duration 2s -runs 2 -scaling 1,32 -scaling-duration 2s -scaling-runs 2 -skip-micro "$@"
+    go run ./bench/runner -frameworks all -warmup 500ms -duration 1s -runs 2 -scaling 1,64 -scaling-warmup 500ms -scaling-duration 1s -scaling-runs 1 -skip-micro "$@"
 
 [doc("Compare HEAD and a base revision with benchstat and gate sec/op regressions.")]
 [group("Testing")]

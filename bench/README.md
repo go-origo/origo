@@ -21,9 +21,9 @@ Use `just bench-report -h` for all flags. This example isolates the server and l
 just bench-report -scenario 'http-(get-param|post-json)' -server-cpus 0-3 -load-cpus 4-7 -gomaxprocs 4 -rate 5000 -soak 10m
 ```
 
-- Main runs default to a 5-second warmup, five 10-second runs, and 64 concurrent connections. Set `-rate 0` to skip fixed-rate runs.
-- The scaling sweep uses three 5-second runs per point at 1, 8, 32, 128, and 512 concurrent connections. Set `-scaling=` to skip it.
-- `-skip-micro` also omits Build measurements. `-skip-macro` skips load and scaling. Startup is measured in both cases.
+- Main runs default to a 2-second warmup, three 3-second runs, and 64 concurrent connections (~14–15 minutes total across all 6 frameworks). Set `-rate 0` to skip fixed-rate runs.
+- The scaling sweep defaults to `http-get-param` (`-scaling-scenarios`) with a 1-second warmup (`-scaling-warmup`) and three 2-second runs per point at 1, 8, 32, 128, and 512 concurrent connections. Set `-scaling=` to skip it.
+- Go microbenchmarks default to 3 repeats at `500ms` each (`-micro-count 3 -micro-time 500ms`). `-skip-micro` also omits Build measurements. `-skip-macro` skips load and scaling. Startup is measured in both cases.
 - Use `just bench-compare main` for the PR gate. It runs ten microbenchmark repeats at each revision in detached worktrees and writes `bench/results/benchstat.csv`. The gate rejects sec/op increases above 10% for a geomean of benchmarks present on both revisions or above 15% for an individual benchmark with p < 0.05. Hosted runner results are noisy, so use the same local machine for close comparisons.
 
 ## Prepare the machine
@@ -48,8 +48,9 @@ The separate metrics listener is read-only and sampled every 100 ms. Its small a
 - `chi` (`github.com/go-chi/chi/v5` + `encoding/json/v2`)
 - `gin` (`github.com/gin-gonic/gin` in release mode + `ShouldBindJSON`)
 - `echo` (`github.com/labstack/echo/v5` + `c.Bind`)
-- `fiber` (`github.com/gofiber/fiber/v3` + `c.Bind().Body`)
 - `huma` (`github.com/danielgtaylor/huma/v2` on `humachi` + native validation/OpenAPI schema + `StatusError`)
+
+Fiber is intentionally excluded because it runs on `fasthttp` rather than Go's standard `net/http` server, making direct framework-layer comparisons against `net/http` frameworks not apples-to-apples.
 
 `mcp-tools-call` runs exclusively against `origo` (MCP is not part of the HTTP-only competitor servers).
 
@@ -67,13 +68,13 @@ just bench-check
 sudo ./bench/scripts/tune-linux.sh enable
 ```
 
-3. Run parity checks + full 7-framework suite + publish + rebuild the docs site:
+3. Run parity checks + full 6-framework suite (~14–15m) + publish + rebuild the docs site:
 
 ```sh
 ./bench/scripts/run-dedicated.sh --publish
 ```
 
-   For an optional sustained soak test on `origo`, pass e.g. `--soak 5m`, or pass `--quick` for a fast smoke run.
+   For a fast smoke run (~2.5m), pass `--quick`; for an extended run (5s warmup, 5 × 10s runs, 2-route scaling, 5 × 1s micro), pass `--thorough`; for an optional sustained soak test on `origo`, pass e.g. `--soak 5m`.
 
 4. Restore previous CPU frequency and turbo settings:
 

@@ -15,13 +15,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
 const resultsDir = "bench/results"
 
-var allFrameworks = []string{"origo", "net/http", "chi", "gin", "echo", "fiber", "huma"}
+var allFrameworks = []string{"origo", "net/http", "chi", "gin", "echo", "huma"}
 
 var frameworkSlugs = map[string]string{
 	"origo":    "origo",
@@ -29,19 +30,19 @@ var frameworkSlugs = map[string]string{
 	"chi":      "chi",
 	"gin":      "gin",
 	"echo":     "echo",
-	"fiber":    "fiber",
 	"huma":     "huma",
 }
 
 type config struct {
-	warmup, duration, scalingDuration, microTime, soak time.Duration
-	runs, concurrency, rate, scalingRuns               int
-	microCount, startupRuns, gomaxprocs                int
-	serverCPUs, loadCPUs, out                          string
-	skipMicro, skipMacro                               bool
-	filter                                             *regexp.Regexp
-	scaling                                            []int
-	frameworks                                         []string
+	warmup, duration, scalingWarmup, scalingDuration, microTime, soak time.Duration
+	runs, concurrency, rate, scalingRuns                              int
+	microCount, startupRuns, gomaxprocs                               int
+	serverCPUs, loadCPUs, out                                         string
+	skipMicro, skipMacro                                              bool
+	filter                                                            *regexp.Regexp
+	scaling                                                           []int
+	scalingScenarios                                                  []string
+	frameworks                                                        []string
 }
 
 func parseFrameworks(spec string) ([]string, error) {
@@ -73,25 +74,57 @@ func parseFrameworks(spec string) ([]string, error) {
 	return out, nil
 }
 
+func parseScalingScenarios(spec string) ([]string, error) {
+	trimmed := strings.TrimSpace(spec)
+	if trimmed == "" {
+		return nil, fmt.Errorf("scaling scenarios must not be empty")
+	}
+	closedCases := workloads(0)
+	valid := make(map[string]bool, len(closedCases))
+	validList := make([]string, 0, len(closedCases))
+	for _, w := range closedCases {
+		if !valid[w.ID] {
+			valid[w.ID] = true
+			validList = append(validList, w.ID)
+		}
+	}
+	var out []string
+	for part := range strings.SplitSeq(trimmed, ",") {
+		id := strings.TrimSpace(part)
+		if id == "" {
+			return nil, fmt.Errorf("empty scaling scenario in %q", spec)
+		}
+		if !valid[id] {
+			return nil, fmt.Errorf("unknown scaling scenario %q (valid: %s)", id, strings.Join(validList, ", "))
+		}
+		if !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
 func parseConfig() (config, error) {
 	var cfg config
-	flag.DurationVar(&cfg.warmup, "warmup", 5*time.Second, "discarded warmup before each scenario")
-	flag.DurationVar(&cfg.duration, "duration", 10*time.Second, "duration of each measured load run")
-	flag.IntVar(&cfg.runs, "runs", 5, "measured runs per scenario")
+	flag.DurationVar(&cfg.warmup, "warmup", 2*time.Second, "discarded warmup before each scenario")
+	flag.DurationVar(&cfg.duration, "duration", 3*time.Second, "duration of each measured load run")
+	flag.IntVar(&cfg.runs, "runs", 3, "measured runs per scenario")
 	flag.IntVar(&cfg.concurrency, "concurrency", 64, "concurrent connections")
 	flag.IntVar(&cfg.rate, "rate", 5000, "fixed QPS for open-loop scenarios (0 disables them)")
 	scaling := flag.String("scaling", "1,8,32,128,512", "scaling concurrency list (empty disables scaling)")
-	flag.DurationVar(&cfg.scalingDuration, "scaling-duration", 5*time.Second, "duration of each measured scaling run")
+	flag.DurationVar(&cfg.scalingWarmup, "scaling-warmup", time.Second, "discarded warmup before each scaling point")
+	flag.DurationVar(&cfg.scalingDuration, "scaling-duration", 2*time.Second, "duration of each measured scaling run")
 	flag.IntVar(&cfg.scalingRuns, "scaling-runs", 3, "measured runs per scaling point")
+	scalingScenarios := flag.String("scaling-scenarios", "http-get-param", "comma-separated closed-loop scenario IDs for scaling sweep")
 	flag.DurationVar(&cfg.soak, "soak", 0, "optional HTTP POST soak duration")
-	flag.IntVar(&cfg.microCount, "micro-count", 5, "repeats per Go microbenchmark")
-	flag.DurationVar(&cfg.microTime, "micro-time", time.Second, "benchtime per Go microbenchmark")
+	flag.IntVar(&cfg.microCount, "micro-count", 3, "repeats per Go microbenchmark")
+	flag.DurationVar(&cfg.microTime, "micro-time", 500*time.Millisecond, "benchtime per Go microbenchmark")
 	flag.IntVar(&cfg.startupRuns, "startup-runs", 5, "cold process launches")
 	flag.StringVar(&cfg.serverCPUs, "server-cpus", "", "taskset CPU list for the server")
 	flag.StringVar(&cfg.loadCPUs, "load-cpus", "", "taskset CPU list for oha")
 	flag.IntVar(&cfg.gomaxprocs, "gomaxprocs", 0, "server GOMAXPROCS (0 keeps the Go default or inherited environment)")
 	filter := flag.String("scenario", ".", "regular expression matching scenario IDs")
-	frameworksFlag := flag.String("frameworks", "origo", "comma-separated frameworks or \"all\" (origo, net/http, chi, gin, echo, fiber, huma)")
+	frameworksFlag := flag.String("frameworks", "origo", "comma-separated frameworks or \"all\" (origo, net/http, chi, gin, echo, huma)")
 	flag.BoolVar(&cfg.skipMicro, "skip-micro", false, "omit Go microbenchmarks")
 	flag.BoolVar(&cfg.skipMacro, "skip-macro", false, "omit load, scaling, and soak runs")
 	flag.StringVar(&cfg.out, "out", "", "report path (default writes a dated report and latest.json)")
@@ -100,7 +133,7 @@ func parseConfig() (config, error) {
 	if flag.NArg() != 0 {
 		return cfg, fmt.Errorf("unexpected positional argument %q", flag.Arg(0))
 	}
-	if cfg.warmup < 0 || cfg.duration <= 0 || cfg.soak < 0 || cfg.runs <= 0 || cfg.concurrency <= 0 ||
+	if cfg.warmup < 0 || cfg.scalingWarmup < 0 || cfg.duration <= 0 || cfg.soak < 0 || cfg.runs <= 0 || cfg.concurrency <= 0 ||
 		cfg.rate < 0 || cfg.scalingDuration <= 0 || cfg.scalingRuns <= 0 || cfg.microCount <= 0 ||
 		cfg.microTime <= 0 || cfg.startupRuns <= 0 || cfg.gomaxprocs < 0 {
 		return cfg, fmt.Errorf("durations and counts must be positive unless the flag supports zero")
@@ -119,6 +152,12 @@ func parseConfig() (config, error) {
 		}
 	}
 	var err error
+	if len(cfg.scaling) > 0 {
+		cfg.scalingScenarios, err = parseScalingScenarios(*scalingScenarios)
+		if err != nil {
+			return cfg, err
+		}
+	}
 	cfg.filter, err = regexp.Compile(*filter)
 	if err != nil {
 		return cfg, fmt.Errorf("scenario filter: %w", err)
@@ -178,8 +217,9 @@ func metadata(ctx context.Context, cfg config, now time.Time) (Meta, error) {
 		CPUModel: cpuModel, CPUs: runtime.NumCPU(), Governor: governor, ServerCPUs: cfg.serverCPUs, LoadCPUs: cfg.loadCPUs,
 		OhaVersion: strings.TrimSpace(string(oha)),
 		Notes: fmt.Sprintf("Linux /proc USER_HZ=%d. Latency stddev is estimated from oha histogram buckets. "+
-			"Scaling: %d runs at %s. Micro: count=%d, benchtime=%s. Startup: %d runs. Scenario filter: %s. Frameworks: %s.",
-			clockTicksPerSecond, cfg.scalingRuns, cfg.scalingDuration, cfg.microCount, cfg.microTime, cfg.startupRuns, cfg.filter, strings.Join(cfg.frameworks, ",")),
+			"Scaling (%s): %s warmup, %d runs at %s. Micro: count=%d, benchtime=%s. Startup: %d runs. Scenario filter: %s. Frameworks: %s.",
+			clockTicksPerSecond, strings.Join(cfg.scalingScenarios, ","), cfg.scalingWarmup, cfg.scalingRuns, cfg.scalingDuration,
+			cfg.microCount, cfg.microTime, cfg.startupRuns, cfg.filter, strings.Join(cfg.frameworks, ",")),
 		Config: reportConfig{
 			Warmup: cfg.warmup.String(), Duration: cfg.duration.String(), Runs: cfg.runs,
 			Concurrency: cfg.concurrency, ScalingConcurrency: cfg.scaling, RateQPS: cfg.rate,
@@ -283,13 +323,25 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
+	type buildResult struct {
+		path string
+		err  error
+	}
+	built := make([]buildResult, len(cfg.frameworks))
+	var wg sync.WaitGroup
+	for i, fw := range cfg.frameworks {
+		wg.Go(func() {
+			path, err := buildFramework(ctx, tmp, fw)
+			built[i] = buildResult{path: path, err: err}
+		})
+	}
+	wg.Wait()
 	binaries := make(map[string]string, len(cfg.frameworks))
-	for _, fw := range cfg.frameworks {
-		binary, err := buildFramework(ctx, tmp, fw)
-		if err != nil {
-			return err
+	for i, fw := range cfg.frameworks {
+		if built[i].err != nil {
+			return built[i].err
 		}
-		binaries[fw] = binary
+		binaries[fw] = built[i].path
 	}
 
 	primaryFW := cfg.frameworks[0]

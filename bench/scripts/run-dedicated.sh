@@ -10,6 +10,7 @@ LOAD_CPUS=""
 GOMAXPROCS_VAL=""
 SOAK=""
 QUICK=0
+THOROUGH=0
 PUBLISH=0
 FORCE=0
 EXTRA_ARGS=()
@@ -24,7 +25,8 @@ Options:
   --load-cpus <cpulist>     CPU list passed to -load-cpus (auto-detected if omitted)
   --gomaxprocs <N>          Server GOMAXPROCS (defaults to server CPU count)
   --soak <duration>         Optional soak test duration (e.g. 5m)
-  --quick                   Shorter smoke preset (skips microbenchmarks and turbo gate)
+  --quick                   Fast smoke preset (~2.5m across all 6 frameworks; skips micro and turbo gate)
+  --thorough                Extended preset (5s warmup, 5 × 10s runs, 2-route scaling, 5 × 1s micro)
   --publish                 Run `just bench-publish` and rebuild website/ after benchmark
   --force                   Run full suite even if governor != performance or turbo is on
   -h, --help                Show this help
@@ -39,6 +41,7 @@ while [ $# -gt 0 ]; do
     --gomaxprocs)   GOMAXPROCS_VAL="${2:?missing value for --gomaxprocs}"; shift 2 ;;
     --soak)         SOAK="${2:?missing value for --soak}"; shift 2 ;;
     --quick)        QUICK=1; shift ;;
+    --thorough)     THOROUGH=1; shift ;;
     --publish)      PUBLISH=1; shift ;;
     --force)        FORCE=1; shift ;;
     -h|--help)      usage; exit 0 ;;
@@ -46,6 +49,11 @@ while [ $# -gt 0 ]; do
     *)              echo "unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+if [ "$QUICK" -eq 1 ] && [ "$THOROUGH" -eq 1 ]; then
+  echo "error: --quick and --thorough cannot be combined" >&2
+  exit 2
+fi
 
 count_cpus() {
   local spec="$1" total=0 part start end
@@ -158,7 +166,9 @@ if [ -n "$SOAK" ]; then
   runner_args+=(-soak "$SOAK")
 fi
 if [ "$QUICK" -eq 1 ]; then
-  runner_args+=(-warmup 1s -duration 2s -runs 2 -scaling 1,32 -scaling-duration 2s -scaling-runs 2 -skip-micro)
+  runner_args+=(-warmup 500ms -duration 1s -runs 2 -scaling 1,64 -scaling-warmup 500ms -scaling-duration 1s -scaling-runs 1 -skip-micro)
+elif [ "$THOROUGH" -eq 1 ]; then
+  runner_args+=(-warmup 5s -duration 10s -runs 5 -scaling-warmup 2s -scaling-duration 5s -scaling-runs 3 -scaling-scenarios http-ping,http-get-param -micro-count 5 -micro-time 1s)
 fi
 if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then
   runner_args+=("${EXTRA_ARGS[@]}")
@@ -174,5 +184,9 @@ go run ./bench/runner "${runner_args[@]}" 2>&1 | tee "$log_file"
 if [ "$PUBLISH" -eq 1 ]; then
   echo "==> Publishing latest report and rebuilding website..."
   just bench-publish
-  npm --prefix website run build
+  if command -v bun >/dev/null 2>&1; then
+    just docs-build
+  else
+    npm --prefix website run build
+  fi
 fi

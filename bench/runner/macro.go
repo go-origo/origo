@@ -122,15 +122,19 @@ func supportsWorkload(fw string, w workload) bool {
 	return w.Channel != "mcp" || fw == "origo"
 }
 
-func (cfg config) scenario(ctx context.Context, binary string, w workload, concurrency, runs int, duration time.Duration) (Scenario, error) {
-	_, _ = fmt.Fprintf(os.Stderr, "[%s] %s: concurrency %d, %d × %s\n", w.Framework, w.ID, concurrency, runs, duration)
+func (cfg config) scenario(ctx context.Context, binary string, w workload, concurrency, runs int, warmup, duration time.Duration, step, total int) (Scenario, error) {
+	if total > 0 {
+		_, _ = fmt.Fprintf(os.Stderr, "[%d/%d] [%s] %s: concurrency %d, %d × %s\n", step, total, w.Framework, w.ID, concurrency, runs, duration)
+	} else {
+		_, _ = fmt.Fprintf(os.Stderr, "[%s] %s: concurrency %d, %d × %s\n", w.Framework, w.ID, concurrency, runs, duration)
+	}
 	server, err := cfg.startStress(ctx, binary)
 	if err != nil {
 		return Scenario{}, err
 	}
 	defer server.stop()
-	if cfg.warmup > 0 {
-		if _, err := cfg.load(ctx, server, w, concurrency, cfg.warmup); err != nil {
+	if warmup > 0 {
+		if _, err := cfg.load(ctx, server, w, concurrency, warmup); err != nil {
 			return Scenario{}, fmt.Errorf("%s warmup: %w", w.ID, err)
 		}
 	}
@@ -193,6 +197,7 @@ func aggregateRuns(report *Scenario, runs []macroRun) macroRun {
 
 func (cfg config) macro(ctx context.Context, report *BenchReport, binaries map[string]string) error {
 	cases := workloads(cfg.rate)
+	var mainWorkloads []workload
 	for _, w := range cases {
 		if !cfg.filter.MatchString(w.ID) {
 			continue
@@ -203,20 +208,33 @@ func (cfg config) macro(ctx context.Context, report *BenchReport, binaries map[s
 			}
 			fwWorkload := w
 			fwWorkload.Framework = fw
-			result, err := cfg.scenario(ctx, binaries[fw], fwWorkload, cfg.concurrency, cfg.runs, cfg.duration)
-			if err != nil {
-				return err
-			}
-			report.Scenarios = append(report.Scenarios, result)
+			mainWorkloads = append(mainWorkloads, fwWorkload)
 		}
 	}
-	if len(report.Scenarios) == 0 {
+	if len(mainWorkloads) == 0 {
 		return fmt.Errorf("no scenarios match %s", cfg.filter)
 	}
-	for _, w := range cases[:2] {
-		if !cfg.filter.MatchString(w.ID) {
-			continue
+
+	caseByID := make(map[string]workload, len(cases))
+	for _, w := range cases {
+		if w.Mode == "closed" {
+			caseByID[w.ID] = w
 		}
+	}
+	var scalingCases []workload
+	if len(cfg.scaling) > 0 {
+		for _, id := range cfg.scalingScenarios {
+			if w, ok := caseByID[id]; ok && cfg.filter.MatchString(w.ID) {
+				scalingCases = append(scalingCases, w)
+			}
+		}
+	}
+	type scalingJob struct {
+		w           workload
+		concurrency int
+	}
+	var scalingWorkloads []scalingJob
+	for _, w := range scalingCases {
 		for _, concurrency := range cfg.scaling {
 			for _, fw := range cfg.frameworks {
 				if !supportsWorkload(fw, w) {
@@ -224,26 +242,59 @@ func (cfg config) macro(ctx context.Context, report *BenchReport, binaries map[s
 				}
 				fwWorkload := w
 				fwWorkload.Framework = fw
-				result, err := cfg.scenario(ctx, binaries[fw], fwWorkload, concurrency, cfg.scalingRuns, cfg.scalingDuration)
-				if err != nil {
-					return err
-				}
-				report.Scaling = append(report.Scaling, ScalingPoint{
-					Scenario: w.ID, Framework: fw, Concurrency: concurrency,
-					RPS: result.Throughput.RPS.Median, P50Ms: result.LatencyMs.P50, P99Ms: result.LatencyMs.P99,
-					CPUCores: result.CPU.CoresAvg, UsPerReq: result.CPU.UsPerReq,
-				})
+				scalingWorkloads = append(scalingWorkloads, scalingJob{w: fwWorkload, concurrency: concurrency})
 			}
 		}
 	}
+
+	mainJobs := len(mainWorkloads)
+	scalingJobs := len(scalingWorkloads)
+	soakJobs := 0
 	if cfg.soak > 0 {
+		soakJobs = 1
+	}
+	totalJobs := mainJobs + scalingJobs + soakJobs
+
+	est := time.Duration(mainJobs)*(cfg.warmup+time.Duration(cfg.runs)*cfg.duration) +
+		time.Duration(scalingJobs)*(cfg.scalingWarmup+time.Duration(cfg.scalingRuns)*cfg.scalingDuration)
+	if cfg.soak > 0 {
+		est += cfg.warmup + cfg.soak
+	}
+	_, _ = fmt.Fprintf(os.Stderr, "==> Macro plan: %d scenario runs (%s warmup + %d × %s), %d scaling runs (%s warmup + %d × %s), estimated ~%s\n",
+		mainJobs, cfg.warmup, cfg.runs, cfg.duration,
+		scalingJobs, cfg.scalingWarmup, cfg.scalingRuns, cfg.scalingDuration,
+		est.Round(time.Second))
+
+	step := 0
+	for _, fwWorkload := range mainWorkloads {
+		step++
+		result, err := cfg.scenario(ctx, binaries[fwWorkload.Framework], fwWorkload, cfg.concurrency, cfg.runs, cfg.warmup, cfg.duration, step, totalJobs)
+		if err != nil {
+			return err
+		}
+		report.Scenarios = append(report.Scenarios, result)
+	}
+	for _, job := range scalingWorkloads {
+		step++
+		result, err := cfg.scenario(ctx, binaries[job.w.Framework], job.w, job.concurrency, cfg.scalingRuns, cfg.scalingWarmup, cfg.scalingDuration, step, totalJobs)
+		if err != nil {
+			return err
+		}
+		report.Scaling = append(report.Scaling, ScalingPoint{
+			Scenario: job.w.ID, Framework: job.w.Framework, Concurrency: job.concurrency,
+			RPS: result.Throughput.RPS.Median, P50Ms: result.LatencyMs.P50, P99Ms: result.LatencyMs.P99,
+			CPUCores: result.CPU.CoresAvg, UsPerReq: result.CPU.UsPerReq,
+		})
+	}
+	if cfg.soak > 0 {
+		step++
 		soakFW := cfg.frameworks[0]
 		if slices.Contains(cfg.frameworks, "origo") {
 			soakFW = "origo"
 		}
 		soakWorkload := cases[2]
 		soakWorkload.Framework = soakFW
-		result, err := cfg.scenario(ctx, binaries[soakFW], soakWorkload, cfg.concurrency, 1, cfg.soak)
+		result, err := cfg.scenario(ctx, binaries[soakFW], soakWorkload, cfg.concurrency, 1, cfg.warmup, cfg.soak, step, totalJobs)
 		if err != nil {
 			return err
 		}

@@ -133,15 +133,31 @@ func TestParseFrameworks(t *testing.T) {
 		t.Fatalf("parseFrameworks(origo) = %v, %v", got, err)
 	}
 	all, err := parseFrameworks("all")
-	if err != nil || !slices.Equal(all, allFrameworks) {
+	if err != nil || !slices.Equal(all, allFrameworks) || len(all) != 6 {
 		t.Fatalf("parseFrameworks(all) = %v, %v", all, err)
 	}
 	dedup, err := parseFrameworks("chi, net/http, chi, origo")
 	if err != nil || !slices.Equal(dedup, []string{"chi", "net/http", "origo"}) {
 		t.Fatalf("parseFrameworks(dedup) = %v, %v", dedup, err)
 	}
-	for _, invalid := range []string{"", "chi,", "unknown"} {
+	for _, invalid := range []string{"", "chi,", "unknown", "fiber"} {
 		if _, err := parseFrameworks(invalid); err == nil {
+			t.Fatalf("expected error for %q", invalid)
+		}
+	}
+}
+
+func TestParseScalingScenarios(t *testing.T) {
+	got, err := parseScalingScenarios("http-get-param")
+	if err != nil || !slices.Equal(got, []string{"http-get-param"}) {
+		t.Fatalf("parseScalingScenarios(default) = %v, %v", got, err)
+	}
+	dedup, err := parseScalingScenarios("http-ping, http-get-param, http-ping")
+	if err != nil || !slices.Equal(dedup, []string{"http-ping", "http-get-param"}) {
+		t.Fatalf("parseScalingScenarios(dedup) = %v, %v", dedup, err)
+	}
+	for _, invalid := range []string{"", "http-ping,", "unknown", "http-get-param-open"} {
+		if _, err := parseScalingScenarios(invalid); err == nil {
 			t.Fatalf("expected error for %q", invalid)
 		}
 	}
