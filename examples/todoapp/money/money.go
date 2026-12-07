@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 // Money represents a non-negative currency amount formatted as "10.50".

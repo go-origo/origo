@@ -9,7 +9,7 @@ import (
 	"runtime/metrics"
 	"time"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func listenMetrics(addr string) (*http.Server, net.Listener, error) {

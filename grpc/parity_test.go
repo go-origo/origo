@@ -19,9 +19,9 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/internal/channel"
-	"github.com/origo-go/origo/web"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/web"
 )
 
 type parityOutput struct {

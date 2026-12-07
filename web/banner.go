@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/origo-go/origo/internal/term"
+	"github.com/go-origo/origo/internal/term"
 )
 
 func formatListenURL(addr string) string {

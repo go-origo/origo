@@ -35,7 +35,7 @@ func TestParseOha(t *testing.T) {
 
 func TestParseGoBench(t *testing.T) {
 	input := `goos: linux
-pkg: github.com/origo-go/origo/bench/stress
+pkg: github.com/go-origo/origo/bench/stress
 BenchmarkBuildN/commands=10-16     120    1000 ns/op     128 B/op     3 allocs/op
 BenchmarkBuildN/commands=10-16     130     800 ns/op      64 B/op     1 allocs/op
 PASS
@@ -44,7 +44,7 @@ PASS
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := MicroBench{Pkg: "github.com/origo-go/origo/bench/stress", Name: "BuildN/commands=10", Samples: 2,
+	want := MicroBench{Pkg: "github.com/go-origo/origo/bench/stress", Name: "BuildN/commands=10", Samples: 2,
 		NsPerOp: Stat{Min: 800, Mean: 900, Median: 900, Max: 1000, Stddev: 100}, BytesPerOp: 96, AllocsPerOp: 2}
 	if len(results) != 1 || results[0] != want {
 		t.Fatalf("got %+v, want %+v", results, want)

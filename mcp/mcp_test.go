@@ -12,9 +12,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/internal/channel"
-	"github.com/origo-go/origo/mcp"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/mcp"
 )
 
 type node struct {

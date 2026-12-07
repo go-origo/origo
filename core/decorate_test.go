@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type DecorateExt[S any] struct{ Ext[S] }

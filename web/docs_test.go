@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/openapi"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/openapi"
 )
 
 func TestDocsDisabledByDefault(t *testing.T) {

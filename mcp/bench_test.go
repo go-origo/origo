@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/origo-go/origo/mcp"
+	"github.com/go-origo/origo/mcp"
 )
 
 func BenchmarkHTTPTools(b *testing.B) {

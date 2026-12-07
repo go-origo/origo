@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/origo-go/origo/cron"
+	"github.com/go-origo/origo/cron"
 )
 
 func FuzzParseSchedule(f *testing.F) {

@@ -18,9 +18,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/internal/channel"
-	"github.com/origo-go/origo/internal/term"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/term"
 )
 
 // Config configures the command line channel.

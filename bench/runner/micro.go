@@ -107,7 +107,7 @@ func parseGoBench(data []byte) ([]MicroBench, error) {
 func buildPoints(micro []MicroBench) []buildPoint {
 	points := make([]buildPoint, 0, 3)
 	for _, b := range micro {
-		if b.Pkg != "github.com/origo-go/origo/bench/stress" {
+		if b.Pkg != "github.com/go-origo/origo/bench/stress" {
 			continue
 		}
 		n, ok := strings.CutPrefix(b.Name, "BuildN/commands=")

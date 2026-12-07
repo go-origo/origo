@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 type routeID struct {

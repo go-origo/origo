@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func handshakeRequest() *http.Request {

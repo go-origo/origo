@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type identityFailure struct {

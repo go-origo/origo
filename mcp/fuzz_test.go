@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/mcp"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/mcp"
 )
 
 func FuzzMCPAnswer(f *testing.F) {

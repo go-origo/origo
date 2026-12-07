@@ -2,10 +2,10 @@
 package app
 
 import (
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/examples/todoapp/auth"
-	"github.com/origo-go/origo/examples/todoapp/money"
-	"github.com/origo-go/origo/examples/todoapp/ops"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/money"
+	"github.com/go-origo/origo/examples/todoapp/ops"
 )
 
 // App composes origo core with auth, ops, and money extensions.

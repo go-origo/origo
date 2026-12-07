@@ -22,7 +22,7 @@ import (
 	"strings"
 )
 
-const corePkgPath = "github.com/origo-go/origo/core"
+const corePkgPath = "github.com/go-origo/origo/core"
 
 var registrationMethods = map[string]bool{
 	"Command":  true,

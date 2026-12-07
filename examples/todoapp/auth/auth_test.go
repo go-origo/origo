@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/origo-go/origo/openapi"
+	"github.com/go-origo/origo/openapi"
 )
 
 func TestFindUser(t *testing.T) {

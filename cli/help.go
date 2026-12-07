@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/origo-go/origo/internal/term"
+	"github.com/go-origo/origo/internal/term"
 )
 
 const (

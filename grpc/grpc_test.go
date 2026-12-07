@@ -34,8 +34,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type testApp struct{ core.Core[testApp] }

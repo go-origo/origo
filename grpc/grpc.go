@@ -36,8 +36,8 @@ import (
 	pb "google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Config configures a unary gRPC server.

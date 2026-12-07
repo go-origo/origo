@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Server, http.Handler, *time.Time) {

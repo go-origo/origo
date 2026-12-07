@@ -20,8 +20,8 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/origo-go/origo/core"
-	channelgrpc "github.com/origo-go/origo/grpc"
+	"github.com/go-origo/origo/core"
+	channelgrpc "github.com/go-origo/origo/grpc"
 )
 
 func TestScheduleWindow(t *testing.T) {

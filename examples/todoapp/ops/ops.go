@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 // Ops adds .WithLog(), .WithLimit(), and .WithOps() to App chains.

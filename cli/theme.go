@@ -1,6 +1,6 @@
 package cli
 
-import "github.com/origo-go/origo/internal/term"
+import "github.com/go-origo/origo/internal/term"
 
 // Color specifies a terminal color using hex ("#RRGGBB" or "#RGB"), an ANSI 256
 // palette index ("0" to "255"), or a raw SGR escape sequence.

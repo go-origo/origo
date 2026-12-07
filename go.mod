@@ -1,4 +1,4 @@
-module github.com/origo-go/origo
+module github.com/go-origo/origo
 
 go 1.27
 

@@ -12,7 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/origo-go/origo/bench/competitors/internal/benchsrv"
+	"github.com/go-origo/origo/bench/competitors/internal/benchsrv"
 )
 
 func countDepth(next http.Handler) http.Handler {

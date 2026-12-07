@@ -5,13 +5,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/origo-go/origo/cli"
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/examples/todoapp/app"
-	"github.com/origo-go/origo/examples/todoapp/auth"
-	"github.com/origo-go/origo/examples/todoapp/money"
-	"github.com/origo-go/origo/examples/todoapp/todos"
-	"github.com/origo-go/origo/web"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/examples/todoapp/app"
+	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/money"
+	"github.com/go-origo/origo/examples/todoapp/todos"
+	"github.com/go-origo/origo/web"
 )
 
 func echo[T any](_ context.Context, _ T) (string, core.NoErrors)           { return "", nil }

@@ -11,11 +11,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/origo-go/origo/cli"
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/mcp"
-	"github.com/origo-go/origo/openapi"
-	"github.com/origo-go/origo/web"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/mcp"
+	"github.com/go-origo/origo/openapi"
+	"github.com/go-origo/origo/web"
 )
 
 type CompileAuth[S any] struct{ core.Ext[S] }
@@ -201,16 +201,16 @@ var _ core.Err[Ambiguous]
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			mod := "module example.com/compilecheck\n\n" + string(goVersion) +
-				"\n\nrequire github.com/origo-go/origo v0.0.0\nreplace github.com/origo-go/origo => " + strconv.Quote(filepath.ToSlash(root)) + "\n"
+				"\n\nrequire github.com/go-origo/origo v0.0.0\nreplace github.com/go-origo/origo => " + strconv.Quote(filepath.ToSlash(root)) + "\n"
 			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0600); err != nil {
 				t.Fatal(err)
 			}
 			source := `package compilecheck
-import ("context"; "github.com/origo-go/origo/core")
+import ("context"; "github.com/go-origo/origo/core")
 func ok(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 `
 			if tc.name == "external-channel" {
-				source = strings.Replace(source, "import (", `import ("github.com/origo-go/origo/internal/channel"; `, 1)
+				source = strings.Replace(source, "import (", `import ("github.com/go-origo/origo/internal/channel"; `, 1)
 			}
 			if err := os.WriteFile(filepath.Join(dir, "check.go"), []byte(source+tc.source), 0600); err != nil {
 				t.Fatal(err)

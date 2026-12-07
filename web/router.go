@@ -3,7 +3,7 @@ package web
 import (
 	"strings"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 const maxFastParams = 8

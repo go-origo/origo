@@ -1,4 +1,4 @@
-# Task runner for github.com/origo-go/origo
+# Task runner for github.com/go-origo/origo
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 website_dir := env("ORIGO_WEBSITE_DIR", "website")

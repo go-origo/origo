@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/origo-go/origo/cli"
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 )
 
 // Custom CLI output formatting tests verify that:

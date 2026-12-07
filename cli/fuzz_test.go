@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/origo-go/origo/cli"
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func FuzzCLIParse(f *testing.F) {

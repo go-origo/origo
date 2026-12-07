@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Category says what kind of error this is. It has no numbers: each channel has its own.

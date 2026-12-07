@@ -14,7 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/origo-go/origo/bench/competitors/internal/benchsrv"
+	"github.com/go-origo/origo/bench/competitors/internal/benchsrv"
 )
 
 func countDepth(c *gin.Context) {

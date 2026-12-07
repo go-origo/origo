@@ -1,4 +1,4 @@
-module github.com/origo-go/origo/bench/competitors
+module github.com/go-origo/origo/bench/competitors
 
 go 1.27
 

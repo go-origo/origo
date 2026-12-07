@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Operational guide for AI coding agents and contributors working on `github.com/origo-go/origo`.
+Operational guide for AI coding agents and contributors working on `github.com/go-origo/origo`.
 For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
 
 ## Project Architecture & Package Boundaries

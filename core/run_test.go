@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type execChannel struct {

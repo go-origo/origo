@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Output says which part of an output is the result, and which fields have a tag of HTTP.

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/web"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/web"
 )
 
 func mustHandler(t *testing.T, app web.App) http.Handler {

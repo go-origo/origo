@@ -14,7 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 
-	"github.com/origo-go/origo/bench/competitors/internal/benchsrv"
+	"github.com/go-origo/origo/bench/competitors/internal/benchsrv"
 )
 
 type humaDuration struct{ benchsrv.Duration }

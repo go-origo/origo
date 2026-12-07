@@ -10,7 +10,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // What a channel can also do. Every method asks for a Key, so only channels can have them.

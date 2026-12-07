@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/origo-go/origo/internal/channel"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Resource defines an MCP resource exposed via resources/list and resources/read.

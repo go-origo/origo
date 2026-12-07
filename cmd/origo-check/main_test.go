@@ -26,7 +26,7 @@ func setupTempModule(t *testing.T, files map[string]string) string {
 	t.Helper()
 	dir := t.TempDir()
 	root := repoRoot(t)
-	goMod := fmt.Sprintf("module example.com/testapp\n\ngo 1.27\n\nrequire github.com/origo-go/origo v0.0.0\n\nreplace github.com/origo-go/origo => %s\n", strconv.Quote(root))
+	goMod := fmt.Sprintf("module example.com/testapp\n\ngo 1.27\n\nrequire github.com/go-origo/origo v0.0.0\n\nreplace github.com/go-origo/origo => %s\n", strconv.Quote(root))
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0o600); err != nil {
 		t.Fatalf("write go.mod: %v", err)
 	}
@@ -58,7 +58,7 @@ func TestAnalyze(t *testing.T) {
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 type MyErr struct{ core.NotFound[MyErr] }
@@ -89,7 +89,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func TestIgnoredFile(_ *testing.T) {}
@@ -102,7 +102,7 @@ func TestHelperNotFlagged(_ context.Context, _ In) (Out, core.NoErrors) {
 
 import (
 	"example.com/testapp/cmds"
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func main() {
@@ -126,7 +126,7 @@ func main() {
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 type User struct{ Name string ` + "`json:\"name\"`" + ` }
@@ -184,7 +184,7 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 type CustomExt[S any] struct{ core.Ext[S] }
@@ -249,7 +249,7 @@ func setup() {
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 type Repo[T any] struct{}
@@ -277,7 +277,7 @@ func UnusedSecond(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErro
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func FirstUnregistered(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -308,7 +308,7 @@ func setupRoutes() {
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
@@ -340,7 +340,7 @@ func setup() {
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 type In struct{ Name string ` + "`json:\"name\"`" + ` }
@@ -423,7 +423,7 @@ func TestRunCLI(t *testing.T) {
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func Ping(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -450,7 +450,7 @@ func main() {
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -508,7 +508,7 @@ import "C"
 import (
 	"context"
 
-	"github.com/origo-go/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func Answer(context.Context, core.NoInput) (int, core.NoErrors) { return int(C.answer()), nil }

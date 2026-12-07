@@ -13,15 +13,15 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/origo-go/origo/cli"
-	"github.com/origo-go/origo/core"
-	"github.com/origo-go/origo/cron"
-	"github.com/origo-go/origo/examples/todoapp/app"
-	"github.com/origo-go/origo/examples/todoapp/auth"
-	"github.com/origo-go/origo/examples/todoapp/todos"
-	"github.com/origo-go/origo/mcp"
-	"github.com/origo-go/origo/web"
-	"github.com/origo-go/origo/ws"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/cron"
+	"github.com/go-origo/origo/examples/todoapp/app"
+	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/todos"
+	"github.com/go-origo/origo/mcp"
+	"github.com/go-origo/origo/web"
+	"github.com/go-origo/origo/ws"
 )
 
 // DEMO ONLY: two fixed accounts whose tokens default to "ada" and "root" for local runs.

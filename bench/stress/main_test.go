@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/origo-go/origo/web"
+	"github.com/go-origo/origo/web"
 )
 
 func TestStressAppEndpoints(t *testing.T) {

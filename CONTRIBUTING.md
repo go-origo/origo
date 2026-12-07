@@ -17,7 +17,7 @@ Participation in this project follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 Clone the repository and run the baseline checks:
 
 ```bash
-git clone https://github.com/origo-go/origo.git
+git clone https://github.com/go-origo/origo.git
 cd origo
 just ci
 ```
@@ -89,5 +89,5 @@ Before opening a pull request, verify:
 ## Releasing the Go modules
 
 1. Tag the root module as `vX.Y.Z`. The release workflow tests the modules and runs GoReleaser for the root tag.
-2. Update the root requirement in `grpc/go.mod` and `examples/grpcapp/go.mod` to the published root version. The channel currently requires a pseudo-version and a local `replace github.com/origo-go/origo => ..` for development: remove that `replace` from `grpc/go.mod` and require the tagged `vX.Y.Z` instead. The example keeps its `v0.0.0` placeholder and local replacements. Run `go mod tidy` in both modules and commit the updates.
-3. Tag the gRPC channel as `grpc/vX.Y.Z` from the commit with the updated requirements. The release workflow fails a `grpc/v*` tag if `grpc/go.mod` still has a `replace` directive or a `v0.0.0-` pseudo-version for `github.com/origo-go/origo`, then verifies the prefixed tag. The Go module proxy resolves it as a gRPC module version. The example is a checkout-only module and needs no release tag.
+2. Update the root requirement in `grpc/go.mod` and `examples/grpcapp/go.mod` to the published root version. The channel currently requires a pseudo-version and a local `replace github.com/go-origo/origo => ..` for development: remove that `replace` from `grpc/go.mod` and require the tagged `vX.Y.Z` instead. The example keeps its `v0.0.0` placeholder and local replacements. Run `go mod tidy` in both modules and commit the updates.
+3. Tag the gRPC channel as `grpc/vX.Y.Z` from the commit with the updated requirements. The release workflow fails a `grpc/v*` tag if `grpc/go.mod` still has a `replace` directive or a `v0.0.0-` pseudo-version for `github.com/go-origo/origo`, then verifies the prefixed tag. The Go module proxy resolves it as a gRPC module version. The example is a checkout-only module and needs no release tag.

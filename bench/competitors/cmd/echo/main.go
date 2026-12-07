@@ -15,7 +15,7 @@ import (
 
 	"github.com/labstack/echo/v5"
 
-	"github.com/origo-go/origo/bench/competitors/internal/benchsrv"
+	"github.com/go-origo/origo/bench/competitors/internal/benchsrv"
 )
 
 func countDepth(next echo.HandlerFunc) echo.HandlerFunc {

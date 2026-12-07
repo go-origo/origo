@@ -16,7 +16,7 @@ import (
 	"rivaas.dev/app"
 	"rivaas.dev/validation"
 
-	"github.com/origo-go/origo/bench/competitors/internal/benchsrv"
+	"github.com/go-origo/origo/bench/competitors/internal/benchsrv"
 )
 
 type jobGetIn struct {
