@@ -7,32 +7,58 @@
 <p align="center">Run the same typed Go command over HTTP, CLI, MCP, WebSocket, gRPC, and cron, or call it directly from Go.</p>
 
 <p align="center">
-  <a href="https://github.com/go-origo/origo/actions/workflows/ci.yml"><img src="https://github.com/go-origo/origo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/go-origo/origo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/go-origo/origo/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="CI"></a>
+  <a href="https://github.com/go-origo/origo/releases"><img src="https://img.shields.io/github/v/release/go-origo/origo?include_prereleases&amp;label=release&amp;color=69D7E4" alt="Release"></a>
   <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.27+"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+  <a href="https://pkg.go.dev/github.com/go-origo/origo"><img src="https://img.shields.io/badge/pkg.go.dev-reference-00ADD8?logo=go&amp;logoColor=white" alt="Go Reference"></a>
+  <br>
+  <a href="go.mod"><img src="https://img.shields.io/badge/dependencies-0%20external-69D7E4" alt="Zero external dependencies"></a>
+  <a href="https://go-origo.github.io/website/docs"><img src="https://img.shields.io/badge/docs-online-69D7E4?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
+  <a href="https://github.com/go-origo/origo/stargazers"><img src="https://img.shields.io/github/stars/go-origo/origo?logo=github" alt="GitHub stars"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/go-origo/origo?color=blue" alt="MIT license"></a>
 </p>
 
 <p align="center">
+  <a href="#features">Features</a> ·
+  <a href="#installation">Installation</a> ·
   <a href="#quickstart">Quickstart</a> ·
-  <a href="#channels">Channels</a> ·
+  <a href="#how-it-works">How it works</a> ·
   <a href="#benchmarks">Benchmarks</a> ·
   <a href="https://go-origo.github.io/website/docs">Docs</a>
 </p>
 
 Origo takes its name from the Latin *origo*, meaning "origin" or "source". A command is a Go function with typed input and output and a `core.Result[...]` return value that declares its public errors.
 
-At `Build()`, Origo inspects struct tags and compiles input binding, validation, and resolver graphs once for all calls, then generates the OpenAPI document and MCP tool schemas. The root module uses only Go's standard library.
+## Features
 
-## Quickstart
+- **Zero external runtime dependencies.** The root module uses only the Go 1.27 standard library (`encoding/json/v2`, `net/http`, `errors.AsType`, `reflect.TypeFor`).
+- **Compile once at `Build()`.** Origo inspects struct tags at startup to compile input binding, validation trees, resolver graphs, OpenAPI 3.1.0 documents, and MCP tool schemas ahead of requests.
+- **Seven transports, one handler.** Bind a single Go function to HTTP, CLI, MCP, WebSocket, gRPC, cron, and direct typed Go `Call`.
+- **Fail-closed defaults.** Unknown JSON keys fail decoding, `ext:"..."` fields come only from resolvers, undeclared errors map to `500`, and extensions enforce startup rules with `OnBuild`.
+- **41 built-in validation rules.** Recursive struct, slice, array, and pointer checks with custom `Rule[T]`, `InTransform`, and cross-field `Validate` hooks.
+- **Typed error categories.** Declare expected failures with `core.Err`..`core.Err8`; Origo maps them to HTTP status codes, RFC 9457 `application/problem+json`, gRPC status codes, and `core.ExitCode`.
+- **Composable extensions.** Embed `core.Core[App]` and `core.Ext[S]` to add chainable branch methods, cross-channel or per-channel middleware, `Decorate` singletons, and `Lazy[T]` resources.
+- **Built-in static analyzer.** [`origo-check`](cmd/origo-check) catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results.
+
+## Installation
 
 Requires Go 1.27 or later.
 
 ```sh
-mkdir hello-origo
-cd hello-origo
-go mod init example.com/hello-origo
 go get github.com/go-origo/origo
 ```
+
+Optional modules and tools:
+
+```sh
+# Unary gRPC channel (separate module so grpc-go stays out of the root go.mod)
+go get github.com/go-origo/origo/grpc
+
+# Static analyzer for command wiring
+go install github.com/go-origo/origo/cmd/origo-check@latest
+```
+
+## Quickstart
 
 Save this as `main.go`. The `json:"name"` tag names the HTTP body field, CLI flag, and MCP argument.
 
@@ -89,12 +115,51 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"g
   | go run . mcp
 ```
 
-Save the command handle as `greet` when you register it. Check `app.Build()` for errors before using the handle in a Go function that returns `(Greeting, error)`.
+Save the command handle as `greet` when you register it. Check `app.Build()` for errors before calling it from Go code that returns `(Greeting, error)`.
 
 ```go
 out, err := greet.Call(context.Background(), GreetInput{Name: "Ada"})
 return out, err
 ```
+
+## How it works
+
+Origo splits work between startup (`Build()`) and execution:
+
+```mermaid
+flowchart LR
+  subgraph Transports
+    HTTP["HTTP / OpenAPI 3.1"]
+    CLI["CLI"]
+    MCP["MCP 2025-03-26"]
+    WS["WebSocket"]
+    GRPC["gRPC"]
+    Cron["Cron"]
+    Call["Go Call"]
+  end
+
+  subgraph Pipeline["Compiled once at Build()"]
+    MW["Middleware"]
+    Bind["ext Resolvers & Decode"]
+    Transform["InTransform"]
+    Validate["41 Rules & Validate()"]
+    Cmd["Typed Command"]
+    Encode["Channel Output / Typed Error"]
+  end
+
+  HTTP --> MW
+  CLI --> MW
+  MCP --> MW
+  WS --> MW
+  GRPC --> MW
+  Cron --> MW
+  Call --> MW
+  MW --> Bind --> Transform --> Validate --> Cmd --> Encode
+```
+
+1. **Startup validation.** Misconfigured tags, unbound exported fields, resolver cycles, duplicate routes, or broken `OnBuild` invariants fail fast with `file:line` diagnostics before a server starts listening.
+2. **Shared execution pipeline.** Every transport decodes into the same typed input plan and runs the same resolvers, transforms, validation rules, middleware, and error translation.
+3. **Transport-agnostic domain code.** Domain packages import only `core` (or plain Go types), never `web`, `cli`, `mcp`, `ws`, `cron`, or `grpc`.
 
 ## Channels
 
@@ -107,11 +172,17 @@ return out, err
 | [gRPC](https://go-origo.github.io/website/docs/channels/grpc) | Unary RPCs via the separate `github.com/go-origo/origo/grpc` module |
 | [Cron](https://go-origo.github.io/website/docs/channels/cron) | Five-field schedules and shortcuts such as `@every` and `@daily` |
 
-Origo has 41 built-in validation rules. It rejects unknown JSON keys during decoding and restricts `ext:"..."` input fields to resolvers. HTTP maps undeclared errors to a generic `500`. Extensions can enforce their own rules with `OnBuild`.
-
 ## Benchmarks
 
-The table reports median requests per second across three runs for each HTTP workload. The benchmarks used Go 1.27.4 on an AMD Ryzen 7 3700X with eight logical CPUs pinned to the server and eight to the load generator. `oha` ran each workload at 64 concurrent connections.
+The chart and table report median requests per second across three runs for each HTTP workload. The benchmarks used Go 1.27.4 on an AMD Ryzen 7 3700X with eight logical CPUs pinned to the server and eight to the load generator. `oha` ran each workload at 64 concurrent connections.
+
+```mermaid
+xychart-beta
+    title "POST /jobs throughput (req/s, 64 concurrency, higher is better)"
+    x-axis ["net/http", "Echo", "Chi", "Origo", "Gin", "Huma"]
+    y-axis "Requests / sec" 0 --> 170000
+    bar [156378, 154640, 149382, 140864, 130907, 105805]
+```
 
 | Framework | `GET /ping` | `POST /jobs` (JSON decode, validate, encode) | `POST /echo/large` |
 | --- | ---: | ---: | ---: |
@@ -131,12 +202,33 @@ The table reports median requests per second across three runs for each HTTP wor
 
 Origo recorded 30.7 allocations per request on `POST /jobs` and 83,947 requests per second on MCP `tools/call`. See the [benchmark dashboard](https://go-origo.github.io/website/docs/guides/benchmarks) and [reproduction guide](bench/README.md).
 
-## Examples and contributing
+## Examples
 
-Start with the [quickstart guide](https://go-origo.github.io/website/docs/quickstart) or browse the [todo app](examples/todoapp), the [gRPC example](examples/grpcapp), and the [docs source](https://github.com/go-origo/website).
+- [`examples/todoapp`](examples/todoapp): multi-channel app with auth extensions, validation, OpenAPI, CLI confirmation prompts, MCP resources and prompts, and cron jobs.
+- [`examples/grpcapp`](examples/grpcapp): HTTP and unary gRPC service with reflection, health checks, and `.proto` export.
+- [`go-origo/website`](https://github.com/go-origo/website): full documentation and interactive benchmark dashboard.
 
-Run `just check` before opening a PR. The checks include [`origo-check`](cmd/origo-check), a standard-library analyzer that flags unregistered exported commands, unclosed chains, and discarded `.Branch()` results. See the [contributing guide](CONTRIBUTING.md).
+## Contributing
+
+Contributions are welcome. Read the [contributing guide](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), and [roadmap](ROADMAP.md) before opening a pull request.
+
+Run the local quality gates before pushing:
+
+```sh
+just check       # gofmt, staticcheck, golangci-lint, go vet, go test, origo-check
+just test-race   # race detector across root, grpc, and examples/grpcapp
+```
+
+## Star history
+
+<a href="https://www.star-history.com/#go-origo/origo&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=go-origo/origo&type=Date&theme=dark">
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=go-origo/origo&type=Date">
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=go-origo/origo&type=Date">
+  </picture>
+</a>
 
 ## License
 
-[MIT](LICENSE)
+Origo is released under the [MIT License](LICENSE).
