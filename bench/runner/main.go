@@ -203,36 +203,19 @@ func metadata(ctx context.Context, cfg config, now time.Time) (Meta, error) {
 		}
 		oha = []byte("unavailable")
 	}
-	cpuInfo, err := os.ReadFile("/proc/cpuinfo")
+	host, err := readHostInfo(ctx)
 	if err != nil {
 		return Meta{}, err
-	}
-	kernel, err := os.ReadFile("/proc/sys/kernel/osrelease")
-	if err != nil {
-		return Meta{}, err
-	}
-	rawMem, _ := os.ReadFile("/proc/meminfo")
-	rawGovernor, _ := os.ReadFile("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
-	governor := strings.TrimSpace(string(rawGovernor))
-	if governor != "performance" {
-		_, _ = fmt.Fprintf(os.Stderr, "warning: CPU governor %q is not performance\n", governor)
-	}
-	cpuModel := procField(string(cpuInfo), "model name")
-	if cpuModel == "" {
-		cpuModel = procField(string(cpuInfo), "Hardware")
-	}
-	if cpuModel == "" {
-		cpuModel = "unknown"
 	}
 	return Meta{
 		GeneratedAt: now.Format(time.RFC3339), Commit: strings.TrimSpace(string(commit)), Dirty: len(status) > 0,
-		GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, Kernel: strings.TrimSpace(string(kernel)),
-		CPUModel: cpuModel, CPUs: runtime.NumCPU(), MemoryBytes: parseMemTotal(string(rawMem)),
-		Governor: governor, ServerCPUs: cfg.serverCPUs, LoadCPUs: cfg.loadCPUs,
+		GoVersion: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, Kernel: host.kernel,
+		CPUModel: host.cpuModel, CPUs: runtime.NumCPU(), MemoryBytes: host.memoryBytes,
+		Governor: host.governor, ServerCPUs: cfg.serverCPUs, LoadCPUs: cfg.loadCPUs,
 		OhaVersion: strings.TrimSpace(string(oha)),
-		Notes: fmt.Sprintf("Linux /proc USER_HZ=%d. Latency stddev is estimated from oha histogram buckets. "+
+		Notes: fmt.Sprintf("%s. Latency stddev is estimated from oha histogram buckets. "+
 			"Scaling (%s): %s warmup, %d runs at %s. Micro: count=%d, benchtime=%s. Startup: %d runs. Scenario filter: %s. Frameworks: %s.",
-			clockTicksPerSecond, strings.Join(cfg.scalingScenarios, ","), cfg.scalingWarmup, cfg.scalingRuns, cfg.scalingDuration,
+			cpuTimeSource, strings.Join(cfg.scalingScenarios, ","), cfg.scalingWarmup, cfg.scalingRuns, cfg.scalingDuration,
 			cfg.microCount, cfg.microTime, cfg.startupRuns, cfg.filter, strings.Join(cfg.frameworks, ",")),
 		Config: reportConfig{
 			Warmup: cfg.warmup.String(), Duration: cfg.duration.String(), Runs: cfg.runs,

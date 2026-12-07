@@ -1,6 +1,6 @@
 # Benchmarking Origo
 
-Run these commands from the repository root on Linux with the project's Go toolchain, Just, Git, and oha 1.17.
+Run these commands from the repository root on Linux or macOS with the project's Go toolchain, Just, Git, and oha 1.17. Linux is the reference platform; on macOS the runner samples CPU, RSS, and descriptors with `ps` and `lsof`, and `taskset` pinning and governor checks are unavailable.
 
 ```sh
 just bench-quick

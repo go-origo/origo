@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -44,32 +43,13 @@ type snapshot struct {
 var metricsClient = &http.Client{Timeout: time.Second}
 
 func (p *stressProcess) snapshot(ctx context.Context) (snapshot, error) {
-	path := fmt.Sprintf("/proc/%d", p.cmd.Process.Pid)
 	var s snapshot
-	stat, err := os.ReadFile(path + "/stat")
-	if err != nil {
-		return s, err
-	}
 	s.at = time.Now()
-	s.userTicks, s.sysTicks, err = parseProcStat(string(stat))
+	var err error
+	s.userTicks, s.sysTicks, s.rssBytes, s.fds, err = processStats(ctx, p.cmd.Process.Pid)
 	if err != nil {
 		return s, err
 	}
-	status, err := os.ReadFile(path + "/status")
-	if err != nil {
-		return s, err
-	}
-	rss := procField(string(status), "VmRSS")
-	var kb uint64
-	if _, err := fmt.Sscanf(rss, "%d kB", &kb); err != nil {
-		return s, fmt.Errorf("parse VmRSS %q: %w", rss, err)
-	}
-	s.rssBytes = kb * 1024
-	fds, err := os.ReadDir(path + "/fd")
-	if err != nil {
-		return s, err
-	}
-	s.fds = uint64(len(fds))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+p.metricsAddr+"/metrics", http.NoBody)
 	if err != nil {
