@@ -245,10 +245,8 @@ just release-check        # verifies .golangci.yml and .goreleaser.yml
 
 ## Documentation
 
-- [Architecture Decisions (`docs/ARCHITECTURE_DECISIONS.md`)](docs/ARCHITECTURE_DECISIONS.md): rationale and trade-offs for v0.4 design decisions
 - [Roadmap (`ROADMAP.md`)](ROADMAP.md): shipped v0.4 scope, deferred items, and open questions
 - [Go 1.27 Reproducer (`docs/reproducers/go127-result-identity`)](docs/reproducers/go127-result-identity/README.md): minimal standalone reproducer for the `Result[L]` interface-conversion bug
 - [Contributing Guide (`CONTRIBUTING.md`)](CONTRIBUTING.md): local workflow, conventions, testing, and PR checklist
 - [Agent Guide (`AGENTS.md`)](AGENTS.md) & [Claude Notes (`CLAUDE.md`)](CLAUDE.md): package boundaries, Go 1.27 invariants, and automation rules
-- [Original Design Draft (`IDEADX.md`)](IDEADX.md): historical v0.3 design notes (Italian)
 - [Code of Conduct (`CODE_OF_CONDUCT.md`)](CODE_OF_CONDUCT.md) & [License (`LICENSE`)](LICENSE)
