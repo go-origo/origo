@@ -133,7 +133,7 @@ func TestParseFrameworks(t *testing.T) {
 		t.Fatalf("parseFrameworks(origo) = %v, %v", got, err)
 	}
 	all, err := parseFrameworks("all")
-	if err != nil || !slices.Equal(all, allFrameworks) || len(all) != 6 {
+	if err != nil || !slices.Equal(all, allFrameworks) || len(all) != 7 {
 		t.Fatalf("parseFrameworks(all) = %v, %v", all, err)
 	}
 	dedup, err := parseFrameworks("chi, net/http, chi, origo")

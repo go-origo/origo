@@ -64,13 +64,13 @@ bench-check:
 bench-competitors-test:
     go -C bench/competitors test -v ./...
 
-[doc("Run the full multi-framework benchmark suite across origo and 5 rivals.")]
+[doc("Run the full multi-framework benchmark suite across origo and 6 rivals.")]
 [group("Testing")]
 [positional-arguments]
 bench-competitors *args:
     go run ./bench/runner -frameworks all "$@"
 
-[doc("Run a quick multi-framework smoke benchmark across origo and 5 rivals.")]
+[doc("Run a quick multi-framework smoke benchmark across origo and 6 rivals.")]
 [group("Testing")]
 [positional-arguments]
 bench-competitors-quick *args:
