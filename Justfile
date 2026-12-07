@@ -1,6 +1,8 @@
 # Task runner for github.com/origo-go/origo
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
+website_dir := env("ORIGO_WEBSITE_DIR", "website")
+
 # List available recipes.
 default:
     @just --list
@@ -48,11 +50,12 @@ bench-report *args:
 bench-quick:
     just bench-report -warmup 500ms -duration 1s -runs 2 -micro-count 1 -micro-time 300ms -scaling 1,64 -scaling-warmup 500ms -scaling-duration 1s -scaling-runs 1
 
-[doc("Copy the latest benchmark report into the documentation site.")]
+[doc("Copy the latest benchmark report into the separate website checkout (ORIGO_WEBSITE_DIR, default: website).")]
 [group("Testing")]
 bench-publish:
-    mkdir -p website/src/data/bench
-    cp bench/results/latest.json website/src/data/bench/latest.json
+    test -d "{{website_dir}}" || { echo "error: website checkout not found at '{{website_dir}}' (clone https://github.com/go-origo/website or set ORIGO_WEBSITE_DIR)" >&2; exit 1; }
+    mkdir -p "{{website_dir}}/src/data/bench"
+    cp bench/results/latest.json "{{website_dir}}/src/data/bench/latest.json"
 
 [doc("Check Linux host readiness for reproducible benchmarking.")]
 [group("Testing")]
@@ -294,17 +297,20 @@ release-check:
     golangci-lint config verify
     goreleaser check
 
-[doc("Start the Fumadocs + Astro local dev server for website/.")]
+[doc("Start the Fumadocs + Astro local dev server in the separate website checkout.")]
 [group("Docs")]
 docs-dev:
-    cd website && bun run dev
+    test -d "{{website_dir}}" || { echo "error: website checkout not found at '{{website_dir}}' (clone https://github.com/go-origo/website or set ORIGO_WEBSITE_DIR)" >&2; exit 1; }
+    cd "{{website_dir}}" && bun run dev
 
-[doc("Build the static Fumadocs + Astro documentation site into website/dist/.")]
+[doc("Build the static Fumadocs + Astro documentation site in the separate website checkout.")]
 [group("Docs")]
 docs-build:
-    cd website && bun run build
+    test -d "{{website_dir}}" || { echo "error: website checkout not found at '{{website_dir}}' (clone https://github.com/go-origo/website or set ORIGO_WEBSITE_DIR)" >&2; exit 1; }
+    cd "{{website_dir}}" && bun run build
 
-[doc("Preview the built static website/dist/ locally.")]
+[doc("Preview the built static documentation site in the separate website checkout.")]
 [group("Docs")]
 docs-preview:
-    cd website && bun run preview
+    test -d "{{website_dir}}" || { echo "error: website checkout not found at '{{website_dir}}' (clone https://github.com/go-origo/website or set ORIGO_WEBSITE_DIR)" >&2; exit 1; }
+    cd "{{website_dir}}" && bun run preview

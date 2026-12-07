@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="website/public/logo.svg" alt="Origo Gopher logo" width="112" height="112" />
+  <img src="docs/logo.svg" alt="Origo Gopher logo" width="112" height="112" />
 </p>
 
 # Origo

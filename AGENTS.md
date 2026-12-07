@@ -97,4 +97,4 @@ go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 - **Respect package boundaries**: Never introduce circular imports or transport leakage into the `core` package or domain command packages.
 - **No undocumented architectural drift**: Major design trade-offs belong in [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) and open questions in [`ROADMAP.md`](ROADMAP.md).
 - **Clean working tree**: Never leave temporary build binaries, untracked `coverage.out` files, or unformatted Go files in commits.
-- **JS/TS tooling (`bun` only)**: Always use `bun` and `bunx` for `website/`, OpenAPI TypeScript codegen, and any JS/TS scripts. Never run `node`, `npm`, or `npx`, and never commit `package-lock.json`.
+- **JS/TS tooling (`bun` only)**: Always use `bun` and `bunx` for OpenAPI TypeScript codegen, any JS/TS scripts, and the separate `website/` repository (`github.com/go-origo/website`, ignored by `.gitignore` when checked out locally inside `origo`). Never run `node`, `npm`, or `npx`, and never commit `package-lock.json`.

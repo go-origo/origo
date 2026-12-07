@@ -1,9 +1,0 @@
-{
-  "title": "Core Engine",
-  "pages": [
-    "composition",
-    "inputs-and-validation",
-    "errors",
-    "extensions"
-  ]
-}

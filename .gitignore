@@ -3,9 +3,7 @@ coverage.html
 *.test
 dist/
 /todoapp
-website/node_modules/
-website/dist/
-website/.astro/
+/website/
 /examples/todoapp/todoapp
 /examples/grpcapp/grpcapp
 
