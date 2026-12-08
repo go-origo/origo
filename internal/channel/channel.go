@@ -15,7 +15,6 @@ import (
 	"math"
 	"net/http"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -159,11 +158,49 @@ func GRPCBinaryHeader(tag reflect.StructTag) bool {
 	return kind == "header" && strings.HasSuffix(strings.ToLower(name), "-bin")
 }
 
-var (
-	nameRule       = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	grpcHeaderRule = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
-	flagRule       = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
-)
+func isASCIILetter(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isNameChar(b byte) bool {
+	return isASCIILetter(b) || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+func isValidName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if !isNameChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidGRPCHeader(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if b := s[i]; !isNameChar(b) && b != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidFlag(s string) bool {
+	if s == "" || !isASCIILetter(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isNameChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
 
 // Check validates channel tags on a struct field against the permitted usage
 // context, regardless of which channels are configured on the App.
@@ -212,13 +249,13 @@ func Check(t reflect.StructTag, use Use) error {
 				return fmt.Errorf("%s:%q needs a protobuf field number (1 to 536870911, not 19000-19999)", ch, tag)
 			}
 		case ch == "grpc" && kind == "header":
-			if !grpcHeaderRule.MatchString(value) {
+			if !isValidGRPCHeader(value) {
 				return fmt.Errorf("%s:%q needs a valid gRPC metadata name", ch, tag)
 			}
-		case kind == "flag" && !flagRule.MatchString(value):
+		case kind == "flag" && !isValidFlag(value):
 			return fmt.Errorf("%s:%q needs a valid flag name starting with a letter", ch, tag)
 		case value == "" && (kind == "header" || kind == "cookie"),
-			value != "" && kind != "flag" && !nameRule.MatchString(value):
+			value != "" && kind != "flag" && !isValidName(value):
 			return fmt.Errorf("%s:%q needs a valid name", ch, tag)
 		}
 	}

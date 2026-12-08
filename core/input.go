@@ -271,6 +271,7 @@ type source struct {
 	req        channel.Request
 	own        reflect.Value
 	directBody bool
+	isCall     bool
 }
 
 type inTransformer interface{ InTransform(context.Context) error }
@@ -282,12 +283,12 @@ type inputPlan struct {
 	fields         []Field
 	resolvers      []inputResolver
 	channelArr     [7]inputChannel
-	extraChannels  map[string]inputChannel
-	channels       map[string]inputChannel
+	extraChannels  map[string]*inputChannel
 	fieldSet       *FieldSet
 	hasInTransform bool
 	hasValidate    bool
 	isEmpty        bool
+	onlyExt        bool
 	directJSON     bool
 	noDuration     bool
 	poolSafe       bool
@@ -314,23 +315,28 @@ func channelIndex(ch string) int {
 	}
 }
 
-func (p *inputPlan) channel(ch string) inputChannel {
+var emptyInputChannel inputChannel
+
+func (p *inputPlan) channel(ch string) *inputChannel {
 	if i := channelIndex(ch); i >= 0 {
-		return p.channelArr[i]
+		return &p.channelArr[i]
 	}
-	return p.extraChannels[ch]
+	if ic := p.extraChannels[ch]; ic != nil {
+		return ic
+	}
+	return &emptyInputChannel
 }
 
 func (p *inputPlan) setChannel(ch string, ic inputChannel) {
 	if i := channelIndex(ch); i >= 0 {
 		p.channelArr[i] = ic
-	} else {
-		if p.extraChannels == nil {
-			p.extraChannels = map[string]inputChannel{}
-		}
-		p.extraChannels[ch] = ic
+		return
 	}
-	p.channels[ch] = ic
+	if p.extraChannels == nil {
+		p.extraChannels = map[string]*inputChannel{}
+	}
+	cp := ic
+	p.extraChannels[ch] = &cp
 }
 
 type inputResolver struct {
@@ -340,6 +346,7 @@ type inputResolver struct {
 
 type inputChannel struct {
 	hasNormal  bool
+	hasNested  bool
 	sources    []fieldSource
 	validation []fieldValidation
 	shown      map[string]string
@@ -365,7 +372,6 @@ func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
 	p := &inputPlan{
 		typ:            t,
 		fields:         info.fields,
-		channels:       make(map[string]inputChannel, 1+len(channel.Names)),
 		hasInTransform: ptrT.Implements(inTransformerT),
 		hasValidate:    ptrT.Implements(inValidatorT),
 	}
@@ -397,13 +403,14 @@ func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
 		errs = append(errs, err)
 		validation = append(validation, v)
 	}
-	p.setChannel("", compileInputChannel("", sources, validation))
+	p.setChannel("", compileInputChannel("", sources, validation, p.hasValidate))
 	for _, ch := range channel.Names {
-		p.setChannel(ch, compileInputChannel(ch, sources, validation))
+		p.setChannel(ch, compileInputChannel(ch, sources, validation, p.hasValidate))
 	}
 	// A typed Call can carry private or JSON-ignored state even when there are no bound fields.
 	p.isEmpty = t.Kind() == reflect.Struct && t.NumField() == 0 && len(p.fields) == 0 &&
 		len(p.resolvers) == 0 && !p.hasInTransform && !p.hasValidate
+	p.onlyExt = t.Kind() == reflect.Struct && len(info.embedded) == 0 && t.NumField() == len(p.resolvers)
 	noErrors := !slices.ContainsFunc(errs, func(err error) bool { return err != nil })
 	p.directJSON = noErrors && len(p.resolvers) == 0 && len(p.fields) > 0 && isDirectJSONStruct(t)
 	if p.directJSON {
@@ -548,7 +555,7 @@ func hasSpecialJSONOption(opts string) bool {
 	return false
 }
 
-func compileInputChannel(ch string, sources []fieldSource, validation []fieldValidation) inputChannel {
+func compileInputChannel(ch string, sources []fieldSource, validation []fieldValidation, hasValidate bool) inputChannel {
 	var out inputChannel
 	for i, src := range sources {
 		f := src.field
@@ -579,9 +586,12 @@ func compileInputChannel(ch string, sources []fieldSource, validation []fieldVal
 		}
 		if v := validation[i]; (len(v.rules) != 0 || v.nested != nil) && (ch == "" || src.target != "") {
 			v.name = src.shown
+			if v.nested != nil {
+				out.hasNested = true
+			}
 			out.validation = append(out.validation, v)
 		}
-		if f.Name != "" && src.shown != f.Name {
+		if hasValidate && f.Name != "" && src.shown != f.Name {
 			if out.shown == nil {
 				out.shown = map[string]string{}
 			}
@@ -636,12 +646,12 @@ func fillInputValue(ctx context.Context, src source, c *call, in any, v reflect.
 			resolved[i] = val
 		}
 	}
-	if !src.own.IsValid() && len(ch.sources) == 0 {
+	if (!src.isCall && !src.own.IsValid() && len(ch.sources) == 0) || (src.isCall && plan.onlyExt) {
 		if len(resolved) > 0 {
 			writeResolvedValues(v, plan.resolvers, resolved)
 		}
 	} else {
-		if src.own.IsValid() {
+		if src.isCall || src.own.IsValid() {
 			var copies []fieldCopy
 			if c != nil && c.view != nil {
 				copies = c.view.copies[plan.typ]
@@ -767,7 +777,7 @@ func compileCopies(dst, src *inputPlan) []fieldCopy {
 }
 
 func (src *source) fromCall(ctx context.Context, in reflect.Value, copies []fieldCopy) {
-	if in.Type() == src.own.Type() {
+	if src.own.IsValid() && in.Type() == src.own.Type() {
 		in.Set(src.own)
 		return
 	}
@@ -778,8 +788,10 @@ func (src *source) fromCall(ctx context.Context, in reflect.Value, copies []fiel
 			break
 		}
 	}
-	for _, pair := range copies {
-		fieldAt(in, pair.dst.singleIdx, pair.dst.index).Set(fieldAt(src.own, pair.src.singleIdx, pair.src.index))
+	if src.own.IsValid() {
+		for _, pair := range copies {
+			fieldAt(in, pair.dst.singleIdx, pair.dst.index).Set(fieldAt(src.own, pair.src.singleIdx, pair.src.index))
+		}
 	}
 }
 

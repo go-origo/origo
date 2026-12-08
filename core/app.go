@@ -13,13 +13,13 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/openapi"
@@ -359,6 +359,8 @@ func (e *Ext[S]) Doc(d Doc) *S {
 	return x.self
 }
 
+var noInputT = reflect.TypeFor[NoInput]()
+
 type middleware struct {
 	channel string // Empty means all channels and Call.
 	at      string
@@ -378,33 +380,83 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 		x.n.fail("the middleware is nil")
 		return x.self
 	}
+	inType := reflect.TypeFor[I]()
 	var l L
-	mw := &middleware{channel: ch, at: x.n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
+	mw := &middleware{channel: ch, at: x.n.caller(), in: inType, errs: l.list()}
+	if inType == noInputT {
+		mw.run = func(ctx context.Context, _ *call, next Next) error {
+			var in I
+			// The local assignment preserves the interface identity on Go 1.27.4.
+			err := m(ctx, in, next)
+			return err
+		}
+	} else {
+		mw.run = func(ctx context.Context, c *call, next Next) error {
+			var in I
+			if mw.input != nil && !mw.input.isEmpty {
+				if mw.input.poolSafe {
+					p, slot := getInputSlot[I](&mw.inPool)
+					err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, mw.input)
+					if err == nil {
+						in = slot.val
+					}
+					var zeroIn I
+					slot.val = zeroIn
+					p.Put(slot)
+					if err != nil {
+						return err
+					}
+				} else {
+					var slowIn I
+					if err := c.fill(ctx, &slowIn, mw.input); err != nil {
+						return err
+					}
+					in = slowIn
+				}
+			}
+			// The local assignment preserves the interface identity on Go 1.27.4.
+			err := m(ctx, in, next)
+			return err
+		}
+	}
+	x.n.middlewares = append(x.n.middlewares, mw)
+	return x.self
+}
+
+// Timeout sets a per-invocation deadline on the chain. When the deadline
+// expires while the parent context is still active and downstream returns
+// context.DeadlineExceeded, the invocation fails with a timeout error.
+func (e *Ext[S]) Timeout(d time.Duration) *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	if d <= 0 {
+		x.n.fail("Timeout needs a positive duration")
+		return x.self
+	}
+	mw := &middleware{
+		at:   x.n.caller(),
+		in:   noInputT,
+		errs: []Failure{requestTimeout{}},
+	}
 	mw.run = func(ctx context.Context, c *call, next Next) error {
-		var in I
-		if mw.input != nil && !mw.input.isEmpty {
-			if mw.input.poolSafe {
-				p, slot := getInputSlot[I](&mw.inPool)
-				err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, mw.input)
-				if err == nil {
-					in = slot.val
-				}
-				var zeroIn I
-				slot.val = zeroIn
-				p.Put(slot)
-				if err != nil {
-					return err
-				}
-			} else {
-				var slowIn I
-				if err := c.fill(ctx, &slowIn, mw.input); err != nil {
-					return err
-				}
-				in = slowIn
+		tctx, cancel := context.WithTimeout(ctx, d)
+		defer cancel()
+		err := next(tctx)
+		if err != nil && tctx.Err() == context.DeadlineExceeded && ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			var origin *Info
+			if c != nil {
+				origin = c.src.origin
+			}
+			return &Error{
+				Category: CategoryTimeout,
+				Code:     "timeout",
+				Message:  "request timed out",
+				builtin:  true,
+				origin:   origin,
 			}
 		}
-		// The local assignment preserves the interface identity on Go 1.27.4.
-		err := m(ctx, in, next)
 		return err
 	}
 	x.n.middlewares = append(x.n.middlewares, mw)
@@ -498,7 +550,7 @@ func (e *Ext[S]) Branch() *S {
 			x.n.fail("CRON cannot be used as a Branch prefix")
 			continue
 		}
-		if !prefixes[ch].MatchString(a) {
+		if !matchPrefix(ch, a) {
 			x.n.fail("%s(%q) isn't a prefix such as %s", strings.ToUpper(ch), a, examples[ch])
 		}
 	}
@@ -511,24 +563,182 @@ func (e *Ext[S]) Branch() *S {
 }
 
 var (
-	prefixes = map[string]*regexp.Regexp{
-		"http": regexp.MustCompile(`^(/[^/\s]+)+$`),
-		"cli":  regexp.MustCompile(`^[^\s-]\S*( [^\s-]\S*)*$`),
-		"mcp":  regexp.MustCompile(`^[A-Za-z0-9_-]+$`),
-		"ws":   regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`),
-		"grpc": regexp.MustCompile(`^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$`),
-	}
-	addresses = map[string]*regexp.Regexp{
-		"http": regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`),
-		"cli":  prefixes["cli"],
-		"mcp":  prefixes["mcp"],
-		"cron": regexp.MustCompile(`^\S.*$`),
-		"ws":   prefixes["ws"],
-		"grpc": regexp.MustCompile(`^([A-Za-z_]\w*(\.[A-Za-z_]\w*)*/)?[A-Za-z_]\w*$`),
-	}
 	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`, "cron": `"@every 1m"`, "ws": `"admin"`, "grpc": `"admin.v1.Admin"`}
 	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_", "cron": "", "ws": ".", "grpc": "/"}
 )
+
+func isRegexSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'
+}
+
+func isMCPByte(c byte) bool {
+	return isASCIILetter(c) || (c >= '0' && c <= '9') || c == '_' || c == '-'
+}
+
+func isHTTPPrefix(s string) bool {
+	if len(s) < 2 || s[0] != '/' || s[len(s)-1] == '/' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if isRegexSpace(c) || (c == '/' && s[i-1] == '/') {
+			return false
+		}
+	}
+	return true
+}
+
+func isHTTPAddress(s string) bool {
+	method, path, ok := strings.Cut(s, " ")
+	if !ok || path == "" || path[0] != '/' {
+		return false
+	}
+	switch method {
+	case "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS":
+	default:
+		return false
+	}
+	for i := 1; i < len(path); i++ {
+		if isRegexSpace(path[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isCLIAddress(s string) bool {
+	if s == "" {
+		return false
+	}
+	start := true
+	for i := range len(s) {
+		c := s[i]
+		if start {
+			if isRegexSpace(c) || c == '-' {
+				return false
+			}
+			start = false
+			continue
+		}
+		if c == ' ' {
+			start = true
+			continue
+		}
+		if isRegexSpace(c) {
+			return false
+		}
+	}
+	return !start
+}
+
+func isMCPAddress(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if !isMCPByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isWSAddress(s string) bool {
+	if s == "" {
+		return false
+	}
+	start := true
+	for i := range len(s) {
+		c := s[i]
+		if c == '.' {
+			if start {
+				return false
+			}
+			start = true
+			continue
+		}
+		if !isMCPByte(c) {
+			return false
+		}
+		start = false
+	}
+	return !start
+}
+
+func isCronAddress(s string) bool {
+	if s == "" || isRegexSpace(s[0]) {
+		return false
+	}
+	return strings.IndexByte(s[1:], '\n') < 0
+}
+
+func isGRPCIdent(s string) bool {
+	if s == "" || (!isASCIILetter(s[0]) && s[0] != '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if !isASCIILetter(c) && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func isGRPCPrefix(s string) bool {
+	if s == "" {
+		return false
+	}
+	for part := range strings.SplitSeq(s, ".") {
+		if !isGRPCIdent(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func isGRPCAddress(s string) bool {
+	if service, method, ok := strings.Cut(s, "/"); ok {
+		return isGRPCPrefix(service) && isGRPCIdent(method)
+	}
+	return isGRPCIdent(s)
+}
+
+func matchPrefix(ch, s string) bool {
+	switch ch {
+	case "http":
+		return isHTTPPrefix(s)
+	case "cli":
+		return isCLIAddress(s)
+	case "mcp":
+		return isMCPAddress(s)
+	case "ws":
+		return isWSAddress(s)
+	case "grpc":
+		return isGRPCPrefix(s)
+	default:
+		return false
+	}
+}
+
+func matchAddress(ch, s string) bool {
+	switch ch {
+	case "http":
+		return isHTTPAddress(s)
+	case "cli":
+		return isCLIAddress(s)
+	case "mcp":
+		return isMCPAddress(s)
+	case "cron":
+		return isCronAddress(s)
+	case "ws":
+		return isWSAddress(s)
+	case "grpc":
+		return isGRPCAddress(s)
+	default:
+		return false
+	}
+}
 
 type resolverKey struct {
 	ext string
@@ -545,6 +755,29 @@ type resolver struct {
 	run    func(context.Context, *call) (reflect.Value, error)
 }
 
+func fillResolverInput[I any](ctx context.Context, c *call, r *resolver) (I, error) {
+	var in I
+	if r.input == nil || r.input.isEmpty {
+		return in, nil
+	}
+	if r.input.poolSafe {
+		p, slot := getInputSlot[I](&r.inPool)
+		err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, r.input)
+		if err == nil {
+			in = slot.val
+		}
+		var zeroIn I
+		slot.val = zeroIn
+		p.Put(slot)
+		return in, err
+	}
+	var slowIn I
+	if err := c.fill(ctx, &slowIn, r.input); err != nil {
+		return in, err
+	}
+	return slowIn, nil
+}
+
 // Resolver registers a function for an ext field with the given name and output type.
 func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {
 	n := e.change()
@@ -552,6 +785,84 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 		n.fail("the resolver is nil")
 		return
 	}
+	valType := reflect.TypeFor[V]()
+	key := resolverKey{name, valType}
+	if name == "" {
+		n.fail("Resolver needs a name")
+		return
+	}
+	if prev := n.resolvers[key]; prev != nil {
+		n.fail("only one can give ext:%q of type %v: already registered at %s", name, key.t, prev.at)
+		return
+	}
+	inType := reflect.TypeFor[I]()
+	var l L
+	r := &resolver{key: key, at: n.caller(), in: inType, errs: l.list()}
+	if valType.Kind() == reflect.Interface {
+		zeroVal := reflect.Zero(valType)
+		if inType == noInputT {
+			r.run = func(ctx context.Context, _ *call) (reflect.Value, error) {
+				var in I
+				// The local assignment preserves the interface identity on Go 1.27.4.
+				v, failed := f(ctx, in)
+				if failed != nil {
+					return reflect.Value{}, failed
+				}
+				if rv := reflect.ValueOf(v); rv.IsValid() {
+					return rv, nil
+				}
+				return zeroVal, nil
+			}
+		} else {
+			r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
+				in, err := fillResolverInput[I](ctx, c, r)
+				if err != nil {
+					return reflect.Value{}, err
+				}
+				// The local assignment preserves the interface identity on Go 1.27.4.
+				v, failed := f(ctx, in)
+				if failed != nil {
+					return reflect.Value{}, failed
+				}
+				if rv := reflect.ValueOf(v); rv.IsValid() {
+					return rv, nil
+				}
+				return zeroVal, nil
+			}
+		}
+	} else {
+		if inType == noInputT {
+			r.run = func(ctx context.Context, _ *call) (reflect.Value, error) {
+				var in I
+				// The local assignment preserves the interface identity on Go 1.27.4.
+				v, failed := f(ctx, in)
+				if failed != nil {
+					return reflect.Value{}, failed
+				}
+				return reflect.ValueOf(v), nil
+			}
+		} else {
+			r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
+				in, err := fillResolverInput[I](ctx, c, r)
+				if err != nil {
+					return reflect.Value{}, err
+				}
+				// The local assignment preserves the interface identity on Go 1.27.4.
+				v, failed := f(ctx, in)
+				if failed != nil {
+					return reflect.Value{}, failed
+				}
+				return reflect.ValueOf(v), nil
+			}
+		}
+	}
+	n.resolvers[key] = r
+	n.resolverList = append(n.resolverList, r)
+}
+
+// Decorate registers a constant value resolver for an ext field with the given name and type.
+func (e *Ext[S]) Decorate[V any](name string, value V) {
+	n := e.change()
 	key := resolverKey{name, reflect.TypeFor[V]()}
 	if name == "" {
 		n.fail("Resolver needs a name")
@@ -561,41 +872,17 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 		n.fail("only one can give ext:%q of type %v: already registered at %s", name, key.t, prev.at)
 		return
 	}
-	var l L
-	r := &resolver{key: key, at: n.caller(), in: reflect.TypeFor[I](), errs: l.list()}
-	r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
-		var in I
-		if r.input != nil && !r.input.isEmpty {
-			if r.input.poolSafe {
-				p, slot := getInputSlot[I](&r.inPool)
-				err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, r.input)
-				if err == nil {
-					in = slot.val
-				}
-				var zeroIn I
-				slot.val = zeroIn
-				p.Put(slot)
-				if err != nil {
-					return reflect.Value{}, err
-				}
-			} else {
-				var slowIn I
-				if err := c.fill(ctx, &slowIn, r.input); err != nil {
-					return reflect.Value{}, err
-				}
-				in = slowIn
-			}
-		}
-		v, err := f(ctx, in)
-		return reflect.ValueOf(&v).Elem(), err
+	rv := reflect.ValueOf(&value).Elem()
+	r := &resolver{
+		key: key,
+		at:  n.caller(),
+		in:  noInputT,
+		run: func(context.Context, *call) (reflect.Value, error) {
+			return rv, nil
+		},
 	}
 	n.resolvers[key] = r
 	n.resolverList = append(n.resolverList, r)
-}
-
-// Decorate registers a constant value resolver for an ext field with the given name and type.
-func (e *Ext[S]) Decorate[V any](name string, value V) {
-	e.Resolver(name, func(context.Context, NoInput) (V, NoErrors) { return value, nil })
 }
 
 // Handler closes the chain with a raw net/http handler on HTTP.
@@ -615,7 +902,7 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	}
 	if httpAddr, ok := n.address["http"]; !ok || httpAddr == "" {
 		n.fail("Handler requires HTTP")
-	} else if !addresses["http"].MatchString(httpAddr) {
+	} else if !isHTTPAddress(httpAddr) {
 		n.fail("HTTP(%q) isn't an address such as %s", httpAddr, `"POST /todos"`)
 	}
 	info := &Info{
@@ -763,6 +1050,9 @@ func (c *Core[S]) WithWS[I any, L failures](m func(context.Context, I, Next) Res
 func (c *Core[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithGRPC(m)
 }
+
+// Timeout sets a per-invocation deadline on the chain.
+func (c *Core[S]) Timeout(d time.Duration) *S { return c.Ext.Timeout(d) }
 
 // Command closes the chain with a typed command.
 func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
@@ -973,5 +1263,11 @@ func (s *shared) build() error {
 			}
 		}
 	}
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	s.onBuild = nil
+	s.branches = nil
+	s.nodes = nil
+	return nil
 }

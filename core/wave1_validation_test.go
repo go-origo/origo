@@ -227,7 +227,7 @@ func TestSemVerPrereleaseIdentifiers(t *testing.T) {
 		"1.2.3-00": false, "1.2.3-a.01": false, "1.2.3-0.123": true,
 		"1.2.3-00alpha.0-0+00": true, "1.2.3+000": true,
 	} {
-		if got := semverRule.MatchString(version); got != want {
+		if got := semverRule().MatchString(version); got != want {
 			t.Errorf("match(%q) = %t, want %t", version, got, want)
 		}
 	}

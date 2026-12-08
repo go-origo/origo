@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -1509,4 +1510,183 @@ func TestScanSingleQueryAndCleanPath(t *testing.T) {
 			t.Errorf("isCleanPath(%q) = %t, want %t", tc.p, got, tc.want)
 		}
 	}
+}
+
+func TestStripRegisteredAt(t *testing.T) {
+	re := regexp.MustCompile(` \(registered at [^)]*\)`)
+	cases := []string{
+		"",
+		"pattern conflicts with another",
+		"pattern A (registered at foo.go:10) conflicts",
+		"pattern A (registered at foo.go:10) conflicts with B (registered at bar.go:20)",
+		" (registered at a) (registered at b)",
+		"empty parens (registered at ) done",
+		"unclosed (registered at foo.go:10",
+		"first (registered at a.go:1) then unclosed (registered at b.go:2",
+		"nested (registered at x (registered at y) z",
+		"multiline (registered at line1\nline2) end",
+		"no leading space(registered at foo.go:1)",
+	}
+	for _, s := range cases {
+		want := re.ReplaceAllString(s, "")
+		if got := stripRegisteredAt(s); got != want {
+			t.Errorf("stripRegisteredAt(%q) = %q, want %q", s, got, want)
+		}
+	}
+}
+
+func TestPostBuildHeapTrim(t *testing.T) {
+	type nineParams struct {
+		P1 string `json:"p1" http:"query=p1"`
+		P2 string `json:"p2" http:"query=p2"`
+		P3 string `json:"p3" http:"query=p3"`
+		P4 string `json:"p4" http:"query=p4"`
+		P5 string `json:"p5" http:"query=p5"`
+		P6 string `json:"p6" http:"query=p6"`
+		P7 string `json:"p7" http:"query=p7"`
+		P8 string `json:"p8" http:"query=p8"`
+		P9 string `json:"p9" http:"query=p9"`
+	}
+
+	app, srv := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /zero").Command(ok)
+		app.HTTP("GET /one-err").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[NoCredit]) {
+			return core.NoOutput{}, NoCredit{}
+		})
+		app.HTTP("GET /two-err").Command(gone)
+		app.HTTP("GET /nine").Command(func(_ context.Context, in nineParams) (string, core.NoErrors) {
+			return in.P1 + in.P9, nil
+		})
+	})
+
+	// Build-time paths map must be cleared after Mount.
+	if srv.paths != nil {
+		t.Fatalf("srv.paths was not cleared after Build: %v", srv.paths)
+	}
+	// Check endpoint map allocations for each command.
+	cmds := app.Commands()
+	eZero, err := newEndpoint(cmds[0], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eZero.source != nil || eZero.errStatus != nil || eZero.singleErrStatus != 0 {
+		t.Fatalf("zero-param/zero-err endpoint allocated maps: source=%v errStatus=%v single=%d", eZero.source, eZero.errStatus, eZero.singleErrStatus)
+	}
+
+	eOne, err := newEndpoint(cmds[1], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eOne.source != nil || eOne.errStatus != nil || eOne.singleErrCode != "no_credit" || eOne.singleErrStatus != 402 {
+		t.Fatalf("single-err endpoint = source:%v errStatus:%v single:(%q,%d)", eOne.source, eOne.errStatus, eOne.singleErrCode, eOne.singleErrStatus)
+	}
+
+	eTwo, err := newEndpoint(cmds[2], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eTwo.source != nil || len(eTwo.errStatus) != 2 {
+		t.Fatalf("two-err endpoint = source:%v errStatus:%v", eTwo.source, eTwo.errStatus)
+	}
+
+	eNine, err := newEndpoint(cmds[3], 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(eNine.source) != 9 {
+		t.Fatalf("nine-param endpoint source len = %d, want 9", len(eNine.source))
+	}
+
+	// Verify runtime behavior for single-error and >8-param endpoints.
+	h := handler(t, app)
+	wantStatus(t, do(h, http.MethodGet, "/one-err", ""), http.StatusPaymentRequired)
+	rec := do(h, http.MethodGet, "/nine?p1=a&p9=z", "")
+	wantStatus(t, rec, http.StatusOK)
+	if strings.TrimSpace(rec.Body.String()) != `"az"` {
+		t.Fatalf("/nine body = %q, want %q", rec.Body.String(), `"az"`)
+	}
+}
+
+func TestLazyOpenAPIWhenDisabled(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"DisableOpenAPI", Config{Title: "Lazy API", DisableOpenAPI: true}},
+		{"OpenAPIPathDash", Config{Title: "Lazy API", OpenAPIPath: "-"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, srv := build(t, tc.cfg, func(app *API) {
+				app.HTTP("GET /ping").Command(ok)
+			})
+			if srv.spec != nil {
+				t.Fatal("expected OpenAPI spec to be deferred when disabled without Docs")
+			}
+			if srv.specBuilt == nil {
+				t.Fatal("expected deferred specBuilt to be retained until first Spec call")
+			}
+
+			// Concurrent Spec(app) calls must be race-free and return identical valid JSON.
+			const callers = 16
+			results := make([][]byte, callers)
+			errs := make([]error, callers)
+			var wg sync.WaitGroup
+			for i := range callers {
+				wg.Go(func() {
+					results[i], errs[i] = Spec(app)
+				})
+			}
+			wg.Wait()
+			for i := range callers {
+				if errs[i] != nil {
+					t.Fatalf("caller %d Spec() error = %v", i, errs[i])
+				}
+				if i > 0 && !bytes.Equal(results[i], results[0]) {
+					t.Fatalf("caller %d got differing spec bytes", i)
+				}
+			}
+			var doc openapi.Document
+			if err := json.Unmarshal(results[0], &doc); err != nil {
+				t.Fatalf("unmarshal lazy spec: %v", err)
+			}
+			if doc.Info.Title != "Lazy API" || doc.Paths["/ping"]["get"] == nil {
+				t.Fatalf("unexpected lazy spec doc: %+v", doc)
+			}
+			if srv.specBuilt != nil || srv.specEndpoints != nil {
+				t.Fatal("expected specBuilt and specEndpoints to be nil after first Spec call")
+			}
+		})
+	}
+
+	// Duplicate OpenAPI paths ({x} vs {x...}) must still fail at Build time even when disabled.
+	for _, tc := range []struct {
+		name string
+		cfg  Config
+	}{
+		{"DisableOpenAPI duplicate", Config{DisableOpenAPI: true}},
+		{"OpenAPIPathDash duplicate", Config{OpenAPIPath: "-"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := core.New(API{}, New(tc.cfg))
+			app.HTTP("GET /files/{x}").Command(func(_ context.Context, in pathX) (string, core.NoErrors) { return in.X, nil })
+			app.HTTP("GET /files/{x...}").Command(func(_ context.Context, in pathX) (string, core.NoErrors) { return in.X, nil })
+			err := app.Build()
+			if err == nil || !strings.Contains(err.Error(), "GET /files/{x} is also documented at") {
+				t.Fatalf("Build() = %v, want duplicate OpenAPI path error", err)
+			}
+		})
+	}
+
+	// When Docs is configured (or OpenAPI is enabled), spec is still built eagerly during Build.
+	t.Run("eager_with_docs", func(t *testing.T) {
+		_, srv := build(t, Config{
+			DisableOpenAPI: true,
+			Docs:           &DocsConfig{Renderer: SwaggerUI()},
+		}, func(app *API) {
+			app.HTTP("GET /ping").Command(ok)
+		})
+		if srv.spec == nil || srv.specBuilt != nil {
+			t.Fatal("expected eager spec build when Docs is configured")
+		}
+	})
 }

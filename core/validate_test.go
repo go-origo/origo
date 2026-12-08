@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-origo/origo/internal/channel"
 )
@@ -543,4 +546,207 @@ func TestCrossFieldValidationBuildErrors(t *testing.T) {
 		_, err := compileRule(rule{"gtfield", "Start"}, reflect.TypeFor[int](), nil)
 		requireError(t, err, "requires struct parent context")
 	})
+}
+
+func TestRegexValidatorParity(t *testing.T) {
+	origUUID := regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+	origE164 := regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
+	origHexcolor := regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
+	origCode := regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+	cases := []string{
+		"", " ", "\t", "\n", "\r", "\f", "\v", "\x00", "\xff", "\xc3\x28", "π", "😀",
+		// UUID cases
+		"550e8400-e29b-41d4-a716-446655440000",
+		"550E8400-E29B-41D4-A716-446655440000",
+		"01234567-89ab-cdef-ABCD-EF0123456789",
+		"550e8400-e29b-41d4-a716-44665544000",
+		"550e8400-e29b-41d4-a716-4466554400000",
+		"550e8400e29b41d4a716446655440000",
+		"550e8400_e29b-41d4-a716-446655440000",
+		"550e8400-e29b_41d4-a716-446655440000",
+		"550e8400-e29b-41d4_a716-446655440000",
+		"550e8400-e29b-41d4-a716_446655440000",
+		"550e840g-e29b-41d4-a716-446655440000",
+		"550e8400-e29b-41d4-a716-446655440000\n",
+		" 550e8400-e29b-41d4-a716-446655440000",
+		"550e8400-e29b-41d4-a716-44665544000\xff",
+		// E.164 cases
+		"+", "+0", "+1", "+01", "+012", "+10", "+12", "+99",
+		"+14155552671", "+123456789012345", "+1234567890123456",
+		"14155552671", "++123", "+12a", "+12\n", "+12 ", "+1π", "+1\xff",
+		// Hexcolor cases
+		"#", "#0", "#12", "#abc", "#ABC", "#123", "#abcd", "#ABCD", "#12345",
+		"#1a2B3c", "#1234567", "#1a2B3c4D", "#123456789", "#ggg", "#123g",
+		"#12345g", "#1234567g", "abc", "#abc\n", " #abc", "#abπ", "#ab\xff",
+		// Error code cases
+		"a", "z", "a0", "a_", "a_0_z", "A", "0a", "_a", "a-b", "aB", "a b", "a\n", "aπ", "a\xff",
+	}
+	for b := range byte(128) {
+		ch := string(b)
+		cases = append(cases,
+			"550e8400-e29b-41d4-a716-44665544000"+ch,
+			"+"+ch+"1",
+			"+1"+ch,
+			"#ab"+ch,
+			ch+"a",
+			"a"+ch,
+		)
+	}
+
+	for _, s := range cases {
+		if got, want := isUUID(s), origUUID.MatchString(s); got != want {
+			t.Errorf("isUUID(%q) = %t, want %t", s, got, want)
+		}
+		if got, want := isE164(s), origE164.MatchString(s); got != want {
+			t.Errorf("isE164(%q) = %t, want %t", s, got, want)
+		}
+		if got, want := isHexcolor(s), origHexcolor.MatchString(s); got != want {
+			t.Errorf("isHexcolor(%q) = %t, want %t", s, got, want)
+		}
+		if got, want := isErrorCode(s), origCode.MatchString(s); got != want {
+			t.Errorf("isErrorCode(%q) = %t, want %t", s, got, want)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			if !semverRule().MatchString("1.2.3-alpha.1+build.4") || semverRule().MatchString("v1.2.3") {
+				t.Error("lazy semverRule mismatch")
+			}
+		})
+	}
+	wg.Wait()
+}
+
+func TestCheckStringRuneLenExhaustive(t *testing.T) {
+	ops := []ruleOp{opMin, opMax, opLen, opGt, opGte, opLt, opLte}
+	inputs := []string{
+		"", "a", "ab", "abc", "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh", "abcdefghi",
+		"π", "πβ", "πβγ", "πβγδ", "πβγδε",
+		"€", "€€", "€€€", "€€€€", "€€€€€",
+		"😀", "😀😀", "😀😀😀", "😀😀😀😀", "😀😀😀😀😀",
+		"\xff", "\xff\xfe", "\xff\xfe\xfd", "\xff\xfe\xfd\xfc", "\xff\xfe\xfd\xfc\xfb",
+		"a😀π€\xff\xc3\x28b",
+		strings.Repeat("a", 65),
+		strings.Repeat("😀", 17),
+	}
+	limits := []int{
+		math.MinInt, -100, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 18, 64, 65, 66,
+		math.MaxInt - 1, math.MaxInt,
+	}
+	for _, s := range inputs {
+		count := utf8.RuneCountInString(s)
+		for _, op := range ops {
+			for _, limit := range limits {
+				got := checkStringRuneLen(op, s, limit)
+				want := withinOp(op, count, limit)
+				if got != want {
+					t.Fatalf("checkStringRuneLen(op=%d, %q [len=%d, runes=%d], limit=%d) = %t, want %t",
+						op, s, len(s), count, limit, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestIsZeroValueParity(t *testing.T) {
+	one := 1
+	var nilIntPtr *int
+	var nilAny any
+	var typedNilAny any = (*int)(nil)
+	negZero32 := float32(math.Copysign(0, -1))
+	negZero64 := math.Copysign(0, -1)
+	nan32 := float32(math.NaN())
+	nan64 := math.NaN()
+
+	type holder struct {
+		SZero, SNonZero       string
+		BZero, BNonZero       bool
+		IZero, INonZero       int
+		I8Zero, I64NonZero    int8
+		I64Val                int64
+		UZero, UNonZero       uint
+		UptrZero, UptrNonZero uintptr
+		F32PosZero            float32
+		F32NegZero            float32
+		F32NaN                float32
+		F32Inf                float32
+		F32Val                float32
+		F64PosZero            float64
+		F64NegZero            float64
+		F64NaN                float64
+		F64Inf                float64
+		F64Val                float64
+		PtrNil, PtrNonNil     *int
+		PPtrNil, PPtrToNil    **int
+		IfaceNil              any
+		IfaceTypedNil         any
+		IfaceZeroInt          any
+		SliceNil, SliceEmpty  []int
+		MapNil, MapEmpty      map[string]int
+		TimeZero, TimeNow     time.Time
+		ArrZero, ArrNonZero   [2]int
+		C64Zero, C64NonZero   complex64
+		C128Zero, C128NonZero complex128
+		ChanNil, ChanNonNil   chan int
+		FnNil, FnNonNil       func()
+	}
+	h := holder{
+		SNonZero:      "x",
+		BNonZero:      true,
+		INonZero:      -1,
+		I64NonZero:    1,
+		I64Val:        1 << 40,
+		UNonZero:      1,
+		UptrNonZero:   1,
+		F32NegZero:    negZero32,
+		F32NaN:        nan32,
+		F32Inf:        float32(math.Inf(1)),
+		F32Val:        1.25,
+		F64NegZero:    negZero64,
+		F64NaN:        nan64,
+		F64Inf:        math.Inf(-1),
+		F64Val:        1.25,
+		PtrNonNil:     &one,
+		PPtrToNil:     &nilIntPtr,
+		IfaceNil:      nilAny,
+		IfaceTypedNil: typedNilAny,
+		IfaceZeroInt:  0,
+		SliceEmpty:    []int{},
+		MapEmpty:      map[string]int{},
+		TimeNow:       time.Now(),
+		ArrNonZero:    [2]int{0, 1},
+		C64NonZero:    1i,
+		C128NonZero:   1 + 2i,
+		ChanNonNil:    make(chan int),
+		FnNonNil:      func() {},
+	}
+	rv := reflect.ValueOf(h)
+	rt := rv.Type()
+	for i := range rv.NumField() {
+		fv := rv.Field(i)
+		if got, want := isZeroValue(fv), fv.IsZero(); got != want {
+			t.Errorf("field %s (%v): isZeroValue = %t, IsZero = %t", rt.Field(i).Name, fv.Type(), got, want)
+		}
+	}
+
+	// Verify -0.0 is rejected (matching Go 1.27 reflect.Value.IsZero() == true) and NaN passes required.
+	type floatInput struct {
+		F32 float32 `json:"f32" validate:"required"`
+		F64 float64 `json:"f64" validate:"required"`
+	}
+	app := New(App{})
+	cmd := app.Command(func(context.Context, floatInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	requireBuild(t, app)
+	if _, err := cmd.Call(t.Context(), floatInput{F32: negZero32, F64: negZero64}); err == nil {
+		t.Fatal("-0.0 accepted by required")
+	}
+	if _, err := cmd.Call(t.Context(), floatInput{F32: nan32, F64: nan64}); err != nil {
+		t.Fatalf("NaN rejected by required: %v", err)
+	}
+	if _, err := cmd.Call(t.Context(), floatInput{}); err == nil {
+		t.Fatal("+0.0 accepted by required")
+	}
 }

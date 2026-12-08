@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"math"
 	"reflect"
+	"regexp"
 	"testing"
 	"time"
 )
@@ -47,6 +48,51 @@ func TestTags(t *testing.T) {
 		if err := Check(tc.tag, tc.use); err == nil {
 			t.Errorf("Check(%s, %d) succeeded", tc.tag, tc.use)
 		}
+	}
+}
+
+func TestTagRuleMatchers(t *testing.T) {
+	rules := []struct {
+		name string
+		re   *regexp.Regexp
+		fn   func(string) bool
+	}{
+		{"name", regexp.MustCompile(`^[A-Za-z0-9_-]+$`), isValidName},
+		{"grpcHeader", regexp.MustCompile(`^[A-Za-z0-9_.-]+$`), isValidGRPCHeader},
+		{"flag", regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`), isValidFlag},
+	}
+
+	inputs := []string{
+		"",
+		"a", "Z", "0", "_", "-", ".",
+		"aZ09_-", "aZ09_.-", "-leading", "_leading", ".leading", "0leading",
+		"X-Request-Id", "grpc.trace-bin", "my_flag-1",
+		"with space", "a/b", "a:b", "a\nb", "a\x00b",
+		"café", "日本語", "\x80", "\xff",
+	}
+	// Test every single byte value as a 1-byte string, as a prefix before "a", and as a suffix after "a".
+	for b := range 256 {
+		ch := string([]byte{byte(b)})
+		inputs = append(inputs, ch, ch+"a", "a"+ch)
+	}
+
+	for _, rule := range rules {
+		t.Run(rule.name, func(t *testing.T) {
+			for _, s := range inputs {
+				want := rule.re.MatchString(s)
+				got := rule.fn(s)
+				if got != want {
+					t.Errorf("%s(%q) = %t, want %t", rule.name, s, got, want)
+				}
+			}
+			if allocs := testing.AllocsPerRun(100, func() {
+				if !rule.fn("X-Header_09") {
+					t.Fatal("expected valid")
+				}
+			}); allocs != 0 {
+				t.Errorf("%s allocated %.2f times per run, want 0", rule.name, allocs)
+			}
+		})
 	}
 }
 

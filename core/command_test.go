@@ -408,3 +408,118 @@ func TestRetryResolverFailureAndCLIConfirmation(t *testing.T) {
 		}
 	}
 }
+
+type testDirectTransformInput struct {
+	Name string `json:"name" validate:"required,min=2"`
+}
+
+func (in *testDirectTransformInput) InTransform(context.Context) error {
+	in.Name = strings.TrimSpace(in.Name)
+	return nil
+}
+
+func (in *testDirectTransformInput) Validate(context.Context) error {
+	if in.Name == "forbidden" {
+		return FieldError{Field: "name", Message: "is forbidden"}
+	}
+	return nil
+}
+
+func TestDirectCallFastPathAndHooks(t *testing.T) {
+	app := New(App{})
+	inner := app.With(func(ctx context.Context, in struct {
+		Tag string `json:"tag"`
+	}, next Next) NoErrors {
+		if in.Tag != "" {
+			return fmt.Errorf("leaked tag %q", in.Tag)
+		}
+		return next(ctx)
+	}).Command(emptyCommand)
+	outer := app.Command(func(ctx context.Context, _ NoInput) (NoOutput, NoErrors) {
+		_, err := inner.Call(ctx, NoInput{})
+		return NoOutput{}, err
+	})
+	validated := app.Command(func(_ context.Context, in testDirectTransformInput) (string, NoErrors) {
+		if in.Name == "panic" {
+			panic("boom")
+		}
+		return in.Name, nil
+	})
+	requireBuild(t, app)
+
+	// Direct Call must isolate caller WithInput from nested Call.
+	ctx := WithInput(t.Context(), struct {
+		Tag string `json:"tag"`
+	}{Tag: "leaked"})
+	if _, err := outer.Call(ctx, NoInput{}); err != nil {
+		t.Fatalf("outer direct Call leaked WithInput: %v", err)
+	}
+
+	if got, err := validated.Call(t.Context(), testDirectTransformInput{Name: "  ok  "}); err != nil || got != "ok" {
+		t.Fatalf("validated Call = %q, %v", got, err)
+	}
+	if _, err := validated.Call(t.Context(), testDirectTransformInput{Name: " x "}); err == nil {
+		t.Fatal("expected min validation error after trim")
+	}
+	if _, err := validated.Call(t.Context(), testDirectTransformInput{Name: "forbidden"}); err == nil {
+		t.Fatal("expected Validate hook error")
+	}
+	if _, err := validated.Call(t.Context(), testDirectTransformInput{Name: "panic"}); err == nil || !strings.Contains(err.Error(), "panic: boom") {
+		t.Fatalf("direct Call panic = %v", err)
+	}
+}
+
+func TestResolverInterfacePointerAndDecorateSpecializations(t *testing.T) {
+	type iface interface{ marker() }
+	type token struct {
+		Name string `json:"name"`
+	}
+	type ptrTarget struct{ v int }
+	type allExt struct {
+		PtrVal      *ptrTarget `ext:"ptr_val"`
+		PtrNil      *ptrTarget `ext:"ptr_nil"`
+		IfaceVal    iface      `ext:"iface_val"`
+		IfaceNil    iface      `ext:"iface_nil"`
+		IfaceInVal  iface      `ext:"iface_in_val"`
+		IfaceInNil  iface      `ext:"iface_in_nil"`
+		DecVal      int        `ext:"dec_val"`
+		DecIfaceNil iface      `ext:"dec_iface_nil"`
+	}
+	app := New(App{})
+	app.Resolver("ptr_val", func(context.Context, NoInput) (*ptrTarget, NoErrors) { return &ptrTarget{v: 7}, nil })
+	app.Resolver("ptr_nil", func(context.Context, NoInput) (*ptrTarget, NoErrors) { return nil, nil })
+	app.Resolver("iface_val", func(context.Context, NoInput) (iface, NoErrors) { return &testIfaceImpl{id: 9}, nil })
+	app.Resolver("iface_nil", func(context.Context, NoInput) (iface, NoErrors) { return nil, nil })
+	app.Resolver("iface_in_val", func(_ context.Context, in token) (iface, NoErrors) {
+		if in.Name == "nil" {
+			return nil, nil
+		}
+		return &testIfaceImpl{id: len(in.Name)}, nil
+	})
+	app.Resolver("iface_in_nil", func(_ context.Context, _ token) (iface, NoErrors) { return nil, nil })
+	app.Decorate("dec_val", 42)
+	app.Decorate[iface]("dec_iface_nil", nil)
+
+	cmd := app.Command(func(_ context.Context, in allExt) (allExt, NoErrors) { return in, nil })
+	requireBuild(t, app)
+
+	got, err := cmd.Call(WithInput(t.Context(), token{Name: "abc"}), allExt{
+		PtrNil:      &ptrTarget{v: 99},
+		IfaceNil:    &testIfaceImpl{id: 99},
+		IfaceInNil:  &testIfaceImpl{id: 99},
+		DecIfaceNil: &testIfaceImpl{id: 99},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PtrVal == nil || got.PtrVal.v != 7 || got.PtrNil != nil ||
+		got.IfaceVal == nil || got.IfaceNil != nil ||
+		got.IfaceInVal == nil || got.IfaceInNil != nil ||
+		got.DecVal != 42 || got.DecIfaceNil != nil {
+		t.Fatalf("unexpected resolved values: %#v", got)
+	}
+}
+
+type testIfaceImpl struct{ id int }
+
+func (*testIfaceImpl) marker() {}

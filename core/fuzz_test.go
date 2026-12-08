@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-origo/origo/internal/channel"
 )
@@ -62,7 +63,7 @@ func FuzzReadJSON(f *testing.F) {
 		}
 		src := source{req: channel.Request{Read: read}}
 		var dst payload
-		_ = src.decode(reflect.ValueOf(&dst).Elem(), plan.channels["http"].sources)
+		_ = src.decode(reflect.ValueOf(&dst).Elem(), plan.channel("http").sources)
 	})
 }
 
@@ -144,6 +145,30 @@ func FuzzValidation(f *testing.F) {
 			Reference: nanos, Eq: i, Ne: i, Greater: i, AtLeast: i,
 			Less: i, AtMost: i,
 		}}}
-		_ = plan.channels[""].validate(reflect.ValueOf(in), nil)
+		_ = plan.channel("").validate(reflect.ValueOf(in), nil)
+	})
+}
+
+func FuzzStringRuneLenBounds(f *testing.F) {
+	for _, s := range []string{
+		"", "a", "ab", "abc", "abcd", "abcde",
+		"π", "πβ", "😀", "😀😀", "a😀b",
+		"\xff", "\xff\xfe", "\xc3\x28", "a\xffb\xfe",
+		"hello world 1234567890",
+	} {
+		for _, limit := range []int{-1, 0, 1, 2, 3, 4, 5, 8, 16} {
+			f.Add(s, limit)
+		}
+	}
+	ops := []ruleOp{opMin, opMax, opLen, opGt, opGte, opLt, opLte}
+	f.Fuzz(func(t *testing.T, s string, limit int) {
+		count := utf8.RuneCountInString(s)
+		for _, op := range ops {
+			got := checkStringRuneLen(op, s, limit)
+			want := withinOp(op, count, limit)
+			if got != want {
+				t.Fatalf("op=%d len=%d runes=%d limit=%d s=%q: got %t, want %t", op, len(s), count, limit, s, got, want)
+			}
+		}
 	})
 }

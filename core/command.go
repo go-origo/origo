@@ -19,8 +19,9 @@ import (
 
 // Command is a registered operation with a typed input and output.
 type Command[I, O any] struct {
-	info *Info
-	run  func(context.Context, source, *View) (O, error)
+	info   *Info
+	callFn func(context.Context, I) (O, error)
+	run    func(context.Context, source, *View) (O, error)
 }
 
 // Info returns the registered command's metadata.
@@ -36,11 +37,60 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 		return out, err
 	}
 	v, _ := c.info.viewPtr("")
-	var src source
-	if !c.info.input.isEmpty || len(v.mws) != 0 || len(v.ext) != 0 {
+	if len(v.mws) == 0 && len(v.ext) == 0 {
+		return c.callDirect(ctx, in, v)
+	}
+	src := source{origin: c.info, isCall: true}
+	if !c.info.input.onlyExt {
 		src.own = reflect.ValueOf(in)
 	}
 	return c.run(ctx, src, v)
+}
+
+func (c *Command[I, O]) callDirect(ctx context.Context, in I, v *View) (out O, err error) {
+	ctx = withRunContextNoGiven(ctx, c.info, v)
+	defer recoverCall(&err)
+	plan := c.info.input
+	if !plan.isEmpty {
+		ch := plan.channel("")
+		if plan.hasInTransform || plan.hasValidate {
+			in, err = prepareDirectInput(ctx, in, plan, ch, c.info)
+			if err != nil {
+				return out, err
+			}
+		} else if len(ch.validation) > 0 {
+			p, slot := getInputSlot[I](&c.info.inPool)
+			slot.val = in
+			err = ch.validate(slot.rv, c.info)
+			var zeroIn I
+			slot.val = zeroIn
+			p.Put(slot)
+			if err != nil {
+				return out, err
+			}
+		}
+	}
+	out, err = c.callFn(ctx, in)
+	return out, err
+}
+
+func prepareDirectInput[I any](ctx context.Context, in I, plan *inputPlan, ch *inputChannel, origin *Info) (I, error) {
+	if plan.hasInTransform {
+		if err := any(&in).(inTransformer).InTransform(ctx); err != nil {
+			return in, err
+		}
+	}
+	if len(ch.validation) > 0 {
+		if err := ch.validate(reflect.ValueOf(&in).Elem(), origin); err != nil {
+			return in, err
+		}
+	}
+	if plan.hasValidate {
+		if err := ch.validateHook(ctx, any(&in).(inValidator), origin); err != nil {
+			return in, err
+		}
+	}
+	return in, nil
 }
 
 // View describes the inputs and errors visible to one channel.
@@ -79,7 +129,6 @@ type Info struct {
 	output     *Output
 	failed     []Failure
 	inPool     atomic.Pointer[sync.Pool]
-	run        func(context.Context, source, *View) (any, error)
 	execAny    func(context.Context, source, *call) (any, error)
 	execAnyPtr func(context.Context, source, *call) (any, error)
 	runAny     func(*runCtx, source, *View) (any, error)
@@ -206,7 +255,7 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return cmd
 	}
 	for _, ch := range channel.Names {
-		if a, ok := n.address[ch]; ok && !addresses[ch].MatchString(a) {
+		if a, ok := n.address[ch]; ok && !matchAddress(ch, a) {
 			example := map[string]string{
 				"http": `"POST /todos"`,
 				"cli":  `"todo create"`,
@@ -218,52 +267,84 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}
 	}
-	execute := func(ctx context.Context, src source, c *call) (O, error) {
-		var in I
-		var zero O
-		if info.input != nil && !info.input.isEmpty {
-			if info.input.poolSafe {
-				p, slot := getInputSlot[I](&info.inPool)
-				err := fillInputValue(ctx, src, c, slot.ptr, slot.rv, info.input)
-				if err == nil {
-					in = slot.val
-				}
-				var zeroIn I
-				slot.val = zeroIn
-				p.Put(slot)
-				if err != nil {
-					return zero, err
-				}
-			} else {
-				var slowIn I
-				if err := fillInput(ctx, src, c, &slowIn, info.input); err != nil {
-					return zero, err
-				}
-				in = slowIn
-			}
-		}
-		if check := src.req.CheckEmpty; check != nil && !info.input.channel(src.channel).hasNormal {
-			if err := check(); err != nil {
-				return zero, err
-			}
-		}
-		if src.req.Confirm != nil {
-			confirmIn := in
-			if err := confirm(ctx, src.req.Confirm, &confirmIn, c); err != nil {
-				return zero, err
-			}
-		}
-		if src.channel == "" && ctx.Value(givenKey{}) != nil {
-			ctx = context.WithValue(ctx, givenKey{}, nil)
-		}
+	cmd.callFn = func(ctx context.Context, in I) (O, error) {
 		// The local assignment preserves the interface identity on Go 1.27.4.
 		out, failed := f(ctx, in)
-		return out, failed
+		if failed != nil {
+			var zero O
+			return zero, failed
+		}
+		return out, nil
+	}
+	var execute func(context.Context, source, *call) (O, error)
+	if reflect.TypeFor[I]() == noInputT {
+		execute = func(ctx context.Context, src source, c *call) (O, error) {
+			var in I
+			var zero O
+			if check := src.req.CheckEmpty; check != nil {
+				if err := check(); err != nil {
+					return zero, err
+				}
+			}
+			if src.req.Confirm != nil {
+				if err := confirm(ctx, src.req.Confirm, nil, c); err != nil {
+					return zero, err
+				}
+			}
+			if src.channel == "" && ctx.Value(givenKey{}) != nil {
+				ctx = context.WithValue(ctx, givenKey{}, nil)
+			}
+			// The local assignment preserves the interface identity on Go 1.27.4.
+			out, failed := f(ctx, in)
+			return out, failed
+		}
+	} else {
+		execute = func(ctx context.Context, src source, c *call) (O, error) {
+			var in I
+			var zero O
+			if info.input != nil && !info.input.isEmpty {
+				if info.input.poolSafe {
+					p, slot := getInputSlot[I](&info.inPool)
+					err := fillInputValue(ctx, src, c, slot.ptr, slot.rv, info.input)
+					if err == nil {
+						in = slot.val
+					}
+					var zeroIn I
+					slot.val = zeroIn
+					p.Put(slot)
+					if err != nil {
+						return zero, err
+					}
+				} else {
+					var slowIn I
+					if err := fillInput(ctx, src, c, &slowIn, info.input); err != nil {
+						return zero, err
+					}
+					in = slowIn
+				}
+			}
+			if check := src.req.CheckEmpty; check != nil && !info.input.channel(src.channel).hasNormal {
+				if err := check(); err != nil {
+					return zero, err
+				}
+			}
+			if src.req.Confirm != nil {
+				confirmIn := in
+				if err := confirm(ctx, src.req.Confirm, &confirmIn, c); err != nil {
+					return zero, err
+				}
+			}
+			if src.channel == "" && ctx.Value(givenKey{}) != nil {
+				ctx = context.WithValue(ctx, givenKey{}, nil)
+			}
+			// The local assignment preserves the interface identity on Go 1.27.4.
+			out, failed := f(ctx, in)
+			return out, failed
+		}
 	}
 	cmd.run = func(ctx context.Context, src source, v *View) (O, error) {
 		return runTyped(ctx, info, src, v, execute)
 	}
-	info.run = func(ctx context.Context, src source, v *View) (any, error) { return cmd.run(ctx, src, v) }
 	info.execAny = func(ctx context.Context, src source, c *call) (any, error) {
 		out, err := execute(ctx, src, c)
 		if err != nil {
@@ -288,17 +369,20 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 type runCtxKey struct{}
 
 type headerState struct {
-	sink     channel.ResponseHeaderSink
-	headerFn func(string, string, bool)
-	capture  bool
-	mu       sync.Mutex
-	closed   bool
-	hdrs     []channel.ResponseHeader
+	sink      channel.ResponseHeaderSink
+	headerFn  func(string, string, bool)
+	capture   bool
+	disabled  bool
+	hideGiven bool
+	mu        sync.Mutex
+	closed    bool
+	hdrs      []channel.ResponseHeader
 }
 
 var (
-	headersDisabled headerState
-	headersClosed   headerState
+	headersDisabled        = headerState{disabled: true}
+	headersDisabledNoGiven = headerState{disabled: true, hideGiven: true}
+	headersClosed          = headerState{disabled: true}
 )
 
 type runCtx struct {
@@ -309,7 +393,7 @@ type runCtx struct {
 
 func (r *runCtx) writeHeader(name, value string, add bool) {
 	st := r.hdrs.Load()
-	if st == &headersDisabled || st == &headersClosed {
+	if st != nil && st.disabled {
 		return
 	}
 	if st == nil {
@@ -318,7 +402,7 @@ func (r *runCtx) writeHeader(name, value string, add bool) {
 			st = newSt
 		} else {
 			st = r.hdrs.Load()
-			if st == &headersDisabled || st == &headersClosed {
+			if st.disabled {
 				return
 			}
 		}
@@ -343,7 +427,7 @@ func (r *runCtx) closeAndTakeHeaders() []channel.ResponseHeader {
 		return nil
 	}
 	st := r.hdrs.Load()
-	if st == nil || st == &headersClosed || st == &headersDisabled || !st.capture {
+	if st == nil || st.disabled || !st.capture {
 		return nil
 	}
 	st.mu.Lock()
@@ -362,20 +446,41 @@ func (r *runCtx) Value(key any) any {
 		if r.running.Channel != "" {
 			return nil
 		}
+		if st := r.hdrs.Load(); st != nil && st.hideGiven {
+			return nil
+		}
 	case currentKey:
 		return *r.running
 	case responseHeaderSinkKey:
-		if st := r.hdrs.Load(); st != nil && st != &headersDisabled && st != &headersClosed && st.sink != nil {
+		if st := r.hdrs.Load(); st != nil && !st.disabled && st.sink != nil {
 			return st.sink
 		}
 		return nil
 	case responseHeaderKey:
-		if st := r.hdrs.Load(); st != nil && st != &headersDisabled && st != &headersClosed && st.headerFn != nil {
+		if st := r.hdrs.Load(); st != nil && !st.disabled && st.headerFn != nil {
 			return st.headerFn
 		}
 		return nil
 	}
 	return r.Context.Value(key)
+}
+
+func withRunContextNoGiven(ctx context.Context, c *Info, v *View) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var running *Running
+	if v != nil {
+		running = &v.running
+	} else {
+		running = &Running{"", c}
+	}
+	rc := &runCtx{
+		Context: ctx,
+		running: running,
+	}
+	rc.hdrs.Store(&headersDisabledNoGiven)
+	return rc
 }
 
 //nolint:contextcheck // defensive fallback to context.Background when a caller passes nil
@@ -422,22 +527,77 @@ func runTyped[O any](ctx context.Context, c *Info, src source, v *View, execute 
 	return runPipelineTyped(ctx, src, v, execute)
 }
 
+type callRunner interface {
+	run(context.Context) error
+}
+
+type typedCall[O any] struct {
+	call
+	out  O
+	exec func(context.Context, source, *call) (O, error)
+}
+
+func (tc *typedCall[O]) run(ctx context.Context) error {
+	var err error
+	tc.out, err = tc.exec(ctx, tc.src, &tc.call)
+	return err
+}
+
 func runPipelineTyped[O any](ctx context.Context, src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
-	callState := newCall(src, v)
-	callState.execute = func(ctx context.Context) error {
-		var failed error
-		out, failed = execute(ctx, callState.src, callState)
-		return failed
+	nFrames := len(v.mws)
+	nSlots := len(v.ext)
+	var tc *typedCall[O]
+	// Allocate call and its inline stepFrames/slots together in common tiers.
+	// Never pool call, stepFrame, or runCtx: lingering goroutines from middleware
+	// could otherwise observe recycled per-request state.
+	switch {
+	case nFrames <= 1 && nSlots <= 1:
+		b := &struct {
+			typedCall[O]
+			inlineFrames [1]stepFrame
+			inlineSlots  [1]resolverSlot
+		}{}
+		tc = &b.typedCall
+		tc.stepFrames = b.inlineFrames[:nFrames]
+		tc.slots = b.inlineSlots[:nSlots]
+	case nFrames <= 3 && nSlots == 0:
+		b := &struct {
+			typedCall[O]
+			inlineFrames [3]stepFrame
+		}{}
+		tc = &b.typedCall
+		tc.stepFrames = b.inlineFrames[:nFrames]
+	case nFrames <= 6 && nSlots <= 2:
+		b := &struct {
+			typedCall[O]
+			inlineFrames [6]stepFrame
+			inlineSlots  [2]resolverSlot
+		}{}
+		tc = &b.typedCall
+		tc.stepFrames = b.inlineFrames[:nFrames]
+		tc.slots = b.inlineSlots[:nSlots]
+	default:
+		tc = &typedCall[O]{}
+		if nFrames > 0 {
+			tc.stepFrames = make([]stepFrame, nFrames)
+		}
+		if nSlots > 0 {
+			tc.slots = make([]resolverSlot, nSlots)
+		}
 	}
-	if err = callState.step(ctx, 0, nil); err != nil {
+	tc.src = src
+	tc.view = v
+	tc.exec = execute
+	tc.runner = tc
+	if err = tc.step(ctx, 0, nil); err != nil {
 		var zero O
 		return zero, err
 	}
-	if !callState.cmdCompleted {
+	if !tc.cmdCompleted {
 		var zero O
 		return zero, errors.New("origo: middleware returned success without completing the command")
 	}
-	return out, nil
+	return tc.out, nil
 }
 
 func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
@@ -449,19 +609,7 @@ func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, s
 		}
 		return out, nil
 	}
-	return runPipelineAny(rc, src, v, execAny)
-}
-
-func runPipelineAny(ctx context.Context, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (any, error) {
-	callState := newCall(src, v)
-	callState.execAny = execAny
-	if err := callState.step(ctx, 0, nil); err != nil {
-		return nil, err
-	}
-	if !callState.cmdCompleted {
-		return nil, errors.New("origo: middleware returned success without completing the command")
-	}
-	return callState.outAny, nil
+	return runPipelineTyped(rc, src, v, execAny)
 }
 
 func recoverCall(err *error) {
@@ -622,7 +770,7 @@ func Current(ctx context.Context) Running {
 
 type resolverSlot struct {
 	mu   sync.Mutex
-	done bool
+	done atomic.Bool
 	val  reflect.Value
 }
 
@@ -631,53 +779,10 @@ type call struct {
 	view         *View
 	stepFrames   []stepFrame
 	slots        []resolverSlot
-	execute      Next
-	execAny      func(context.Context, source, *call) (any, error)
-	outAny       any
+	runner       callRunner
 	confirmErr   error
 	confirmDone  bool
 	cmdCompleted bool
-}
-
-// newCall allocates call and its stepFrames/slots together in two common tiers.
-// Never pool call, stepFrame, or runCtx: lingering goroutines from middleware
-// could otherwise observe recycled per-request state.
-func newCall(src source, v *View) *call {
-	nFrames := len(v.mws)
-	nSlots := len(v.ext)
-	switch {
-	case nFrames <= 2 && nSlots <= 1:
-		b := &struct {
-			call
-			inlineFrames [2]stepFrame
-			inlineSlots  [1]resolverSlot
-		}{}
-		b.src = src
-		b.view = v
-		b.stepFrames = b.inlineFrames[:nFrames]
-		b.slots = b.inlineSlots[:nSlots]
-		return &b.call
-	case nFrames <= 6 && nSlots <= 2:
-		b := &struct {
-			call
-			inlineFrames [6]stepFrame
-			inlineSlots  [2]resolverSlot
-		}{}
-		b.src = src
-		b.view = v
-		b.stepFrames = b.inlineFrames[:nFrames]
-		b.slots = b.inlineSlots[:nSlots]
-		return &b.call
-	default:
-		c := &call{src: src, view: v}
-		if nFrames > 0 {
-			c.stepFrames = make([]stepFrame, nFrames)
-		}
-		if nSlots > 0 {
-			c.slots = make([]resolverSlot, nSlots)
-		}
-		return c
-	}
 }
 
 func confirm(ctx context.Context, ask func(string) error, in any, c *call) error {
@@ -700,7 +805,7 @@ func confirm(ctx context.Context, ask func(string) error, in any, c *call) error
 	return err
 }
 
-func (c *call) resolve(ctx context.Context, r *resolver) (val reflect.Value, err error) {
+func (c *call) resolve(ctx context.Context, r *resolver) (reflect.Value, error) {
 	var index int
 	if c.view.singleResolver == r {
 		index = 0
@@ -708,15 +813,34 @@ func (c *call) resolve(ctx context.Context, r *resolver) (val reflect.Value, err
 		index = c.view.slots[r]
 	}
 	slot := &c.slots[index]
-	slot.mu.Lock()
-	defer slot.mu.Unlock()
-	if slot.done {
+	if slot.done.Load() {
 		return slot.val, nil
 	}
-	defer recoverCall(&err)
+	return c.resolveSlow(ctx, r, slot)
+}
+
+func (c *call) resolveSlow(ctx context.Context, r *resolver, slot *resolverSlot) (val reflect.Value, err error) {
+	slot.mu.Lock()
+	if slot.done.Load() {
+		val = slot.val
+		slot.mu.Unlock()
+		return val, nil
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			slot.mu.Unlock()
+			if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+				panic(p)
+			}
+			err = panicError(p)
+			return
+		}
+		slot.mu.Unlock()
+	}()
 	val, err = r.run(ctx, c)
 	if err == nil {
-		slot.val, slot.done = val, true
+		slot.val = val
+		slot.done.Store(true)
 	}
 	return val, err
 }
@@ -753,23 +877,8 @@ func releaseStepFrame(frame *stepFrame) {
 	}
 }
 
-func closeStepFrame(frame *stepFrame) {
-	if frame.state.CompareAndSwap(frameOpen, frameClosed) {
-		return
-	}
-	for {
-		if frame.state.CompareAndSwap(frameOpen, frameClosed) {
-			return
-		}
-		if frame.state.CompareAndSwap(frameRunning, frameClosing) {
-			for frame.state.Load() != frameClosed {
-				runtime.Gosched()
-			}
-			return
-		}
-		if frame.state.Load() == frameClosed {
-			return
-		}
+func waitStepFrameClosed(frame *stepFrame) {
+	for frame.state.Load() != frameClosed {
 		runtime.Gosched()
 	}
 }
@@ -785,7 +894,7 @@ func nextAt(index int) Next {
 			return errors.New("origo: next() needs the middleware context or a context derived from it")
 		}
 		if !frame.state.CompareAndSwap(frameOpen, frameRunning) {
-			if frame.state.Load() == frameRunning {
+			if st := frame.state.Load(); st == frameRunning || st == frameOpen {
 				return errors.New("origo: concurrent next() calls are not supported")
 			}
 			return errors.New("origo: next() called after middleware returned")
@@ -796,38 +905,45 @@ func nextAt(index int) Next {
 	}
 }
 
+func (c *call) stepCommand(ctx context.Context, parentFrame *stepFrame) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+				if parentFrame != nil {
+					releaseStepFrame(parentFrame)
+				}
+				panic(p)
+			}
+			err = panicError(p)
+		}
+		if err != nil {
+			c.cmdCompleted = false
+		}
+	}()
+	err = c.runner.run(ctx)
+	c.cmdCompleted = err == nil
+	return err
+}
+
 func (c *call) step(ctx context.Context, index int, parentFrame *stepFrame) (err error) {
 	c.cmdCompleted = false
 	if index == len(c.view.mws) {
-		defer func() {
-			if p := recover(); p != nil {
-				if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
-					if parentFrame != nil {
-						releaseStepFrame(parentFrame)
-					}
-					panic(p)
-				}
-				err = panicError(p)
-			}
-			if err != nil {
-				c.cmdCompleted = false
-			}
-		}()
-		if c.execAny != nil {
-			c.outAny, err = c.execAny(ctx, c.src, c)
-		} else {
-			err = c.execute(ctx)
-		}
-		c.cmdCompleted = err == nil
-		return err
+		return c.stepCommand(ctx, parentFrame)
 	}
 	frame := &c.stepFrames[index]
-	frame.Context = ctx
-	frame.call = c
-	frame.index = int32(index) //nolint:gosec // G115: middleware chain depth is bounded by registered middleware count
-	frame.state.Store(frameOpen)
+	if frame.call != nil {
+		// Sequential retry of a downstream step: leave the closed frame intact
+		// so any lingering goroutine from the earlier attempt still sees it closed.
+		frame = &stepFrame{Context: ctx, call: c, index: int32(index)} //nolint:gosec // G115: middleware chain depth is bounded by registered middleware count
+	} else {
+		frame.Context = ctx
+		frame.call = c
+		frame.index = int32(index) //nolint:gosec // G115: middleware chain depth is bounded by registered middleware count
+	}
 	defer func() {
-		closeStepFrame(frame)
+		if frame.state.Swap(frameClosing) == frameRunning {
+			waitStepFrameClosed(frame)
+		}
 		if p := recover(); p != nil {
 			if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
 				if parentFrame != nil {

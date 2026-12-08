@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,6 +35,13 @@ import (
 // ErrShutdownTimeout is returned by Serve when handlers are still running after
 // the shutdown grace period, even after their request contexts were canceled.
 var ErrShutdownTimeout = errors.New("web: shutdown timed out with requests still in flight")
+
+// Mount registers an arbitrary http.Handler on a path or subtree prefix
+// (for example "/assets/", "/debug/pprof/", or "/metrics") across all HTTP methods.
+type Mount struct {
+	Path    string
+	Handler http.Handler
+}
 
 // Config configures the HTTP channel. Zero values select the defaults.
 type Config struct {
@@ -56,6 +62,9 @@ type Config struct {
 	DisableStartupMessage bool          // suppress the startup banner printed when Serve starts
 	StartupOutput         io.Writer     // startup banner destination (default: os.Stderr)
 
+	// Mounts registers arbitrary http.Handlers on exact paths or subtree prefixes
+	// (for example "/assets/", "/debug/pprof/", or "/metrics") across all HTTP methods.
+	Mounts []Mount
 	// Middleware wraps the whole mux. Middleware[0] is the outermost.
 	Middleware []func(http.Handler) http.Handler
 	// CrossOrigin, when set, rejects cross-origin unsafe requests (CSRF) before any Middleware runs.
@@ -92,7 +101,12 @@ type Server struct {
 	mountSubtrees     []string
 	handler           http.Handler
 	spec              []byte
+	specErr           error
+	specOnce          sync.Once
+	specBuilt         *core.Built
+	specEndpoints     []*endpoint
 	paths             map[string]string
+	configMounted     bool
 	inFlight          [64]paddedCounter
 	routeCount        int
 	openAPIRoute      string
@@ -168,6 +182,16 @@ func Spec(app App) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.specOnce.Do(func() {
+		if s.specBuilt != nil {
+			s.spec, s.specErr = s.document(s.specBuilt, s.specEndpoints)
+			s.specBuilt = nil
+			s.specEndpoints = nil
+		}
+	})
+	if s.specErr != nil {
+		return nil, s.specErr
+	}
 	return slices.Clone(s.spec), nil
 }
 
@@ -183,13 +207,41 @@ func server(app App) (*Server, error) {
 	return s, nil
 }
 
-var position = regexp.MustCompile(` \(registered at [^)]*\)`)
+func stripRegisteredAt(s string) string {
+	const prefix = " (registered at "
+	i := strings.Index(s, prefix)
+	if i < 0 {
+		return s
+	}
+	end := strings.IndexByte(s[i+len(prefix):], ')')
+	if end < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	b.WriteString(s[:i])
+	rest := s[i+len(prefix)+end+1:]
+	for {
+		i = strings.Index(rest, prefix)
+		if i < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		end = strings.IndexByte(rest[i+len(prefix):], ')')
+		if end < 0 {
+			b.WriteString(rest)
+			return b.String()
+		}
+		b.WriteString(rest[:i])
+		rest = rest[i+len(prefix)+end+1:]
+	}
+}
 
 // handle registers a route. net/http panics on conflicting patterns: report them instead.
 func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("%s: %s: %s", at, pattern, position.ReplaceAllString(fmt.Sprint(r), ""))
+			err = fmt.Errorf("%s: %s: %s", at, pattern, stripRegisteredAt(fmt.Sprint(r)))
 		}
 	}()
 	s.mux.Handle(pattern, h)
@@ -229,7 +281,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		if e.raw == nil {
 			endpoints = append(endpoints, e)
 		}
-		if err := s.registerRoute(cmd.At, routePattern(e.method, e.path), e.path, e); err != nil {
+		if err := s.registerRoute(cmd.At, e.pattern, e.path, e); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -261,20 +313,37 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return err
 	}
 	s.routeCount = len(b.Commands)
-	spec, err := s.document(b, endpoints)
-	if err != nil {
-		return err
+	openAPIEnabled := !s.cfg.DisableOpenAPI && s.cfg.OpenAPIPath != "-"
+	if openAPIEnabled || s.cfg.Docs != nil {
+		spec, err := s.document(b, endpoints)
+		if err != nil {
+			return err
+		}
+		s.spec = spec
+	} else {
+		// Validate duplicate OpenAPI paths at Build time even when document generation is deferred.
+		if err := validateOpenAPIPaths(endpoints); err != nil {
+			return err
+		}
+		s.specBuilt = b
+		s.specEndpoints = endpoints
 	}
-	s.spec = spec
-	if p := s.cfg.OpenAPIPath; !s.cfg.DisableOpenAPI && p != "-" {
+	if openAPIEnabled {
+		p := s.cfg.OpenAPIPath
 		if err := s.checkExclusivePath(p, "web: OpenAPIPath"); err != nil {
 			return err
 		}
-		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		pattern := routePattern(http.MethodGet, p)
+		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Pattern = pattern
 			w.Header()["Content-Type"] = contentTypeJSON
+			if r.Method == http.MethodHead {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			_, _ = w.Write(s.spec)
 		})
-		if err := s.registerRoute("OpenAPI", routePattern("GET", p), p, h); err != nil {
+		if err := s.registerRoute("OpenAPI", pattern, p, h); err != nil {
 			return err
 		}
 		s.addStaticRoute(http.MethodGet, p, h)
@@ -541,8 +610,10 @@ func (s *Server) checkExclusivePath(path, label string) error {
 	if !strings.HasPrefix(path, "/") {
 		return fmt.Errorf("%s %q must start with /", label, path)
 	}
-	if prev, taken := s.paths[path]; taken {
-		return fmt.Errorf("%s %q is already used at %s", label, path, prev)
+	if s.paths != nil {
+		if prev, taken := s.paths[path]; taken {
+			return fmt.Errorf("%s %q is already used at %s", label, path, prev)
+		}
 	}
 	return nil
 }
@@ -561,8 +632,10 @@ func (s *Server) registerRoute(at, pattern, path string, h http.Handler) error {
 	if err := s.handle(at, pattern, s.markHandled(h)); err != nil {
 		return err
 	}
-	if _, taken := s.paths[path]; !taken {
-		s.paths[path] = at
+	if s.paths != nil {
+		if _, taken := s.paths[path]; !taken {
+			s.paths[path] = at
+		}
 	}
 	return nil
 }
@@ -616,42 +689,68 @@ func (s *Server) attachDocs() error {
 	return nil
 }
 
-// Mount adds the handlers of other channels, such as MCP, after every Attach.
+func (s *Server) mountHandler(at, label, path string, h http.Handler) error {
+	if path == "" {
+		return fmt.Errorf("%s: path must not be empty", at)
+	}
+	if h == nil {
+		return fmt.Errorf("%s %q: nil handler", at, path)
+	}
+	if err := s.checkExclusivePath(path, at+": path"); err != nil {
+		return err
+	}
+	if err := s.registerRoute(at, path, path, h); err != nil {
+		return err
+	}
+	s.dropStaticRoutes(path)
+	if strings.HasSuffix(path, "/") {
+		s.mountSubtrees = append(s.mountSubtrees, path)
+	}
+	if s.mountExact == nil {
+		s.mountExact = map[string]bool{}
+	}
+	s.mountExact[strings.TrimSuffix(path, "/")] = true
+	if strings.ContainsAny(path, "{%") {
+		s.disableParamFor("")
+	}
+	s.mounts = append(s.mounts, mountedRoute{label: label, path: path})
+	return nil
+}
+
+// Mount adds configured Mounts and the handlers of other channels, such as MCP, after every Attach.
 func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 	if s.mux == nil {
 		return errors.New("web: Mount before Attach")
 	}
+	if s.paths == nil {
+		s.paths = map[string]string{}
+	}
+	// Release the build-time path conflict map once all mounts are registered.
+	defer func() { s.paths = nil }()
 	var errs []error
+	if !s.configMounted {
+		s.configMounted = true
+		for i, m := range s.cfg.Mounts {
+			at := fmt.Sprintf("web: Mounts[%d]", i)
+			if err := s.mountHandler(at, "Mount", m.Path, m.Handler); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
 	for _, m := range mounters {
 		path, h := m.MountHTTP(channel.Key{})
 		if path == "" || h == nil {
 			continue
 		}
 		at := fmt.Sprintf("mount %T", m)
-		if err := s.checkExclusivePath(path, at+": path"); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if err := s.registerRoute(at, path, path, h); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		s.dropStaticRoutes(path)
-		if strings.HasSuffix(path, "/") {
-			s.mountSubtrees = append(s.mountSubtrees, path)
-		}
-		if s.mountExact == nil {
-			s.mountExact = map[string]bool{}
-		}
-		s.mountExact[strings.TrimSuffix(path, "/")] = true
-		if strings.ContainsAny(path, "{%") {
-			s.disableParamFor("")
-		}
 		label := "Mount"
 		if named, ok := m.(interface{ Name() string }); ok && named.Name() != "" {
 			label = strings.ToUpper(named.Name())
 		}
-		s.mounts = append(s.mounts, mountedRoute{label: label, path: path})
+		if err := s.mountHandler(at, label, path, h); err != nil {
+			errs = append(errs, err)
+			continue
+		}
 		if d, ok := m.(channel.HTTPDrainer); ok {
 			s.drainers = append(s.drainers, d)
 		}
@@ -794,22 +893,22 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 }
 
 type endpoint struct {
-	cmd             *core.Info
-	view            core.View
-	out             *core.Output
-	raw             http.Handler
-	method, path    string
-	params          []param
-	source          map[string]param
-	body            []core.Field
-	bodySet         *core.FieldSet
-	maxBody         int64
-	status          int
-	errStatus       map[string]int
-	contentType     bool
-	needsReq        bool
-	singleErrCode   string
-	singleErrStatus int
+	cmd                   *core.Info
+	view                  core.View
+	out                   *core.Output
+	raw                   http.Handler
+	method, path, pattern string
+	params                []param
+	source                map[string]param
+	body                  []core.Field
+	bodySet               *core.FieldSet
+	maxBody               int64
+	status                int
+	errStatus             map[string]int
+	contentType           bool
+	needsReq              bool
+	singleErrCode         string
+	singleErrStatus       int
 
 	hasPath, hasQuery, hasBody, hasOutside bool
 }
@@ -825,10 +924,10 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	if !ok {
 		return nil, errors.New("the command has no HTTP view")
 	}
+	method, path := cmd.Method("http"), cmd.Address("http")
 	e := &endpoint{
 		cmd: cmd, view: view, out: cmd.Output(), raw: cmd.RawHTTPHandler(channel.Key{}), maxBody: maxBody,
-		method: cmd.Method("http"), path: cmd.Address("http"),
-		source: map[string]param{}, errStatus: map[string]int{},
+		method: method, path: path, pattern: routePattern(method, path),
 	}
 	pathPos := map[string]int{}
 	for seg := range strings.SplitSeq(e.path, "/") {
@@ -873,9 +972,14 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 			}
 			p := param{f, from, name, idx}
 			e.params = append(e.params, p)
-			e.source[f.Name] = p
 			e.hasPath = e.hasPath || from == "path"
 			e.hasQuery = e.hasQuery || from == "query"
+		}
+	}
+	if len(e.params) > 8 {
+		e.source = make(map[string]param, len(e.params))
+		for _, p := range e.params {
+			e.source[p.Name] = p
 		}
 	}
 	e.hasBody = len(e.body) > 0
@@ -889,12 +993,21 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	}
 	e.hasOutside = slices.ContainsFunc(view.Outside, func(o core.Outside) bool { return o.Channel == "http" })
 	e.needsReq = e.hasPath || e.hasQuery || e.hasBody || e.hasOutside
-	for _, x := range view.Errors {
-		e.errStatus[x.Code] = statusOf(x)
-	}
-	if len(e.errStatus) == 1 {
-		for code, status := range e.errStatus {
-			e.singleErrCode, e.singleErrStatus = code, status
+	switch len(view.Errors) {
+	case 0:
+	case 1:
+		x := view.Errors[0]
+		e.singleErrCode, e.singleErrStatus = x.Code, statusOf(x)
+	default:
+		e.errStatus = make(map[string]int, len(view.Errors))
+		for _, x := range view.Errors {
+			e.errStatus[x.Code] = statusOf(x)
+		}
+		if len(e.errStatus) == 1 {
+			for code, status := range e.errStatus {
+				e.singleErrCode, e.singleErrStatus = code, status
+			}
+			e.errStatus = nil
 		}
 	}
 	if e.raw == nil {
@@ -1080,6 +1193,7 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.serveMatched(w, r, nil)
 		return
 	}
+	r.Pattern = e.pattern
 	q := getRequest(e, w, r)
 	defer putRequest(q)
 	// Do not pool headerSink so lingering goroutines cannot affect later requests.
@@ -1106,6 +1220,7 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serveMatched runs a typed endpoint with captures from the trie, if present.
 func (e *endpoint) serveMatched(w http.ResponseWriter, r *http.Request, fastParams []string) {
+	r.Pattern = e.pattern
 	var req channel.Request
 	if e.needsReq {
 		q := getRequest(e, w, r)
@@ -1556,7 +1671,7 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 		if pub.Data != nil {
 			if e.singleErrStatus != 0 && code == e.singleErrCode {
 				status, known = e.singleErrStatus, true
-			} else {
+			} else if e.errStatus != nil {
 				status, known = e.errStatus[code]
 			}
 		}

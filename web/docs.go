@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
-	"html/template"
+	"encoding/json/jsontext"
+	"html"
 	"net/http"
 	"net/url"
 	"slices"
@@ -53,38 +54,55 @@ type swaggerData struct {
 	SpecJSON        string
 }
 
-var swaggerTmpl = template.Must(template.New("swagger").Parse(`<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{.Title}}</title>
-  <link rel="stylesheet" href="{{.CSSURL}}"{{if .CSSIntegrity}} integrity="{{.CSSIntegrity}}" crossorigin="anonymous"{{end}}>
-</head>
-<body>
-  <div id="swagger-ui"></div>
-  <script src="{{.BundleURL}}"{{if .BundleIntegrity}} integrity="{{.BundleIntegrity}}" crossorigin="anonymous"{{end}}></script>
-  <script>
-    window.onload = function () {
-      window.ui = SwaggerUIBundle({
-        {{- if .SpecURL}}
-        url: {{.SpecURL}},
-        {{- else if .SpecJSON}}
-        spec: JSON.parse({{.SpecJSON}}),
-        {{- else}}
-        url: "",
-        {{- end}}
-        dom_id: "#swagger-ui",
-        deepLinking: true,
-        presets: [
-          SwaggerUIBundle.presets.apis
-        ]
-      });
-    };
-  </script>
-</body>
-</html>
-`))
+// renderSwaggerPage writes the Swagger UI HTML directly without html/template so the
+// Go linker can retain method dead-code elimination across binaries that import web.
+func renderSwaggerPage(data swaggerData) []byte {
+	var buf bytes.Buffer
+	buf.WriteString("<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>")
+	buf.WriteString(html.EscapeString(data.Title))
+	buf.WriteString("</title>\n  <link rel=\"stylesheet\" href=\"")
+	buf.WriteString(html.EscapeString(data.CSSURL))
+	buf.WriteByte('"')
+	if data.CSSIntegrity != "" {
+		buf.WriteString(" integrity=\"")
+		buf.WriteString(html.EscapeString(data.CSSIntegrity))
+		buf.WriteString("\" crossorigin=\"anonymous\"")
+	}
+	buf.WriteString(">\n</head>\n<body>\n  <div id=\"swagger-ui\"></div>\n  <script src=\"")
+	buf.WriteString(html.EscapeString(data.BundleURL))
+	buf.WriteByte('"')
+	if data.BundleIntegrity != "" {
+		buf.WriteString(" integrity=\"")
+		buf.WriteString(html.EscapeString(data.BundleIntegrity))
+		buf.WriteString("\" crossorigin=\"anonymous\"")
+	}
+	buf.WriteString("></script>\n  <script>\n    window.onload = function () {\n      window.ui = SwaggerUIBundle({\n")
+	switch {
+	case data.SpecURL != "":
+		buf.WriteString("        url: ")
+		writeJSString(&buf, data.SpecURL)
+		buf.WriteString(",\n")
+	case data.SpecJSON != "":
+		buf.WriteString("        spec: JSON.parse(")
+		writeJSString(&buf, data.SpecJSON)
+		buf.WriteString("),\n")
+	default:
+		buf.WriteString("        url: \"\",\n")
+	}
+	buf.WriteString("        dom_id: \"#swagger-ui\",\n        deepLinking: true,\n        presets: [\n          SwaggerUIBundle.presets.apis\n        ]\n      });\n    };\n  </script>\n</body>\n</html>\n")
+	return buf.Bytes()
+}
+
+func writeJSString(buf *bytes.Buffer, s string) {
+	var tmp bytes.Buffer
+	enc := jsontext.NewEncoder(&tmp,
+		jsontext.EscapeForHTML(true),
+		jsontext.EscapeForJS(true),
+		jsontext.AllowInvalidUTF8(true),
+	)
+	_ = enc.WriteToken(jsontext.String(s))
+	buf.Write(bytes.TrimSuffix(tmp.Bytes(), []byte("\n")))
+}
 
 // SwaggerUI returns a DocsRenderer that serves classic Swagger UI for the app's OpenAPI document.
 func SwaggerUI(cfg ...SwaggerConfig) DocsRenderer {
@@ -117,13 +135,7 @@ func SwaggerUI(cfg ...SwaggerConfig) DocsRenderer {
 		if info.SpecURL == "" && len(info.Spec) > 0 {
 			data.SpecJSON = string(info.Spec)
 		}
-		var buf bytes.Buffer
-		if err := swaggerTmpl.Execute(&buf, data); err != nil {
-			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
-			})
-		}
-		body := buf.Bytes()
+		body := renderSwaggerPage(data)
 		csp := swaggerCSP(body, opt.BundleURL, opt.CSSURL)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

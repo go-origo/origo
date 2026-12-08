@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -31,13 +32,58 @@ var builtinRules = map[string]struct{}{
 
 const prereleaseIdentifier = `(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`
 
-var (
-	uuidRule = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
-	e164Rule = regexp.MustCompile(`^\+[1-9]\d{1,14}$`)
-	// Strict SemVer 2.0.0 without a leading "v" prefix.
-	semverRule   = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
-	hexcolorRule = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
-)
+// Strict SemVer 2.0.0 without a leading "v" prefix.
+var semverRule = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-` + prereleaseIdentifier + `(?:\.` + prereleaseIdentifier + `)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$`)
+})
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func isUUID(s string) bool {
+	if len(s) != 36 || s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-' {
+		return false
+	}
+	for i := range 36 {
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			continue
+		}
+		if !isHexDigit(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isE164(s string) bool {
+	if len(s) < 3 || len(s) > 16 || s[0] != '+' || s[1] < '1' || s[1] > '9' {
+		return false
+	}
+	for i := 2; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isHexcolor(s string) bool {
+	switch len(s) {
+	case 4, 5, 7, 9:
+	default:
+		return false
+	}
+	if s[0] != '#' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isHexDigit(s[i]) {
+			return false
+		}
+	}
+	return true
+}
 
 func readRules(tag reflect.StructTag) []rule {
 	var rules []rule
@@ -494,6 +540,60 @@ func withinOp[T cmp.Ordered](op ruleOp, value, limit T) bool {
 	}
 }
 
+// checkStringRuneLen evaluates op(utf8.RuneCountInString(s), limit) in O(1)
+// whenever len(s) alone uniquely determines the outcome. Because valid UTF-8
+// runes take 1..4 bytes and each invalid byte counts as 1 RuneError,
+// ceil(len(s)/4) <= utf8.RuneCountInString(s) <= len(s) holds unconditionally.
+func checkStringRuneLen(op ruleOp, s string, limit int) bool {
+	n := len(s)
+	minRunes := 0
+	if n > 0 {
+		minRunes = (n-1)/4 + 1
+	}
+	switch op {
+	case opMin, opGte:
+		if minRunes >= limit {
+			return true
+		}
+		if n < limit {
+			return false
+		}
+		return utf8.RuneCountInString(s) >= limit
+	case opMax, opLte:
+		if n <= limit {
+			return true
+		}
+		if minRunes > limit {
+			return false
+		}
+		return utf8.RuneCountInString(s) <= limit
+	case opGt:
+		if minRunes > limit {
+			return true
+		}
+		if n <= limit {
+			return false
+		}
+		return utf8.RuneCountInString(s) > limit
+	case opLt:
+		if n < limit {
+			return true
+		}
+		if minRunes >= limit {
+			return false
+		}
+		return utf8.RuneCountInString(s) < limit
+	default:
+		if limit < minRunes || limit > n {
+			return false
+		}
+		if minRunes == n {
+			return true
+		}
+		return utf8.RuneCountInString(s) == limit
+	}
+}
+
 func compareOrder[T cmp.Ordered](op string, a, b T) bool {
 	switch op {
 	case "eqfield":
@@ -602,7 +702,7 @@ func (r *compiledRule) matches(v reflect.Value) bool {
 		case boundDuration:
 			return withinOp(r.op, time.Duration(v.Int()), r.duration)
 		case boundString:
-			return withinOp(r.op, utf8.RuneCountInString(v.String()), r.length)
+			return checkStringRuneLen(r.op, v.String(), r.length)
 		case boundLen:
 			return withinOp(r.op, v.Len(), r.length)
 		case boundInt:
@@ -649,7 +749,7 @@ func (r *compiledRule) matches(v reflect.Value) bool {
 		return err == nil && u.IsAbs() && (u.Host != "" || u.Opaque != "" || u.Path != "") &&
 			((u.Scheme != "http" && u.Scheme != "https") || u.Hostname() != "")
 	case opUUID:
-		return uuidRule.MatchString(s)
+		return isUUID(s)
 	case opAlpha:
 		return isAlpha(s)
 	case opAlphanum:
@@ -686,11 +786,11 @@ func (r *compiledRule) matches(v reflect.Value) bool {
 		_, err := time.Parse(r.layout, s)
 		return err == nil
 	case opE164:
-		return e164Rule.MatchString(s)
+		return isE164(s)
 	case opSemver:
-		return semverRule.MatchString(s)
+		return semverRule().MatchString(s)
 	case opHexcolor:
-		return hexcolorRule.MatchString(s)
+		return isHexcolor(s)
 	case opLowercase:
 		return s == strings.ToLower(s)
 	case opUppercase:
@@ -907,7 +1007,7 @@ type validationState struct {
 	passed    map[validationVisit]struct{}
 }
 
-func (p inputChannel) validate(v reflect.Value, origin *Info) error {
+func (p *inputChannel) validate(v reflect.Value, origin *Info) error {
 	if len(p.validation) == 0 {
 		return nil
 	}
@@ -916,8 +1016,20 @@ func (p inputChannel) validate(v reflect.Value, origin *Info) error {
 	return validationErrors(origin, state.bad...)
 }
 
-func (p inputChannel) check(v reflect.Value, state *validationState) {
+func (p *inputChannel) check(v reflect.Value, state *validationState) {
 	if len(p.validation) == 0 {
+		return
+	}
+	if !p.hasNested {
+		var pathBuf [1]pathSeg
+		for i := range p.validation {
+			if len(state.bad) >= maxValidationErrors {
+				break
+			}
+			f := &p.validation[i]
+			pathBuf[0] = pathSeg{field: f.name, index: -1}
+			f.check(v, pathBuf[:1], 0, state)
+		}
 		return
 	}
 	var pathBuf [8]pathSeg
@@ -931,37 +1043,68 @@ func (p inputChannel) check(v reflect.Value, state *validationState) {
 	}
 }
 
+func isZeroValue(v reflect.Value) bool {
+	switch k := v.Kind(); {
+	case k == reflect.String:
+		return v.Len() == 0
+	case k >= reflect.Int && k <= reflect.Int64:
+		return v.Int() == 0
+	case k >= reflect.Uint && k <= reflect.Uintptr:
+		return v.Uint() == 0
+	case k == reflect.Bool:
+		return !v.Bool()
+	case k == reflect.Float32 || k == reflect.Float64:
+		return v.Float() == 0
+	case k == reflect.Pointer:
+		return v.IsNil()
+	default:
+		return v.IsZero()
+	}
+}
+
 func (f *fieldValidation) check(v reflect.Value, path []pathSeg, depth int, state *validationState) {
 	if len(state.bad) >= maxValidationErrors {
 		return
 	}
 	parent := v
 	v = fieldAt(v, f.singleIdx, f.index)
+	isPtr := v.Kind() == reflect.Pointer
 	for i := range f.rules {
 		r := &f.rules[i]
 		switch r.op {
 		case opRequired:
-			if v.IsZero() {
+			if isZeroValue(v) {
 				state.bad = append(state.bad, FieldError{formatPath(path), "is required"})
 				return
 			}
 		case opOmitempty:
-			if v.IsZero() {
+			if isZeroValue(v) {
 				return
 			}
 		case opCustom:
-			value, ok := derefValue(v, r.deref)
-			if !ok || state.zeroInput != nil {
+			if state.zeroInput != nil {
 				continue
+			}
+			value := v
+			if r.deref != 0 || isPtr {
+				var ok bool
+				value, ok = derefValue(v, r.deref)
+				if !ok {
+					continue
+				}
 			}
 			if err := r.custom(value.Interface(), r.arg); err != nil {
 				state.bad = append(state.bad, FieldError{formatPath(path), err.Error()})
 				return
 			}
 		case opCrossField:
-			value, ok := derefValue(v, r.deref)
-			if !ok {
-				continue
+			value := v
+			if r.deref != 0 || isPtr {
+				var ok bool
+				value, ok = derefValue(v, r.deref)
+				if !ok {
+					continue
+				}
 			}
 			if p := state.zeroInput; p != nil && depth == 0 && slices.ContainsFunc(p.resolvers, func(binding inputResolver) bool {
 				index := binding.field.index
@@ -969,18 +1112,26 @@ func (f *fieldValidation) check(v reflect.Value, path []pathSeg, depth int, stat
 			}) {
 				continue
 			}
-			otherVal, ok := derefValue(fieldAt(parent, r.otherSingleIdx, r.otherIndex), r.otherDeref)
-			if !ok {
-				continue
+			otherVal := fieldAt(parent, r.otherSingleIdx, r.otherIndex)
+			if r.otherDeref != 0 || otherVal.Kind() == reflect.Pointer {
+				var ok bool
+				otherVal, ok = derefValue(otherVal, r.otherDeref)
+				if !ok {
+					continue
+				}
 			}
 			if !r.matchesCrossField(value, otherVal) {
 				state.bad = append(state.bad, FieldError{formatPath(path), r.message})
 				return
 			}
 		default:
-			value, ok := derefValue(v, r.deref)
-			if !ok {
-				continue
+			value := v
+			if r.deref != 0 || isPtr {
+				var ok bool
+				value, ok = derefValue(v, r.deref)
+				if !ok {
+					continue
+				}
 			}
 			if !r.matches(value) {
 				state.bad = append(state.bad, FieldError{formatPath(path), r.message})
@@ -1104,7 +1255,7 @@ func sortedValidationEntries(v reflect.Value) []validationEntry {
 	return entries
 }
 
-func (p inputChannel) validateHook(ctx context.Context, in inValidator, origin *Info) error {
+func (p *inputChannel) validateHook(ctx context.Context, in inValidator, origin *Info) error {
 	err := in.Validate(ctx)
 	if err == nil {
 		return nil

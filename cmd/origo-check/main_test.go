@@ -183,6 +183,7 @@ func Setup(app *core.App) {
 import (
 	"context"
 	"net/http"
+	"time"
 
 	"github.com/go-origo/origo/core"
 )
@@ -204,7 +205,7 @@ func setup() {
 
 	// Valid chains
 	v1 := app.HTTP("/v1").Branch()
-	v1.HTTP("GET /ok").CLI("ok").MCP("ok").Cron("@every 1m").Doc(core.Doc{Summary: "ok"}).Command(cmd)
+	v1.HTTP("GET /ok").CLI("ok").MCP("ok").Cron("@every 1m").Timeout(time.Second).Doc(core.Doc{Summary: "ok"}).Command(cmd)
 	app.HTTP("GET /raw").Handler(http.NotFoundHandler())
 	app.Chain(func(chain *core.App) {
 		chain.With(mw).WithHTTP(mw)
@@ -223,6 +224,7 @@ func setup() {
 	app.With(mw)
 	app.Cron("@every 5m")
 	app.WithCron(mw)
+	app.Timeout(time.Second)
 	app.HTTP("GET /ext").Custom()
 	app.Chain(func(chain *core.App) {
 		chain.With(mw)
@@ -231,14 +233,15 @@ func setup() {
 `,
 			},
 			want: []string{
-				"app.go:38: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:39: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:42: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:40: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:43: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:44: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:45: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:46: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:47: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:48: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:49: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 			},
 		},
 		{

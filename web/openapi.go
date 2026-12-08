@@ -15,16 +15,12 @@ import (
 	"github.com/go-origo/origo/openapi"
 )
 
-func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) {
-	schemas := b.Schemas("#/components/schemas/")
-	doc := &openapi.Document{
-		OpenAPI: "3.1.0",
-		// title and version are required by OpenAPI 3.1.0 §4.8.2.
-		Info:  openapi.Info{Title: cmp.Or(s.cfg.Title, "API"), Version: cmp.Or(s.cfg.Version, "0.0.0"), Description: s.cfg.Description},
-		Paths: map[string]map[string]*openapi.Operation{},
+func validateOpenAPIPaths(endpoints []*endpoint) error {
+	if len(endpoints) <= 1 {
+		return nil
 	}
 	var errs []error
-	at := map[[2]string]string{}
+	at := make(map[[2]string]string, len(endpoints))
 	for _, e := range endpoints {
 		path, method := specPath(e.path), strings.ToLower(e.method)
 		if prev, dup := at[[2]string{path, method}]; dup { // such as {key} and {key...}
@@ -32,13 +28,27 @@ func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) 
 			continue
 		}
 		at[[2]string{path, method}] = e.cmd.At
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) {
+	if err := validateOpenAPIPaths(endpoints); err != nil {
+		return nil, err
+	}
+	schemas := b.Schemas("#/components/schemas/")
+	doc := &openapi.Document{
+		OpenAPI: "3.1.0",
+		// title and version are required by OpenAPI 3.1.0 §4.8.2.
+		Info:  openapi.Info{Title: cmp.Or(s.cfg.Title, "API"), Version: cmp.Or(s.cfg.Version, "0.0.0"), Description: s.cfg.Description},
+		Paths: map[string]map[string]*openapi.Operation{},
+	}
+	for _, e := range endpoints {
+		path, method := specPath(e.path), strings.ToLower(e.method)
 		if doc.Paths[path] == nil {
 			doc.Paths[path] = map[string]*openapi.Operation{}
 		}
 		doc.Paths[path][method] = e.operation(schemas)
-	}
-	if err := errors.Join(errs...); err != nil {
-		return nil, err
 	}
 	doc.Components.Schemas = schemas.Named()
 	b.EditOpenAPI(doc)    // hooks run inside Build: one that calls Spec, Handler or Build deadlocks

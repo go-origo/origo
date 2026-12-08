@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -390,4 +391,104 @@ func TestWSAndGRPCWithExtensions(t *testing.T) {
 	app := New(extApp{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
 	app.WS("x").GRPC("x.v1.X/Y").WithWS(passThrough).WithGRPC(passThrough).Command(emptyCommand)
 	requireBuild(t, app)
+}
+
+func TestAddressValidatorParity(t *testing.T) {
+	origPrefixes := map[string]*regexp.Regexp{
+		"http": regexp.MustCompile(`^(/[^/\s]+)+$`),
+		"cli":  regexp.MustCompile(`^[^\s-]\S*( [^\s-]\S*)*$`),
+		"mcp":  regexp.MustCompile(`^[A-Za-z0-9_-]+$`),
+		"ws":   regexp.MustCompile(`^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$`),
+		"grpc": regexp.MustCompile(`^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$`),
+	}
+	origAddresses := map[string]*regexp.Regexp{
+		"http": regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /\S*$`),
+		"cli":  origPrefixes["cli"],
+		"mcp":  origPrefixes["mcp"],
+		"cron": regexp.MustCompile(`^\S.*$`),
+		"ws":   origPrefixes["ws"],
+		"grpc": regexp.MustCompile(`^([A-Za-z_]\w*(\.[A-Za-z_]\w*)*/)?[A-Za-z_]\w*$`),
+	}
+
+	samples := []string{
+		"", " ", "\t", "\n", "\r", "\f", "\v", "\x00", "\xff", "\xc3\x28", "π", "😀",
+		"/", "//", "/a", "/a/", "//a", "/a/b", "/a//b", "/a b", "/a\tb", "/a\nb", "/a\vb", "/π/😀",
+		"GET /", "POST /todos", "PUT /a/b/{id}", "PATCH /x", "DELETE /x", "HEAD /", "OPTIONS /",
+		"TRACE /", "get /", "GET  /", "GET /a b", "GET /a\tb", "GET /a\nb", "GET /a\vb", "GET /π", "GET ", "GET", " GET /",
+		"todo", "todo create", "todo-1 create-2", "todo  create", " todo", "todo ", "-todo", "todo -create",
+		"todo\tcreate", "todo\ncreate", "todo\vcreate", "π β", "a\xff b",
+		"todo_create", "todo-create", "A0_z-", "todo.create", "todo..create", ".todo", "todo.", "todo create", "π",
+		"a", "_a", "a_1", "1a", "a.b", "a.1b", "a._1.B2", "a..b", ".a", "a.",
+		"Get", "_Get", "1Get", "svc/Get", "todo.v1.Todos/Create", "todo.v1.Todos/Create/Extra",
+		"/Create", "todo.v1.Todos/", "todo.1v.Todos/Create", "todo.v1.Todos/1Create", "todo.v1.Todos/Create\n",
+		"@every 1m", "*/5 * * * *", " @every 1m", "\t@every 1m", "\n@every 1m", "\v@every 1m",
+		"@every\r1m", "@every\n1m", "a\nb", "π\rβ", "\xff\n", "\xff\r",
+	}
+	for b := range byte(128) {
+		ch := string(b)
+		samples = append(samples,
+			"/"+ch,
+			"/a"+ch+"b",
+			"GET /"+ch,
+			ch+"cmd",
+			"a"+ch+"b",
+			"a "+ch+"b",
+			"a."+ch,
+			"svc/"+ch+"M",
+			ch+"every 1m",
+			"@every"+ch+"1m",
+		)
+	}
+
+	for ch, re := range origPrefixes {
+		for _, s := range samples {
+			if got, want := matchPrefix(ch, s), re.MatchString(s); got != want {
+				t.Errorf("matchPrefix(%q, %q) = %t, want %t", ch, s, got, want)
+			}
+		}
+	}
+	for ch, re := range origAddresses {
+		for _, s := range samples {
+			if got, want := matchAddress(ch, s), re.MatchString(s); got != want {
+				t.Errorf("matchAddress(%q, %q) = %t, want %t", ch, s, got, want)
+			}
+		}
+	}
+	if matchPrefix("unknown", "x") || matchAddress("unknown", "x") {
+		t.Error("unknown channel matched")
+	}
+}
+
+func TestBuildTrimsBuildOnlyState(t *testing.T) {
+	httpCh := &testChannel{name: "http"}
+	app := New(App{}, httpCh)
+	app.Type[time.Duration](Schema{Type: "string", Format: "duration"})
+	app.Rule("nonempty", func(s string, _ string) error {
+		if s == "" {
+			return errors.New("empty")
+		}
+		return nil
+	})
+	app.OnBuild(func(*Info) error { return nil })
+	app.OnOpenAPI(func(doc *openapi.Document) { doc.Info.Title = "lazy-spec" })
+	branch := app.HTTP("/v1").Branch()
+	branch.HTTP("GET /ping").Command(emptyCommand)
+	requireBuild(t, app)
+
+	s := app.n.shared
+	if s.onBuild != nil || s.branches != nil || s.nodes != nil {
+		t.Fatalf("build-only fields retained: onBuild=%v branches=%v nodes=%v", s.onBuild, s.branches, s.nodes)
+	}
+	// Verify lazy post-Build hooks and lookups remain functional.
+	doc := &openapi.Document{}
+	httpCh.built.EditOpenAPI(doc)
+	if doc.Info.Title != "lazy-spec" {
+		t.Fatalf("EditOpenAPI after Build = %q, want lazy-spec", doc.Info.Title)
+	}
+	if !httpCh.built.HasChannel(channel.Key{}, "http") {
+		t.Fatal("HasChannel lost http after Build")
+	}
+	if schema := httpCh.built.Schemas("#/components/schemas/").Type(reflect.TypeFor[time.Duration]()); schema.Format != "duration" {
+		t.Fatalf("Schemas after Build = %+v", schema)
+	}
 }

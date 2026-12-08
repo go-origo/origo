@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -281,10 +280,26 @@ var errorTypes cache[*errorType]
 func errorInfo(t reflect.Type) *errorType { return errorTypes.get(t, readErrorType) }
 
 var (
-	codeRule = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
-	pkgPath  = reflect.TypeFor[Error]().PkgPath()
-	modPath  = strings.TrimSuffix(pkgPath, "/core")
+	pkgPath = reflect.TypeFor[Error]().PkgPath()
+	modPath = strings.TrimSuffix(pkgPath, "/core")
 )
+
+type requestTimeout struct {
+	Timeout[requestTimeout] `code:"timeout" message:"request timed out"`
+}
+
+func isErrorCode(s string) bool {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '_' {
+			return false
+		}
+	}
+	return true
+}
 
 func readErrorType(t reflect.Type) *errorType {
 	name, _, _ := strings.Cut(t.Name(), "[")
@@ -341,7 +356,7 @@ func readErrorType(t reflect.Type) *errorType {
 	if e.categoryFields != 1 {
 		e.err = errors.Join(e.err, fmt.Errorf("%v must embed exactly one origo error category by value", t))
 	}
-	if !codeRule.MatchString(e.code) {
+	if !isErrorCode(e.code) {
 		e.err = errors.Join(e.err, fmt.Errorf("%v has the code %q: use only a-z, 0-9 and _", t, e.code))
 	} else if isReservedErrorCode(e.code) {
 		e.err = errors.Join(e.err, fmt.Errorf("%v uses reserved built-in error code %q", t, e.code))

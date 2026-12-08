@@ -90,6 +90,37 @@ func TestDocsSwaggerUIEscaping(t *testing.T) {
 	if !strings.Contains(body, `\u003c/script\u003e`) && !strings.Contains(body, `\x3c/script\x3e`) {
 		t.Errorf("SpecURL was not JS-escaped in script block:\n%s", body)
 	}
+
+	// Verify line/paragraph separators, ampersands, and attribute injection are escaped too.
+	rec2 := httptest.NewRecorder()
+	SwaggerUI(SwaggerConfig{
+		BundleURL:       `/js"onerror="x.js`,
+		CSSURL:          `/css"><style>x</style>`,
+		BundleIntegrity: `sha384-a"b`,
+		CSSIntegrity:    `sha384-c<d`,
+	})(DocsInfo{
+		Title: "T",
+		Spec:  []byte("{\"x\":\"a&b<c>d\u2028\u2029\\\\\"\"}"),
+	}).ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/docs", nil))
+	wantStatus(t, rec2, http.StatusOK)
+	body2 := rec2.Body.String()
+	for _, forbidden := range []string{
+		"\u2028",
+		"\u2029",
+		`<style>x</style>`,
+		`"onerror="`,
+		`sha384-a"b`,
+		`sha384-c<d`,
+	} {
+		if strings.Contains(body2, forbidden) {
+			t.Fatalf("unescaped payload %q leaked into HTML:\n%s", forbidden, body2)
+		}
+	}
+	for _, want := range []string{`\u0026`, `\u003c`, `\u003e`, `\u2028`, `\u2029`} {
+		if !strings.Contains(body2, want) {
+			t.Errorf("expected %q in JS-escaped spec:\n%s", want, body2)
+		}
+	}
 }
 
 func TestDocsCustomSwaggerConfigAndPaths(t *testing.T) {

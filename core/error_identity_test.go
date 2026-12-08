@@ -104,3 +104,76 @@ func TestErrorIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorIdentitySpecialized(t *testing.T) {
+	type payload struct {
+		Name string `json:"name"`
+	}
+	type iface interface{ isIface() }
+	type withIface struct {
+		Val iface `ext:"iface"`
+	}
+	type withStruct struct {
+		Val payload `ext:"val"`
+	}
+	value := identityFailure{Key: "value"}
+	wrapped := wrapTestFailure(&identityFailure{Key: "pointer"})
+	sentinel := errors.New("untyped")
+
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"value", value}, {"wrapped", wrapped}, {"sentinel", sentinel},
+	} {
+		t.Run("non_noinput_command/"+tc.name, func(t *testing.T) {
+			app := New(App{})
+			cmd := app.Command(func(context.Context, payload) (NoOutput, Err[identityFailure]) { return NoOutput{}, tc.err })
+			requireBuild(t, app)
+			_, got := cmd.Call(t.Context(), payload{Name: "x"})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
+		t.Run("non_noinput_middleware/"+tc.name, func(t *testing.T) {
+			app := New(App{})
+			cmd := app.With(func(context.Context, payload, Next) Err[identityFailure] { return tc.err }).
+				Command(func(context.Context, payload) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			requireBuild(t, app)
+			_, got := cmd.Call(t.Context(), payload{Name: "x"})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
+		t.Run("non_noinput_resolver/"+tc.name, func(t *testing.T) {
+			app := New(App{})
+			app.Resolver("val", func(context.Context, payload) (payload, Err[identityFailure]) { return payload{}, tc.err })
+			cmd := app.Command(func(context.Context, withStruct) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			requireBuild(t, app)
+			_, got := cmd.Call(WithInput(t.Context(), payload{Name: "x"}), withStruct{})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
+		t.Run("iface_noinput_resolver/"+tc.name, func(t *testing.T) {
+			app := New(App{})
+			app.Resolver("iface", func(context.Context, NoInput) (iface, Err[identityFailure]) { return nil, tc.err })
+			cmd := app.Command(func(context.Context, withIface) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			requireBuild(t, app)
+			_, got := cmd.Call(t.Context(), withIface{})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
+		t.Run("iface_input_resolver/"+tc.name, func(t *testing.T) {
+			app := New(App{})
+			app.Resolver("iface", func(context.Context, payload) (iface, Err[identityFailure]) { return nil, tc.err })
+			cmd := app.Command(func(context.Context, withIface) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			requireBuild(t, app)
+			_, got := cmd.Call(WithInput(t.Context(), payload{Name: "x"}), withIface{})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
+	}
+}

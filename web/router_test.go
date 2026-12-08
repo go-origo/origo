@@ -282,3 +282,114 @@ func TestParamRouterLateResponseHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestFastPathRequestPattern(t *testing.T) {
+	type repoIn struct {
+		Org  string `json:"org"`
+		Repo string `json:"repo"`
+	}
+	type restIn struct {
+		Rest string `json:"rest"`
+	}
+
+	var observedPattern string
+	var rawInnerPattern string
+	mw := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+			observedPattern = r.Pattern
+		})
+	}
+
+	// Build two apps: one without wildcard (so param fast-path stays enabled)
+	// and one with wildcard (ServeMux fallback) to test both dispatch paths.
+	app, srv := build(t, Config{
+		Docs:       &DocsConfig{},
+		Middleware: []func(http.Handler) http.Handler{mw},
+	}, func(app *API) {
+		app.HTTP("GET /").Command(ok)
+		app.HTTP("GET /ping").Command(ok)
+		app.HTTP("POST /ping").Command(ok)
+		app.HTTP("GET /exact/").Command(ok)
+		app.HTTP("HEAD /explicit-static").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+		app.HTTP("GET /raw").Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			rawInnerPattern = r.Pattern
+			w.WriteHeader(http.StatusOK)
+		}))
+		app.HTTP("GET /jobs/{id}").Command(echoRouteID)
+		app.HTTP("GET /orgs/{org}/repos/{repo}").Command(func(_ context.Context, in repoIn) (string, core.NoErrors) {
+			return in.Org + "/" + in.Repo, nil
+		})
+		app.HTTP("GET /head-only/{id}").Command(echoRouteID)
+		app.HTTP("HEAD /head-only/{id}").Command(echoRouteID)
+	})
+	if srv.paramRoutes[0] == nil || srv.disableParam[0] {
+		t.Fatal("GET param fast-path should be active")
+	}
+
+	h := handler(t, app)
+	cases := []struct {
+		name        string
+		method      string
+		target      string
+		wantStatus  int
+		wantPattern string
+	}{
+		{"root static GET", http.MethodGet, "/", http.StatusOK, "GET /{$}"},
+		{"static GET", http.MethodGet, "/ping", http.StatusOK, "GET /ping"},
+		{"static POST", http.MethodPost, "/ping", http.StatusOK, "POST /ping"},
+		{"static trailing slash", http.MethodGet, "/exact/", http.StatusOK, "GET /exact/{$}"},
+		{"static implicit HEAD", http.MethodHead, "/ping", http.StatusOK, "GET /ping"},
+		{"static explicit HEAD", http.MethodHead, "/explicit-static", http.StatusNoContent, "HEAD /explicit-static"},
+		{"static raw GET", http.MethodGet, "/raw", http.StatusOK, "GET /raw"},
+		{"param single GET", http.MethodGet, "/jobs/42", http.StatusOK, "GET /jobs/{id}"},
+		{"param multi GET", http.MethodGet, "/orgs/acme/repos/origo", http.StatusOK, "GET /orgs/{org}/repos/{repo}"},
+		{"param implicit HEAD", http.MethodHead, "/jobs/42", http.StatusOK, "GET /jobs/{id}"},
+		{"param explicit HEAD", http.MethodHead, "/head-only/42", http.StatusOK, "HEAD /head-only/{id}"},
+		{"escaped param ServeMux fallback", http.MethodGet, "/jobs/a%2Fb", http.StatusOK, "GET /jobs/{id}"},
+		{"escaped static ServeMux fallback", http.MethodGet, "/%70ing", http.StatusOK, "GET /ping"},
+		{"openapi GET", http.MethodGet, "/openapi.json", http.StatusOK, "GET /openapi.json"},
+		{"openapi implicit HEAD", http.MethodHead, "/openapi.json", http.StatusOK, "GET /openapi.json"},
+		{"docs GET", http.MethodGet, "/docs", http.StatusOK, "GET /docs"},
+		{"docs implicit HEAD", http.MethodHead, "/docs", http.StatusOK, "GET /docs"},
+		{"unmatched 404", http.MethodGet, "/does-not-exist", http.StatusNotFound, ""},
+		{"unmatched 405", http.MethodDelete, "/ping", http.StatusMethodNotAllowed, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			observedPattern = "sentinel"
+			req := httptest.NewRequest(tc.method, tc.target, nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			wantStatus(t, rec, tc.wantStatus)
+			if req.Pattern != tc.wantPattern {
+				t.Errorf("req.Pattern = %q, want %q", req.Pattern, tc.wantPattern)
+			}
+			if observedPattern != tc.wantPattern {
+				t.Errorf("middleware observed r.Pattern = %q, want %q", observedPattern, tc.wantPattern)
+			}
+		})
+	}
+	if rawInnerPattern != "GET /raw" {
+		t.Errorf("raw handler observed r.Pattern = %q, want %q", rawInnerPattern, "GET /raw")
+	}
+
+	// Wildcard route (ServeMux fallback) also populates r.Pattern for outer middleware.
+	wildApp, _ := build(t, Config{
+		Middleware: []func(http.Handler) http.Handler{mw},
+	}, func(app *API) {
+		app.HTTP("GET /files/{rest...}").Command(func(_ context.Context, in restIn) (string, core.NoErrors) {
+			return in.Rest, nil
+		})
+	})
+	observedPattern = ""
+	req := httptest.NewRequest(http.MethodGet, "/files/a/b/c.txt", nil)
+	rec := httptest.NewRecorder()
+	handler(t, wildApp).ServeHTTP(rec, req)
+	wantStatus(t, rec, http.StatusOK)
+	if req.Pattern != "GET /files/{rest...}" || observedPattern != "GET /files/{rest...}" {
+		t.Errorf("wildcard pattern = %q (mw=%q), want %q", req.Pattern, observedPattern, "GET /files/{rest...}")
+	}
+}
