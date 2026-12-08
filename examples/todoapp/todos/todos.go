@@ -363,7 +363,7 @@ func IssueSession(_ context.Context, in struct {
 	User auth.User `ext:"auth"`
 }) (SessionOut, core.NoErrors) {
 	return SessionOut{
-		Cookie: &http.Cookie{Name: "todo_sid", Value: "sid:" + in.User.Name, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode},
+		Cookie: &http.Cookie{Name: "todo_sid", Value: "sid:" + in.User.Name, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode}, //nolint:gosec // G124: local HTTP demo omits Secure so localhost browsers send the cookie
 		User:   in.User.Name,
 	}, nil
 }

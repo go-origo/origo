@@ -115,10 +115,10 @@ func parseFiveField(raw, expr, origSpec string) (*Schedule, error) {
 	return &Schedule{
 		raw:         raw,
 		minutes:     minutes,
-		hours:       uint32(hours),
-		dom:         uint32(dom),
-		months:      uint16(months),
-		dow:         uint8(dowMask),
+		hours:       uint32(hours),  //nolint:gosec // G115: parseCronField bounds hours to bits 0..23
+		dom:         uint32(dom),    //nolint:gosec // G115: parseCronField bounds day-of-month to bits 1..31
+		months:      uint16(months), //nolint:gosec // G115: parseCronField bounds months to bits 1..12
+		dow:         uint8(dowMask), //nolint:gosec // G115: parseCronField and Sunday normalization bound dow to bits 0..6
 		domWildcard: fields[2] == "*",
 		dowWildcard: fields[4] == "*",
 	}, nil

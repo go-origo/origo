@@ -275,7 +275,7 @@ func (b *schemaBuilder) compile(m *messagePlan, fields []goField) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", f.name, err)
 		}
-		d := descriptorField(f.name, int32(number), v)
+		d := descriptorField(f.name, int32(number), v) //nolint:gosec // G109: number is range-checked to [1, 1<<29) above
 		switch {
 		case v.key != nil:
 			entry := mapEntryName(f.name)
@@ -288,7 +288,7 @@ func (b *schemaBuilder) compile(m *messagePlan, fields []goField) error {
 			d.TypeName = proto.String("." + m.name + "." + entry)
 		case v.pointer && v.elem == nil && v.kind != protoreflect.MessageKind:
 			d.Proto3Optional = proto.Bool(true)
-			d.OneofIndex = proto.Int32(int32(len(m.desc.OneofDecl)))
+			d.OneofIndex = proto.Int32(int32(len(m.desc.OneofDecl))) //nolint:gosec // G115: oneof count is bounded by struct field count
 			oneof := "_" + f.name
 			for names[oneof] {
 				oneof = "X" + oneof

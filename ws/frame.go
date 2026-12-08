@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/flate"
-	"crypto/sha1"
+	"crypto/sha1" //nolint:gosec // G505: RFC 6455 mandates SHA-1 for Sec-WebSocket-Accept
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -88,7 +88,7 @@ func deflate(p []byte) []byte {
 }
 
 func acceptKey(key string) string {
-	h := sha1.Sum([]byte(key + acceptGUID))
+	h := sha1.Sum([]byte(key + acceptGUID)) //nolint:gosec // G401: RFC 6455 mandates SHA-1 for Sec-WebSocket-Accept
 	return base64.StdEncoding.EncodeToString(h[:])
 }
 

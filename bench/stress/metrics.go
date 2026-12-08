@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net"
@@ -12,8 +13,8 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-func listenMetrics(addr string) (*http.Server, net.Listener, error) {
-	listener, err := net.Listen("tcp", addr)
+func listenMetrics(ctx context.Context, addr string) (*http.Server, net.Listener, error) {
+	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return nil, nil, fmt.Errorf("metrics listener: %w", err)
 	}

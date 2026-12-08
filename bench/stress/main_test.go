@@ -88,7 +88,7 @@ func TestStressAppEndpoints(t *testing.T) {
 }
 
 func TestStressMetrics(t *testing.T) {
-	server, listener, err := listenMetrics("127.0.0.1:0")
+	server, listener, err := listenMetrics(t.Context(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}

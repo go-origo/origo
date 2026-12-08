@@ -648,7 +648,7 @@ func (s *Server) dropStaticRoutes(mountPath string) {
 // track counts running requests, middleware included, so Serve can tell what is left.
 func (s *Server) track(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		idx := (uintptr(unsafe.Pointer(r)) >> 6) & 63
+		idx := (uintptr(unsafe.Pointer(r)) >> 6) & 63 //nolint:gosec // G103: hashes request pointer to shard in-flight counters without allocation
 		s.inFlight[idx].v.Add(1)
 		defer s.inFlight[idx].v.Add(-1)
 		next.ServeHTTP(w, r)
@@ -670,7 +670,7 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	if s.handler == nil {
 		return errors.New("web: Serve before Build")
 	}
-	ln, err := net.Listen("tcp", s.cfg.Addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", s.cfg.Addr)
 	if err != nil {
 		return err
 	}
@@ -1251,7 +1251,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 	}
 	w.WriteHeader(status)
 	if len(payload) > 0 {
-		_, _ = w.Write(payload)
+		_, _ = w.Write(payload) //nolint:gosec // G705: writes JSON-encoded or command-defined response bytes with explicit Content-Type
 	}
 	return nil
 }

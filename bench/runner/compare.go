@@ -12,7 +12,7 @@ import (
 )
 
 func checkBenchstatFile(path string) error {
-	file, err := os.Open(path)
+	file, err := os.Open(path) //nolint:gosec // G304: CLI reads user-specified benchstat CSV path
 	if err != nil {
 		return err
 	}

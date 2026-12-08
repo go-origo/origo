@@ -140,7 +140,7 @@ func run() error {
 
 	var boundMetrics string
 	if *metricsAddr != "" {
-		server, listener, err := listenMetrics(*metricsAddr)
+		server, listener, err := listenMetrics(ctx, *metricsAddr)
 		if err != nil {
 			return err
 		}

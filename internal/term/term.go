@@ -90,13 +90,13 @@ func ColorCode(spec string) string {
 func parseHexColor(hex string) (r, g, b uint8, ok bool) {
 	switch len(hex) {
 	case 3:
-		rv, rErr := strconv.ParseUint(hex[0:1], 16, 8)
-		gv, gErr := strconv.ParseUint(hex[1:2], 16, 8)
-		bv, bErr := strconv.ParseUint(hex[2:3], 16, 8)
+		rv, rErr := strconv.ParseUint(hex[0:1], 16, 4)
+		gv, gErr := strconv.ParseUint(hex[1:2], 16, 4)
+		bv, bErr := strconv.ParseUint(hex[2:3], 16, 4)
 		if rErr != nil || gErr != nil || bErr != nil {
 			return 0, 0, 0, false
 		}
-		return uint8(rv * 17), uint8(gv * 17), uint8(bv * 17), true
+		return uint8(rv) * 17, uint8(gv) * 17, uint8(bv) * 17, true
 	case 6:
 		rv, rErr := strconv.ParseUint(hex[0:2], 16, 8)
 		gv, gErr := strconv.ParseUint(hex[2:4], 16, 8)

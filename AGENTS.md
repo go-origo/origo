@@ -29,19 +29,20 @@ All standard developer tasks are defined in [`Justfile`](Justfile). Format, anal
 
 | Command | Purpose |
 | --- | --- |
-| `just test` | Run `go test ./...` in each module |
-| `just test-race` | Run `go test -race -count=1 ./...` |
+| `just test` | Run `go test -shuffle=on ./...` in each module |
+| `just test-race` | Run `go test -race -shuffle=on -count=1 ./...` |
 | `just test-cover` | Run race-enabled tests with atomic coverage and print per-function summary |
 | `just bench` | Run all benchmarks with `-benchmem` |
 | `just fuzz` | Discover and run short (`3s`) fuzz sweeps across all `Fuzz*` targets (`just fuzz 10s` for longer runs) |
 | `just fmt` / `just fmt-check` | Format Go files with `gofmt` or fail with a diff if unformatted |
 | `just staticcheck` | Run `staticcheck ./...` using `staticcheck.conf` |
 | `just lint` | Run `golangci-lint run ./...` using `.golangci.yml` (v2 schema) |
+| `just vuln` | Run `govulncheck ./...` across all modules |
 | `just check-commands` | Run `go run ./cmd/origo-check ./...` to check for unregistered commands and unclosed chains |
 | `just openapi-codegen-check` | Dump `examples/todoapp` OpenAPI spec and verify `openapi-typescript` + `tsc --noEmit` compatibility |
 | `just check` | Fast local gate: `fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands` |
 | `just build` | Verify `go build ./...` and `go build -o /dev/null ./examples/todoapp` |
-| `just ci` | Full local CI parity: `fmt-check`, `staticcheck`, `lint`, `vet`, `check-commands`, `test-cover` (the one race-enabled test run), `build`, non-optimized `TestErrorIdentity` |
+| `just ci` | Full local CI parity: `fmt-check`, `staticcheck`, `lint`, `vet`, `vuln`, `check-commands`, `test-cover` (the one race-enabled test run), `build`, non-optimized `TestErrorIdentity` |
 | `just release-check` | Validate `.golangci.yml` (`golangci-lint config verify`) and `.goreleaser.yml` (`goreleaser check`) |
 
 ## Coding Conventions

@@ -21,7 +21,7 @@ func runMicro(ctx context.Context, count int, benchTime time.Duration) ([]MicroB
 	var all []MicroBench
 	for _, module := range []string{".", "grpc"} {
 		_, _ = fmt.Fprintf(os.Stderr, "Microbenchmarks in %s\n", module)
-		cmd := exec.CommandContext(ctx, "go", "-C", module, "test", "-run", "^$", "-bench", ".", "-benchmem",
+		cmd := exec.CommandContext(ctx, "go", "-C", module, "test", "-run", "^$", "-bench", ".", "-benchmem", //nolint:gosec // G204: module is a fixed repo path and flags are numeric
 			"-count", strconv.Itoa(count), "-benchtime", benchTime.String(), "./...")
 		data, err := cmd.CombinedOutput()
 		if err != nil {

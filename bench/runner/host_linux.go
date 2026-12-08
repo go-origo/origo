@@ -44,7 +44,7 @@ func readHostInfo(context.Context) (hostInfo, error) {
 
 func processStats(_ context.Context, pid int) (userTicks, sysTicks, rssBytes, fds uint64, err error) {
 	path := fmt.Sprintf("/proc/%d", pid)
-	stat, err := os.ReadFile(path + "/stat")
+	stat, err := os.ReadFile(path + "/stat") //nolint:gosec // G304: path is formatted from an integer PID under /proc
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
@@ -52,7 +52,7 @@ func processStats(_ context.Context, pid int) (userTicks, sysTicks, rssBytes, fd
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}
-	status, err := os.ReadFile(path + "/status")
+	status, err := os.ReadFile(path + "/status") //nolint:gosec // G304: path is formatted from an integer PID under /proc
 	if err != nil {
 		return 0, 0, 0, 0, err
 	}

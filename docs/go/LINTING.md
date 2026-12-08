@@ -6,8 +6,9 @@ Use this checklist to keep Go codebases healthy. Content is drawn from Effective
 - `gofmt`: Mandatory formatting; run before committing.
 - `goimports`: Formats and prunes/organizes imports.
 - `staticcheck`: Static analysis for bugs, performance issues, Go simplifications, unused code, and GoDoc/style rules (configured in `staticcheck.conf`).
-- `golangci-lint`: Aggregates linters (staticcheck, govet (copylocks, lostcancel), ineffassign, errcheck, revive, gocritic, errorlint, bodyclose). Configure per repo to balance signal vs noise.
-- `go test -race`: Detects data races; run on packages with concurrency.
+- `golangci-lint`: Aggregates linters (staticcheck, govet (copylocks, lostcancel), ineffassign, errcheck, revive, gocritic, errorlint, bodyclose, contextcheck, gosec, nilerr, noctx). Configure per repo to balance signal vs noise.
+- `govulncheck`: Reachable vulnerability analysis for stdlib and module dependencies.
+- `go test -race -shuffle=on`: Detects data races and test order dependence; run on packages with concurrency.
 
 ## Common Lint Rules
 - Unused: remove unused variables/imports; do not keep dead code.
@@ -25,7 +26,8 @@ Use this checklist to keep Go codebases healthy. Content is drawn from Effective
 - `go fmt ./...`
 - `staticcheck ./...`
 - `golangci-lint run ./...` (or tailored config)
-- `go test ./...` (add `-race` for critical paths)
+- `govulncheck ./...`
+- `go test -race -shuffle=on ./...`
 
 ## References
 - Paraphrased from: Effective Go (go.dev/doc/effective_go), Go Code Review Comments (go.dev/wiki/CodeReviewComments), and common Go tooling practices.

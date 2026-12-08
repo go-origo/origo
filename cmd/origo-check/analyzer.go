@@ -143,7 +143,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 		if !ok || exportPath == "" {
 			return nil, fmt.Errorf("export data not found for %q", path)
 		}
-		return os.Open(exportPath)
+		return os.Open(exportPath) //nolint:gosec // G304: exportPath is emitted by go list -export
 	})
 	baseImpFrom, _ := baseImp.(types.ImporterFrom)
 	tctx := types.NewContext()
@@ -334,7 +334,7 @@ func loadPackages(ctx context.Context, dir string, patterns []string) ([]listPac
 	args = append(args, "list", "-deps", "-export", "-compiled", "-json", "--")
 	args = append(args, patterns...)
 
-	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // G204: invokes go list with CLI package patterns after --
 	if dir != "" {
 		cmd.Dir = dir
 	}

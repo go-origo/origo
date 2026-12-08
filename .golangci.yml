@@ -7,13 +7,17 @@ linters:
   default: none
   enable:
     - bodyclose
+    - contextcheck
     - copyloopvar
     - errcheck
     - errorlint
     - gocritic
+    - gosec
     - govet
     - ineffassign
     - misspell
+    - nilerr
+    - noctx
     - nolintlint
     - revive
     - staticcheck
@@ -149,6 +153,8 @@ linters:
           - errcheck
           - errorlint
           - gocritic
+          - gosec
+          - noctx
           - unparam
 
 formatters:

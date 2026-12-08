@@ -18,9 +18,9 @@ type stressProcess struct {
 
 func onCPUs(ctx context.Context, cpus, name string, args ...string) *exec.Cmd {
 	if cpus != "" {
-		return exec.CommandContext(ctx, "taskset", append([]string{"-c", cpus, name}, args...)...)
+		return exec.CommandContext(ctx, "taskset", append([]string{"-c", cpus, name}, args...)...) //nolint:gosec // G204: benchmark harness pins its own child process to configured CPUs
 	}
-	return exec.CommandContext(ctx, name, args...)
+	return exec.CommandContext(ctx, name, args...) //nolint:gosec // G204: benchmark harness executes its own built binary or oha
 }
 
 func (cfg config) startStress(ctx context.Context, binary string) (*stressProcess, error) {

@@ -29,8 +29,8 @@ func TestResponseHeaderHelpers(t *testing.T) {
 
 		// Invalid names and values must be silently ignored.
 		var nilCtx context.Context
-		SetResponseHeader(nilCtx, "X-Nil", "1")
-		AddResponseHeader(nilCtx, "X-Nil", "1")
+		SetResponseHeader(nilCtx, "X-Nil", "1") //nolint:contextcheck // intentionally tests nil context handling
+		AddResponseHeader(nilCtx, "X-Nil", "1") //nolint:contextcheck // intentionally tests nil context handling
 		for _, badName := range []string{"", " ", "\t", "X Bad", " X-Pad", "X-Pad ", "X\tTab", "X\rCR", "X\nLF", "X:Colon", "X\x00Null"} {
 			SetResponseHeader(ctx, badName, "ok")
 			AddResponseHeader(ctx, badName, "ok")

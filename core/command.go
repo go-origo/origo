@@ -298,6 +298,7 @@ func (r *runCtx) Value(key any) any {
 	return r.Context.Value(key)
 }
 
+//nolint:contextcheck // defensive fallback to context.Background when a caller passes nil
 func withRunContextCapture(ctx context.Context, c *Info, ch string, req channel.Request, v View, capture bool) *runCtx {
 	if ctx == nil {
 		ctx = context.Background()
@@ -448,7 +449,7 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	rc := withRunContextCapture(ctx, c, ch, req, v, false)
 	out, err := c.runAny(rc, source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}, v)
 	if err != nil {
-		return nil, c.public(rc, ch, v, err, req.OnRawError)
+		return nil, c.public(rc, ch, v, err, req.OnRawError) //nolint:contextcheck // rc wraps caller ctx
 	}
 	return out, nil
 }
@@ -467,7 +468,7 @@ func (c *Info) RunWithHeaders(_ channel.Key, ctx context.Context, ch string, req
 	out, err := c.runAny(rc, source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}, v)
 	hdrs := rc.closeAndTakeHeaders()
 	if err != nil {
-		return nil, hdrs, c.public(rc, ch, v, err, req.OnRawError)
+		return nil, hdrs, c.public(rc, ch, v, err, req.OnRawError) //nolint:contextcheck // rc wraps caller ctx
 	}
 	return out, hdrs, nil
 }
@@ -715,7 +716,7 @@ func (c *call) step(ctx context.Context, index int) (err error) {
 			c.cmdCompleted = false
 		}
 	}()
-	return c.mws[index].run(frame, c, c.nexts[index])
+	return c.mws[index].run(frame, c, c.nexts[index]) //nolint:contextcheck // frame wraps caller ctx
 }
 
 type plan struct {

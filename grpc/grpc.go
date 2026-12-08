@@ -373,7 +373,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener) error
 		return ErrShutdownTimeout
 	}
 	if errors.Is(err, grpc.ErrServerStopped) && ctx.Err() != nil {
-		return nil
+		return nil //nolint:nilerr // graceful stop after context cancellation is expected
 	}
 	return err
 }

@@ -77,7 +77,7 @@ func decodeSingular(dst reflect.Value, src protoreflect.Value, plan *valuePlan, 
 			return fmt.Errorf("unknown protobuf fields")
 		}
 		fields := msg.Descriptor().Fields()
-		seconds, nanos := msg.Get(fields.ByNumber(1)).Int(), int32(msg.Get(fields.ByNumber(2)).Int())
+		seconds, nanos := msg.Get(fields.ByNumber(1)).Int(), int32(msg.Get(fields.ByNumber(2)).Int()) //nolint:gosec // G115: protobuf nanos field is int32
 		if plan.wellKnown == timestampName {
 			t := &timestamppb.Timestamp{Seconds: seconds, Nanos: nanos}
 			if err := t.CheckValid(); err != nil {
@@ -211,11 +211,11 @@ func encodeSingular(src reflect.Value, plan *valuePlan, fd protoreflect.FieldDes
 	case protoreflect.DoubleKind:
 		return protoreflect.ValueOfFloat64(src.Float()), nil
 	case protoreflect.Int32Kind:
-		return protoreflect.ValueOfInt32(int32(src.Int())), nil
+		return protoreflect.ValueOfInt32(int32(src.Int())), nil //nolint:gosec // G115: schema maps only int8/int16/int32 to Int32Kind
 	case protoreflect.Int64Kind:
 		return protoreflect.ValueOfInt64(src.Int()), nil
 	case protoreflect.Uint32Kind:
-		return protoreflect.ValueOfUint32(uint32(src.Uint())), nil
+		return protoreflect.ValueOfUint32(uint32(src.Uint())), nil //nolint:gosec // G115: schema maps only uint8/uint16/uint32 to Uint32Kind
 	case protoreflect.Uint64Kind:
 		return protoreflect.ValueOfUint64(src.Uint()), nil
 	default:

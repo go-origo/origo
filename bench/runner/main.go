@@ -230,9 +230,9 @@ func buildFramework(ctx context.Context, tmpDir, fw string) (string, error) {
 	binary := filepath.Join(tmpDir, slug)
 	var cmd *exec.Cmd
 	if fw == "origo" {
-		cmd = exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", binary, "./bench/stress")
+		cmd = exec.CommandContext(ctx, "go", "build", "-ldflags=-s -w", "-o", binary, "./bench/stress") //nolint:gosec // G204: builds local benchmark binary into temp dir
 	} else {
-		cmd = exec.CommandContext(ctx, "go", "-C", "bench/competitors", "build", "-ldflags=-s -w", "-o", binary, "./cmd/"+slug)
+		cmd = exec.CommandContext(ctx, "go", "-C", "bench/competitors", "build", "-ldflags=-s -w", "-o", binary, "./cmd/"+slug) //nolint:gosec // G204: slug comes from fixed frameworkSlugs map
 	}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("build %s: %w\n%s", fw, err, output)
@@ -271,7 +271,7 @@ func (cfg config) measureStartup(ctx context.Context, fw, binary string) (Framew
 
 func writeReport(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return err
 	}
 	file, err := os.CreateTemp(dir, ".bench-report-*.tmp")
