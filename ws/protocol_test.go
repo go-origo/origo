@@ -63,7 +63,7 @@ func TestProtocolErrors(t *testing.T) {
 }
 
 func TestHandshakeRejections(t *testing.T) {
-	srv := newTestServer(t, Config{AllowedOrigins: []string{"https://app.example"}})
+	srv := newTestServer(t, Config{AllowedHosts: []string{"api.example.com"}, AllowedOrigins: []string{"https://app.example"}})
 	for _, tc := range []struct {
 		name   string
 		method string
@@ -276,6 +276,19 @@ func TestCompressedMessages(t *testing.T) {
 			c := dial(t, srv, deflated)
 			tc.do(c, t)
 			c.expectClose(t, tc.code)
+		})
+	}
+}
+
+func TestInvalidServerConfig(t *testing.T) {
+	for name, srv := range map[string]*Server{
+		"zero value":          {},
+		"invalid subprotocol": New(Config{Subprotocols: []string{"two words"}}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := core.New(core.App{}, srv).Build(); err == nil {
+				t.Fatal("Build accepted an invalid server")
+			}
 		})
 	}
 }

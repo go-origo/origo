@@ -155,6 +155,9 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 	for _, f := range info.Headers {
 		writeHeader(w, f.Name, info.Value(out, f), f.Tag.Get("default"))
 	}
+	if setJSONContentType {
+		w.Header()["X-Content-Type-Options"] = nosniffHeader
+	}
 	if raw {
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 	} else if len(payload) > 4096 && len(w.Header()["Content-Length"]) == 0 {

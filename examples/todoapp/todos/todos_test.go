@@ -3,6 +3,7 @@ package todos
 import (
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,5 +72,15 @@ func TestInputHooks(t *testing.T) {
 	}
 	if got := (DeleteTodo{ID: 3}).CLIConfirm(t.Context()); got != "Delete todo #3?" {
 		t.Fatalf("CLIConfirm = %q", got)
+	}
+}
+
+func TestWriteTerminalCSV(t *testing.T) {
+	var out strings.Builder
+	if err := writeTerminalCSV(&out, "id,title,by\n1,co\x1b[31mlor\u202e,ada\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := out.String(), "id,title,by\n1,color,ada\n"; got != want {
+		t.Fatalf("CSV = %q, want %q", got, want)
 	}
 }

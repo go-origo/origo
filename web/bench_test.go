@@ -162,7 +162,7 @@ func BenchmarkHTTP_MountedMCP(b *testing.B) {
 		in.Delay *= 2
 		return in, nil
 	})
-	runHTTPBenchmark(b, app, httpBenchmarkCase{http.MethodPost, "/mcp",
+	runHTTPBenchmark(b, app, httpBenchmarkCase{http.MethodPost, "http://localhost/mcp",
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"job_create","arguments":{"name":"nightly","delay":"100ms"}}}`,
 		http.StatusOK, "application/json", `\"delay\":\"200ms\"`})
 }

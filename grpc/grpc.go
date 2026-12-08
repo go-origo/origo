@@ -33,7 +33,7 @@ import (
 type Config struct {
 	// AllowUnknownFields ignores unknown request fields, including nested messages.
 	AllowUnknownFields   bool
-	Addr                 string        // defaults to ":9090"
+	Addr                 string        // defaults to "127.0.0.1:9090"
 	MaxRecvMsgSize       int           // bytes, zero uses the grpc-go default
 	MaxSendMsgSize       int           // bytes, zero uses the grpc-go default
 	MaxConcurrentStreams uint32        // per connection, defaults to 250
@@ -56,7 +56,7 @@ type Server struct {
 // New creates a gRPC channel.
 func New(cfg Config) *Server {
 	if cfg.Addr == "" {
-		cfg.Addr = ":9090"
+		cfg.Addr = "127.0.0.1:9090"
 	}
 	if cfg.ShutdownTimeout <= 0 {
 		cfg.ShutdownTimeout = 10 * time.Second

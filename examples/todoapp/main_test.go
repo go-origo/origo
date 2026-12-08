@@ -74,7 +74,7 @@ func (x *testApp) response(method, path, token, body string) *httptest.ResponseR
 }
 
 func serve(h http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r := httptest.NewRequest(method, "http://localhost"+path, strings.NewReader(body))
 	if body != "" {
 		r.Header.Set("Content-Type", "application/json")
 	}

@@ -317,3 +317,38 @@ func TestScanSingleQueryAndCleanPath(t *testing.T) {
 		}
 	}
 }
+
+func TestDuplicateOutsideValues(t *testing.T) {
+	type input struct {
+		Token   string `http:"header=X-Token"`
+		Session string `http:"cookie=session"`
+	}
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /auth").Command(func(_ context.Context, in input) (string, core.NoErrors) {
+			return in.Token + ":" + in.Session, nil
+		})
+	})
+	h := handler(t, app)
+	rec := do(h, "GET", "/auth", "", "X-Token", "one", "Cookie", "session=one")
+	wantStatus(t, rec, http.StatusOK)
+	if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+		t.Fatalf("X-Content-Type-Options = %q", got)
+	}
+	for name, headers := range map[string][]string{
+		"header": {"X-Token", "one", "X-Token", "two"},
+		"cookie": {"Cookie", "session=one; session=two"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/auth", nil)
+			for i := 0; i < len(headers); i += 2 {
+				req.Header.Add(headers[i], headers[i+1])
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			wantStatus(t, rec, http.StatusBadRequest)
+			if got := decode(t, rec)["code"]; got != "invalid_input" {
+				t.Fatalf("error code = %v", got)
+			}
+		})
+	}
+}

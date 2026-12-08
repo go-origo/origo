@@ -290,8 +290,7 @@ func (r *compiledRule) matches(v reflect.Value) bool {
 		return err == nil && address.Address == s
 	case opURL:
 		u, err := url.Parse(s)
-		return err == nil && u.IsAbs() && (u.Host != "" || u.Opaque != "" || u.Path != "") &&
-			((u.Scheme != "http" && u.Scheme != "https") || u.Hostname() != "")
+		return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""
 	case opUUID:
 		return isUUID(s)
 	case opAlpha:

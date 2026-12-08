@@ -111,7 +111,7 @@ func parseHexColor(hex string) (r, g, b uint8, ok bool) {
 }
 
 // Sanitize strips terminal escape sequences (CSI, OSC and other ESC sequences),
-// C0/C1 control characters and invalid UTF-8 bytes from s, so untrusted text
+// C0/C1, bidi and zero-width controls, and invalid UTF-8 bytes from s, so untrusted text
 // cannot move the cursor, retitle the terminal or hide output.
 func Sanitize(s string) string {
 	if !strings.ContainsFunc(s, func(r rune) bool { return isControl(r) || r == utf8.RuneError }) {
@@ -134,7 +134,11 @@ func Sanitize(s string) string {
 	return b.String()
 }
 
-func isControl(r rune) bool { return r < 0x20 || (r >= 0x7f && r <= 0x9f) }
+func isControl(r rune) bool {
+	return r < 0x20 || r >= 0x7f && r <= 0x9f || r == 0x061c ||
+		r >= 0x200b && r <= 0x200f || r >= 0x202a && r <= 0x202e ||
+		r == 0x2060 || r >= 0x2066 && r <= 0x2069 || r == 0xfeff
+}
 
 // skipEscape returns the index just past the escape sequence whose ESC byte precedes i.
 func skipEscape(s string, i int) int {

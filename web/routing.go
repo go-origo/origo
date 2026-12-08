@@ -144,6 +144,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			r.Pattern = pattern
 			w.Header()["Content-Type"] = contentTypeJSON
+			w.Header()["X-Content-Type-Options"] = nosniffHeader
 			if r.Method == http.MethodHead {
 				w.WriteHeader(http.StatusOK)
 				return

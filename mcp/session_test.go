@@ -29,7 +29,7 @@ func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Serve
 }
 
 func doSessionRequest(h http.Handler, method, sid, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "/mcp", strings.NewReader(body))
+	r := httptest.NewRequest(method, "http://localhost/mcp", strings.NewReader(body))
 	if method == http.MethodPost {
 		r.Header.Set("Content-Type", "application/json")
 	}

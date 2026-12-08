@@ -3,7 +3,7 @@
 // POST only), either through Handler or mounted on the web server with Config.Path.
 //
 // Both transports reject unknown methods and invalid requests with JSON-RPC errors. HTTP also
-// checks Origin (DNS rebinding) and keeps Mcp-Session-Id sessions.
+// checks Host and Origin and keeps Mcp-Session-Id sessions.
 package mcp
 
 import (
@@ -45,6 +45,8 @@ type Config struct {
 	Path string
 	// Name and Version are reported in serverInfo. Defaults: "origo" and "0.4.0".
 	Name, Version string
+	// AllowedHosts lists exact HTTP Host values beyond loopback, including port when present.
+	AllowedHosts []string
 	// AllowedOrigins lists additional permitted HTTP origins.
 	AllowedOrigins []string
 	// RequireInitialize rejects tools/list, tools/call, resources/*, and prompts/* until initialize has completed.
@@ -97,6 +99,8 @@ func New(cfg Config) *Server {
 	if cfg.SessionTTL <= 0 {
 		cfg.SessionTTL = defaultSessionTTL
 	}
+	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
+	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	return &Server{
 		cfg:         cfg,
 		sessions:    map[string]*list.Element{},
@@ -145,6 +149,9 @@ type tool struct {
 
 // Attach plans every tool, resource, and prompt. The core calls it once, at the end of Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
+	if s.now == nil {
+		return errors.New("mcp: use mcp.New to construct a server")
+	}
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("mcp: channel already attached")
 	}

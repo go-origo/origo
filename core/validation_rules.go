@@ -311,7 +311,7 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			out.op = ops[r.name]
 			message := map[string]string{
 				"email":     "must be a valid email address",
-				"url":       "must be a valid URL",
+				"url":       "must be a valid HTTP or HTTPS URL",
 				"uuid":      "must be a valid UUID",
 				"alpha":     "must contain only letters",
 				"alphanum":  "must contain only letters and digits",

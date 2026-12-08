@@ -75,7 +75,7 @@ func post(h http.Handler, body string, headers ...string) *httptest.ResponseReco
 }
 
 func do(h http.Handler, method, body string, headers ...string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "/mcp", strings.NewReader(body))
+	r := httptest.NewRequest(method, "http://localhost/mcp", strings.NewReader(body))
 	if method == http.MethodPost {
 		r.Header.Set("Content-Type", "application/json")
 	}

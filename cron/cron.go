@@ -15,14 +15,14 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// ErrJobRunning is returned by Trigger when the job is already running and Config.Overlap is false.
+// ErrJobRunning is returned by Trigger when the job has reached its concurrent run limit.
 var ErrJobRunning = errors.New("cron: job is already running")
 
 // Config configures the cron channel.
 type Config struct {
 	// Location sets the timezone used for 5-field cron expressions (default: time.UTC).
 	Location *time.Location
-	// Overlap permits concurrent runs of the same job when a prior tick is still running.
+	// Overlap allows up to 16 simultaneous runs per job. Ticks at capacity are skipped.
 	Overlap bool
 	// OnError receives the original execution error (default: logs via slog.ErrorContext).
 	OnError func(cmd *core.Info, err error)
@@ -44,7 +44,7 @@ type Scheduler struct {
 type job struct {
 	cmd     *core.Info
 	sched   *Schedule
-	running atomic.Bool
+	running atomic.Int32
 }
 
 // New constructs a cron channel with the given configuration.
@@ -83,6 +83,9 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		sched, err := ParseSchedule(spec)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: invalid cron schedule %q: %w", cmd.At, spec, err))
+			failed = true
+		} else if sched.every > 0 && sched.every < time.Millisecond {
+			errs = append(errs, fmt.Errorf("%s: cron interval must be at least 1ms", cmd.At))
 			failed = true
 		} else {
 			sched.loc = loc
@@ -130,6 +133,19 @@ func (s *Scheduler) Serve(_ channel.Key, ctx context.Context) error {
 	return nil
 }
 
+func (s *Scheduler) acquire(j *job) bool {
+	limit := int32(1)
+	if s.cfg.Overlap {
+		limit = 16
+	}
+	for running := j.running.Load(); running < limit; running = j.running.Load() {
+		if j.running.CompareAndSwap(running, running+1) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Scheduler) runLoop(ctx context.Context, wg *sync.WaitGroup, j *job) {
 	if ctx.Err() != nil {
 		return
@@ -150,11 +166,9 @@ func (s *Scheduler) runLoop(ctx context.Context, wg *sync.WaitGroup, j *job) {
 		if ctx.Err() != nil {
 			return
 		}
-		if s.cfg.Overlap || j.running.CompareAndSwap(false, true) {
+		if s.acquire(j) {
 			wg.Go(func() {
-				if !s.cfg.Overlap {
-					defer j.running.Store(false)
-				}
+				defer j.running.Add(-1)
 				_ = s.runJob(ctx, j)
 			})
 		}
@@ -194,12 +208,10 @@ func Trigger(ctx context.Context, app App, info *core.Info) error {
 	if j == nil {
 		return fmt.Errorf("cron: command %s is not registered on the cron channel", info)
 	}
-	if !s.cfg.Overlap {
-		if !j.running.CompareAndSwap(false, true) {
-			return ErrJobRunning
-		}
-		defer j.running.Store(false)
+	if !s.acquire(j) {
+		return ErrJobRunning
 	}
+	defer j.running.Add(-1)
 	return s.runJob(ctx, j)
 }
 

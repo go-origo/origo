@@ -13,10 +13,12 @@ import (
 )
 
 const (
-	defaultDocsPath         = "/docs"
-	defaultDocsTitle        = "API Documentation"
-	defaultSwaggerBundleURL = "https://unpkg.com/swagger-ui-dist@5.21.0/swagger-ui-bundle.js"
-	defaultSwaggerCSSURL    = "https://unpkg.com/swagger-ui-dist@5.21.0/swagger-ui.css"
+	defaultDocsPath               = "/docs"
+	defaultDocsTitle              = "API Documentation"
+	defaultSwaggerBundleURL       = "https://unpkg.com/swagger-ui-dist@5.21.0/swagger-ui-bundle.js"
+	defaultSwaggerBundleIntegrity = "sha384-sVLSl7HyCV1nd7RZmv/iLgSAiKQD9VfnzE0//SWrbZUtoVy2sPhQuAHF5hNCpDp7"
+	defaultSwaggerCSSIntegrity    = "sha384-WoOxtFhjrhn23jYeguEcSJkYdgSIer0UxZkoMKKEqROW+TDEmHEPwckfxWmZXSIw"
+	defaultSwaggerCSSURL          = "https://unpkg.com/swagger-ui-dist@5.21.0/swagger-ui.css"
 )
 
 // DocsInfo passes resolved OpenAPI metadata to a DocsRenderer during Build.
@@ -39,8 +41,8 @@ type DocsConfig struct {
 type SwaggerConfig struct {
 	BundleURL       string // defaults to unpkg swagger-ui-dist@5.21.0 bundle JS
 	CSSURL          string // defaults to unpkg swagger-ui-dist@5.21.0 CSS
-	BundleIntegrity string // optional Subresource Integrity hash of BundleURL, such as "sha384-..."
-	CSSIntegrity    string // optional Subresource Integrity hash of CSSURL
+	BundleIntegrity string // Subresource Integrity hash of BundleURL; defaults to the hash of the built-in bundle
+	CSSIntegrity    string // Subresource Integrity hash of CSSURL; defaults to the hash of the built-in stylesheet
 	Title           string // overrides DocsInfo.Title when non-empty
 }
 
@@ -115,6 +117,12 @@ func SwaggerUI(cfg ...SwaggerConfig) DocsRenderer {
 	}
 	if opt.CSSURL == "" {
 		opt.CSSURL = defaultSwaggerCSSURL
+	}
+	if opt.BundleURL == defaultSwaggerBundleURL && opt.BundleIntegrity == "" {
+		opt.BundleIntegrity = defaultSwaggerBundleIntegrity
+	}
+	if opt.CSSURL == defaultSwaggerCSSURL && opt.CSSIntegrity == "" {
+		opt.CSSIntegrity = defaultSwaggerCSSIntegrity
 	}
 	return func(info DocsInfo) http.Handler {
 		title := opt.Title

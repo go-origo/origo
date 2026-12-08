@@ -90,7 +90,7 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 
 func main() {
 	app := core.New(core.App{},
-		web.New(web.Config{Addr: ":8080", Title: "Greetings"}),
+		web.New(web.Config{Title: "Greetings"}),
 		cli.New(cli.Config{}),
 		mcp.New(mcp.Config{Name: "greetings"}),
 	)
@@ -171,6 +171,16 @@ flowchart LR
 | [WebSocket](https://go-origo.github.io/website/docs/how-to/websocket) | Multiplexed JSON calls over RFC 6455 |
 | [gRPC](https://go-origo.github.io/website/docs/how-to/grpc) | Unary RPCs via the separate `github.com/go-origo/origo/grpc` module |
 | [Cron](https://go-origo.github.io/website/docs/how-to/cron) | Five-field schedules and shortcuts such as `@every` and `@daily` |
+
+## Deploying Origo
+
+- HTTP and gRPC listen on `127.0.0.1:8080` and `127.0.0.1:9090` by default. To expose a service, choose a bind address deliberately, configure TLS on the server or at a trusted proxy, and add authentication and authorization where your commands need them. Session IDs identify MCP sessions and carry no authentication.
+- MCP over HTTP and the WebSocket channel accept loopback hosts by default. For a public endpoint, add the exact host (including the port when sent) to the channel's `AllowedHosts`. Configure your proxy to accept and forward the intended authority. Requests without `Origin` still need a permitted host. Set `AllowedOrigins` only for browser origins you intend to trust. Use CSRF protection for ordinary HTTP routes that rely on browser cookies.
+- The HTTP channel serves the OpenAPI document at `/openapi.json` by default, including authenticated routes. Set `OpenAPIPath: "-"` to stop serving it publicly. Swagger UI is opt-in and can embed the document even with that route disabled. Leave `Docs` unset if you want neither route. Built-in Swagger UI assets are pinned with Subresource Integrity. Set integrity hashes for any custom external assets.
+- For HTTP endpoints with bounded responses, set `WriteTimeout` to fit their latency budget (for example, 30 seconds). Leave it at zero if a blanket deadline would interrupt streams, and set connection limits at the reverse proxy. WebSocket `MaxInFlight` limits calls per connection.
+- Bindings reject multiple values for the same header or cookie. `validate:"url"` accepts absolute HTTP or HTTPS URLs with a host. Apply destination policy separately if the application fetches a user-provided URL.
+- Choose cron intervals that fit the job. The scheduler requires at least 1 ms for `@every`. With `Overlap` enabled, up to 16 runs of a job can execute simultaneously. Scheduled ticks at capacity are skipped and manual triggers return `cron.ErrJobRunning`.
+- Custom `CLIFormat` methods write directly to the configured output. Sanitize untrusted text when writing it to a terminal. Run `origo-check` only on trusted Go modules, as you would with `go build`.
 
 ## Benchmarks
 

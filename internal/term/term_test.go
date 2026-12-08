@@ -117,6 +117,7 @@ func TestColorCodeAndIsDarkBackground(t *testing.T) {
 func TestSanitize(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"plain text", "plain text"},
+		{"a\u061c\u200b\u202e\u2067\ufeffb", "ab"},
 		{"héllo 世界", "héllo 世界"},
 		{"red\x1b[31mtext\x1b[0m", "redtext"},
 		{"clear\x1b[2J\x1b[H", "clear"},

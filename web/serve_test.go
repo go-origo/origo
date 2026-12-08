@@ -175,6 +175,9 @@ func TestExecServes(t *testing.T) {
 
 func TestConfigTimeouts(t *testing.T) {
 	def := New(Config{})
+	if def.cfg.Addr != "127.0.0.1:8080" {
+		t.Fatalf("default address = %q", def.cfg.Addr)
+	}
 	if def.cfg.ReadTimeout != 30*time.Second || def.cfg.IdleTimeout != 60*time.Second {
 		t.Fatalf("defaults = ReadTimeout:%v IdleTimeout:%v", def.cfg.ReadTimeout, def.cfg.IdleTimeout)
 	}

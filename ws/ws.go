@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +38,7 @@ import (
 
 // Config configures the WebSocket channel. Zero values select the defaults.
 type Config struct {
+	AllowedHosts    []string      // exact HTTP Host values beyond loopback, including port when present
 	DisableMethods  bool          // disables the reserved $methods discovery call
 	Path            string        // route on the web server; default "/ws", "-" mounts nothing
 	AllowedOrigins  []string      // additional permitted HTTP origins
@@ -85,6 +85,9 @@ func New(cfg Config) *Server {
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = 10 * time.Second
 	}
+	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
+	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
+	cfg.Subprotocols = slices.Clone(cfg.Subprotocols)
 	return &Server{cfg: cfg, drain: make(chan struct{})}
 }
 
@@ -141,6 +144,16 @@ type methodInfo struct {
 
 // Attach plans every method. The core calls it once, at the end of Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
+	if s.drain == nil {
+		return errors.New("ws: use ws.New to construct a server")
+	}
+	for _, protocol := range s.cfg.Subprotocols {
+		if protocol == "" || strings.ContainsFunc(protocol, func(r rune) bool {
+			return !strings.ContainsRune("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", r)
+		}) {
+			return fmt.Errorf("ws: invalid subprotocol %q", protocol)
+		}
+	}
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("ws: channel already attached")
 	}
@@ -196,8 +209,12 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 
 // ServeHTTP performs the RFC 6455 handshake and serves calls until the connection closes.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !s.originAllowed(r) {
-		http.Error(w, "origin not allowed", http.StatusForbidden)
+	if s.drain == nil {
+		http.Error(w, "websocket server unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if !channel.BrowserRequestAllowed(r, s.cfg.AllowedHosts, s.cfg.AllowedOrigins) {
+		http.Error(w, "host or origin not allowed", http.StatusForbidden)
 		return
 	}
 	if r.Method != http.MethodGet {
@@ -324,32 +341,6 @@ func hasToken(h http.Header, name, token string) bool {
 				return true
 			}
 		}
-	}
-	return false
-}
-
-// originAllowed protects against cross-site WebSocket hijacking: browsers always send Origin.
-func (s *Server) originAllowed(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
-	if origin == "" {
-		return true
-	}
-	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
-	}
-	if strings.EqualFold(u.Host, r.Host) || loopbackHost(u.Hostname()) && loopbackHost((&url.URL{Host: r.Host}).Hostname()) {
-		return true
-	}
-	return slices.ContainsFunc(s.cfg.AllowedOrigins, func(a string) bool {
-		return strings.EqualFold(strings.TrimRight(a, "/"), strings.TrimRight(origin, "/"))
-	})
-}
-
-func loopbackHost(host string) bool {
-	switch strings.ToLower(host) {
-	case "localhost", "127.0.0.1", "::1":
-		return true
 	}
 	return false
 }

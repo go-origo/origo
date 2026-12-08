@@ -42,13 +42,13 @@ func FuzzMCPAnswer(f *testing.F) {
 		f.Add([]byte(payload))
 	}
 	f.Fuzz(func(t *testing.T, payload []byte) {
-		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(payload))
+		req := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", bytes.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if sid := rec.Header().Get("Mcp-Session-Id"); sid != "" {
 			// A fuzzer worker reuses the handler across cases. Initialize must not exhaust the session table.
-			del := httptest.NewRequest(http.MethodDelete, "/mcp", nil)
+			del := httptest.NewRequest(http.MethodDelete, "http://localhost/mcp", nil)
 			del.Header.Set("Mcp-Session-Id", sid)
 			closed := httptest.NewRecorder()
 			handler.ServeHTTP(closed, del)

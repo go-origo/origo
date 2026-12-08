@@ -355,3 +355,19 @@ func TestCheckStringRuneLenExhaustive(t *testing.T) {
 		}
 	}
 }
+
+func TestURLSchemeValidation(t *testing.T) {
+	r := compiledRule{op: opURL}
+	for input, want := range map[string]bool{
+		"https://example.test/":    true,
+		"HTTP://example.test/":     true,
+		"https:///path":            false,
+		"file:///tmp/fixture":      false,
+		"mailto:test@example.test": false,
+		"/path":                    false,
+	} {
+		if got := r.matches(reflect.ValueOf(input)); got != want {
+			t.Errorf("url validation for %q = %t, want %t", input, got, want)
+		}
+	}
+}

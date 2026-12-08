@@ -24,7 +24,7 @@ type Mount struct {
 
 // Config configures the HTTP channel. Zero values select the defaults.
 type Config struct {
-	Addr                  string        // default ":8080"
+	Addr                  string        // default "127.0.0.1:8080"
 	Title                 string        // of the OpenAPI document (default "API")
 	Version               string        // of the OpenAPI document (default "0.0.0")
 	Description           string        // of the OpenAPI document
@@ -98,7 +98,7 @@ type Server struct {
 // New returns the HTTP channel.
 func New(cfg Config) *Server {
 	if cfg.Addr == "" {
-		cfg.Addr = ":8080"
+		cfg.Addr = "127.0.0.1:8080"
 	}
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = 1 << 20

@@ -198,7 +198,7 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				t.Fatalf("HTTP export = %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
 			}
 
-			initReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
+			initReq := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}`))
 			initReq.Header.Set("Content-Type", "application/json")
 			rec = httptest.NewRecorder()
 			h.ServeHTTP(rec, initReq)
@@ -207,7 +207,7 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 			}
 			sid := rec.Header().Get("Mcp-Session-Id")
 
-			mcpNoAuth := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","unknown":1}}}`))
+			mcpNoAuth := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","unknown":1}}}`))
 			mcpNoAuth.Header.Set("Content-Type", "application/json")
 			mcpNoAuth.Header.Set("Mcp-Session-Id", sid)
 			rec = httptest.NewRecorder()
@@ -216,7 +216,7 @@ func TestTransportsShareSingleExecutionEngine(t *testing.T) {
 				t.Fatalf("expected auth error before unknown field, got: %s", rec.Body)
 			}
 
-			mcpCall := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","reason":"audit"}}}`))
+			mcpCall := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"app_job_create","arguments":{"name":"sync","delay":"250ms","reason":"audit"}}}`))
 			mcpCall.Header.Set("Content-Type", "application/json")
 			mcpCall.Header.Set("Authorization", "bob")
 			mcpCall.Header.Set("Mcp-Session-Id", sid)

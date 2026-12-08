@@ -83,7 +83,7 @@ func TestRequireInitialize(t *testing.T) {
 }
 
 func TestOrigin(t *testing.T) {
-	h := httpServer(t, mcp.Config{AllowedOrigins: []string{"https://app.example.com", "http://Other.Example:8080"}})
+	h := httpServer(t, mcp.Config{AllowedHosts: []string{"api.example.com"}, AllowedOrigins: []string{"https://app.example.com", "http://Other.Example:8080"}})
 	for origin, want := range map[string]int{
 		"":                               200,
 		"http://localhost:3000":          200,
@@ -141,7 +141,7 @@ func TestBodyLimit(t *testing.T) {
 	if w := post(h, big); w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("big body = %d", w.Code)
 	}
-	r := httptest.NewRequest(http.MethodPost, "/mcp", io.NopCloser(errReader{}))
+	r := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", io.NopCloser(errReader{}))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
@@ -200,7 +200,7 @@ func TestContentType(t *testing.T) {
 		"application/json; charset=utf-8": http.StatusOK,
 		"application/vnd.example+json":    http.StatusOK,
 	} {
-		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		r := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 		if contentType != "" {
 			r.Header.Set("Content-Type", contentType)
 		}
@@ -209,5 +209,11 @@ func TestContentType(t *testing.T) {
 		if w.Code != want {
 			t.Errorf("Content-Type %q = %d, want %d", contentType, w.Code, want)
 		}
+	}
+}
+
+func TestZeroValueServerRejected(t *testing.T) {
+	if err := core.New(core.App{}, &mcp.Server{}).Build(); err == nil {
+		t.Fatal("Build accepted a zero-value MCP server")
 	}
 }

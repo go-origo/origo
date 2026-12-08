@@ -157,7 +157,7 @@ func TestConcurrentTransportCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := httptest.NewRecorder()
-	initReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(
+	initReq := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(
 		`{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}`))
 	initReq.Header.Set("Content-Type", "application/json")
 	handler.ServeHTTP(r, initReq)
@@ -184,7 +184,7 @@ func TestConcurrentTransportCalls(t *testing.T) {
 			}
 		case 1:
 			want.Channel = "mcp"
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/mcp", strings.NewReader(fmt.Sprintf(
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/mcp", strings.NewReader(fmt.Sprintf(
 				`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"work","arguments":{"name":%q}}}`, i, name)))
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Authorization", user)

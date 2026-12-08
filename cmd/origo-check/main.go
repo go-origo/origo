@@ -1,5 +1,6 @@
 // Command origo-check statically analyzes origo applications for unregistered
-// commands and unclosed registration chains.
+// commands and unclosed registration chains. It invokes the Go toolchain, so
+// run it on modules you trust, as you would with go build.
 package main
 
 import (

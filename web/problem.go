@@ -98,6 +98,7 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 		}
 	}
 	w.Header()["Content-Type"] = contentTypeProblem
+	w.Header()["X-Content-Type-Options"] = nosniffHeader
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }

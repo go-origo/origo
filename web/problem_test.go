@@ -34,6 +34,9 @@ func TestErrors(t *testing.T) {
 			if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
 				t.Errorf("Content-Type = %q", ct)
 			}
+			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
+				t.Errorf("X-Content-Type-Options = %q", got)
+			}
 			got := decode(t, rec)
 			if got["code"] != tc.code || got["detail"] != tc.detail || got["title"] != http.StatusText(tc.status) {
 				t.Errorf("problem = %v", got)

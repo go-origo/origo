@@ -213,6 +213,10 @@ func (src *source) decode(in reflect.Value, fields []fieldSource) error {
 			}
 			return &readError{err}
 		}
+		if ok && len(raw.Text) > 1 && (f.outside == "header" || f.outside == "cookie") {
+			bad = append(bad, FieldError{f.shown, "must have a single value"})
+			continue
+		}
 		if ok && f.set(fieldAt(in, f.field.singleIdx, f.field.index), raw) != nil {
 			bad = append(bad, FieldError{f.shown, f.want})
 		}

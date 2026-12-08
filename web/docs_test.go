@@ -34,6 +34,8 @@ func TestDocsDefaultSwaggerUI(t *testing.T) {
 		"<title>API Documentation</title>",
 		defaultSwaggerBundleURL,
 		defaultSwaggerCSSURL,
+		`integrity="` + defaultSwaggerBundleIntegrity + `" crossorigin="anonymous"`,
+		`integrity="` + defaultSwaggerCSSIntegrity + `" crossorigin="anonymous"`,
 		`url: "/openapi.json"`,
 		`<div id="swagger-ui"></div>`,
 	} {
