@@ -11,6 +11,7 @@ import (
 
 type ohaRun struct {
 	rps         float64
+	totalSec    float64
 	requests    uint64
 	errors      uint64
 	latency     latency
@@ -21,6 +22,7 @@ type ohaRun struct {
 func parseOha(data []byte, expectedStatus int) (ohaRun, error) {
 	var raw struct {
 		Summary struct {
+			Total          float64  `json:"total"`
 			Fastest        *float64 `json:"fastest"`
 			Average        *float64 `json:"average"`
 			Slowest        *float64 `json:"slowest"`
@@ -35,7 +37,7 @@ func parseOha(data []byte, expectedStatus int) (ohaRun, error) {
 		return ohaRun{}, fmt.Errorf("decode oha: %w", err)
 	}
 
-	result := ohaRun{rps: raw.Summary.RequestsPerSec}
+	result := ohaRun{rps: raw.Summary.RequestsPerSec, totalSec: raw.Summary.Total}
 	for _, count := range raw.StatusCodeDistribution {
 		result.requests += count
 	}

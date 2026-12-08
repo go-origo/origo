@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -80,7 +81,7 @@ type macroRun struct {
 func (cfg config) load(ctx context.Context, server *stressProcess, w workload, concurrency int, duration time.Duration) (ohaRun, error) {
 	ctx, cancel := context.WithTimeout(ctx, duration+15*time.Second)
 	defer cancel()
-	args := []string{"--no-tui", "--output-format", "json", "-z", duration.String(), "-w", "-c", strconv.Itoa(concurrency),
+	args := []string{"--no-tui", "--disable-compression", "--output-format", "json", "-z", duration.String(), "-w", "-c", strconv.Itoa(concurrency),
 		"-m", w.Method}
 	if w.RateQPS > 0 {
 		args = append(args, "-q", strconv.Itoa(w.RateQPS), "--latency-correction")
@@ -120,6 +121,59 @@ func (cfg config) measureRun(ctx context.Context, server *stressProcess, w workl
 
 func supportsWorkload(fw string, w workload) bool {
 	return w.Channel != "mcp" || fw == "origo"
+}
+
+var openLoadBaseIDs = []string{"http-get-param", "http-post-json"}
+
+func calibrateOpenLoadRate(fraction, closedMedianRPS float64) int {
+	return max(1, int(math.Round(fraction*closedMedianRPS)))
+}
+
+func calibratedOpenLoadWorkloads(baseCases []workload, measured []Scenario, frameworks []string, fraction float64) []workload {
+	if fraction <= 0 || len(frameworks) == 0 {
+		return nil
+	}
+	refFW := frameworks[0]
+	if slices.Contains(frameworks, "origo") {
+		refFW = "origo"
+	}
+	closedRPS := make(map[string]float64, len(openLoadBaseIDs))
+	for _, s := range measured {
+		if s.Framework == refFW && s.Mode == "closed" && slices.Contains(openLoadBaseIDs, s.ID) {
+			closedRPS[s.ID] = s.Throughput.RPS.Median
+		}
+	}
+	caseByID := make(map[string]workload, len(baseCases))
+	for _, w := range baseCases {
+		if w.Mode == "closed" {
+			caseByID[w.ID] = w
+		}
+	}
+	var out []workload
+	for _, id := range openLoadBaseIDs {
+		rps, ok := closedRPS[id]
+		if !ok || rps <= 0 {
+			continue
+		}
+		base, ok := caseByID[id]
+		if !ok {
+			continue
+		}
+		open := base
+		open.ID += "-open-load"
+		open.Title += fmt.Sprintf(" (open load %.0f%%)", fraction*100)
+		open.Mode = "open"
+		open.RateQPS = calibrateOpenLoadRate(fraction, rps)
+		for _, fw := range frameworks {
+			if !supportsWorkload(fw, open) {
+				continue
+			}
+			fwWorkload := open
+			fwWorkload.Framework = fw
+			out = append(out, fwWorkload)
+		}
+	}
+	return out
 }
 
 func (cfg config) scenario(ctx context.Context, binary string, w workload, concurrency, runs int, warmup, duration time.Duration, step, total int) (Scenario, error) {
@@ -248,25 +302,41 @@ func (cfg config) macro(ctx context.Context, report *BenchReport, binaries map[s
 	}
 
 	mainJobs := len(mainWorkloads)
+	openLoadJobs := 0
+	if cfg.openLoadFraction > 0 {
+		for _, id := range openLoadBaseIDs {
+			if cfg.filter.MatchString(id) {
+				openLoadJobs += len(cfg.frameworks)
+			}
+		}
+	}
 	scalingJobs := len(scalingWorkloads)
 	soakJobs := 0
 	if cfg.soak > 0 {
 		soakJobs = 1
 	}
-	totalJobs := mainJobs + scalingJobs + soakJobs
+	totalJobs := mainJobs + openLoadJobs + scalingJobs + soakJobs
 
-	est := time.Duration(mainJobs)*(cfg.warmup+time.Duration(cfg.runs)*cfg.duration) +
+	est := time.Duration(mainJobs+openLoadJobs)*(cfg.warmup+time.Duration(cfg.runs)*cfg.duration) +
 		time.Duration(scalingJobs)*(cfg.scalingWarmup+time.Duration(cfg.scalingRuns)*cfg.scalingDuration)
 	if cfg.soak > 0 {
 		est += cfg.warmup + cfg.soak
 	}
 	_, _ = fmt.Fprintf(os.Stderr, "==> Macro plan: %d scenario runs (%s warmup + %d × %s), %d scaling runs (%s warmup + %d × %s), estimated ~%s\n",
-		mainJobs, cfg.warmup, cfg.runs, cfg.duration,
+		mainJobs+openLoadJobs, cfg.warmup, cfg.runs, cfg.duration,
 		scalingJobs, cfg.scalingWarmup, cfg.scalingRuns, cfg.scalingDuration,
 		est.Round(time.Second))
 
 	step := 0
 	for _, fwWorkload := range mainWorkloads {
+		step++
+		result, err := cfg.scenario(ctx, binaries[fwWorkload.Framework], fwWorkload, cfg.concurrency, cfg.runs, cfg.warmup, cfg.duration, step, totalJobs)
+		if err != nil {
+			return err
+		}
+		report.Scenarios = append(report.Scenarios, result)
+	}
+	for _, fwWorkload := range calibratedOpenLoadWorkloads(cases, report.Scenarios, cfg.frameworks, cfg.openLoadFraction) {
 		step++
 		result, err := cfg.scenario(ctx, binaries[fwWorkload.Framework], fwWorkload, cfg.concurrency, cfg.runs, cfg.warmup, cfg.duration, step, totalJobs)
 		if err != nil {

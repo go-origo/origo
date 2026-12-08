@@ -58,9 +58,9 @@ type JobPage struct {
 
 // JobCreateIn is the request/response body for POST /jobs using benchsrv.Duration.
 type JobCreateIn struct {
-	Name     string   `json:"name" binding:"required,min=3,max=64"`
+	Name     string   `json:"name"`
 	Delay    Duration `json:"delay"`
-	Priority int      `json:"priority" binding:"gte=1,lte=5"`
+	Priority int      `json:"priority"`
 }
 
 // JobCreateStd is the request/response body for POST /jobs using stdlib

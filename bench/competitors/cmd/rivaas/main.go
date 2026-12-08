@@ -74,8 +74,18 @@ func newHandler() (http.Handler, error) {
 		_ = c.JSON(http.StatusOK, benchsrv.JobPage{ID: in.ID, Limit: in.Limit})
 	})
 	a.POST("/jobs", func(c *app.Context) {
+		body, release, status, err := benchsrv.ReadJSONBody(c.Response, c.Request, 1<<20)
+		if err != nil {
+			c.FailStatus(status, err)
+			return
+		}
+		defer release()
 		var in jobCreateIn
-		if err := c.Bind(&in); err != nil {
+		if err := benchsrv.DecodeJSONStrictV1(body, &in); err != nil {
+			c.FailStatus(http.StatusBadRequest, err)
+			return
+		}
+		if err := c.Validate(&in); err != nil {
 			failBind(c, err)
 			return
 		}
@@ -90,9 +100,15 @@ func newHandler() (http.Handler, error) {
 		_ = c.Data(http.StatusNotFound, "application/problem+json", body)
 	})
 	a.POST("/echo/large", func(c *app.Context) {
+		body, release, status, err := benchsrv.ReadJSONBody(c.Response, c.Request, 8<<20)
+		if err != nil {
+			c.FailStatus(status, err)
+			return
+		}
+		defer release()
 		var in benchsrv.LargePayload
-		if err := c.Bind(&in); err != nil {
-			failBind(c, err)
+		if err := benchsrv.DecodeJSONStrictV1(body, &in); err != nil {
+			c.FailStatus(http.StatusBadRequest, err)
 			return
 		}
 		_ = c.JSON(http.StatusOK, in)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -37,6 +38,7 @@ var frameworkSlugs = map[string]string{
 type config struct {
 	warmup, duration, scalingWarmup, scalingDuration, microTime, soak time.Duration
 	runs, concurrency, rate, scalingRuns                              int
+	openLoadFraction                                                  float64
 	microCount, startupRuns, gomaxprocs                               int
 	serverCPUs, loadCPUs, out                                         string
 	skipMicro, skipMacro                                              bool
@@ -44,6 +46,13 @@ type config struct {
 	scaling                                                           []int
 	scalingScenarios                                                  []string
 	frameworks                                                        []string
+}
+
+func validateOpenLoadFraction(f float64) error {
+	if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f >= 1 {
+		return fmt.Errorf("open-load-fraction must be 0 or between 0 and 1, got %v", f)
+	}
+	return nil
 }
 
 func parseFrameworks(spec string) ([]string, error) {
@@ -112,6 +121,7 @@ func parseConfig() (config, error) {
 	flag.IntVar(&cfg.runs, "runs", 3, "measured runs per scenario")
 	flag.IntVar(&cfg.concurrency, "concurrency", 64, "concurrent connections")
 	flag.IntVar(&cfg.rate, "rate", 5000, "fixed QPS for open-loop scenarios (0 disables them)")
+	flag.Float64Var(&cfg.openLoadFraction, "open-load-fraction", 0, "optional fraction (0 < f < 1) of closed-loop median RPS for calibrated open-load runs (0 disables)")
 	scaling := flag.String("scaling", "1,8,32,128,512", "scaling concurrency list (empty disables scaling)")
 	flag.DurationVar(&cfg.scalingWarmup, "scaling-warmup", time.Second, "discarded warmup before each scaling point")
 	flag.DurationVar(&cfg.scalingDuration, "scaling-duration", 2*time.Second, "duration of each measured scaling run")
@@ -138,6 +148,9 @@ func parseConfig() (config, error) {
 		cfg.rate < 0 || cfg.scalingDuration <= 0 || cfg.scalingRuns <= 0 || cfg.microCount <= 0 ||
 		cfg.microTime <= 0 || cfg.startupRuns <= 0 || cfg.gomaxprocs < 0 {
 		return cfg, fmt.Errorf("durations and counts must be positive unless the flag supports zero")
+	}
+	if err := validateOpenLoadFraction(cfg.openLoadFraction); err != nil {
+		return cfg, err
 	}
 	if cfg.skipMacro && cfg.soak > 0 {
 		return cfg, fmt.Errorf("-soak requires macrobenchmarks")

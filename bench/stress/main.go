@@ -23,6 +23,10 @@ type stressApp struct {
 	core.Core[stressApp]
 }
 
+type jobIDIn struct {
+	ID string `json:"id"`
+}
+
 type jobGetIn struct {
 	ID    string `json:"id"`
 	Limit int    `json:"limit" http:"query=limit"`
@@ -93,7 +97,7 @@ func newStressApp(addr string, onReady func(string)) *stressApp {
 		}
 		return items, nil
 	})
-	app.Resolver("job", func(_ context.Context, in jobGetIn) (string, core.NoErrors) {
+	app.Resolver("job", func(_ context.Context, in jobIDIn) (string, core.NoErrors) {
 		return strings.ToUpper(in.ID), nil
 	})
 	app.HTTP("GET /mw/{id}").With(countDepth).With(countDepth).With(countDepth).With(countDepth).With(countDepth).
@@ -115,7 +119,7 @@ func newStressApp(addr string, onReady func(string)) *stressApp {
 	app.HTTP("POST /jobs").Command(func(_ context.Context, in jobCreateIn) (jobCreateIn, core.NoErrors) {
 		return in, nil
 	})
-	app.HTTP("GET /errors/{id}").Command(func(_ context.Context, in jobGetIn) (core.NoOutput, core.Err[jobMissing]) {
+	app.HTTP("GET /errors/{id}").Command(func(_ context.Context, in jobIDIn) (core.NoOutput, core.Err[jobMissing]) {
 		return core.NoOutput{}, jobMissing{ID: in.ID}
 	})
 	app.MCP("job_create").Command(func(_ context.Context, in jobCreateIn) (jobCreateIn, core.NoErrors) {

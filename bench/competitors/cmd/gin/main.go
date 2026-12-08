@@ -18,7 +18,8 @@ import (
 )
 
 func countDepth(c *gin.Context) {
-	c.Set("depth", c.GetInt("depth")+1)
+	ctx := c.Request.Context()
+	c.Request = c.Request.WithContext(benchsrv.ContextWithDepth(ctx, benchsrv.DepthFromContext(ctx)+1))
 	c.Next()
 }
 
@@ -41,8 +42,14 @@ func newHandler(quiet bool) http.Handler {
 		c.JSON(http.StatusOK, benchsrv.JobPage{ID: c.Param("id"), Limit: limit})
 	})
 	r.POST("/jobs", func(c *gin.Context) {
+		body, release, status, err := benchsrv.ReadJSONBody(c.Writer, c.Request, 1<<20)
+		if err != nil {
+			c.JSON(status, gin.H{"error": err.Error()})
+			return
+		}
+		defer release()
 		var in benchsrv.JobCreateIn
-		if err := c.ShouldBindJSON(&in); err != nil {
+		if err := benchsrv.DecodeJSONStrictV1(body, &in); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -57,8 +64,14 @@ func newHandler(quiet bool) http.Handler {
 		c.Data(http.StatusNotFound, "application/problem+json", body)
 	})
 	r.POST("/echo/large", func(c *gin.Context) {
+		body, release, status, err := benchsrv.ReadJSONBody(c.Writer, c.Request, 8<<20)
+		if err != nil {
+			c.JSON(status, gin.H{"error": err.Error()})
+			return
+		}
+		defer release()
 		var in benchsrv.LargePayload
-		if err := c.ShouldBindJSON(&in); err != nil {
+		if err := benchsrv.DecodeJSONStrictV1(body, &in); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -79,7 +92,7 @@ func newHandler(quiet bool) http.Handler {
 	r.GET("/mw/:id", countDepth, countDepth, countDepth, countDepth, countDepth, func(c *gin.Context) {
 		c.JSON(http.StatusOK, benchsrv.MiddlewareResult{
 			Job:   strings.ToUpper(c.Param("id")),
-			Depth: c.GetInt("depth"),
+			Depth: benchsrv.DepthFromContext(c.Request.Context()),
 		})
 	})
 	return r

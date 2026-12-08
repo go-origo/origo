@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -23,7 +22,7 @@ func countDepth(next http.Handler) http.Handler {
 func newHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) {
-		benchsrv.WriteJSON(w, http.StatusOK, true)
+		benchsrv.WriteJSONPlain(w, http.StatusOK, true)
 	})
 	mux.HandleFunc("GET /jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		limit, err := benchsrv.ParseQueryInt(r.URL.Query().Get("limit"))
@@ -31,14 +30,15 @@ func newHandler() http.Handler {
 			benchsrv.WriteProblem(w, http.StatusBadRequest, map[string]string{"error": "invalid limit"})
 			return
 		}
-		benchsrv.WriteJSON(w, http.StatusOK, benchsrv.JobPage{ID: r.PathValue("id"), Limit: limit})
+		benchsrv.WriteJSONPlain(w, http.StatusOK, benchsrv.JobPage{ID: r.PathValue("id"), Limit: limit})
 	})
 	mux.HandleFunc("POST /jobs", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		body, release, status, err := benchsrv.ReadJSONBody(w, r, 1<<20)
 		if err != nil {
-			benchsrv.WriteProblem(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			benchsrv.WriteProblem(w, status, map[string]string{"error": err.Error()})
 			return
 		}
+		defer release()
 		var in benchsrv.JobCreateStd
 		if err := benchsrv.UnmarshalJSONStrict(body, &in); err != nil {
 			benchsrv.WriteProblem(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -54,17 +54,18 @@ func newHandler() http.Handler {
 		benchsrv.WriteProblem(w, http.StatusNotFound, benchsrv.NewJobMissingProblem(r.PathValue("id")))
 	})
 	mux.HandleFunc("POST /echo/large", func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+		body, release, status, err := benchsrv.ReadJSONBody(w, r, 8<<20)
 		if err != nil {
-			benchsrv.WriteProblem(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			benchsrv.WriteProblem(w, status, map[string]string{"error": err.Error()})
 			return
 		}
+		defer release()
 		var in benchsrv.LargePayload
-		if err := benchsrv.UnmarshalJSONStrict(body, &in); err != nil {
+		if err := benchsrv.UnmarshalJSONStrictPlain(body, &in); err != nil {
 			benchsrv.WriteProblem(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		benchsrv.WriteJSON(w, http.StatusOK, in)
+		benchsrv.WriteJSONPlain(w, http.StatusOK, in)
 	})
 	mux.HandleFunc("GET /list", func(w http.ResponseWriter, r *http.Request) {
 		n, err := benchsrv.ParseQueryInt(r.URL.Query().Get("n"))
@@ -76,11 +77,11 @@ func newHandler() http.Handler {
 			benchsrv.WriteProblem(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 			return
 		}
-		benchsrv.WriteJSON(w, http.StatusOK, benchsrv.MakeItems(n))
+		benchsrv.WriteJSONPlain(w, http.StatusOK, benchsrv.MakeItems(n))
 	})
 
 	mwHandler := countDepth(countDepth(countDepth(countDepth(countDepth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		benchsrv.WriteJSON(w, http.StatusOK, benchsrv.MiddlewareResult{
+		benchsrv.WriteJSONPlain(w, http.StatusOK, benchsrv.MiddlewareResult{
 			Job:   strings.ToUpper(r.PathValue("id")),
 			Depth: benchsrv.DepthFromContext(r.Context()),
 		})

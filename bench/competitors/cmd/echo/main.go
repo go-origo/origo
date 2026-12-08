@@ -4,7 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,10 +18,16 @@ import (
 	"github.com/go-origo/origo/bench/competitors/internal/benchsrv"
 )
 
+type jobMissingErr struct {
+	ID string
+}
+
+func (e *jobMissingErr) Error() string { return "job missing: " + e.ID }
+
 func countDepth(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c *echo.Context) error {
-		depth, _ := c.Get("depth").(int)
-		c.Set("depth", depth+1)
+		ctx := c.Request().Context()
+		c.SetRequest(c.Request().WithContext(benchsrv.ContextWithDepth(ctx, benchsrv.DepthFromContext(ctx)+1)))
 		return next(c)
 	}
 }
@@ -30,6 +36,15 @@ func newHandler(quiet bool) http.Handler {
 	e := echo.New()
 	if quiet {
 		e.Logger = slog.New(slog.DiscardHandler)
+	}
+	defaultErrHandler := echo.DefaultHTTPErrorHandler(false)
+	e.HTTPErrorHandler = func(c *echo.Context, err error) {
+		if missing, ok := errors.AsType[*jobMissingErr](err); ok {
+			body, _ := json.Marshal(benchsrv.NewJobMissingProblem(missing.ID))
+			_ = c.Blob(http.StatusNotFound, "application/problem+json", body)
+			return
+		}
+		defaultErrHandler(c, err)
 	}
 	e.GET("/ping", func(c *echo.Context) error {
 		return c.JSON(http.StatusOK, true)
@@ -42,8 +57,13 @@ func newHandler(quiet bool) http.Handler {
 		return c.JSON(http.StatusOK, benchsrv.JobPage{ID: c.Param("id"), Limit: limit})
 	})
 	e.POST("/jobs", func(c *echo.Context) error {
+		body, release, status, err := benchsrv.ReadJSONBody(c.Response(), c.Request(), 1<<20)
+		if err != nil {
+			return c.JSON(status, map[string]string{"error": err.Error()})
+		}
+		defer release()
 		var in benchsrv.JobCreateIn
-		if err := c.Bind(&in); err != nil {
+		if err := benchsrv.DecodeJSONStrictV1(body, &in); err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
 		if err := benchsrv.ValidateJobCreate(in.Name, time.Duration(in.Delay), in.Priority); err != nil {
@@ -52,12 +72,16 @@ func newHandler(quiet bool) http.Handler {
 		return c.JSON(http.StatusOK, in)
 	})
 	e.GET("/errors/:id", func(c *echo.Context) error {
-		body, _ := json.Marshal(benchsrv.NewJobMissingProblem(c.Param("id")))
-		return c.Blob(http.StatusNotFound, "application/problem+json", body)
+		return &jobMissingErr{ID: c.Param("id")}
 	})
 	e.POST("/echo/large", func(c *echo.Context) error {
+		body, release, status, err := benchsrv.ReadJSONBody(c.Response(), c.Request(), 8<<20)
+		if err != nil {
+			return c.JSON(status, map[string]string{"error": err.Error()})
+		}
+		defer release()
 		var in benchsrv.LargePayload
-		if err := c.Bind(&in); err != nil {
+		if err := benchsrv.DecodeJSONStrictV1(body, &in); err != nil {
 			return c.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
 		return c.JSON(http.StatusOK, in)
@@ -73,13 +97,11 @@ func newHandler(quiet bool) http.Handler {
 		return c.JSON(http.StatusOK, benchsrv.MakeItems(n))
 	})
 	e.GET("/mw/:id", func(c *echo.Context) error {
-		depth, _ := c.Get("depth").(int)
 		return c.JSON(http.StatusOK, benchsrv.MiddlewareResult{
 			Job:   strings.ToUpper(c.Param("id")),
-			Depth: depth,
+			Depth: benchsrv.DepthFromContext(c.Request().Context()),
 		})
 	}, countDepth, countDepth, countDepth, countDepth, countDepth)
-	_ = io.Discard
 	return e
 }
 

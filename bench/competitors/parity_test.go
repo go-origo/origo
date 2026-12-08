@@ -5,15 +5,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/textproto"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-var rivals = []string{"nethttp", "chi", "gin", "echo", "huma", "rivaas"}
+var rivals = []string{"origo", "nethttp", "chi", "gin", "echo", "huma", "rivaas"}
 
 func TestCompetitorContracts(t *testing.T) {
 	tmp := t.TempDir()
@@ -22,7 +26,12 @@ func TestCompetitorContracts(t *testing.T) {
 	for _, rival := range rivals {
 		t.Run(rival, func(t *testing.T) {
 			bin := filepath.Join(tmp, rival)
-			buildCmd := exec.Command("go", "build", "-o", bin, "./cmd/"+rival)
+			var buildCmd *exec.Cmd
+			if rival == "origo" {
+				buildCmd = exec.Command("go", "-C", "../..", "build", "-o", bin, "./bench/stress")
+			} else {
+				buildCmd = exec.Command("go", "build", "-o", bin, "./cmd/"+rival)
+			}
 			if out, err := buildCmd.CombinedOutput(); err != nil {
 				t.Fatalf("build %s: %v\n%s", rival, err, out)
 			}
@@ -182,7 +191,95 @@ func TestCompetitorContracts(t *testing.T) {
 				})
 			}
 
-			// 3. Metrics listener contract
+			// 3. Strictness checks
+			const overLimitPrefix = `{"name":"`
+			const overLimitSuffix = `","delay":"25ms","priority":3}`
+			overLimitBody := overLimitPrefix +
+				strings.Repeat("a", (1<<20)+64-len(overLimitPrefix)-len(overLimitSuffix)) +
+				overLimitSuffix
+			for _, strict := range []struct {
+				name        string
+				method      string
+				target      string
+				contentType string
+				body        string
+				wantCodes   []int
+			}{
+				{
+					name:        "unknown key on POST /jobs",
+					method:      http.MethodPost,
+					target:      "/jobs",
+					contentType: "application/json",
+					body:        `{"name":"alpha","delay":"25ms","priority":3,"extra":123}`,
+					wantCodes:   []int{http.StatusBadRequest, http.StatusUnprocessableEntity},
+				},
+				{
+					name:        "unknown key on POST /echo/large",
+					method:      http.MethodPost,
+					target:      "/echo/large",
+					contentType: "application/json",
+					body:        `{"items":[{"id":1,"name":"a"}],"extra":1}`,
+					wantCodes:   []int{http.StatusBadRequest, http.StatusUnprocessableEntity},
+				},
+				{
+					name:        "unknown key in item on POST /echo/large",
+					method:      http.MethodPost,
+					target:      "/echo/large",
+					contentType: "application/json",
+					body:        `{"items":[{"id":1,"name":"a","extra":1}]}`,
+					wantCodes:   []int{http.StatusBadRequest, http.StatusUnprocessableEntity},
+				},
+				{
+					name:        "trailing garbage on POST /jobs",
+					method:      http.MethodPost,
+					target:      "/jobs",
+					contentType: "application/json",
+					body:        `{"name":"alpha","delay":"25ms","priority":3} trailing`,
+					wantCodes:   []int{http.StatusBadRequest},
+				},
+				{
+					name:        "wrong content-type on POST /jobs",
+					method:      http.MethodPost,
+					target:      "/jobs",
+					contentType: "text/plain",
+					body:        `{"name":"alpha","delay":"25ms","priority":3}`,
+					wantCodes:   []int{http.StatusBadRequest, http.StatusUnsupportedMediaType},
+				},
+				{
+					name:        "body over 1 MiB on POST /jobs",
+					method:      http.MethodPost,
+					target:      "/jobs",
+					contentType: "application/json",
+					body:        overLimitBody,
+					wantCodes:   []int{http.StatusRequestEntityTooLarge},
+				},
+			} {
+				t.Run("strict_"+strict.name, func(t *testing.T) {
+					req, err := http.NewRequest(strict.method, baseURL+strict.target, strings.NewReader(strict.body))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if strict.contentType != "" {
+						req.Header.Set("Content-Type", strict.contentType)
+					}
+					resp, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					raw, _ := io.ReadAll(resp.Body)
+					_ = resp.Body.Close()
+					if !slices.Contains(strict.wantCodes, resp.StatusCode) {
+						t.Fatalf("%s: status = %d, want one of %v; body = %s", strict.name, resp.StatusCode, strict.wantCodes, string(raw))
+					}
+				})
+			}
+
+			// 4. Single-write / no-2KiB-chunking check on GET /list?n=1000
+			t.Run("list_single_write", func(t *testing.T) {
+				assertListSingleWrite(t, httpAddr)
+			})
+
+			// 5. Metrics listener contract
 			wantMetricKeys := []string{
 				"gomaxprocs",
 				"/gc/heap/allocs:bytes",
@@ -248,4 +345,51 @@ func assertReq(t *testing.T, client *http.Client, method, target, reqBody string
 		t.Fatalf("%s %s Content-Type = %q, want prefix %q", method, target, ct, wantCT)
 	}
 	check(t, string(raw))
+}
+
+func assertListSingleWrite(t *testing.T, addr string) {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	if _, err := io.WriteString(conn, "GET /list?n=1000 HTTP/1.1\r\nHost: "+addr+"\r\nConnection: close\r\n\r\n"); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	tp := textproto.NewReader(br)
+	statusLine, err := tp.ReadLine()
+	if err != nil {
+		t.Fatalf("read status line: %v", err)
+	}
+	if !strings.HasPrefix(statusLine, "HTTP/1.1 200") {
+		t.Fatalf("status line = %q, want HTTP/1.1 200", statusLine)
+	}
+	hdr, err := tp.ReadMIMEHeader()
+	if err != nil {
+		t.Fatalf("read headers: %v", err)
+	}
+	if clStr := hdr.Get("Content-Length"); clStr != "" {
+		cl, err := strconv.Atoi(clStr)
+		if err != nil || cl < 30000 {
+			t.Fatalf("Content-Length = %q (parsed %d, err %v), want >= 30000", clStr, cl, err)
+		}
+		return
+	}
+	if strings.Contains(strings.ToLower(hdr.Get("Transfer-Encoding")), "chunked") {
+		chunkLine, err := tp.ReadLine()
+		if err != nil {
+			t.Fatalf("read first chunk header: %v", err)
+		}
+		sizeHex, _, _ := strings.Cut(chunkLine, ";")
+		chunkSize, err := strconv.ParseInt(strings.TrimSpace(sizeHex), 16, 64)
+		if err != nil || chunkSize < 30000 {
+			t.Fatalf("first chunk size = %q (parsed %d, err %v), want >= 30000", chunkLine, chunkSize, err)
+		}
+		return
+	}
+	t.Fatalf("response had neither Content-Length >= 30000 nor chunked Transfer-Encoding: %v", hdr)
 }

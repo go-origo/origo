@@ -198,9 +198,13 @@ func resourceStats(report *Scenario, run macroRun) {
 	values := run.readings
 	first, last := values[0], values[len(values)-1]
 	user, system := secondsBetween(first, last)
+	elapsed := run.totalSec
+	if elapsed <= 0 {
+		elapsed = last.at.Sub(first.at).Seconds()
+	}
 	report.CPU = cpuUsage{
 		UserSec: user, SysSec: system,
-		CoresAvg: (user + system) / last.at.Sub(first.at).Seconds(),
+		CoresAvg: (user + system) / elapsed,
 		UsPerReq: (user + system) * 1e6 / float64(run.requests),
 	}
 	report.Memory = memoryUsage{
@@ -221,8 +225,13 @@ func resourceStats(report *Scenario, run macroRun) {
 		}
 		if i > 0 {
 			u, sys := secondsBetween(prev, s)
-			point.CPUCores = (u + sys) / s.at.Sub(prev.at).Seconds()
-			report.CPU.CoresMax = max(report.CPU.CoresMax, point.CPUCores)
+			dt := s.at.Sub(prev.at)
+			if dt > 0 {
+				point.CPUCores = (u + sys) / dt.Seconds()
+			}
+			if dt >= 50*time.Millisecond {
+				report.CPU.CoresMax = max(report.CPU.CoresMax, point.CPUCores)
+			}
 			for bucket, count := range pauseDelta(prev.goMetrics.Pauses, s.goMetrics.Pauses) {
 				for range count {
 					point.GCPauseUs = append(point.GCPauseUs, pauseUpperUs(s.goMetrics.Pauses, bucket))
@@ -235,5 +244,8 @@ func resourceStats(report *Scenario, run macroRun) {
 		report.FDs.Max = max(report.FDs.Max, s.fds)
 		report.Timeline = append(report.Timeline, point)
 		prev = s
+	}
+	if report.CPU.CoresMax == 0 && report.CPU.CoresAvg > 0 {
+		report.CPU.CoresMax = report.CPU.CoresAvg
 	}
 }
