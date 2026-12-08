@@ -197,3 +197,91 @@ func TestReservedErrorCodesRejected(t *testing.T) {
 	assertReservedCodeRejected[resBodyTooLarge](t, "body_too_large")
 	assertReservedCodeRejected[resUnsupportedBody](t, "unsupported_body")
 }
+
+type (
+	defaultErrWithLeadField struct {
+		ID int `json:"id"`
+		NotFound[defaultErrWithLeadField]
+	}
+	valOverrideErr struct {
+		NotFound[valOverrideErr]
+		Detail string `json:"detail_val"`
+	}
+	fastBodyErr struct {
+		NotFound[fastBodyErr]
+		Name  string `json:"name"`
+		Count int    `json:"count"`
+		Size  uint64 `json:"size"`
+		Flag  bool   `json:"flag"`
+	}
+	slowBodyErr struct {
+		NotFound[slowBodyErr]
+		Items []string `json:"items"`
+	}
+)
+
+func (e valOverrideErr) Error() string { return "val:" + e.Detail }
+
+func TestDefaultErrorDetectionAndWriteBodyFast(t *testing.T) {
+	eDef, err := declare(defaultErrWithLeadField{})
+	if err != nil || !eDef.defaultError {
+		t.Fatalf("defaultErrWithLeadField defaultError = %t, %v, want true", eDef != nil && eDef.defaultError, err)
+	}
+	eVal, err := declare(valOverrideErr{})
+	if err != nil || eVal.defaultError {
+		t.Fatalf("valOverrideErr defaultError = %t, %v, want false", eVal != nil && eVal.defaultError, err)
+	}
+
+	app := New(App{}, &testChannel{name: "http"})
+	app.HTTP("GET /val").Command(func(context.Context, NoInput) (NoOutput, Err[valOverrideErr]) {
+		return NoOutput{}, valOverrideErr{Detail: "custom"}
+	})
+	app.HTTP("GET /def").Command(func(context.Context, NoInput) (NoOutput, Err[defaultErrWithLeadField]) {
+		return NoOutput{}, defaultErrWithLeadField{ID: 7}
+	})
+	requireBuild(t, app)
+	cmds := app.Commands()
+	_, errVal := cmds[0].Run(channel.Key{}, context.Background(), "http", channel.Request{})
+	if pub, ok := errors.AsType[*Error](errVal); !ok || pub.Message != "val:custom" {
+		t.Fatalf("val override message = %#v", errVal)
+	}
+	_, errDef := cmds[1].Run(channel.Key{}, context.Background(), "http", channel.Request{})
+	if pub, ok := errors.AsType[*Error](errDef); !ok || pub.Message != "default err with lead field" {
+		t.Fatalf("default message = %#v", errDef)
+	}
+
+	eFast, err := declare(fastBodyErr{Name: "a\"b\n<c>", Count: -7, Size: 42, Flag: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fastBuf, slowBuf bytes.Buffer
+	fastBuf.WriteString(`{"x":1`)
+	if !eFast.WriteBodyFast(channel.Key{}, &fastBuf) {
+		t.Fatal("WriteBodyFast returned false for primitive body error")
+	}
+	fastBuf.WriteByte('}')
+
+	enc := jsontext.NewEncoder(&slowBuf)
+	_ = enc.WriteToken(jsontext.BeginObject)
+	_ = enc.WriteToken(jsontext.String("x"))
+	_ = enc.WriteToken(jsontext.Int(1))
+	if err := eFast.WriteBody(enc); err != nil {
+		t.Fatal(err)
+	}
+	_ = enc.WriteToken(jsontext.EndObject)
+	if fastBuf.String() != string(bytes.TrimSuffix(slowBuf.Bytes(), []byte("\n"))) {
+		t.Fatalf("WriteBodyFast = %q, WriteBody = %q", fastBuf.String(), slowBuf.String())
+	}
+
+	eSlow, err := declare(slowBodyErr{Items: []string{"a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dummy bytes.Buffer
+	if eSlow.WriteBodyFast(channel.Key{}, &dummy) {
+		t.Fatal("WriteBodyFast returned true for slice body error")
+	}
+	if eSlow.typ.fastBody || !eFast.typ.fastBody {
+		t.Fatalf("fastBody flags: slow=%t fast=%t", eSlow.typ.fastBody, eFast.typ.fastBody)
+	}
+}

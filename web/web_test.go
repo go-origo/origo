@@ -1,7 +1,9 @@
 package web
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -11,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -774,9 +777,9 @@ func TestExecServes(t *testing.T) {
 
 func TestBufferPool(t *testing.T) {
 	b := getBuffer()
-	b.Grow(128 << 10)
+	b.Grow(maxPooledBuffer * 2)
 	putBuffer(b)
-	if again := getBuffer(); again.Cap() > 64<<10 {
+	if again := getBuffer(); again.Cap() > maxPooledBuffer {
 		t.Errorf("a big buffer came back from the pool")
 	}
 }
@@ -974,7 +977,7 @@ func TestStaticRoutingAndMuxSemantics(t *testing.T) {
 	if srv.staticRoutes[methodIndex(http.MethodHead)]["/ping"] != srv.staticRoutes[methodIndex(http.MethodGet)]["/ping"] {
 		t.Fatal("GET /ping did not populate HEAD /ping in staticRoutes")
 	}
-	if srv.staticRoutes[methodIndex(http.MethodGet)]["/sub/item"] != nil {
+	if _, ok := srv.staticRoutes[methodIndex(http.MethodGet)]["/sub/item"]; ok {
 		t.Fatal("Mount(/sub/) did not drop overlapping static route /sub/item")
 	}
 
@@ -1163,7 +1166,7 @@ func TestBodyReadPathsAndLargeBody(t *testing.T) {
 	type bodyOnlyIn struct {
 		Name string `json:"name"`
 	}
-	app, _ := build(t, Config{MaxBodyBytes: 128 << 10}, func(app *API) {
+	app, _ := build(t, Config{MaxBodyBytes: 384 << 10}, func(app *API) {
 		app.WithHTTP(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 			if err := next(ctx); err != nil {
 				return err
@@ -1184,8 +1187,8 @@ func TestBodyReadPathsAndLargeBody(t *testing.T) {
 		t.Fatalf("retry body = %s", rec.Body.String())
 	}
 
-	// Large body (>64 KiB, <= MaxBodyBytes) with known Content-Length.
-	largeName := strings.Repeat("a", 80<<10)
+	// Large body (>256 KiB, <= MaxBodyBytes) with known Content-Length.
+	largeName := strings.Repeat("a", 300<<10)
 	largePayload := `{"name":"` + largeName + `"}`
 	bigRec := do(h, http.MethodPost, "/big", largePayload)
 	wantStatus(t, bigRec, http.StatusOK)
@@ -1193,26 +1196,37 @@ func TestBodyReadPathsAndLargeBody(t *testing.T) {
 		t.Fatalf("big body len = %s, want %d", bigRec.Body.String(), len(largeName))
 	}
 
-	// Large body with unknown Content-Length (-1) still obeys buffer pool cap <= 64 KiB.
+	// Large body with unknown Content-Length (-1) still obeys buffer pool cap <= 256 KiB.
 	chunkedReq := httptest.NewRequest(http.MethodPost, "/big", io.NopCloser(strings.NewReader(largePayload)))
 	chunkedReq.ContentLength = -1
 	chunkedReq.Header.Set("Content-Type", "application/json")
 	chunkedRec := httptest.NewRecorder()
 	h.ServeHTTP(chunkedRec, chunkedReq)
 	wantStatus(t, chunkedRec, http.StatusOK)
-	if buf := getBuffer(); buf.Cap() > 64<<10 {
+	if buf := getBuffer(); buf.Cap() > maxPooledBuffer {
 		putBuffer(buf)
-		t.Fatalf("pooled buffer exceeded 64 KiB cap: %d", buf.Cap())
+		t.Fatalf("pooled buffer exceeded 256 KiB cap: %d", buf.Cap())
 	} else {
 		putBuffer(buf)
 	}
 
 	// Oversized body (> MaxBodyBytes) with matching Content-Length returns 413 without OOM.
-	tooBigPayload := `{"name":"` + strings.Repeat("b", 130<<10) + `"}`
+	tooBigPayload := `{"name":"` + strings.Repeat("b", 400<<10) + `"}`
 	tooBigRec := do(h, http.MethodPost, "/big", tooBigPayload)
 	wantStatus(t, tooBigRec, http.StatusRequestEntityTooLarge)
 	if p := decode(t, tooBigRec); p["code"] != "body_too_large" {
 		t.Fatalf("problem = %v", p)
+	}
+
+	// Oversized body with unknown Content-Length (-1) also returns 413 via limitedBodyReader.
+	chunkedBigReq := httptest.NewRequest(http.MethodPost, "/big", io.NopCloser(strings.NewReader(tooBigPayload)))
+	chunkedBigReq.ContentLength = -1
+	chunkedBigReq.Header.Set("Content-Type", "application/json")
+	chunkedBigRec := httptest.NewRecorder()
+	h.ServeHTTP(chunkedBigRec, chunkedBigReq)
+	wantStatus(t, chunkedBigRec, http.StatusRequestEntityTooLarge)
+	if p := decode(t, chunkedBigRec); p["code"] != "body_too_large" {
+		t.Fatalf("chunked oversized problem = %v", p)
 	}
 }
 
@@ -1294,5 +1308,205 @@ func TestShardedInFlightCount(t *testing.T) {
 	wg.Wait()
 	if got := srv.inFlightCount(); got != 0 {
 		t.Fatalf("inFlightCount after completion = %d, want 0", got)
+	}
+}
+
+type (
+	fastProblemErr struct {
+		core.NotFound[fastProblemErr]
+		Item  string `json:"item"`
+		Count int    `json:"count"`
+		Size  uint   `json:"size"`
+		Flag  bool   `json:"flag"`
+	}
+	slowProblemErr struct {
+		core.NotFound[slowProblemErr]
+		Tags []string `json:"tags"`
+	}
+)
+
+func encodeProblemRef(t *testing.T, status int, code, detail string, pub *core.Error, data bool) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	enc := jsontext.NewEncoder(&buf, jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	if err := enc.WriteToken(jsontext.BeginObject); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProblemField(enc, "title", jsontext.String(http.StatusText(status))); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProblemField(enc, "status", jsontext.Int(int64(status))); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProblemField(enc, "code", jsontext.String(code)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeProblemField(enc, "detail", jsontext.String(detail)); err != nil {
+		t.Fatal(err)
+	}
+	if pub != nil && len(pub.Fields) > 0 {
+		if err := enc.WriteToken(jsontext.String("errors")); err != nil {
+			t.Fatal(err)
+		}
+		if err := channel.MarshalJSONEncode(enc, pub.Fields); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pub != nil && data {
+		if err := pub.WriteBody(enc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := enc.WriteToken(jsontext.EndObject); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestEncodeProblemFastMatchesEncoder(t *testing.T) {
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /fast").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[fastProblemErr]) {
+			return core.NoOutput{}, fastProblemErr{
+				Item:  "a\"b\\c\n\r\t\b\f\x00\x1f<>&\u2028café\xff🚀",
+				Count: -42,
+				Size:  99,
+				Flag:  true,
+			}
+		})
+		app.HTTP("GET /slow").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[slowProblemErr]) {
+			return core.NoOutput{}, slowProblemErr{Tags: []string{"x", "y"}}
+		})
+	})
+	cmds := app.Commands()
+	_, errFast := cmds[0].Run(channel.Key{}, context.Background(), "http", channel.Request{})
+	pubFast, ok := errors.AsType[*core.Error](errFast)
+	if !ok {
+		t.Fatalf("expected *core.Error, got %T", errFast)
+	}
+	_, errSlow := cmds[1].Run(channel.Key{}, context.Background(), "http", channel.Request{})
+	pubSlow, ok := errors.AsType[*core.Error](errSlow)
+	if !ok {
+		t.Fatalf("expected *core.Error, got %T", errSlow)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+		detail string
+		pub    *core.Error
+		data   bool
+		fast   bool
+	}{
+		{"plain", http.StatusNotFound, "not_found", "no route matches", nil, false, true},
+		{"special_chars", http.StatusBadRequest, "bad_code", `quote " slash \ ctrl ` + "\x00\x01\b\f\n\r\t\x1f" + ` html <>& js ` + "\u2028\u2029", nil, false, true},
+		{"unicode_and_invalid_utf8", http.StatusUnprocessableEntity, "utf8_err", "café 日本語 🚀 bad:\xff\xfe\x80", nil, false, true},
+		{"primitive_body", http.StatusNotFound, pubFast.Code, pubFast.Message, pubFast, true, true},
+		{"primitive_body_no_data", http.StatusNotFound, pubFast.Code, pubFast.Message, pubFast, false, true},
+		{"validation_fields_fallback", http.StatusBadRequest, "invalid_input", "the input is not valid", core.ChannelError(channel.Key{}, core.CategoryInvalid, "invalid_input", "the input is not valid", core.FieldError{Field: "name", Message: "is required"}), true, false},
+		{"slice_body_fallback", http.StatusNotFound, pubSlow.Code, pubSlow.Message, pubSlow, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var fastBuf bytes.Buffer
+			gotFast := encodeProblemFast(&fastBuf, tc.status, tc.code, tc.detail, tc.pub, tc.data)
+			if gotFast != tc.fast {
+				t.Fatalf("encodeProblemFast = %t, want %t", gotFast, tc.fast)
+			}
+			want := encodeProblemRef(t, tc.status, tc.code, tc.detail, tc.pub, tc.data)
+			if tc.fast {
+				if !bytes.Equal(fastBuf.Bytes(), want) {
+					t.Fatalf("fast = %q\nwant = %q", fastBuf.Bytes(), want)
+				}
+			}
+			var encBuf bytes.Buffer
+			if err := encodeProblem(&encBuf, tc.status, tc.code, tc.detail, tc.pub, tc.data); err != nil {
+				t.Fatalf("encodeProblem: %v", err)
+			}
+			if !bytes.Equal(encBuf.Bytes(), want) {
+				t.Fatalf("encodeProblem = %q\nwant          = %q", encBuf.Bytes(), want)
+			}
+		})
+	}
+}
+
+func TestReplyBoolAndLargeContentLength(t *testing.T) {
+	large := strings.Repeat("a", 5000)
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /true").Command(func(context.Context, core.NoInput) (bool, core.NoErrors) { return true, nil })
+		app.HTTP("GET /false").Command(func(context.Context, core.NoInput) (bool, core.NoErrors) { return false, nil })
+		app.HTTP("GET /ptr-true").Command(func(context.Context, core.NoInput) (*bool, core.NoErrors) {
+			v := true
+			return &v, nil
+		})
+		app.HTTP("GET /ptr-nil").Command(func(context.Context, core.NoInput) (*bool, core.NoErrors) { return nil, nil })
+		app.HTTP("GET /large").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return large, nil })
+	})
+	h := handler(t, app)
+	for _, tc := range []struct {
+		path, want string
+	}{
+		{"/true", "true"},
+		{"/false", "false"},
+		{"/ptr-true", "true"},
+		{"/ptr-nil", "null"},
+	} {
+		rec := do(h, http.MethodGet, tc.path, "")
+		wantStatus(t, rec, http.StatusOK)
+		if rec.Body.String() != tc.want || rec.Header().Get("Content-Type") != "application/json" {
+			t.Fatalf("%s = %q (%q), want %q", tc.path, rec.Body.String(), rec.Header().Get("Content-Type"), tc.want)
+		}
+	}
+	rec := do(h, http.MethodGet, "/large", "")
+	wantStatus(t, rec, http.StatusOK)
+	if got, want := rec.Header().Get("Content-Length"), strconv.Itoa(len(large)+2); got != want {
+		t.Fatalf("Content-Length = %q, want %q", got, want)
+	}
+}
+
+func TestScanSingleQueryAndCleanPath(t *testing.T) {
+	for _, tc := range []struct {
+		raw, name, want string
+		found, ok       bool
+	}{
+		{"", "a", "", false, true},
+		{"a=1&b=2", "a", "1", true, true},
+		{"a=1&b=2", "b", "2", true, true},
+		{"a=1&b=2", "c", "", false, true},
+		{"a=1=2&&b=", "a", "1=2", true, true},
+		{"a=1&b=2&", "b", "2", true, true},
+		{"a=1&a=2", "a", "", false, false},
+		{"a=1;b=2", "a", "", false, false},
+		{"a=1&b=2;3", "a", "", false, false},
+		{"a=1%202", "a", "", false, false},
+		{"a=1+2", "a", "", false, false},
+		{"a=1&b=2%203", "a", "1", true, true},
+		{"a%20=1&b=2", "b", "", false, false},
+		{"a+b=1&b=2", "b", "", false, false},
+		{strings.Repeat("x=1&", 1001) + "a=2", "a", "", false, false},
+	} {
+		val, found, ok := scanSingleQuery(tc.raw, tc.name)
+		if val != tc.want || found != tc.found || ok != tc.ok {
+			t.Errorf("scanSingleQuery(%q, %q) = (%q, %t, %t), want (%q, %t, %t)",
+				tc.raw, tc.name, val, found, ok, tc.want, tc.found, tc.ok)
+		}
+	}
+	for _, tc := range []struct {
+		p    string
+		want bool
+	}{
+		{"", false},
+		{"a", false},
+		{"/", true},
+		{"/a/b.json", true},
+		{"//a", false},
+		{"/a//b", false},
+		{"/.", false},
+		{"/a/..", false},
+		{"/a/.hidden", false},
+		{"/a%20b", false},
+	} {
+		if got := isCleanPath(tc.p); got != tc.want {
+			t.Errorf("isCleanPath(%q) = %t, want %t", tc.p, got, tc.want)
+		}
 	}
 }

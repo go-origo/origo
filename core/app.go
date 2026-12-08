@@ -365,6 +365,7 @@ type middleware struct {
 	in      reflect.Type
 	input   *inputPlan
 	errs    []Failure
+	inPool  atomic.Pointer[sync.Pool]
 	run     func(context.Context, *call, Next) error
 }
 
@@ -382,8 +383,24 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 	mw.run = func(ctx context.Context, c *call, next Next) error {
 		var in I
 		if mw.input != nil && !mw.input.isEmpty {
-			if err := c.fill(ctx, &in, mw.input); err != nil {
-				return err
+			if mw.input.poolSafe {
+				p, slot := getInputSlot[I](&mw.inPool)
+				err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, mw.input)
+				if err == nil {
+					in = slot.val
+				}
+				var zeroIn I
+				slot.val = zeroIn
+				p.Put(slot)
+				if err != nil {
+					return err
+				}
+			} else {
+				var slowIn I
+				if err := c.fill(ctx, &slowIn, mw.input); err != nil {
+					return err
+				}
+				in = slowIn
 			}
 		}
 		// The local assignment preserves the interface identity on Go 1.27.4.
@@ -519,12 +536,13 @@ type resolverKey struct {
 }
 
 type resolver struct {
-	key   resolverKey
-	at    string
-	in    reflect.Type
-	input *inputPlan
-	errs  []Failure
-	run   func(context.Context, *call) (reflect.Value, error)
+	key    resolverKey
+	at     string
+	in     reflect.Type
+	input  *inputPlan
+	errs   []Failure
+	inPool atomic.Pointer[sync.Pool]
+	run    func(context.Context, *call) (reflect.Value, error)
 }
 
 // Resolver registers a function for an ext field with the given name and output type.
@@ -548,8 +566,24 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 	r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
 		var in I
 		if r.input != nil && !r.input.isEmpty {
-			if err := c.fill(ctx, &in, r.input); err != nil {
-				return reflect.Value{}, err
+			if r.input.poolSafe {
+				p, slot := getInputSlot[I](&r.inPool)
+				err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, r.input)
+				if err == nil {
+					in = slot.val
+				}
+				var zeroIn I
+				slot.val = zeroIn
+				p.Put(slot)
+				if err != nil {
+					return reflect.Value{}, err
+				}
+			} else {
+				var slowIn I
+				if err := c.fill(ctx, &slowIn, r.input); err != nil {
+					return reflect.Value{}, err
+				}
+				in = slowIn
 			}
 		}
 		v, err := f(ctx, in)
@@ -866,7 +900,8 @@ func (s *shared) validateBuild() error {
 		}
 	}
 	for _, r := range s.resolverList {
-		p := plan{s: s}
+		var v View
+		p := plan{s: s, view: &v}
 		if err := p.resolver(r); err != nil {
 			errs = append(errs, fmt.Errorf("%s: resolver %q: %w", r.at, r.key.ext, err))
 		}

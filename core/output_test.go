@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"net/http"
 	"reflect"
 	"slices"
@@ -73,5 +74,63 @@ func TestOutputPlanRejections(t *testing.T) {
 	err := app.Build()
 	for _, want := range []string{"embed output fields by value", "Secret has no tag", "cannot be written as HTTP header", `"Retry-After"`, "tags of a reply inside"} {
 		requireError(t, err, want)
+	}
+}
+
+type ptrOnlyJSON struct{ V int }
+
+func (p *ptrOnlyJSON) MarshalJSON() ([]byte, error) { return []byte(`"ptr"`), nil }
+
+type ptrOnlyJSONTo struct{ V int }
+
+func (p *ptrOnlyJSONTo) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return enc.WriteToken(jsontext.String("ptrTo"))
+}
+
+type ptrOnlyText struct{ V int }
+
+func (p *ptrOnlyText) MarshalText() ([]byte, error) { return []byte("txt"), nil }
+
+type valJSON struct{ V int }
+
+func (v valJSON) MarshalJSON() ([]byte, error) { return []byte(`"val"`), nil }
+
+func TestOutputCanPtr(t *testing.T) {
+	type withPtrField struct {
+		A ptrOnlyJSON `json:"a"`
+	}
+	type withPtrToArr struct {
+		A [2]ptrOnlyJSONTo `json:"a"`
+	}
+	type withPtrText struct {
+		A ptrOnlyText `json:"a"`
+	}
+	type withValJSON struct {
+		A valJSON `json:"a"`
+	}
+	type withSlicePtrOnly struct {
+		A []ptrOnlyJSON `json:"a"`
+	}
+	for _, tc := range []struct {
+		name string
+		typ  reflect.Type
+		want bool
+	}{
+		{"plain_struct", reflect.TypeFor[TestPayload](), true},
+		{"bool", reflect.TypeFor[bool](), true},
+		{"val_marshaler", reflect.TypeFor[withValJSON](), true},
+		{"slice_of_ptr_marshaler", reflect.TypeFor[withSlicePtrOnly](), true},
+		{"no_output", reflect.TypeFor[NoOutput](), false},
+		{"pointer", reflect.TypeFor[*TestPayload](), false},
+		{"interface", reflect.TypeFor[any](), false},
+		{"ptr_json", reflect.TypeFor[ptrOnlyJSON](), false},
+		{"struct_ptr_json", reflect.TypeFor[withPtrField](), false},
+		{"array_ptr_jsonto", reflect.TypeFor[withPtrToArr](), false},
+		{"struct_ptr_text", reflect.TypeFor[withPtrText](), false},
+	} {
+		out := readOutputType(tc.typ)
+		if out.canPtr != tc.want {
+			t.Errorf("%s: canPtr = %t, want %t", tc.name, out.canPtr, tc.want)
+		}
 	}
 }

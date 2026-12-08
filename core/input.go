@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-origo/origo/internal/channel"
@@ -288,6 +289,8 @@ type inputPlan struct {
 	hasValidate    bool
 	isEmpty        bool
 	directJSON     bool
+	noDuration     bool
+	poolSafe       bool
 }
 
 func channelIndex(ch string) int {
@@ -350,14 +353,21 @@ type fieldSource struct {
 	setSingle       singleSetter
 }
 
+var (
+	inTransformerT = reflect.TypeFor[inTransformer]()
+	inValidatorT   = reflect.TypeFor[inValidator]()
+	cliConfirmerT  = reflect.TypeFor[cliConfirmer]()
+)
+
 func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
 	info := inputInfo(t)
+	ptrT := reflect.PointerTo(t)
 	p := &inputPlan{
 		typ:            t,
 		fields:         info.fields,
 		channels:       make(map[string]inputChannel, 1+len(channel.Names)),
-		hasInTransform: reflect.PointerTo(t).Implements(reflect.TypeFor[inTransformer]()),
-		hasValidate:    reflect.PointerTo(t).Implements(reflect.TypeFor[inValidator]()),
+		hasInTransform: ptrT.Implements(inTransformerT),
+		hasValidate:    ptrT.Implements(inValidatorT),
 	}
 	errs := []error{info.err}
 	for _, embedded := range info.embedded {
@@ -398,8 +408,89 @@ func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
 	p.directJSON = noErrors && len(p.resolvers) == 0 && len(p.fields) > 0 && isDirectJSONStruct(t)
 	if p.directJSON {
 		p.fieldSet = NewFieldSet(p.fields)
+		p.noDuration = !containsDurationOrInterface(t, nil)
 	}
+	p.poolSafe = !p.isEmpty && !p.hasInTransform && !p.hasValidate &&
+		!hasCustomUnmarshaler(t, nil) &&
+		!ptrT.Implements(cliConfirmerT)
 	return p, errors.Join(errs...)
+}
+
+func hasCustomUnmarshaler(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if t.Kind() == reflect.Interface {
+		return true
+	}
+	if isUnnamedPrimitive(t) {
+		return false
+	}
+	if seen != nil && seen[t] {
+		return false
+	}
+	if reads(t) {
+		return true
+	}
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array:
+		if isUnnamedPrimitive(t.Elem()) {
+			return false
+		}
+		if seen == nil {
+			seen = map[reflect.Type]bool{}
+		}
+		seen[t] = true
+		return hasCustomUnmarshaler(t.Elem(), seen)
+	case reflect.Map:
+		if isUnnamedPrimitive(t.Key()) && isUnnamedPrimitive(t.Elem()) {
+			return false
+		}
+		if seen == nil {
+			seen = map[reflect.Type]bool{}
+		}
+		seen[t] = true
+		return hasCustomUnmarshaler(t.Key(), seen) || hasCustomUnmarshaler(t.Elem(), seen)
+	case reflect.Struct:
+		for f := range t.Fields() {
+			if isUnnamedPrimitive(f.Type) {
+				continue
+			}
+			if f.Type.Kind() == reflect.Interface {
+				return true
+			}
+			if seen == nil {
+				seen = map[reflect.Type]bool{}
+				seen[t] = true
+			}
+			if hasCustomUnmarshaler(f.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+type inputSlot[I any] struct {
+	val I
+	rv  reflect.Value
+	ptr any
+}
+
+func getInputSlot[I any](ap *atomic.Pointer[sync.Pool]) (*sync.Pool, *inputSlot[I]) {
+	p := ap.Load()
+	if p == nil {
+		fresh := &sync.Pool{}
+		if ap.CompareAndSwap(nil, fresh) {
+			p = fresh
+		} else {
+			p = ap.Load()
+		}
+	}
+	if raw := p.Get(); raw != nil {
+		return p, raw.(*inputSlot[I])
+	}
+	s := new(inputSlot[I])
+	s.rv = reflect.ValueOf(&s.val).Elem()
+	s.ptr = &s.val
+	return p, s
 }
 
 func isDirectJSONStruct(t reflect.Type) bool {
@@ -524,7 +615,10 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 	if plan.isEmpty {
 		return nil
 	}
-	v := reflect.ValueOf(in).Elem()
+	return fillInputValue(ctx, src, c, in, reflect.ValueOf(in).Elem(), plan)
+}
+
+func fillInputValue(ctx context.Context, src source, c *call, in any, v reflect.Value, plan *inputPlan) error {
 	ch := plan.channel(src.channel)
 	var inlineResolved [4]reflect.Value
 	var resolved []reflect.Value
@@ -549,12 +643,12 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 	} else {
 		if src.own.IsValid() {
 			var copies []fieldCopy
-			if c != nil {
-				copies = c.copies[plan.typ]
+			if c != nil && c.view != nil {
+				copies = c.view.copies[plan.typ]
 			}
 			src.fromCall(ctx, v, copies)
 		} else if src.directBody && plan.directJSON && src.req.ReadBody != nil {
-			if err := src.decodeDirectJSON(v, in, ch.sources, plan.fieldSet); err != nil {
+			if err := src.decodeDirectJSON(v, in, ch.sources, plan); err != nil {
 				return err
 			}
 		} else if err := src.decode(v, ch.sources); err != nil {
@@ -581,7 +675,7 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 	return nil
 }
 
-func (src *source) decodeDirectJSON(v reflect.Value, in any, fields []fieldSource, set *FieldSet) error {
+func (src *source) decodeDirectJSON(v reflect.Value, in any, fields []fieldSource, plan *inputPlan) error {
 	data, err := src.req.ReadBody()
 	if err != nil {
 		if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
@@ -596,9 +690,15 @@ func (src *source) decodeDirectJSON(v reflect.Value, in any, fields []fieldSourc
 	if trimmed[0] != '{' {
 		return invalidJSONObject()
 	}
-	if err := channel.UnmarshalJSONStrict(trimmed, in); err != nil {
+	var unmarshalErr error
+	if plan.noDuration {
+		unmarshalErr = channel.UnmarshalJSONStrictPlain(trimmed, in)
+	} else {
+		unmarshalErr = channel.UnmarshalJSONStrict(trimmed, in)
+	}
+	if unmarshalErr != nil {
 		v.SetZero()
-		read, readErr := ReadJSONSet(channel.Key{}, trimmed, set)
+		read, readErr := ReadJSONSet(channel.Key{}, trimmed, plan.fieldSet)
 		if readErr != nil {
 			if bad, ok := errors.AsType[*Error](readErr); ok && bad != nil && bad.builtin {
 				return readErr

@@ -74,26 +74,32 @@ type paddedCounter struct {
 	_ [56]byte
 }
 
+type staticRoute struct {
+	ep *endpoint
+	h  http.Handler
+}
+
 // Server is the HTTP channel. Pass it to core.New.
 type Server struct {
-	cfg           Config
-	attached      atomic.Bool
-	mux           *http.ServeMux
-	staticRoutes  [7]map[string]http.Handler
-	paramRoutes   [7]*routeNode
-	disableParam  [7]bool
-	mountExact    map[string]bool
-	mountSubtrees []string
-	handler       http.Handler
-	spec          []byte
-	paths         map[string]string
-	inFlight      [64]paddedCounter
-	routeCount    int
-	openAPIRoute  string
-	docsRoute     string
-	mounts        []mountedRoute
-	drainers      []channel.HTTPDrainer
-	channels      []string
+	cfg               Config
+	attached          atomic.Bool
+	mux               *http.ServeMux
+	staticRoutes      [7]map[string]staticRoute
+	paramRoutes       [7]*routeNode
+	disableParam      [7]bool
+	paramMountOverlap [7]bool
+	mountExact        map[string]bool
+	mountSubtrees     []string
+	handler           http.Handler
+	spec              []byte
+	paths             map[string]string
+	inFlight          [64]paddedCounter
+	routeCount        int
+	openAPIRoute      string
+	docsRoute         string
+	mounts            []mountedRoute
+	drainers          []channel.HTTPDrainer
+	channels          []string
 }
 
 // New returns the HTTP channel.
@@ -196,6 +202,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return errors.New("web: this Server is already attached to an app; call web.New for each app")
 	}
 	s.mux = http.NewServeMux()
+	s.paramMountOverlap = [7]bool{}
 	s.mountExact = nil
 	s.mountSubtrees = nil
 	s.paths = map[string]string{}
@@ -290,7 +297,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 }
 
 func (s *Server) addStaticRoute(method, path string, h http.Handler) {
-	if strings.ContainsAny(path, "{%") {
+	if !isCleanPath(path) || strings.Contains(path, "{") {
 		s.disableParamFor(method)
 		return
 	}
@@ -299,12 +306,20 @@ func (s *Server) addStaticRoute(method, path string, h http.Handler) {
 		return
 	}
 	if s.staticRoutes[idx] == nil {
-		s.staticRoutes[idx] = map[string]http.Handler{}
+		s.staticRoutes[idx] = map[string]staticRoute{}
 	}
-	s.staticRoutes[idx][path] = h
+	var sr staticRoute
+	if ep, ok := h.(*endpoint); ok && ep.raw == nil {
+		sr.ep = ep
+	} else {
+		sr.h = h
+	}
+	s.staticRoutes[idx][path] = sr
 	const headIdx = 1
-	if method == http.MethodGet && s.staticRoutes[headIdx][path] == nil {
-		s.addStaticRoute(http.MethodHead, path, h)
+	if method == http.MethodGet {
+		if _, exists := s.staticRoutes[headIdx][path]; !exists {
+			s.addStaticRoute(http.MethodHead, path, h)
+		}
 	}
 }
 
@@ -363,10 +378,34 @@ func methodIndex(method string) int {
 }
 
 func isCleanPath(p string) bool {
-	return p != "" && p[0] == '/' &&
-		!strings.Contains(p, "//") &&
-		!strings.Contains(p, "/.") &&
-		strings.IndexByte(p, '%') < 0
+	if p == "" || p[0] != '/' {
+		return false
+	}
+	prevSlash := true
+	for i := 1; i < len(p); i++ {
+		c := p[i]
+		if c == '%' {
+			return false
+		}
+		if prevSlash && (c == '/' || c == '.') {
+			return false
+		}
+		prevSlash = c == '/'
+	}
+	return true
+}
+
+func requestURIHasPercent(uri string) bool {
+	for i := range len(uri) {
+		c := uri[i]
+		if c == '?' {
+			return false
+		}
+		if c == '%' {
+			return true
+		}
+	}
+	return false
 }
 
 // route serves static and single-segment parameter routes directly and falls back to the mux via a pooled probeWriter
@@ -376,21 +415,23 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.mux.ServeHTTP(w, r)
 		return
 	}
-	if r.URL != nil && (r.URL.RawPath == "" || r.URL.RawPath == r.URL.Path) && isCleanPath(r.URL.Path) {
+	if r.URL != nil && (r.URL.RawPath == "" || r.URL.RawPath == r.URL.Path) {
 		if idx := methodIndex(r.Method); idx >= 0 {
-			if h := s.staticRoutes[idx][r.URL.Path]; h != nil {
-				h.ServeHTTP(w, r)
+			if sr, ok := s.staticRoutes[idx][r.URL.Path]; ok {
+				if sr.ep != nil {
+					sr.ep.serveMatched(w, r, nil)
+				} else {
+					sr.h.ServeHTTP(w, r)
+				}
 				return
 			}
-			if root := s.paramRoutes[idx]; root != nil && !s.disableParam[idx] && !s.matchesMount(r.URL.Path) {
-				// Canonical escapes such as %20 leave URL.RawPath empty.
-				target, _, _ := strings.Cut(r.RequestURI, "?")
-				if strings.IndexByte(target, '%') < 0 {
-					var vals [maxFastParams]string
-					if ep, n := root.match(r.URL.Path, &vals); ep != nil {
-						ep.serveMatched(w, r, vals[:n])
-						return
-					}
+			if root := s.paramRoutes[idx]; root != nil && !s.disableParam[idx] && isCleanPath(r.URL.Path) &&
+				(!s.paramMountOverlap[idx] || !s.matchesMount(r.URL.Path)) &&
+				!requestURIHasPercent(r.RequestURI) {
+				var vals [maxFastParams]string
+				if ep, n := root.match(r.URL.Path, &vals); ep != nil {
+					ep.serveMatched(w, r, vals[:n])
+					return
 				}
 			}
 		}
@@ -614,6 +655,25 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 		if d, ok := m.(channel.HTTPDrainer); ok {
 			s.drainers = append(s.drainers, d)
 		}
+	}
+	var vals [maxFastParams]string
+	for idx, root := range s.paramRoutes {
+		if root == nil {
+			s.paramMountOverlap[idx] = false
+			continue
+		}
+		overlap := len(s.mountSubtrees) > 0
+		if !overlap {
+			for p := range s.mountExact {
+				if p != "" && p[0] == '/' {
+					if ep, _ := root.match(p, &vals); ep != nil {
+						overlap = true
+						break
+					}
+				}
+			}
+		}
+		s.paramMountOverlap[idx] = overlap
 	}
 	return errors.Join(errs...)
 }
@@ -901,6 +961,32 @@ func (s *headerSink) close() {
 	s.mu.Unlock()
 }
 
+type limitedBodyReader struct {
+	r        io.Reader
+	rem      int64
+	overflow bool
+}
+
+func (l *limitedBodyReader) Read(p []byte) (int, error) {
+	if l.overflow {
+		return 0, io.EOF
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if int64(len(p))-1 > l.rem {
+		p = p[:l.rem+1]
+	}
+	n, err := l.r.Read(p)
+	if int64(n) > l.rem {
+		l.rem = 0
+		l.overflow = true
+		return 0, io.EOF
+	}
+	l.rem -= int64(n)
+	return n, err
+}
+
 type request struct {
 	e             *endpoint
 	w             http.ResponseWriter
@@ -914,6 +1000,7 @@ type request struct {
 	rawBodyRead   bool
 	bodyErr       error
 	bodyRead      bool
+	limitReader   limitedBodyReader
 	paramVals     [maxFastParams]string
 	paramCount    int
 	hasFastParams bool
@@ -957,6 +1044,7 @@ func putRequest(q *request) {
 	q.rawBodyRead = false
 	q.bodyErr = nil
 	q.bodyRead = false
+	q.limitReader = limitedBodyReader{}
 	clear(q.paramVals[:q.paramCount])
 	q.paramCount = 0
 	q.hasFastParams = false
@@ -1052,42 +1140,54 @@ func (q *request) outside(kind, name string) ([]string, bool) {
 }
 
 func scanSingleQuery(rawQuery, name string) (val string, found bool, ok bool) {
-	if rawQuery == "" {
+	n := len(rawQuery)
+	if n == 0 {
 		return "", false, true
 	}
-	if strings.IndexByte(rawQuery, ';') >= 0 {
-		return "", false, false
-	}
-	rest := rawQuery
 	count := 0
-	for rest != "" {
+	for i := 0; i < n; {
 		count++
 		if count > 1000 {
 			return "", false, false
 		}
-		var pair string
-		if i := strings.IndexByte(rest, '&'); i >= 0 {
-			pair, rest = rest[:i], rest[i+1:]
-		} else {
-			pair, rest = rest, ""
+		start := i
+		eq := -1
+		valEsc := false
+		for i < n {
+			c := rawQuery[i]
+			if c == '&' {
+				break
+			}
+			switch c {
+			case ';':
+				return "", false, false
+			case '=':
+				if eq < 0 {
+					eq = i
+				}
+			case '%', '+':
+				if eq < 0 {
+					return "", false, false
+				}
+				valEsc = true
+			}
+			i++
 		}
-		if pair == "" {
+		end := i
+		if i < n {
+			i++
+		}
+		if start == end {
 			continue
 		}
 		var k, v string
-		if eq := strings.IndexByte(pair, '='); eq >= 0 {
-			k, v = pair[:eq], pair[eq+1:]
+		if eq >= 0 {
+			k, v = rawQuery[start:eq], rawQuery[eq+1:end]
 		} else {
-			k = pair
-		}
-		if strings.IndexByte(k, '%') >= 0 || strings.IndexByte(k, '+') >= 0 {
-			return "", false, false
+			k = rawQuery[start:end]
 		}
 		if k == name {
-			if found {
-				return "", false, false
-			}
-			if strings.IndexByte(v, '%') >= 0 || strings.IndexByte(v, '+') >= 0 {
+			if found || valEsc {
 				return "", false, false
 			}
 			val = v
@@ -1141,28 +1241,45 @@ func (q *request) readRawBody() ([]byte, error) {
 	return q.rawBody, q.bodyErr
 }
 
+const maxPooledBuffer = 256 << 10
+
 func (q *request) loadBody() ([]byte, error) {
 	// A missing type is refused too: browsers send cross-site bodies without one, no preflight.
-	ct := q.r.Header.Get("Content-Type")
+	var ct string
+	if v := q.r.Header["Content-Type"]; len(v) > 0 {
+		ct = v[0]
+	}
 	if ct != "application/json" {
 		if kind, _, _ := mime.ParseMediaType(ct); kind != "application/json" && !strings.HasSuffix(kind, "+json") {
 			return nil, &httpError{http.StatusUnsupportedMediaType, "unsupported_body", "send JSON"}
 		}
 	}
-	var buf *bytes.Buffer
 	cl := q.r.ContentLength
-	if cl > 64<<10 && cl <= q.e.maxBody && cl <= int64(math.MaxInt-bytes.MinRead) {
+	if cl > q.e.maxBody {
+		var one [1]byte
+		_, _ = http.MaxBytesReader(q.w, q.r.Body, 0).Read(one[:])
+		return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
+	}
+	var buf *bytes.Buffer
+	if cl > maxPooledBuffer && cl <= int64(math.MaxInt-bytes.MinRead) {
 		buf = bytes.NewBuffer(make([]byte, 0, int(cl)+bytes.MinRead))
 	} else {
 		buf = getBuffer()
 		q.bodyBuf = buf
-		if cl > 0 && cl <= 64<<10 {
-			if want := min(int(cl)+bytes.MinRead, 64<<10); buf.Cap() < want {
+		if cl > 0 && cl <= maxPooledBuffer {
+			if want := min(int(cl)+bytes.MinRead, maxPooledBuffer); buf.Cap() < want {
 				buf.Grow(want)
 			}
 		}
 	}
-	if _, err := buf.ReadFrom(http.MaxBytesReader(q.w, q.r.Body, q.e.maxBody)); err != nil {
+	q.limitReader = limitedBodyReader{r: q.r.Body, rem: q.e.maxBody}
+	_, err := buf.ReadFrom(&q.limitReader)
+	if q.limitReader.overflow {
+		var one [1]byte
+		_, _ = http.MaxBytesReader(q.w, q.r.Body, 0).Read(one[:])
+		return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
+	}
+	if err != nil {
 		if _, large := errors.AsType[*http.MaxBytesError](err); large {
 			return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
 		}
@@ -1183,6 +1300,8 @@ var (
 	contentTypeJSON    = []string{"application/json"}[:1:1]
 	contentTypeProblem = []string{"application/problem+json"}[:1:1]
 	nosniffHeader      = []string{"nosniff"}[:1:1]
+	trueJSON           = []byte("true")
+	falseJSON          = []byte("false")
 )
 
 var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
@@ -1194,7 +1313,7 @@ func getBuffer() *bytes.Buffer {
 }
 
 func putBuffer(b *bytes.Buffer) {
-	if b.Cap() <= 64<<10 {
+	if b.Cap() <= maxPooledBuffer {
 		bufPool.Put(b)
 	}
 }
@@ -1224,6 +1343,26 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 			}
 		}
 		if !raw {
+			switch b := result.(type) {
+			case bool:
+				if b {
+					payload = trueJSON
+				} else {
+					payload = falseJSON
+				}
+				setJSONContentType = true
+			case *bool:
+				if b != nil {
+					if *b {
+						payload = trueJSON
+					} else {
+						payload = falseJSON
+					}
+					setJSONContentType = true
+				}
+			}
+		}
+		if !raw && !setJSONContentType {
 			buf := getBuffer()
 			defer putBuffer(buf)
 			var err error
@@ -1248,6 +1387,8 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 	}
 	if raw {
 		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	} else if len(payload) > 4096 && len(w.Header()["Content-Length"]) == 0 {
+		w.Header()["Content-Length"] = []string{strconv.Itoa(len(payload))}
 	}
 	w.WriteHeader(status)
 	if len(payload) > 0 {
@@ -1445,7 +1586,10 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 	_, _ = w.Write(buf.Bytes())
 }
 
-var encPool = sync.Pool{New: func() any { return jsontext.NewEncoder(io.Discard) }}
+var (
+	problemEncOpt = jsontext.AllowDuplicateNames(true)
+	encPool       = sync.Pool{New: func() any { return jsontext.NewEncoder(io.Discard, problemEncOpt) }}
+)
 
 func writeProblemField(enc *jsontext.Encoder, name string, value jsontext.Token) error {
 	if err := enc.WriteToken(jsontext.String(name)); err != nil {
@@ -1454,9 +1598,35 @@ func writeProblemField(enc *jsontext.Encoder, name string, value jsontext.Token)
 	return enc.WriteToken(value)
 }
 
+func encodeProblemFast(buf *bytes.Buffer, status int, code, detail string, pub *core.Error, data bool) bool {
+	if pub != nil && len(pub.Fields) > 0 {
+		return false
+	}
+	var numBuf [24]byte
+	buf.WriteString(`{"title":`)
+	channel.AppendJSONString(buf, http.StatusText(status))
+	buf.WriteString(`,"status":`)
+	buf.Write(strconv.AppendInt(numBuf[:0], int64(status), 10))
+	buf.WriteString(`,"code":`)
+	channel.AppendJSONString(buf, code)
+	buf.WriteString(`,"detail":`)
+	channel.AppendJSONString(buf, detail)
+	if pub != nil && data {
+		if !pub.WriteBodyFast(channel.Key{}, buf) {
+			return false
+		}
+	}
+	buf.WriteString("}\n")
+	return true
+}
+
 func encodeProblem(buf *bytes.Buffer, status int, code, detail string, pub *core.Error, data bool) error {
+	if encodeProblemFast(buf, status, code, detail, pub, data) {
+		return nil
+	}
+	buf.Reset()
 	enc := encPool.Get().(*jsontext.Encoder)
-	enc.Reset(buf)
+	enc.Reset(buf, problemEncOpt)
 	defer func() {
 		enc.Reset(io.Discard)
 		encPool.Put(enc)

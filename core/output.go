@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"reflect"
@@ -20,6 +21,7 @@ type Output struct {
 	Statuses   []int
 	status     []int
 	index      []int
+	canPtr     bool
 	err        error
 }
 
@@ -63,7 +65,10 @@ func readOutputType(t reflect.Type) *Output {
 			whole.err = fmt.Errorf("%v has tags of a reply inside a list or another struct: they would be ignored", t)
 		}
 		if whole.err == nil && whole.Result != nil {
-			whole.NoDuration = !containsDurationOrInterface(whole.Result, map[reflect.Type]bool{})
+			whole.NoDuration = !containsDurationOrInterface(whole.Result, nil)
+			whole.canPtr = whole.index == nil && whole.status == nil && len(whole.Headers) == 0 &&
+				t.Kind() != reflect.Pointer && t.Kind() != reflect.Interface &&
+				!hasPtrOnlyMarshaler(t, nil)
 		}
 		return whole
 	}
@@ -122,23 +127,108 @@ func readOutputType(t reflect.Type) *Output {
 		fail("%v.%s has no tag, but other fields do: add result:\"*\" if it is the result, or the tag of a channel", t, untagged[0])
 	}
 	if o.err == nil && o.Result != nil {
-		o.NoDuration = !containsDurationOrInterface(o.Result, map[reflect.Type]bool{})
+		o.NoDuration = !containsDurationOrInterface(o.Result, nil)
 	}
 	return o
+}
+
+func isUnnamedPrimitive(t reflect.Type) bool {
+	if t.PkgPath() != "" {
+		return false
+	}
+	k := t.Kind()
+	return k == reflect.Bool || (k >= reflect.Int && k <= reflect.Uintptr) ||
+		k == reflect.Float32 || k == reflect.Float64 || k == reflect.String
+}
+
+var ptrMarshalerTypes = []reflect.Type{
+	reflect.TypeFor[json.Marshaler](),
+	reflect.TypeFor[json.MarshalerTo](),
+	reflect.TypeFor[encoding.TextMarshaler](),
+}
+
+// hasPtrOnlyMarshaler reports whether passing *T instead of T to encoding/json/v2
+// would enable a pointer-receiver marshaler that would not run on an unaddressable T.
+func hasPtrOnlyMarshaler(t reflect.Type, seen map[reflect.Type]bool) bool {
+	if isUnnamedPrimitive(t) {
+		return false
+	}
+	if seen != nil && seen[t] {
+		return false
+	}
+	ptr := reflect.PointerTo(t)
+	for _, iface := range ptrMarshalerTypes {
+		if ptr.Implements(iface) && !t.Implements(iface) {
+			return true
+		}
+	}
+	switch t.Kind() {
+	case reflect.Array:
+		if isUnnamedPrimitive(t.Elem()) {
+			return false
+		}
+		if seen == nil {
+			seen = map[reflect.Type]bool{}
+		}
+		seen[t] = true
+		return hasPtrOnlyMarshaler(t.Elem(), seen)
+	case reflect.Struct:
+		for f := range t.Fields() {
+			if !f.IsExported() && !f.Anonymous {
+				continue
+			}
+			if f.Tag.Get("json") == "-" && !f.Anonymous {
+				continue
+			}
+			if isUnnamedPrimitive(f.Type) {
+				continue
+			}
+			if seen == nil {
+				seen = map[reflect.Type]bool{}
+				seen[t] = true
+			}
+			if hasPtrOnlyMarshaler(f.Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func containsDurationOrInterface(t reflect.Type, seen map[reflect.Type]bool) bool {
 	if t == durationT || t.Kind() == reflect.Interface {
 		return true
 	}
-	if seen[t] {
+	if isUnnamedPrimitive(t) {
 		return false
 	}
-	seen[t] = true
+	if seen != nil && seen[t] {
+		return false
+	}
 	switch t.Kind() {
 	case reflect.Pointer, reflect.Slice, reflect.Array:
+		if elem := t.Elem(); elem == durationT || elem.Kind() == reflect.Interface {
+			return true
+		} else if isUnnamedPrimitive(elem) {
+			return false
+		}
+		if seen == nil {
+			seen = map[reflect.Type]bool{}
+		}
+		seen[t] = true
 		return containsDurationOrInterface(t.Elem(), seen)
 	case reflect.Map:
+		if t.Key() == durationT || t.Key().Kind() == reflect.Interface ||
+			t.Elem() == durationT || t.Elem().Kind() == reflect.Interface {
+			return true
+		}
+		if isUnnamedPrimitive(t.Key()) && isUnnamedPrimitive(t.Elem()) {
+			return false
+		}
+		if seen == nil {
+			seen = map[reflect.Type]bool{}
+		}
+		seen[t] = true
 		return containsDurationOrInterface(t.Key(), seen) || containsDurationOrInterface(t.Elem(), seen)
 	case reflect.Struct:
 		for f := range t.Fields() {
@@ -147,6 +237,16 @@ func containsDurationOrInterface(t reflect.Type, seen map[reflect.Type]bool) boo
 			}
 			if f.Tag.Get("json") == "-" && !f.Anonymous {
 				continue
+			}
+			if f.Type == durationT || f.Type.Kind() == reflect.Interface {
+				return true
+			}
+			if isUnnamedPrimitive(f.Type) {
+				continue
+			}
+			if seen == nil {
+				seen = map[reflect.Type]bool{}
+				seen[t] = true
 			}
 			if containsDurationOrInterface(f.Type, seen) {
 				return true

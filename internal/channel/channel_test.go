@@ -1,6 +1,9 @@
 package channel
 
 import (
+	"bytes"
+	"encoding/json/jsontext"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -82,4 +85,130 @@ func TestDurationJSON(t *testing.T) {
 	if err := UnmarshalJSON([]byte("null"), &got); err != nil || got != 0 {
 		t.Fatalf("UnmarshalJSON(null) = %v, %v", got, err)
 	}
+	// Escaped JSON string must fall back cleanly to stdlib decoding.
+	if err := UnmarshalJSON([]byte(`"\u0031s"`), &got); err != nil || got != time.Second {
+		t.Fatalf("UnmarshalJSON(escaped) = %v, %v", got, err)
+	}
+}
+
+func TestParseDurationBytes(t *testing.T) {
+	cases := []string{
+		"0", "+0", "-0", "0s", "0ns",
+		"1ns", "10us", "10µs", "10μs", "25ms", "3s", "4m", "5h",
+		"+1h2m3.5s", "-1h2m3.5s", ".5s", "5.s", "0.000000001s",
+		"1.123456789123456789123456789s",
+		"9223372036854775807ns",
+		"-9223372036854775808ns",
+		"9223372036854775808ns",
+		"-9223372036854775809ns",
+		"2562047h47m16.854775807s",
+		"-2562047h47m16.854775808s",
+		"2562047h47m16.854775808s",
+		"99999999999999999999999ns",
+		"", "+", "-", "00", ".s", "-.s", "1", "1x", "1s2", " 1s", "1s ", "1d",
+	}
+	for _, s := range cases {
+		want, wantErr := time.ParseDuration(s)
+		got, ok := parseDurationBytes([]byte(s))
+		if wantErr == nil {
+			if !ok || got != want {
+				t.Errorf("parseDurationBytes(%q) = (%v, %t), want (%v, true)", s, got, ok, want)
+			}
+		} else if ok {
+			t.Errorf("parseDurationBytes(%q) = (%v, true), want error (%v)", s, got, wantErr)
+		}
+	}
+	if d, ok := parseDurationBytes([]byte("-9223372036854775808ns")); !ok || d != math.MinInt64 {
+		t.Fatalf("MinInt64 = %v, %t", d, ok)
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		d, ok := parseDurationBytes([]byte("1h2m3.5s"))
+		if !ok || d != time.Hour+2*time.Minute+3500*time.Millisecond {
+			t.Fatalf("unexpected duration %v, %t", d, ok)
+		}
+	}); allocs != 0 {
+		t.Fatalf("parseDurationBytes allocated %.2f times per run", allocs)
+	}
+}
+
+func jsontextQuote(t testing.TB, s string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	enc := jsontext.NewEncoder(&buf, jsontext.AllowInvalidUTF8(true))
+	if err := enc.WriteToken(jsontext.String(s)); err != nil {
+		t.Fatalf("jsontext.WriteToken(%q): %v", s, err)
+	}
+	return string(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
+}
+
+func TestAppendJSONString(t *testing.T) {
+	var allASCII bytes.Buffer
+	for b := range 128 {
+		allASCII.WriteByte(byte(b))
+	}
+	cases := []string{
+		"",
+		"plain ascii text 123",
+		`quotes " and backslash \`,
+		"controls \x00\x01\x07\b\t\n\x0b\f\r\x0e\x1f\x7f",
+		"html <html> & > \" '",
+		"js separators \u2028 and \u2029",
+		"unicode café 日本語 🚀",
+		"replacement \ufffd already valid",
+		"invalid utf8 \xff\xfe\x80\xc0\xaf\xe0\x80\x80 end",
+		"\xff",
+		"a\xc2b",
+		allASCII.String(),
+	}
+	for _, s := range cases {
+		var buf bytes.Buffer
+		AppendJSONString(&buf, s)
+		want := jsontextQuote(t, s)
+		if buf.String() != want {
+			t.Errorf("AppendJSONString(%q) = %q, want %q", s, buf.String(), want)
+		}
+	}
+}
+
+func TestUnmarshalJSONStrictPlain(t *testing.T) {
+	type payload struct {
+		Name string `json:"name"`
+	}
+	var got payload
+	if err := UnmarshalJSONStrictPlain([]byte(`{"name":"ok"}`), &got); err != nil || got.Name != "ok" {
+		t.Fatalf("UnmarshalJSONStrictPlain valid = %+v, %v", got, err)
+	}
+	if err := UnmarshalJSONStrictPlain([]byte(`{"name":"ok","extra":1}`), &got); err == nil {
+		t.Fatal("UnmarshalJSONStrictPlain accepted unknown member")
+	}
+}
+
+func FuzzParseDurationBytes(f *testing.F) {
+	for _, seed := range []string{"0", "+0", "-0", "1h2m3.5s", "-10µs", "10μs", "10us", "9223372036854775807ns", "-9223372036854775808ns", ".5s", "5.s", ".s", "1x"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		want, wantErr := time.ParseDuration(s)
+		got, ok := parseDurationBytes([]byte(s))
+		if ok && (wantErr != nil || got != want) {
+			t.Fatalf("parseDurationBytes(%q) = (%v, true), stdlib = (%v, %v)", s, got, want, wantErr)
+		}
+		if wantErr == nil && (!ok || got != want) {
+			t.Fatalf("parseDurationBytes(%q) = (%v, %t), want (%v, true)", s, got, ok, want)
+		}
+	})
+}
+
+func FuzzAppendJSONString(f *testing.F) {
+	for _, seed := range []string{"", "hello", `a"b\c`, "\x00\b\f\n\r\t\x1f", "<>&\u2028\u2029", "\xff\xfe", "café🚀"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		var buf bytes.Buffer
+		AppendJSONString(&buf, s)
+		want := jsontextQuote(t, s)
+		if buf.String() != want {
+			t.Fatalf("AppendJSONString(%q) = %q, want %q", s, buf.String(), want)
+		}
+	})
 }

@@ -55,8 +55,64 @@ type customRule struct {
 	check func(v any, arg string) error
 }
 
+type ruleOp uint8
+
+const (
+	opUnknown ruleOp = iota
+	opRequired
+	opOmitempty
+	opCustom
+	opCrossField
+	opMin
+	opMax
+	opLen
+	opGt
+	opGte
+	opLt
+	opLte
+	opUnique
+	opOneOf
+	opEmail
+	opURL
+	opUUID
+	opAlpha
+	opAlphanum
+	opNumeric
+	opASCII
+	opStartsWith
+	opEndsWith
+	opContains
+	opExcludes
+	opIP
+	opIPv4
+	opIPv6
+	opCIDR
+	opHostname
+	opFQDN
+	opDatetime
+	opE164
+	opSemver
+	opHexcolor
+	opLowercase
+	opUppercase
+	opRegexp
+)
+
+type boundKind uint8
+
+const (
+	boundDuration boundKind = iota
+	boundString
+	boundLen
+	boundInt
+	boundUint
+	boundFloat
+)
+
 type compiledRule struct {
 	rule
+	op             ruleOp
+	bKind          boundKind
 	deref          int
 	number         float64
 	iBound         int64
@@ -101,7 +157,28 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 		if r.arg != "" {
 			return out, fmt.Errorf("%s takes no argument", r.name)
 		}
+		if r.name == "required" {
+			out.op = opRequired
+		} else {
+			out.op = opOmitempty
+		}
 	case "min", "max", "len", "gt", "gte", "lt", "lte":
+		switch r.name {
+		case "min":
+			out.op = opMin
+		case "max":
+			out.op = opMax
+		case "len":
+			out.op = opLen
+		case "gt":
+			out.op = opGt
+		case "gte":
+			out.op = opGte
+		case "lt":
+			out.op = opLt
+		case "lte":
+			out.op = opLte
+		}
 		var err error
 		unit := ""
 		switch kind := sized(base); {
@@ -117,13 +194,17 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			if err != nil || out.length < 0 {
 				return out, fmt.Errorf("%s needs a nonnegative integer length", r.name)
 			}
-			unit = " items"
 			if kind == "length" {
+				out.bKind = boundString
 				unit = " characters"
+			} else {
+				out.bKind = boundLen
+				unit = " items"
 			}
 		case r.name == "len" || kind == "":
 			return out, fmt.Errorf("%s cannot be used with %v", r.name, t)
 		case base == durationT:
+			out.bKind = boundDuration
 			out.duration, err = time.ParseDuration(r.arg)
 			if err != nil {
 				return out, fmt.Errorf("%s needs a Go duration: %w", r.name, err)
@@ -135,11 +216,15 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			}
 			switch k := base.Kind(); {
 			case k >= reflect.Int && k <= reflect.Int64:
+				out.bKind = boundInt
 				out.iBound, err = strconv.ParseInt(r.arg, 10, 64)
 				out.hasIBound = err == nil
 			case k >= reflect.Uint && k <= reflect.Uintptr:
+				out.bKind = boundUint
 				out.uBound, err = strconv.ParseUint(strings.TrimPrefix(r.arg, "+"), 10, 64)
 				out.hasUBound = err == nil
+			default:
+				out.bKind = boundFloat
 			}
 		}
 		prefix := map[string]string{
@@ -158,6 +243,7 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 		if !base.Elem().Comparable() {
 			return out, fmt.Errorf("%s requires comparable elements, got %v", r.name, base.Elem())
 		}
+		out.op = opUnique
 		out.message = "must contain unique items"
 	case "oneof", "email", "url", "uuid", "alpha", "alphanum", "numeric", "ascii", "startswith", "endswith", "contains",
 		"ip", "ipv4", "ipv6", "cidr", "hostname", "fqdn", "datetime", "e164", "semver", "hexcolor", "lowercase", "uppercase", "excludes", "regexp":
@@ -166,6 +252,7 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 		}
 		switch r.name {
 		case "oneof":
+			out.op = opOneOf
 			out.options = strings.Fields(r.arg)
 			if len(out.options) == 0 {
 				return out, fmt.Errorf("oneof needs a space-separated list of options")
@@ -174,6 +261,16 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 		case "startswith", "endswith", "contains", "excludes":
 			if r.arg == "" {
 				return out, fmt.Errorf("%s needs a string argument", r.name)
+			}
+			switch r.name {
+			case "startswith":
+				out.op = opStartsWith
+			case "endswith":
+				out.op = opEndsWith
+			case "contains":
+				out.op = opContains
+			case "excludes":
+				out.op = opExcludes
 			}
 			prefix := map[string]string{
 				"startswith": "must start with ",
@@ -186,6 +283,7 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			if r.arg == "" {
 				return out, fmt.Errorf("datetime needs a layout argument")
 			}
+			out.op = opDatetime
 			out.layout = r.arg
 			if r.arg == "RFC3339" {
 				out.layout = time.RFC3339
@@ -199,12 +297,34 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			if err != nil {
 				return out, fmt.Errorf("regexp has invalid pattern %q: %w", r.arg, err)
 			}
+			out.op = opRegexp
 			out.re = re
 			out.message = "must match pattern " + r.arg
 		default:
 			if r.arg != "" {
 				return out, fmt.Errorf("%s takes no argument", r.name)
 			}
+			ops := map[string]ruleOp{
+				"email":     opEmail,
+				"url":       opURL,
+				"uuid":      opUUID,
+				"alpha":     opAlpha,
+				"alphanum":  opAlphanum,
+				"numeric":   opNumeric,
+				"ascii":     opASCII,
+				"ip":        opIP,
+				"ipv4":      opIPv4,
+				"ipv6":      opIPv6,
+				"cidr":      opCIDR,
+				"hostname":  opHostname,
+				"fqdn":      opFQDN,
+				"e164":      opE164,
+				"semver":    opSemver,
+				"hexcolor":  opHexcolor,
+				"lowercase": opLowercase,
+				"uppercase": opUppercase,
+			}
+			out.op = ops[r.name]
 			message := map[string]string{
 				"email":     "must be a valid email address",
 				"url":       "must be a valid URL",
@@ -258,6 +378,7 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 				return out, fmt.Errorf("%s requires orderable field type, got %v", r.name, base)
 			}
 		}
+		out.op = opCrossField
 		for at := sf.Type; at != rhsBase; at = at.Elem() {
 			out.otherDeref++
 		}
@@ -293,6 +414,7 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			slices.Sort(types)
 			return out, fmt.Errorf("the rule %q is for %s, not %v", r.name, strings.Join(types, ", "), t)
 		}
+		out.op = opCustom
 		out.custom = c.check
 	}
 	return out, nil
@@ -357,15 +479,15 @@ func sized(t reflect.Type) string {
 	return ""
 }
 
-func within[T cmp.Ordered](name string, value, limit T) bool {
-	switch name {
-	case "min", "gte":
+func withinOp[T cmp.Ordered](op ruleOp, value, limit T) bool {
+	switch op {
+	case opMin, opGte:
 		return value >= limit
-	case "max", "lte":
+	case opMax, opLte:
 		return value <= limit
-	case "gt":
+	case opGt:
 		return value > limit
-	case "lt":
+	case opLt:
 		return value < limit
 	default:
 		return value == limit
@@ -473,30 +595,30 @@ func isFQDN(s string) bool {
 	return true
 }
 
-func (r compiledRule) matches(v reflect.Value) bool {
-	switch r.name {
-	case "min", "max", "len", "gt", "gte", "lt", "lte":
-		switch {
-		case v.Type() == durationT:
-			return within(r.name, time.Duration(v.Int()), r.duration)
-		case v.Kind() == reflect.String:
-			return within(r.name, utf8.RuneCountInString(v.String()), r.length)
-		case v.Kind() == reflect.Slice || v.Kind() == reflect.Array:
-			return within(r.name, v.Len(), r.length)
-		case v.CanInt():
+func (r *compiledRule) matches(v reflect.Value) bool {
+	switch r.op {
+	case opMin, opMax, opLen, opGt, opGte, opLt, opLte:
+		switch r.bKind {
+		case boundDuration:
+			return withinOp(r.op, time.Duration(v.Int()), r.duration)
+		case boundString:
+			return withinOp(r.op, utf8.RuneCountInString(v.String()), r.length)
+		case boundLen:
+			return withinOp(r.op, v.Len(), r.length)
+		case boundInt:
 			if r.hasIBound {
-				return within(r.name, v.Int(), r.iBound)
+				return withinOp(r.op, v.Int(), r.iBound)
 			}
-			return within(r.name, float64(v.Int()), r.number)
-		case v.CanUint():
+			return withinOp(r.op, float64(v.Int()), r.number)
+		case boundUint:
 			if r.hasUBound {
-				return within(r.name, v.Uint(), r.uBound)
+				return withinOp(r.op, v.Uint(), r.uBound)
 			}
-			return within(r.name, float64(v.Uint()), r.number)
+			return withinOp(r.op, float64(v.Uint()), r.number)
 		default:
-			return within(r.name, v.Float(), r.number)
+			return withinOp(r.op, v.Float(), r.number)
 		}
-	case "unique":
+	case opUnique:
 		n := v.Len()
 		if n == 0 {
 			return true
@@ -516,70 +638,70 @@ func (r compiledRule) matches(v reflect.Value) bool {
 		return true
 	}
 	s := v.String()
-	switch r.name {
-	case "oneof":
+	switch r.op {
+	case opOneOf:
 		return slices.Contains(r.options, s)
-	case "email":
+	case opEmail:
 		address, err := mail.ParseAddress(s)
 		return err == nil && address.Address == s
-	case "url":
+	case opURL:
 		u, err := url.Parse(s)
 		return err == nil && u.IsAbs() && (u.Host != "" || u.Opaque != "" || u.Path != "") &&
 			((u.Scheme != "http" && u.Scheme != "https") || u.Hostname() != "")
-	case "uuid":
+	case opUUID:
 		return uuidRule.MatchString(s)
-	case "alpha":
+	case opAlpha:
 		return isAlpha(s)
-	case "alphanum":
+	case opAlphanum:
 		return isAlphanum(s)
-	case "numeric":
+	case opNumeric:
 		return isNumeric(s)
-	case "ascii":
+	case opASCII:
 		return !strings.ContainsFunc(s, func(r rune) bool { return r > 127 })
-	case "startswith":
+	case opStartsWith:
 		return strings.HasPrefix(s, r.arg)
-	case "endswith":
+	case opEndsWith:
 		return strings.HasSuffix(s, r.arg)
-	case "contains":
+	case opContains:
 		return strings.Contains(s, r.arg)
-	case "excludes":
+	case opExcludes:
 		return !strings.Contains(s, r.arg)
-	case "ip":
+	case opIP:
 		_, err := netip.ParseAddr(s)
 		return err == nil
-	case "ipv4":
+	case opIPv4:
 		addr, err := netip.ParseAddr(s)
 		return err == nil && addr.Is4()
-	case "ipv6":
+	case opIPv6:
 		addr, err := netip.ParseAddr(s)
 		return err == nil && addr.Is6() && !addr.Is4In6()
-	case "cidr":
+	case opCIDR:
 		_, err := netip.ParsePrefix(s)
 		return err == nil
-	case "hostname":
+	case opHostname:
 		return isHostname(s)
-	case "fqdn":
+	case opFQDN:
 		return isFQDN(s)
-	case "datetime":
+	case opDatetime:
 		_, err := time.Parse(r.layout, s)
 		return err == nil
-	case "e164":
+	case opE164:
 		return e164Rule.MatchString(s)
-	case "semver":
+	case opSemver:
 		return semverRule.MatchString(s)
-	case "hexcolor":
+	case opHexcolor:
 		return hexcolorRule.MatchString(s)
-	case "lowercase":
+	case opLowercase:
 		return s == strings.ToLower(s)
-	case "uppercase":
+	case opUppercase:
 		return s == strings.ToUpper(s)
-	case "regexp":
+	case opRegexp:
 		return r.re.MatchString(s)
 	}
 	return false
 }
 
-func (r compiledRule) matchesCrossField(lhs, rhs reflect.Value) bool {
+func (r *compiledRule) matchesCrossField(lhs, rhs reflect.Value) bool {
 	if lhs.Type() == timeT {
 		t1 := lhs.Interface().(time.Time)
 		t2 := rhs.Interface().(time.Time)
@@ -799,30 +921,60 @@ func (p inputChannel) check(v reflect.Value, state *validationState) {
 		return
 	}
 	var pathBuf [8]pathSeg
-	for _, f := range p.validation {
+	for i := range p.validation {
 		if len(state.bad) >= maxValidationErrors {
 			break
 		}
+		f := &p.validation[i]
 		pathBuf[0] = pathSeg{field: f.name, index: -1}
 		f.check(v, pathBuf[:1], 0, state)
 	}
 }
 
-func (f fieldValidation) check(v reflect.Value, path []pathSeg, depth int, state *validationState) {
+func (f *fieldValidation) check(v reflect.Value, path []pathSeg, depth int, state *validationState) {
 	if len(state.bad) >= maxValidationErrors {
 		return
 	}
 	parent := v
 	v = fieldAt(v, f.singleIdx, f.index)
-	for _, r := range f.rules {
-		switch r.name {
-		case "required":
+	for i := range f.rules {
+		r := &f.rules[i]
+		switch r.op {
+		case opRequired:
 			if v.IsZero() {
 				state.bad = append(state.bad, FieldError{formatPath(path), "is required"})
 				return
 			}
-		case "omitempty":
+		case opOmitempty:
 			if v.IsZero() {
+				return
+			}
+		case opCustom:
+			value, ok := derefValue(v, r.deref)
+			if !ok || state.zeroInput != nil {
+				continue
+			}
+			if err := r.custom(value.Interface(), r.arg); err != nil {
+				state.bad = append(state.bad, FieldError{formatPath(path), err.Error()})
+				return
+			}
+		case opCrossField:
+			value, ok := derefValue(v, r.deref)
+			if !ok {
+				continue
+			}
+			if p := state.zeroInput; p != nil && depth == 0 && slices.ContainsFunc(p.resolvers, func(binding inputResolver) bool {
+				index := binding.field.index
+				return len(r.otherIndex) >= len(index) && slices.Equal(r.otherIndex[:len(index)], index)
+			}) {
+				continue
+			}
+			otherVal, ok := derefValue(fieldAt(parent, r.otherSingleIdx, r.otherIndex), r.otherDeref)
+			if !ok {
+				continue
+			}
+			if !r.matchesCrossField(value, otherVal) {
+				state.bad = append(state.bad, FieldError{formatPath(path), r.message})
 				return
 			}
 		default:
@@ -830,31 +982,7 @@ func (f fieldValidation) check(v reflect.Value, path []pathSeg, depth int, state
 			if !ok {
 				continue
 			}
-			switch {
-			case r.custom != nil:
-				if state.zeroInput != nil {
-					continue
-				}
-				if err := r.custom(value.Interface(), r.arg); err != nil {
-					state.bad = append(state.bad, FieldError{formatPath(path), err.Error()})
-					return
-				}
-			case len(r.otherIndex) > 0:
-				if p := state.zeroInput; p != nil && depth == 0 && slices.ContainsFunc(p.resolvers, func(binding inputResolver) bool {
-					index := binding.field.index
-					return len(r.otherIndex) >= len(index) && slices.Equal(r.otherIndex[:len(index)], index)
-				}) {
-					continue
-				}
-				otherVal, ok := derefValue(fieldAt(parent, r.otherSingleIdx, r.otherIndex), r.otherDeref)
-				if !ok {
-					continue
-				}
-				if !r.matchesCrossField(value, otherVal) {
-					state.bad = append(state.bad, FieldError{formatPath(path), r.message})
-					return
-				}
-			case !r.matches(value):
+			if !r.matches(value) {
 				state.bad = append(state.bad, FieldError{formatPath(path), r.message})
 				return
 			}
@@ -939,10 +1067,11 @@ func (p *valueValidation) checkChildren(v reflect.Value, path []pathSeg, depth i
 			p.elem.check(entry.value, append(path, pathSeg{field: entry.name, index: -1, mapKey: true}), depth, state)
 		}
 	case reflect.Struct:
-		for _, f := range p.fields {
+		for i := range p.fields {
 			if len(state.bad) >= maxValidationErrors {
 				break
 			}
+			f := &p.fields[i]
 			f.check(v, append(path, pathSeg{field: f.name, index: -1}), depth, state)
 		}
 	}

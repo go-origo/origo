@@ -20,7 +20,7 @@ import (
 // Command is a registered operation with a typed input and output.
 type Command[I, O any] struct {
 	info *Info
-	run  func(context.Context, source, View) (O, error)
+	run  func(context.Context, source, *View) (O, error)
 }
 
 // Info returns the registered command's metadata.
@@ -35,7 +35,7 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 	if err := c.info.s.buildErr; err != nil {
 		return out, err
 	}
-	v := c.info.views[""]
+	v, _ := c.info.viewPtr("")
 	var src source
 	if !c.info.input.isEmpty || len(v.mws) != 0 || len(v.ext) != 0 {
 		src.own = reflect.ValueOf(in)
@@ -45,19 +45,20 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 
 // View describes the inputs and errors visible to one channel.
 type View struct {
-	Fields        []Field
-	Outside       []Outside
-	Errors        []*Error
-	ext           []resolverKey
-	slots         map[*resolver]int
-	errMap        map[reflect.Type]*Error
-	singleErrType reflect.Type
-	singleErr     *Error
-	mws           []*middleware
-	nexts         []Next
-	copies        map[reflect.Type][]fieldCopy
-	running       any
-	directBodyOK  bool
+	Fields         []Field
+	Outside        []Outside
+	Errors         []*Error
+	ext            []resolverKey
+	slots          map[*resolver]int
+	singleResolver *resolver
+	errMap         map[reflect.Type]*Error
+	singleErrType  reflect.Type
+	singleErr      *Error
+	mws            []*middleware
+	nexts          []Next
+	copies         map[reflect.Type][]fieldCopy
+	running        Running
+	directBodyOK   bool
 }
 
 // UsesExt reports whether a resolver is used by this view.
@@ -67,27 +68,51 @@ func (v View) UsesExt(name string, t reflect.Type) bool {
 
 // Info describes a registered command.
 type Info struct {
-	At      string
-	Doc     Doc
-	In, Out reflect.Type
-	views   map[string]View
-	n       *node
-	s       *shared
-	input   *inputPlan
-	output  *Output
-	failed  []Failure
-	run     func(context.Context, source, View) (any, error)
-	execAny func(context.Context, source, *call) (any, error)
-	runAny  func(*runCtx, source, View) (any, error)
-	rawHTTP http.Handler
+	At         string
+	Doc        Doc
+	In, Out    reflect.Type
+	viewArr    [7]*View
+	extraViews map[string]*View
+	n          *node
+	s          *shared
+	input      *inputPlan
+	output     *Output
+	failed     []Failure
+	inPool     atomic.Pointer[sync.Pool]
+	run        func(context.Context, source, *View) (any, error)
+	execAny    func(context.Context, source, *call) (any, error)
+	execAnyPtr func(context.Context, source, *call) (any, error)
+	runAny     func(*runCtx, source, *View) (any, error)
+	rawHTTP    http.Handler
+}
+
+func (c *Info) viewPtr(ch string) (*View, bool) {
+	if i := channelIndex(ch); i >= 0 {
+		v := c.viewArr[i]
+		return v, v != nil
+	}
+	v := c.extraViews[ch]
+	return v, v != nil
+}
+
+func (c *Info) setView(ch string, v *View) {
+	if i := channelIndex(ch); i >= 0 {
+		c.viewArr[i] = v
+		return
+	}
+	if c.extraViews == nil {
+		c.extraViews = map[string]*View{}
+	}
+	c.extraViews[ch] = v
 }
 
 // For returns a copy of the view for a channel. An empty name selects Call.
 func (c *Info) For(ch string) (View, bool) {
-	v, ok := c.views[ch]
+	vp, ok := c.viewPtr(ch)
 	if !ok {
 		return View{}, false
 	}
+	v := *vp
 	v.Fields = slices.Clone(v.Fields)
 	v.Outside = slices.Clone(v.Outside)
 	v.Errors = slices.Clone(v.Errors)
@@ -116,7 +141,7 @@ func (c *Info) Views() iter.Seq2[string, View] {
 // CheckZeroInput checks builtin validation on input fields a channel leaves
 // unset. It skips plans with InTransform and never invokes user callbacks.
 func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
-	v, ok := c.views[ch]
+	v, ok := c.viewPtr(ch)
 	if !ok {
 		return nil
 	}
@@ -143,7 +168,8 @@ func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
 
 // UsesExt reports whether the base view uses the given resolver.
 func (c *Info) UsesExt(name string, t reflect.Type) bool {
-	return c.views[""].UsesExt(name, t)
+	v, ok := c.viewPtr("")
+	return ok && v.UsesExt(name, t)
 }
 
 // Value retrieves metadata from the command or its nearest enclosing branch.
@@ -196,8 +222,24 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		var in I
 		var zero O
 		if info.input != nil && !info.input.isEmpty {
-			if err := fillInput(ctx, src, c, &in, info.input); err != nil {
-				return zero, err
+			if info.input.poolSafe {
+				p, slot := getInputSlot[I](&info.inPool)
+				err := fillInputValue(ctx, src, c, slot.ptr, slot.rv, info.input)
+				if err == nil {
+					in = slot.val
+				}
+				var zeroIn I
+				slot.val = zeroIn
+				p.Put(slot)
+				if err != nil {
+					return zero, err
+				}
+			} else {
+				var slowIn I
+				if err := fillInput(ctx, src, c, &slowIn, info.input); err != nil {
+					return zero, err
+				}
+				in = slowIn
 			}
 		}
 		if check := src.req.CheckEmpty; check != nil && !info.input.channel(src.channel).hasNormal {
@@ -206,21 +248,22 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 			}
 		}
 		if src.req.Confirm != nil {
-			if err := confirm(ctx, src.req.Confirm, &in, c); err != nil {
+			confirmIn := in
+			if err := confirm(ctx, src.req.Confirm, &confirmIn, c); err != nil {
 				return zero, err
 			}
 		}
-		if ctx.Value(givenKey{}) != nil {
+		if src.channel == "" && ctx.Value(givenKey{}) != nil {
 			ctx = context.WithValue(ctx, givenKey{}, nil)
 		}
 		// The local assignment preserves the interface identity on Go 1.27.4.
 		out, failed := f(ctx, in)
 		return out, failed
 	}
-	cmd.run = func(ctx context.Context, src source, v View) (O, error) {
+	cmd.run = func(ctx context.Context, src source, v *View) (O, error) {
 		return runTyped(ctx, info, src, v, execute)
 	}
-	info.run = func(ctx context.Context, src source, v View) (any, error) { return cmd.run(ctx, src, v) }
+	info.run = func(ctx context.Context, src source, v *View) (any, error) { return cmd.run(ctx, src, v) }
 	info.execAny = func(ctx context.Context, src source, c *call) (any, error) {
 		out, err := execute(ctx, src, c)
 		if err != nil {
@@ -228,7 +271,14 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		}
 		return out, nil
 	}
-	info.runAny = func(rc *runCtx, src source, v View) (any, error) {
+	info.execAnyPtr = func(ctx context.Context, src source, c *call) (any, error) {
+		out, err := execute(ctx, src, c)
+		if err != nil {
+			return nil, err
+		}
+		return &out, nil
+	}
+	info.runAny = func(rc *runCtx, src source, v *View) (any, error) {
 		return runAnyWith(rc, src, v, info.execAny)
 	}
 	n.cmds = append(n.cmds, info)
@@ -237,44 +287,70 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 
 type runCtxKey struct{}
 
+type headerState struct {
+	sink     channel.ResponseHeaderSink
+	headerFn func(string, string, bool)
+	capture  bool
+	mu       sync.Mutex
+	closed   bool
+	hdrs     []channel.ResponseHeader
+}
+
+var (
+	headersDisabled headerState
+	headersClosed   headerState
+)
+
 type runCtx struct {
 	context.Context
-	running        Running
-	sink           channel.ResponseHeaderSink
-	headerFn       func(string, string, bool)
-	captureHeaders bool
-	hState         atomic.Int32 // 0=open+empty, 1=active (hMu guards hdrs/hClosed), 2=closed+empty
-	hMu            sync.Mutex
-	hClosed        bool
-	hdrs           []channel.ResponseHeader
+	running *Running
+	hdrs    atomic.Pointer[headerState]
 }
 
 func (r *runCtx) writeHeader(name, value string, add bool) {
-	state := r.hState.Load()
-	if state == 2 {
+	st := r.hdrs.Load()
+	if st == &headersDisabled || st == &headersClosed {
 		return
 	}
-	if state == 0 && !r.hState.CompareAndSwap(0, 1) {
-		if r.hState.Load() == 2 {
-			return
+	if st == nil {
+		newSt := &headerState{capture: true}
+		if r.hdrs.CompareAndSwap(nil, newSt) {
+			st = newSt
+		} else {
+			st = r.hdrs.Load()
+			if st == &headersDisabled || st == &headersClosed {
+				return
+			}
 		}
 	}
-	r.hMu.Lock()
-	if !r.hClosed {
-		r.hdrs = append(r.hdrs, channel.ResponseHeader{Name: name, Value: value, Add: add})
+	if !st.capture {
+		if st.sink != nil {
+			st.sink.WriteResponseHeader(name, value, add)
+		} else if st.headerFn != nil {
+			st.headerFn(name, value, add)
+		}
+		return
 	}
-	r.hMu.Unlock()
+	st.mu.Lock()
+	if !st.closed {
+		st.hdrs = append(st.hdrs, channel.ResponseHeader{Name: name, Value: value, Add: add})
+	}
+	st.mu.Unlock()
 }
 
 func (r *runCtx) closeAndTakeHeaders() []channel.ResponseHeader {
-	if r.hState.CompareAndSwap(0, 2) {
+	if r.hdrs.CompareAndSwap(nil, &headersClosed) {
 		return nil
 	}
-	r.hMu.Lock()
-	r.hClosed = true
-	out := r.hdrs
-	r.hdrs = nil
-	r.hMu.Unlock()
+	st := r.hdrs.Load()
+	if st == nil || st == &headersClosed || st == &headersDisabled || !st.capture {
+		return nil
+	}
+	st.mu.Lock()
+	st.closed = true
+	out := st.hdrs
+	st.hdrs = nil
+	st.mu.Unlock()
 	return out
 }
 
@@ -282,45 +358,56 @@ func (r *runCtx) Value(key any) any {
 	switch key.(type) {
 	case runCtxKey:
 		return r
+	case givenKey:
+		if r.running.Channel != "" {
+			return nil
+		}
 	case currentKey:
-		return r.running
+		return *r.running
 	case responseHeaderSinkKey:
-		if r.sink == nil {
-			return nil
+		if st := r.hdrs.Load(); st != nil && st != &headersDisabled && st != &headersClosed && st.sink != nil {
+			return st.sink
 		}
-		return r.sink
+		return nil
 	case responseHeaderKey:
-		if r.headerFn == nil {
-			return nil
+		if st := r.hdrs.Load(); st != nil && st != &headersDisabled && st != &headersClosed && st.headerFn != nil {
+			return st.headerFn
 		}
-		return r.headerFn
+		return nil
 	}
 	return r.Context.Value(key)
 }
 
 //nolint:contextcheck // defensive fallback to context.Background when a caller passes nil
-func withRunContextCapture(ctx context.Context, c *Info, ch string, req channel.Request, v View, capture bool) *runCtx {
+func withRunContextCapture(ctx context.Context, c *Info, ch string, req channel.Request, v *View, capture bool) *runCtx {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	running, ok := v.running.(Running)
-	if !ok {
-		running = Running{ch, c}
+	var running *Running
+	if v != nil {
+		running = &v.running
+	} else {
+		running = &Running{ch, c}
 	}
-	return &runCtx{
-		Context:        ctx,
-		running:        running,
-		sink:           req.ResponseHeaderSink,
-		headerFn:       req.ResponseHeader,
-		captureHeaders: capture,
+	rc := &runCtx{
+		Context: ctx,
+		running: running,
 	}
+	if !capture {
+		if req.ResponseHeaderSink != nil || req.ResponseHeader != nil {
+			rc.hdrs.Store(&headerState{sink: req.ResponseHeaderSink, headerFn: req.ResponseHeader})
+		} else {
+			rc.hdrs.Store(&headersDisabled)
+		}
+	}
+	return rc
 }
 
-func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request, v View) context.Context {
+func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request, v *View) context.Context {
 	return withRunContextCapture(ctx, c, ch, req, v, false)
 }
 
-func runTyped[O any](ctx context.Context, c *Info, src source, v View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
+func runTyped[O any](ctx context.Context, c *Info, src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
 	ctx = withRunContext(ctx, c, src.channel, src.req, v)
 	src.origin = c
 	if len(v.mws) == 0 && len(v.ext) == 0 {
@@ -335,20 +422,14 @@ func runTyped[O any](ctx context.Context, c *Info, src source, v View, execute f
 	return runPipelineTyped(ctx, src, v, execute)
 }
 
-func runPipelineTyped[O any](ctx context.Context, src source, v View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
-	callState := &call{src: src, copies: v.copies, resolverSlots: v.slots, mws: v.mws, nexts: v.nexts}
-	if n := len(v.ext) - len(callState.slots); n > 0 {
-		callState.extraSlots = make([]resolverSlot, n)
-	}
-	if n := len(callState.mws) - len(callState.stepFrames); n > 0 {
-		callState.extraFrames = make([]stepFrame, n)
-	}
+func runPipelineTyped[O any](ctx context.Context, src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
+	callState := newCall(src, v)
 	callState.execute = func(ctx context.Context) error {
 		var failed error
 		out, failed = execute(ctx, callState.src, callState)
 		return failed
 	}
-	if err = callState.step(ctx, 0); err != nil {
+	if err = callState.step(ctx, 0, nil); err != nil {
 		var zero O
 		return zero, err
 	}
@@ -359,7 +440,7 @@ func runPipelineTyped[O any](ctx context.Context, src source, v View, execute fu
 	return out, nil
 }
 
-func runAnyWith(rc *runCtx, src source, v View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
+func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
 	if len(v.mws) == 0 && len(v.ext) == 0 {
 		defer recoverCall(&err)
 		out, err = execAny(rc, src, nil)
@@ -371,15 +452,10 @@ func runAnyWith(rc *runCtx, src source, v View, execAny func(context.Context, so
 	return runPipelineAny(rc, src, v, execAny)
 }
 
-func runPipelineAny(ctx context.Context, src source, v View, execAny func(context.Context, source, *call) (any, error)) (any, error) {
-	callState := &call{src: src, copies: v.copies, resolverSlots: v.slots, mws: v.mws, nexts: v.nexts, execAny: execAny}
-	if n := len(v.ext) - len(callState.slots); n > 0 {
-		callState.extraSlots = make([]resolverSlot, n)
-	}
-	if n := len(callState.mws) - len(callState.stepFrames); n > 0 {
-		callState.extraFrames = make([]stepFrame, n)
-	}
-	if err := callState.step(ctx, 0); err != nil {
+func runPipelineAny(ctx context.Context, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (any, error) {
+	callState := newCall(src, v)
+	callState.execAny = execAny
+	if err := callState.step(ctx, 0, nil); err != nil {
 		return nil, err
 	}
 	if !callState.cmdCompleted {
@@ -421,11 +497,12 @@ func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel
 	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP == nil {
 		return Internal
 	}
-	v, ok := c.views[ch]
+	v, ok := c.viewPtr(ch)
 	if !ok || ch == "" {
 		return Internal
 	}
-	_, err := runTyped(ctx, c, source{channel: ch, req: req}, v, func(ctx context.Context, _ source, _ *call) (struct{}, error) {
+	src := source{channel: ch, req: req}
+	_, err := runTyped(ctx, c, src, v, func(ctx context.Context, _ source, _ *call) (struct{}, error) {
 		if fn != nil {
 			fn(ctx)
 		}
@@ -442,12 +519,13 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil {
 		return nil, Internal
 	}
-	v, ok := c.views[ch]
+	v, ok := c.viewPtr(ch)
 	if !ok || ch == "" {
 		return nil, Internal
 	}
 	rc := withRunContextCapture(ctx, c, ch, req, v, false)
-	out, err := c.runAny(rc, source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}, v)
+	src := source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}
+	out, err := c.runAny(rc, src, v)
 	if err != nil {
 		return nil, c.public(rc, ch, v, err, req.OnRawError) //nolint:contextcheck // rc wraps caller ctx
 	}
@@ -460,12 +538,17 @@ func (c *Info) RunWithHeaders(_ channel.Key, ctx context.Context, ch string, req
 	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil {
 		return nil, nil, Internal
 	}
-	v, ok := c.views[ch]
+	v, ok := c.viewPtr(ch)
 	if !ok || ch == "" {
 		return nil, nil, Internal
 	}
 	rc := withRunContextCapture(ctx, c, ch, req, v, true)
-	out, err := c.runAny(rc, source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}, v)
+	src := source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}
+	execFn := c.execAny
+	if c.output != nil && c.output.canPtr && c.execAnyPtr != nil {
+		execFn = c.execAnyPtr
+	}
+	out, err := runAnyWith(rc, src, v, execFn) //nolint:contextcheck // rc wraps caller ctx
 	hdrs := rc.closeAndTakeHeaders()
 	if err != nil {
 		return nil, hdrs, c.public(rc, ch, v, err, req.OnRawError) //nolint:contextcheck // rc wraps caller ctx
@@ -528,10 +611,10 @@ func Current(ctx context.Context) Running {
 		return Running{}
 	}
 	if rc, ok := ctx.(*runCtx); ok {
-		return rc.running
+		return *rc.running
 	}
 	if rc, ok := ctx.Value(runCtxKey{}).(*runCtx); ok && rc != nil {
-		return rc.running
+		return *rc.running
 	}
 	c, _ := ctx.Value(currentKey{}).(Running)
 	return c
@@ -544,21 +627,57 @@ type resolverSlot struct {
 }
 
 type call struct {
-	src           source
-	copies        map[reflect.Type][]fieldCopy
-	resolverSlots map[*resolver]int
-	confirmDone   bool
-	confirmErr    error
-	slots         [2]resolverSlot
-	extraSlots    []resolverSlot
-	mws           []*middleware
-	nexts         []Next
-	stepFrames    [6]stepFrame
-	extraFrames   []stepFrame
-	execute       Next
-	execAny       func(context.Context, source, *call) (any, error)
-	outAny        any
-	cmdCompleted  bool
+	src          source
+	view         *View
+	stepFrames   []stepFrame
+	slots        []resolverSlot
+	execute      Next
+	execAny      func(context.Context, source, *call) (any, error)
+	outAny       any
+	confirmErr   error
+	confirmDone  bool
+	cmdCompleted bool
+}
+
+// newCall allocates call and its stepFrames/slots together in two common tiers.
+// Never pool call, stepFrame, or runCtx: lingering goroutines from middleware
+// could otherwise observe recycled per-request state.
+func newCall(src source, v *View) *call {
+	nFrames := len(v.mws)
+	nSlots := len(v.ext)
+	switch {
+	case nFrames <= 2 && nSlots <= 1:
+		b := &struct {
+			call
+			inlineFrames [2]stepFrame
+			inlineSlots  [1]resolverSlot
+		}{}
+		b.src = src
+		b.view = v
+		b.stepFrames = b.inlineFrames[:nFrames]
+		b.slots = b.inlineSlots[:nSlots]
+		return &b.call
+	case nFrames <= 6 && nSlots <= 2:
+		b := &struct {
+			call
+			inlineFrames [6]stepFrame
+			inlineSlots  [2]resolverSlot
+		}{}
+		b.src = src
+		b.view = v
+		b.stepFrames = b.inlineFrames[:nFrames]
+		b.slots = b.inlineSlots[:nSlots]
+		return &b.call
+	default:
+		c := &call{src: src, view: v}
+		if nFrames > 0 {
+			c.stepFrames = make([]stepFrame, nFrames)
+		}
+		if nSlots > 0 {
+			c.slots = make([]resolverSlot, nSlots)
+		}
+		return c
+	}
 }
 
 func confirm(ctx context.Context, ask func(string) error, in any, c *call) error {
@@ -582,13 +701,13 @@ func confirm(ctx context.Context, ask func(string) error, in any, c *call) error
 }
 
 func (c *call) resolve(ctx context.Context, r *resolver) (val reflect.Value, err error) {
-	index := c.resolverSlots[r]
-	var slot *resolverSlot
-	if index < len(c.slots) {
-		slot = &c.slots[index]
+	var index int
+	if c.view.singleResolver == r {
+		index = 0
 	} else {
-		slot = &c.extraSlots[index-len(c.slots)]
+		index = c.view.slots[r]
 	}
+	slot := &c.slots[index]
 	slot.mu.Lock()
 	defer slot.mu.Unlock()
 	if slot.done {
@@ -617,7 +736,7 @@ const (
 type stepFrame struct {
 	context.Context
 	call  *call
-	index int
+	index int32
 	state atomic.Int32
 }
 
@@ -656,9 +775,13 @@ func closeStepFrame(frame *stepFrame) {
 }
 
 func nextAt(index int) Next {
+	idx := int32(index) //nolint:gosec // G115: middleware chain depth is bounded by registered middleware count
 	return func(ctx context.Context) error {
-		frame, ok := ctx.Value(stepKey{}).(*stepFrame)
-		if !ok || frame.index != index {
+		frame, ok := ctx.(*stepFrame)
+		if !ok && ctx != nil {
+			frame, ok = ctx.Value(stepKey{}).(*stepFrame)
+		}
+		if !ok || frame.index != idx {
 			return errors.New("origo: next() needs the middleware context or a context derived from it")
 		}
 		if !frame.state.CompareAndSwap(frameOpen, frameRunning) {
@@ -667,17 +790,21 @@ func nextAt(index int) Next {
 			}
 			return errors.New("origo: next() called after middleware returned")
 		}
-		defer releaseStepFrame(frame)
-		return frame.call.step(ctx, index+1)
+		err := frame.call.step(ctx, index+1, frame)
+		releaseStepFrame(frame)
+		return err
 	}
 }
 
-func (c *call) step(ctx context.Context, index int) (err error) {
+func (c *call) step(ctx context.Context, index int, parentFrame *stepFrame) (err error) {
 	c.cmdCompleted = false
-	if index == len(c.mws) {
+	if index == len(c.view.mws) {
 		defer func() {
 			if p := recover(); p != nil {
 				if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+					if parentFrame != nil {
+						releaseStepFrame(parentFrame)
+					}
 					panic(p)
 				}
 				err = panicError(p)
@@ -694,20 +821,18 @@ func (c *call) step(ctx context.Context, index int) (err error) {
 		c.cmdCompleted = err == nil
 		return err
 	}
-	var frame *stepFrame
-	if index < len(c.stepFrames) {
-		frame = &c.stepFrames[index]
-	} else {
-		frame = &c.extraFrames[index-len(c.stepFrames)]
-	}
+	frame := &c.stepFrames[index]
 	frame.Context = ctx
 	frame.call = c
-	frame.index = index
+	frame.index = int32(index) //nolint:gosec // G115: middleware chain depth is bounded by registered middleware count
 	frame.state.Store(frameOpen)
 	defer func() {
 		closeStepFrame(frame)
 		if p := recover(); p != nil {
 			if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+				if parentFrame != nil {
+					releaseStepFrame(parentFrame)
+				}
 				panic(p)
 			}
 			err = panicError(p)
@@ -716,31 +841,48 @@ func (c *call) step(ctx context.Context, index int) (err error) {
 			c.cmdCompleted = false
 		}
 	}()
-	return c.mws[index].run(frame, c, c.nexts[index]) //nolint:contextcheck // frame wraps caller ctx
+	return c.view.mws[index].run(frame, c, c.view.nexts[index]) //nolint:contextcheck // frame wraps caller ctx
 }
 
 type plan struct {
-	s        *shared
-	view     View
-	visiting []*resolver
-	command  *inputPlan
-	owners   map[string]*inputPlan
+	s          *shared
+	view       *View
+	visiting   []*resolver
+	command    *inputPlan
+	ownerFirst *inputPlan
+	owners     map[string]*inputPlan
 }
 
 func (c *Info) plan() error {
-	c.views = map[string]View{}
+	c.viewArr = [7]*View{}
+	c.extraViews = nil
 	var err error
 	c.input, err = c.s.compileInput(c.In, true)
 	c.output = readOutputType(c.Out)
 	errs := []error{err, c.output.err}
-	for _, ch := range append([]string{""}, channel.Names...) {
-		if _, exposed := c.n.address[ch]; ch != "" && !exposed {
-			continue
+	count := 1
+	for _, ch := range channel.Names {
+		if _, exposed := c.n.address[ch]; exposed {
+			count++
 		}
+	}
+	views := make([]View, count)
+	viewIdx := 0
+	for idx := -1; idx < len(channel.Names); idx++ {
+		ch := ""
+		if idx >= 0 {
+			ch = channel.Names[idx]
+			if _, exposed := c.n.address[ch]; !exposed {
+				continue
+			}
+		}
+		v := &views[viewIdx]
+		viewIdx++
+		v.running = Running{ch, c}
 		p := &plan{
-			s: c.s, command: c.input,
-			view:   View{copies: map[reflect.Type][]fieldCopy{}, running: Running{ch, c}},
-			owners: map[string]*inputPlan{},
+			s:       c.s,
+			command: c.input,
+			view:    v,
 		}
 		for _, n := range c.n.above() {
 			for _, m := range n.middlewares {
@@ -753,6 +895,11 @@ func (c *Info) plan() error {
 			}
 		}
 		errs = append(errs, p.input(c.input), p.declare(c.failed))
+		if len(p.view.ext) == 1 {
+			for r := range p.view.slots {
+				p.view.singleResolver = r
+			}
+		}
 		if len(p.view.errMap) == 1 {
 			for t, e := range p.view.errMap {
 				p.view.singleErrType = t
@@ -780,7 +927,7 @@ func (c *Info) plan() error {
 		if ch == "http" {
 			errs = append(errs, c.checkHTTP(p.view))
 		}
-		c.views[ch] = p.view
+		c.setView(ch, v)
 	}
 	return errors.Join(errs...)
 }
@@ -844,8 +991,25 @@ func (p *plan) input(in *inputPlan) error {
 	var errs []error
 	if p.command != nil && in.typ != p.command.typ {
 		if _, ok := p.view.copies[in.typ]; !ok {
-			p.view.copies[in.typ] = compileCopies(in, p.command)
+			if copies := compileCopies(in, p.command); len(copies) > 0 || p.view.copies != nil {
+				if p.view.copies == nil {
+					p.view.copies = map[reflect.Type][]fieldCopy{}
+				}
+				p.view.copies[in.typ] = copies
+			}
 		}
+	}
+	if p.owners == nil && (p.ownerFirst != nil || len(in.resolvers) > 0) {
+		p.owners = map[string]*inputPlan{}
+		if p.ownerFirst != nil {
+			for _, f := range p.ownerFirst.fields {
+				if !f.isExt && f.Name != "" && p.owners[f.Name] == nil {
+					p.owners[f.Name] = p.ownerFirst
+				}
+			}
+		}
+	} else if p.ownerFirst == nil && p.owners == nil {
+		p.ownerFirst = in
 	}
 	for _, r := range in.resolvers {
 		errs = append(errs, p.resolver(r.resolver))
@@ -900,7 +1064,7 @@ func (p *plan) input(in *inputPlan) error {
 	return errors.Join(errs...)
 }
 
-func (c *Info) checkHTTP(v View) error {
+func (c *Info) checkHTTP(v *View) error {
 	var errs []error
 	params := map[string]bool{}
 	for segment := range strings.SplitSeq(c.Address("http"), "/") {
