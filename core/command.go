@@ -38,7 +38,7 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 		return out, err
 	}
 	v, _ := c.info.viewPtr("")
-	if len(v.mws) == 0 && len(v.ext) == 0 {
+	if len(v.mws) == 0 && len(v.ext) == 0 && len(v.befores) == 0 {
 		return c.callDirect(ctx, in, v)
 	}
 	src := source{origin: c.info, isCall: true}
@@ -106,6 +106,7 @@ type View struct {
 	singleErrType  reflect.Type
 	singleErr      *Error
 	mws            []*middleware
+	befores        [][]*middleware // Indexed by the next wrapper, or len(mws) before the command.
 	nexts          []Next
 	copies         map[reflect.Type][]fieldCopy
 	running        Running
@@ -208,6 +209,11 @@ func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
 	}
 	for _, mw := range v.mws {
 		check(mw.input)
+	}
+	for _, group := range v.befores {
+		for _, hook := range group {
+			check(hook.input)
+		}
 	}
 	for _, key := range v.ext {
 		check(c.s.resolvers[key].input)
@@ -516,7 +522,7 @@ func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request
 func runTyped[O any](ctx context.Context, c *Info, callPool *atomic.Pointer[sync.Pool], src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
 	ctx = withRunContext(ctx, c, src.channel, src.req, v)
 	src.origin = c
-	if len(v.mws) == 0 && len(v.ext) == 0 {
+	if len(v.mws) == 0 && len(v.ext) == 0 && len(v.befores) == 0 {
 		defer recoverCall(&err)
 		out, err = execute(ctx, src, nil)
 		if err != nil {
@@ -648,7 +654,7 @@ func runPipelineTyped[O any](ctx context.Context, callPool *atomic.Pointer[sync.
 }
 
 func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
-	if len(v.mws) == 0 && len(v.ext) == 0 {
+	if len(v.mws) == 0 && len(v.ext) == 0 && len(v.befores) == 0 {
 		defer recoverCall(&err)
 		out, err = execAny(rc, src, nil)
 		if err != nil {
@@ -991,8 +997,35 @@ func (c *call) stepCommand(ctx context.Context, parentFrame *stepFrame) (err err
 	return err
 }
 
+func (c *call) runBefores(ctx context.Context, hooks []*middleware, parentFrame *stepFrame) (out context.Context, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
+				if parentFrame != nil {
+					releaseStepFrame(parentFrame)
+				}
+				panic(p)
+			}
+			err = panicError(p)
+		}
+	}()
+	for _, hook := range hooks {
+		ctx, err = hook.before(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return ctx, nil
+}
+
 func (c *call) step(ctx context.Context, index int, parentFrame *stepFrame) (err error) {
 	c.cmdCompleted = false
+	if index < len(c.view.befores) && len(c.view.befores[index]) > 0 {
+		ctx, err = c.runBefores(ctx, c.view.befores[index], parentFrame)
+		if err != nil {
+			return err
+		}
+	}
 	if index == len(c.view.mws) {
 		return c.stepCommand(ctx, parentFrame)
 	}
@@ -1066,14 +1099,26 @@ func (c *Info) plan() error {
 			command: c.input,
 			view:    v,
 		}
+		directBodyOK := c.input != nil && c.input.directJSON
 		for _, n := range c.n.above() {
 			for _, m := range n.middlewares {
 				if m.channel != "" && m.channel != ch {
 					continue
 				}
-				p.view.nexts = append(p.view.nexts, nextAt(len(p.view.mws)))
-				p.view.mws = append(p.view.mws, m)
 				errs = append(errs, p.input(m.input), p.declare(m.errs))
+				if directBodyOK && m.input != nil && m.input.channel(ch).hasNormal {
+					directBodyOK = false
+				}
+				index := len(v.mws)
+				if m.before != nil {
+					if index >= len(v.befores) {
+						v.befores = append(v.befores, make([][]*middleware, index+1-len(v.befores))...)
+					}
+					v.befores[index] = append(v.befores[index], m)
+					continue
+				}
+				v.nexts = append(v.nexts, nextAt(index))
+				v.mws = append(v.mws, m)
 			}
 		}
 		errs = append(errs, p.input(c.input), p.declare(c.failed))
@@ -1086,15 +1131,6 @@ func (c *Info) plan() error {
 			for t, e := range p.view.errMap {
 				p.view.singleErrType = t
 				p.view.singleErr = e
-			}
-		}
-		directBodyOK := c.input != nil && c.input.directJSON
-		if directBodyOK {
-			for _, m := range p.view.mws {
-				if m.input != nil && m.input.channel(ch).hasNormal {
-					directBodyOK = false
-					break
-				}
 			}
 		}
 		if directBodyOK {

@@ -106,6 +106,43 @@ func BenchmarkCommandCall_MiddlewareChain(b *testing.B) {
 	}
 }
 
+func BenchmarkCommandCall_FiveHooks(b *testing.B) {
+	type counterKey struct{}
+	count := func(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) {
+		n, _ := ctx.Value(counterKey{}).(int)
+		return context.WithValue(ctx, counterKey{}, n+1), nil
+	}
+	wrap := func(ctx context.Context, in core.NoInput, next core.Next) core.NoErrors {
+		ctx, _ = count(ctx, in)
+		return next(ctx)
+	}
+	for _, name := range []string{"With", "Before", "Mixed"} {
+		b.Run(name, func(b *testing.B) {
+			quietBenchmark(b)
+			app := core.New(core.App{})
+			var chain *core.App
+			switch name {
+			case "With":
+				chain = app.With(wrap).With(wrap).With(wrap).With(wrap).With(wrap)
+			case "Before":
+				chain = app.Before(count).Before(count).Before(count).Before(count).Before(count)
+			case "Mixed":
+				chain = app.With(wrap).Before(count).Before(count).With(wrap).Before(count)
+			}
+			cmd := chain.Command(func(ctx context.Context, _ core.NoInput) (int, core.NoErrors) {
+				return ctx.Value(counterKey{}).(int), nil
+			})
+			buildBenchmark(b, app)
+			ctx := b.Context()
+			for b.Loop() {
+				if got, err := cmd.Call(ctx, core.NoInput{}); err != nil || got != 5 {
+					b.Fatalf("Call = %d, %v", got, err)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkCommandCall_Resolver(b *testing.B) {
 	quietBenchmark(b)
 	type token struct {

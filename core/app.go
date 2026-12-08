@@ -361,6 +361,67 @@ func (e *Ext[S]) Doc(d Doc) *S {
 
 var noInputT = reflect.TypeFor[NoInput]()
 
+func fillHookInput[I any](ctx context.Context, c *call, plan *inputPlan, inPool *atomic.Pointer[sync.Pool]) (I, error) {
+	var in I
+	if plan == nil || plan.isEmpty {
+		return in, nil
+	}
+	if plan.poolSafe {
+		p, slot := getInputSlot[I](inPool)
+		err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, plan)
+		if err == nil {
+			in = slot.val
+		}
+		var zeroIn I
+		slot.val = zeroIn
+		p.Put(slot)
+		return in, err
+	}
+	var slowIn I
+	if err := c.fill(ctx, &slowIn, plan); err != nil {
+		return in, err
+	}
+	return slowIn, nil
+}
+
+// Before adds a hook for every channel and Call. It runs in registration order
+// alongside middleware, before the command. Return ctx or a context derived
+// from it to continue, or a declared error to stop the downstream execution.
+func (e *Ext[S]) Before[I any, L failures](f func(context.Context, I) (context.Context, Result[L])) *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	if f == nil {
+		x.n.fail("the before hook is nil")
+		return x.self
+	}
+	inType := reflect.TypeFor[I]()
+	var l L
+	mw := &middleware{at: x.n.caller(), in: inType, errs: l.list()}
+	mw.before = func(ctx context.Context, c *call) (context.Context, error) {
+		var in I
+		if inType != noInputT {
+			var err error
+			in, err = fillHookInput[I](ctx, c, mw.input, &mw.inPool)
+			if err != nil {
+				return nil, err
+			}
+		}
+		// The local assignment preserves the interface identity on Go 1.27.4.
+		nextCtx, failed := f(ctx, in)
+		if failed != nil {
+			return nil, failed
+		}
+		if nextCtx == nil {
+			return nil, errors.New("origo: Before hook returned nil context")
+		}
+		return nextCtx, nil
+	}
+	x.n.middlewares = append(x.n.middlewares, mw)
+	return x.self
+}
+
 type middleware struct {
 	channel string // Empty means all channels and Call.
 	at      string
@@ -369,6 +430,7 @@ type middleware struct {
 	errs    []Failure
 	inPool  atomic.Pointer[sync.Pool]
 	run     func(context.Context, *call, Next) error
+	before  func(context.Context, *call) (context.Context, error)
 }
 
 func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Context, I, Next) Result[L]) *S {
@@ -392,31 +454,13 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 		}
 	} else {
 		mw.run = func(ctx context.Context, c *call, next Next) error {
-			var in I
-			if mw.input != nil && !mw.input.isEmpty {
-				if mw.input.poolSafe {
-					p, slot := getInputSlot[I](&mw.inPool)
-					err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, mw.input)
-					if err == nil {
-						in = slot.val
-					}
-					var zeroIn I
-					slot.val = zeroIn
-					p.Put(slot)
-					if err != nil {
-						return err
-					}
-				} else {
-					var slowIn I
-					if err := c.fill(ctx, &slowIn, mw.input); err != nil {
-						return err
-					}
-					in = slowIn
-				}
+			in, err := fillHookInput[I](ctx, c, mw.input, &mw.inPool)
+			if err != nil {
+				return err
 			}
 			// The local assignment preserves the interface identity on Go 1.27.4.
-			err := m(ctx, in, next)
-			return err
+			failed := m(ctx, in, next)
+			return failed
 		}
 	}
 	x.n.middlewares = append(x.n.middlewares, mw)
@@ -1079,6 +1123,11 @@ func (c *Core[S]) Chain(f func(*App)) *S { return c.Ext.Chain(f) }
 
 // Branch closes the chain with a branch.
 func (c *Core[S]) Branch() *S { return c.Ext.Branch() }
+
+// Before adds a hook before the command for every channel and Call.
+func (c *Core[S]) Before[I any, L failures](f func(context.Context, I) (context.Context, Result[L])) *S {
+	return c.Ext.Before(f)
+}
 
 // With adds middleware for every channel and Call.
 func (c *Core[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {

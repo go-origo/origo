@@ -201,5 +201,25 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
 			}
 		})
+		t.Run("before_noinput/"+tc.name, func(t *testing.T) {
+			app := New(App{})
+			cmd := app.Before(func(ctx context.Context, _ NoInput) (context.Context, Err[identityFailure]) { return ctx, tc.err }).
+				Command(emptyCommand)
+			requireBuild(t, app)
+			_, got := cmd.Call(t.Context(), NoInput{})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
+		t.Run("before_input/"+tc.name, func(t *testing.T) {
+			app := New(App{})
+			cmd := app.Before(func(ctx context.Context, _ payload) (context.Context, Err[identityFailure]) { return ctx, tc.err }).
+				Command(func(context.Context, payload) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			requireBuild(t, app)
+			_, got := cmd.Call(t.Context(), payload{Name: "x"})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
 	}
 }
