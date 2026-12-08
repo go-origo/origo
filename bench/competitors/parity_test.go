@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var rivals = []string{"origo", "nethttp", "chi", "gin", "echo", "huma", "rivaas"}
+var rivals = []string{"origo", "chi", "gin", "echo", "huma", "rivaas"}
 
 func TestCompetitorContracts(t *testing.T) {
 	tmp := t.TempDir()

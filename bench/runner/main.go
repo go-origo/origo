@@ -23,16 +23,15 @@ import (
 
 const resultsDir = "bench/results"
 
-var allFrameworks = []string{"origo", "net/http", "chi", "gin", "echo", "huma", "rivaas"}
+var allFrameworks = []string{"origo", "chi", "gin", "echo", "huma", "rivaas"}
 
 var frameworkSlugs = map[string]string{
-	"origo":    "origo",
-	"net/http": "nethttp",
-	"chi":      "chi",
-	"gin":      "gin",
-	"echo":     "echo",
-	"huma":     "huma",
-	"rivaas":   "rivaas",
+	"origo":  "origo",
+	"chi":    "chi",
+	"gin":    "gin",
+	"echo":   "echo",
+	"huma":   "huma",
+	"rivaas": "rivaas",
 }
 
 type config struct {
@@ -135,7 +134,7 @@ func parseConfig() (config, error) {
 	flag.StringVar(&cfg.loadCPUs, "load-cpus", "", "taskset CPU list for oha")
 	flag.IntVar(&cfg.gomaxprocs, "gomaxprocs", 0, "server GOMAXPROCS (0 keeps the Go default or inherited environment)")
 	filter := flag.String("scenario", ".", "regular expression matching scenario IDs")
-	frameworksFlag := flag.String("frameworks", "origo", "comma-separated frameworks or \"all\" (origo, net/http, chi, gin, echo, huma, rivaas)")
+	frameworksFlag := flag.String("frameworks", "origo", "comma-separated frameworks or \"all\" (origo, chi, gin, echo, huma, rivaas)")
 	flag.BoolVar(&cfg.skipMicro, "skip-micro", false, "omit Go microbenchmarks")
 	flag.BoolVar(&cfg.skipMacro, "skip-macro", false, "omit load, scaling, and soak runs")
 	flag.StringVar(&cfg.out, "out", "", "report path (default writes a dated report and latest.json)")

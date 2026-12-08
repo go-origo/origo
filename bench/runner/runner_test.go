@@ -135,14 +135,14 @@ func TestParseFrameworks(t *testing.T) {
 		t.Fatalf("parseFrameworks(origo) = %v, %v", got, err)
 	}
 	all, err := parseFrameworks("all")
-	if err != nil || !slices.Equal(all, allFrameworks) || len(all) != 7 {
+	if err != nil || !slices.Equal(all, allFrameworks) || len(all) != 6 {
 		t.Fatalf("parseFrameworks(all) = %v, %v", all, err)
 	}
-	dedup, err := parseFrameworks("chi, net/http, chi, origo")
-	if err != nil || !slices.Equal(dedup, []string{"chi", "net/http", "origo"}) {
+	dedup, err := parseFrameworks("chi, echo, chi, origo")
+	if err != nil || !slices.Equal(dedup, []string{"chi", "echo", "origo"}) {
 		t.Fatalf("parseFrameworks(dedup) = %v, %v", dedup, err)
 	}
-	for _, invalid := range []string{"", "chi,", "unknown", "fiber"} {
+	for _, invalid := range []string{"", "chi,", "unknown", "fiber", "net/http"} {
 		if _, err := parseFrameworks(invalid); err == nil {
 			t.Fatalf("expected error for %q", invalid)
 		}

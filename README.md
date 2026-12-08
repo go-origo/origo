@@ -179,28 +179,28 @@ The chart and table report median requests per second across three runs for each
 ```mermaid
 xychart-beta
     title "POST /jobs throughput (req/s, 64 concurrency, higher is better)"
-    x-axis ["net/http", "Echo", "Chi", "Origo", "Gin", "Huma"]
+    x-axis ["Chi", "Origo", "Echo", "Gin", "Rivaas", "Huma"]
     y-axis "Requests / sec" 0 --> 170000
-    bar [156378, 154640, 149382, 140864, 130907, 105805]
+    bar [157536, 154908, 145076, 137608, 126512, 108510]
 ```
 
 | Framework | `GET /ping` | `POST /jobs` (JSON decode, validate, encode) | `POST /echo/large` |
 | --- | ---: | ---: | ---: |
-| Origo | 187,524 | 140,864 | 4,428 |
-| `net/http` | 207,639 | 156,378 | 3,912 |
-| Echo | 200,497 | 154,640 | 4,634 |
-| Chi | 199,535 | 149,382 | 3,906 |
-| Gin | 185,534 | 130,907 | 3,997 |
-| Huma | 175,252 | 105,805 | 1,450 |
+| Origo | 211,513 | 154,908 | 6,340 |
+| Echo | 204,949 | 145,076 | 4,535 |
+| Chi | 202,771 | 157,536 | 6,468 |
+| Gin | 199,103 | 137,608 | 4,224 |
+| Rivaas | 195,407 | 126,512 | 4,166 |
+| Huma | 181,937 | 108,510 | 1,453 |
 
 | Origo workload | p50 | p99 |
 | --- | ---: | ---: |
-| `GET /ping` | 0.23 ms | 1.80 ms |
-| `POST /jobs` | 0.30 ms | 2.40 ms |
-| `POST /echo/large` | 4.56 ms | 90.79 ms |
-| MCP `tools/call` over Streamable HTTP | 0.33 ms | 5.35 ms |
+| `GET /ping` | 0.21 ms | 1.61 ms |
+| `POST /jobs` | 0.28 ms | 2.15 ms |
+| MCP `tools/call` over Streamable HTTP | 0.32 ms | 5.18 ms |
+| `POST /echo/large` | 5.02 ms | 62.09 ms |
 
-Origo recorded 30.7 allocations per request on `POST /jobs` and 83,947 requests per second on MCP `tools/call`. See the [benchmark dashboard](https://go-origo.github.io/website/docs/reference/benchmarks) and [reproduction guide](bench/README.md).
+Origo recorded 24.2 allocations per request on `POST /jobs` and 87,031 requests per second on MCP `tools/call`. See the [benchmark dashboard](https://go-origo.github.io/website/docs/reference/benchmarks) and [reproduction guide](bench/README.md).
 
 ## Examples
 

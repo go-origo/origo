@@ -44,14 +44,13 @@ The separate metrics listener is read-only and sampled every 100 ms. Its small a
 `bench/competitors` is an isolated nested Go module keeping third-party framework dependencies completely out of the root `go.mod`. Each competitor builds into its own stripped binary (`-ldflags="-s -w"`) and implements the exact same 7 HTTP endpoints, JSON payloads, validation rules, 5-middleware + uppercase resolver chain, RFC 9457 `application/problem+json` error shape, and `runtime/metrics` listener:
 
 - `origo` (`bench/stress`)
-- `net/http` (`encoding/json/v2` + Go 1.27 `ServeMux`)
 - `chi` (`github.com/go-chi/chi/v5` + `encoding/json/v2`)
 - `gin` (`github.com/gin-gonic/gin` in release mode + `ShouldBindJSON`)
 - `echo` (`github.com/labstack/echo/v5` + `c.Bind`)
 - `huma` (`github.com/danielgtaylor/huma/v2` on `humachi` + native validation/OpenAPI schema + `StatusError`)
 - `rivaas` (`rivaas.dev/app` on `rivaas.dev/router` + `c.Bind` binding/validation, default middleware disabled)
 
-Fiber is intentionally excluded because it runs on `fasthttp` rather than Go's standard `net/http` server, making direct framework-layer comparisons against `net/http` frameworks not apples-to-apples.
+Fiber is intentionally excluded because it runs on `fasthttp` rather than Go's standard `net/http` server, making direct framework-layer comparisons against `net/http` frameworks not apples-to-apples. Bare `net/http` handlers are also excluded because `net/http` is the shared foundation rather than a framework providing routing, binding, validation, and structured error handling.
 
 `mcp-tools-call` runs exclusively against `origo` (MCP is not part of the HTTP-only competitor servers).
 
