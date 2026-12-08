@@ -41,7 +41,7 @@ The separate metrics listener is read-only and sampled every 100 ms. Its small a
 
 ## Multi-framework comparisons (Phase 5)
 
-`bench/competitors` is an isolated nested Go module keeping third-party framework dependencies completely out of the root `go.mod`. Each competitor builds into its own stripped binary (`-ldflags="-s -w"`) and implements the exact same 7 HTTP endpoints, JSON payloads, validation rules, 5-middleware + uppercase resolver chain, RFC 9457 `application/problem+json` error shape, and `runtime/metrics` listener:
+`bench/competitors` is an isolated nested Go module keeping third-party framework dependencies completely out of the root `go.mod`. Each competitor builds into its own stripped binary (`-ldflags="-s -w"`) and implements the exact same 7 HTTP endpoints, JSON payloads, validation rules, RFC 9457 `application/problem+json` error shape, and `runtime/metrics` listener:
 
 - `origo` (`bench/stress`)
 - `chi` (`github.com/go-chi/chi/v5` + `encoding/json/v2`)
@@ -49,6 +49,8 @@ The separate metrics listener is read-only and sampled every 100 ms. Its small a
 - `echo` (`github.com/labstack/echo/v5` + `c.Bind`)
 - `huma` (`github.com/danielgtaylor/huma/v2` on `humachi` + native validation/OpenAPI schema + `StatusError`)
 - `rivaas` (`rivaas.dev/app` on `rivaas.dev/router` + `c.Bind` binding/validation, default middleware disabled)
+
+The `http-middleware` scenario measures the same five pre-handler context updates across frameworks. Origo registers them as `Before` hooks and resolves the uppercase value through `Resolver`. The competitor servers use their native middleware and compute the uppercase value in the handler.
 
 Fiber is intentionally excluded because it runs on `fasthttp` rather than Go's standard `net/http` server, making direct framework-layer comparisons against `net/http` frameworks not apples-to-apples. Bare `net/http` handlers are also excluded because `net/http` is the shared foundation rather than a framework providing routing, binding, validation, and structured error handling.
 
