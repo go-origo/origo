@@ -1,0 +1,220 @@
+package web
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	"github.com/go-origo/origo/internal/channel"
+)
+
+func routePattern(method, path string) string {
+	pattern := path
+	if method != "" {
+		pattern = method + " " + path
+	}
+	if strings.HasSuffix(path, "/") {
+		pattern += "{$}" // only its own path, not the whole subtree
+	}
+	return pattern
+}
+
+func (s *Server) checkExclusivePath(path, label string) error {
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("%s %q must start with /", label, path)
+	}
+	if s.paths != nil {
+		if prev, taken := s.paths[path]; taken {
+			return fmt.Errorf("%s %q is already used at %s", label, path, prev)
+		}
+	}
+	return nil
+}
+
+func (*Server) markHandled(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if pw, ok := w.(*probeWriter); ok {
+			pw.handled = true
+			w = pw.ResponseWriter
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) registerRoute(at, pattern, path string, h http.Handler) error {
+	if err := s.handle(at, pattern, s.markHandled(h)); err != nil {
+		return err
+	}
+	if s.paths != nil {
+		if _, taken := s.paths[path]; !taken {
+			s.paths[path] = at
+		}
+	}
+	return nil
+}
+
+func (s *Server) attachDocs() error {
+	if s.cfg.Docs == nil {
+		return nil
+	}
+	docsPath := s.cfg.Docs.Path
+	if docsPath == "" {
+		docsPath = defaultDocsPath
+	}
+	if err := s.checkExclusivePath(docsPath, "web: Docs.Path"); err != nil {
+		return err
+	}
+	var specURL string
+	if !s.cfg.DisableOpenAPI && s.cfg.OpenAPIPath != "-" {
+		specURL = s.cfg.OpenAPIPath
+	}
+	if s.cfg.Docs.Renderer == nil && specURL == "" {
+		return errors.New("web: Docs with default SwaggerUI requires an active OpenAPI route")
+	}
+	renderer := s.cfg.Docs.Renderer
+	if renderer == nil {
+		renderer = SwaggerUI()
+	}
+	title := s.cfg.Title
+	if title == "" {
+		title = defaultDocsTitle
+	}
+	info := DocsInfo{
+		Title:   title,
+		SpecURL: specURL,
+		Spec:    slices.Clone(s.spec),
+	}
+	docs := renderer(info)
+	if docs == nil {
+		return errors.New("web: Docs.Renderer returned a nil handler")
+	}
+	pattern := routePattern(http.MethodGet, docsPath)
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Pattern = pattern
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		docs.ServeHTTP(w, r)
+	})
+	if err := s.registerRoute("OpenAPI Docs", pattern, docsPath, h); err != nil {
+		return err
+	}
+	s.addStaticRoute(http.MethodGet, docsPath, h)
+	s.docsRoute = docsPath
+	return nil
+}
+
+func (s *Server) mountHandler(at, label, path string, h http.Handler) error {
+	if path == "" {
+		return fmt.Errorf("%s: path must not be empty", at)
+	}
+	if h == nil {
+		return fmt.Errorf("%s %q: nil handler", at, path)
+	}
+	if err := s.checkExclusivePath(path, at+": path"); err != nil {
+		return err
+	}
+	if err := s.registerRoute(at, path, path, h); err != nil {
+		return err
+	}
+	s.dropStaticRoutes(path)
+	if strings.HasSuffix(path, "/") {
+		s.mountSubtrees = append(s.mountSubtrees, path)
+	}
+	if s.mountExact == nil {
+		s.mountExact = map[string]bool{}
+	}
+	s.mountExact[strings.TrimSuffix(path, "/")] = true
+	if strings.ContainsAny(path, "{%") {
+		s.disableParamFor("")
+	}
+	s.mounts = append(s.mounts, mountedRoute{label: label, path: path})
+	return nil
+}
+
+// Mount adds configured Mounts and the handlers of other channels, such as MCP, after every Attach.
+func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
+	if s.mux == nil {
+		return errors.New("web: Mount before Attach")
+	}
+	if s.paths == nil {
+		s.paths = map[string]string{}
+	}
+	// Release the build-time path conflict map once all mounts are registered.
+	defer func() { s.paths = nil }()
+	var errs []error
+	if !s.configMounted {
+		s.configMounted = true
+		for i, m := range s.cfg.Mounts {
+			at := fmt.Sprintf("web: Mounts[%d]", i)
+			if err := s.mountHandler(at, "Mount", m.Path, m.Handler); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	for _, m := range mounters {
+		path, h := m.MountHTTP(channel.Key{})
+		if path == "" || h == nil {
+			continue
+		}
+		at := fmt.Sprintf("mount %T", m)
+		label := "Mount"
+		if named, ok := m.(interface{ Name() string }); ok && named.Name() != "" {
+			label = strings.ToUpper(named.Name())
+		}
+		if err := s.mountHandler(at, label, path, h); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if d, ok := m.(channel.HTTPDrainer); ok {
+			s.drainers = append(s.drainers, d)
+		}
+	}
+	var vals [maxFastParams]string
+	for idx, root := range s.paramRoutes {
+		if root == nil {
+			s.paramMountOverlap[idx] = false
+			continue
+		}
+		overlap := len(s.mountSubtrees) > 0
+		if !overlap {
+			for p := range s.mountExact {
+				if p != "" && p[0] == '/' {
+					if ep, _ := root.match(p, &vals); ep != nil {
+						overlap = true
+						break
+					}
+				}
+			}
+		}
+		s.paramMountOverlap[idx] = overlap
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Server) dropStaticRoutes(mountPath string) {
+	trimmed := strings.TrimSuffix(mountPath, "/")
+	prefix, _, hasWild := strings.Cut(mountPath, "{")
+	isSubtree := strings.HasSuffix(mountPath, "/")
+	for i := range s.staticRoutes {
+		m := s.staticRoutes[i]
+		if len(m) == 0 {
+			continue
+		}
+		delete(m, mountPath)
+		if isSubtree {
+			delete(m, trimmed)
+		}
+		if isSubtree || hasWild {
+			p := mountPath
+			if hasWild {
+				p = prefix
+			}
+			for k := range m {
+				if strings.HasPrefix(k, p) {
+					delete(m, k)
+				}
+			}
+		}
+	}
+}

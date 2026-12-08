@@ -1,0 +1,268 @@
+package core
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"runtime/debug"
+	"slices"
+	"strings"
+
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/openapi"
+)
+
+type registeredType struct {
+	schema *Schema
+	at     string
+}
+
+// Type describes a type that reads its own text or JSON.
+func (e *Ext[S]) Type[T any](schema Schema) {
+	n := e.change()
+	t := reflect.TypeFor[T]()
+	switch prev, exists := n.types[t]; {
+	case exists:
+		n.fail("the type %v is already registered at %s", t, prev.at)
+	case t != timeT && t != durationT && !reads(t):
+		n.fail("the type %v must read its own text or JSON", t)
+	default:
+		n.types[t] = registeredType{schema: cloneSchema(&schema), at: n.caller()}
+	}
+}
+
+// Rule adds validate:"name" and validate:"name=arg", for fields of type T.
+func (e *Ext[S]) Rule[T any](name string, check func(v T, arg string) error) {
+	n := e.change()
+	if check == nil {
+		n.fail("the rule %q has a nil check", name)
+		return
+	}
+	_, builtin := builtinRules[name]
+	if name == "" || builtin {
+		n.fail("the rule %q can't be added: it has no name, or it already exists", name)
+		return
+	}
+	t := reflect.TypeFor[T]()
+	byType := n.rules[name]
+	if prev, exists := byType[t]; exists {
+		n.fail("the rule %q for %v is already registered at %s", name, t, prev.at)
+		return
+	}
+	if byType == nil {
+		byType = make(map[reflect.Type]customRule)
+		n.rules[name] = byType
+	}
+	byType[t] = customRule{at: n.caller(), check: func(v any, arg string) error { return check(v.(T), arg) }}
+}
+
+// OnBuild checks each command during Build. Returning an error stops Build.
+// Calling Build, Commands, or web.Spec on the same app from the hook deadlocks
+// on the in-progress Build. Use the supplied Info to inspect the command.
+func (e *Ext[S]) OnBuild(f func(*Info) error) {
+	n := e.change()
+	if f == nil {
+		n.fail("OnBuild hook is nil")
+		return
+	}
+	n.onBuild = append(n.onBuild, f)
+}
+
+// OnOpenAPI changes the document once it is complete. The hook runs during Build
+// and must not call Build, Commands, or web.Spec re-entrantly.
+func (e *Ext[S]) OnOpenAPI(f func(*openapi.Document)) {
+	n := e.change()
+	if f == nil {
+		n.fail("OnOpenAPI hook is nil")
+		return
+	}
+	n.openapi = append(n.openapi, f)
+}
+
+// Built is what a channel gets from Build: the commands connected to it.
+type Built struct {
+	Commands []*Info
+	s        *shared
+}
+
+// EditOpenAPI runs the functions given to OnOpenAPI.
+func (b *Built) EditOpenAPI(doc *openapi.Document) {
+	for _, f := range b.s.openapi {
+		f(doc)
+	}
+}
+
+// HasChannel reports whether the named channel is attached to this app.
+func (b *Built) HasChannel(_ channel.Key, name string) bool {
+	return b.s.channelNames[name] != nil
+}
+
+// Build validates the app and attaches its channels once. Build hooks and
+// channel attachment must use the metadata supplied to them during Build.
+// Calling Build, Commands, or web.Spec on the same app from an OnBuild hook
+// deadlocks on the in-progress Build.
+func (c *Core[S]) Build() error {
+	if c == nil || c.n == nil {
+		return errors.New("origo: this app was not made by New")
+	}
+	s := c.n.shared
+	if s.setupDepth > 0 {
+		return errors.New("origo: cannot call Build inside Setup or Chain")
+	}
+	s.buildOnce.Do(func() {
+		defer s.done.Store(true)
+		defer func() {
+			if p := recover(); p != nil {
+				s.buildErr = fmt.Errorf("origo: panic during Build: %v\n%s", p, debug.Stack())
+			}
+		}()
+		s.frozen.Store(true)
+		s.buildErr = s.build()
+	})
+	return s.buildErr
+}
+
+// Commands builds the app and returns a copy of the command list.
+// Calling Commands from an OnBuild hook on the same app deadlocks.
+func (c *Core[S]) Commands() []*Info {
+	if c.Build() != nil || !c.n.done.Load() {
+		return nil
+	}
+	return slices.Clone(c.n.cmds)
+}
+
+// Channel builds the app and retrieves a configured channel by name.
+func (c *Core[S]) Channel(_ channel.Key, name string) (Channel, error) {
+	if err := c.Build(); err != nil {
+		return nil, err
+	}
+	if ch := c.n.channelNames[name]; ch != nil {
+		return ch, nil
+	}
+	return nil, fmt.Errorf("origo: the app has no channel %q", name)
+}
+
+func (s *shared) validateBuild() error {
+	errs := slices.Clone(s.errs)
+	for _, n := range s.nodes {
+		if !n.closed {
+			errs = append(errs, fmt.Errorf("%s: this chain isn't closed: add Command or Branch", n.at))
+		}
+		for _, m := range n.middlewares {
+			if m.channel != "" && s.channelNames[m.channel] == nil {
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", m.at, strings.ToUpper(m.channel)))
+			}
+			var err error
+			m.input, err = s.compileInput(m.in, false)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", m.at, err))
+			}
+		}
+	}
+	for _, b := range s.branches {
+		if !slices.ContainsFunc(s.cmds, func(c *Info) bool { return slices.Contains(c.n.above(), b) }) {
+			errs = append(errs, fmt.Errorf("%s: this branch has no commands", b.at))
+		}
+	}
+	for _, n := range s.nodes {
+		for _, m := range n.middlewares {
+			if m.channel == "" || s.channelNames[m.channel] == nil {
+				continue
+			}
+			if !slices.ContainsFunc(s.cmds, func(c *Info) bool {
+				return c.Address(m.channel) != "" && slices.Contains(c.n.above(), n)
+			}) {
+				ch := strings.ToUpper(m.channel)
+				errs = append(errs, fmt.Errorf("%s: With%s has no %s commands", m.at, ch, ch))
+			}
+		}
+	}
+	for _, r := range s.resolverList {
+		var err error
+		r.input, err = s.compileInput(r.in, false)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: resolver %q: %w", r.at, r.key.ext, err))
+		}
+	}
+	for _, r := range s.resolverList {
+		var v View
+		p := plan{s: s, view: &v}
+		if err := p.resolver(r); err != nil {
+			errs = append(errs, fmt.Errorf("%s: resolver %q: %w", r.at, r.key.ext, err))
+		}
+	}
+	places := map[string]string{}
+	for _, c := range s.cmds {
+		if err := c.plan(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", c.At, err))
+		}
+		for _, ch := range channel.Names {
+			if _, exposed := c.n.address[ch]; !exposed {
+				continue
+			}
+			if ch != "cron" {
+				place := ch + " " + strings.TrimSpace(c.Method(ch)+" "+c.Address(ch))
+				if prev, exists := places[place]; exists {
+					errs = append(errs, fmt.Errorf("%s: %s is already used at %s", c.At, place, prev))
+				} else {
+					places[place] = c.At
+				}
+			}
+			if s.channelNames[ch] == nil {
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", c.At, strings.ToUpper(ch)))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *shared) build() error {
+	if err := s.validateBuild(); err != nil {
+		return err
+	}
+	var errs []error
+	for _, cmd := range s.cmds {
+		for _, hook := range s.onBuild {
+			if err := hook(cmd); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	for _, ch := range s.channels {
+		b := &Built{s: s}
+		for _, cmd := range s.cmds {
+			if cmd.Address(ch.Name()) != "" {
+				b.Commands = append(b.Commands, cmd)
+			}
+		}
+		if err := ch.Attach(channel.Key{}, b); err != nil {
+			errs = append(errs, fmt.Errorf("attach %s: %w", ch.Name(), err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	var mounters []channel.HTTPMounter
+	for _, ch := range s.channels {
+		if m, ok := ch.(channel.HTTPMounter); ok {
+			mounters = append(mounters, m)
+		}
+	}
+	for _, ch := range s.channels {
+		if r, ok := ch.(channel.HTTPReceiver); ok {
+			if err := r.Mount(channel.Key{}, slices.Clone(mounters)); err != nil {
+				errs = append(errs, fmt.Errorf("mount on %s: %w", ch.Name(), err))
+			}
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	s.onBuild = nil
+	s.branches = nil
+	s.nodes = nil
+	return nil
+}

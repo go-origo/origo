@@ -1,0 +1,218 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"iter"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/go-origo/origo/internal/channel"
+)
+
+// View describes the inputs and errors visible to one channel.
+type View struct {
+	Fields         []Field
+	Outside        []Outside
+	Errors         []*Error
+	ext            []resolverKey
+	slots          map[*resolver]int
+	singleResolver *resolver
+	errMap         map[reflect.Type]*Error
+	singleErrType  reflect.Type
+	singleErr      *Error
+	mws            []*middleware
+	befores        [][]*middleware // Indexed by the next wrapper, or len(mws) before the command.
+	nexts          []Next
+	copies         map[reflect.Type][]fieldCopy
+	running        Running
+	directBodyOK   bool
+}
+
+// UsesExt reports whether a resolver is used by this view.
+func (v View) UsesExt(name string, t reflect.Type) bool {
+	return slices.Contains(v.ext, resolverKey{name, t})
+}
+
+// Info describes a registered command.
+type Info struct {
+	At         string
+	Doc        Doc
+	In, Out    reflect.Type
+	viewArr    [7]*View
+	extraViews map[string]*View
+	n          *node
+	s          *shared
+	input      *inputPlan
+	output     *Output
+	failed     []Failure
+	inPool     atomic.Pointer[sync.Pool]
+	execAny    func(context.Context, source, *call) (any, error)
+	execAnyPtr func(context.Context, source, *call) (any, error)
+	runAny     func(*runCtx, source, *View) (any, error)
+	rawHTTP    http.Handler
+}
+
+func (c *Info) viewPtr(ch string) (*View, bool) {
+	if i := channelIndex(ch); i >= 0 {
+		v := c.viewArr[i]
+		return v, v != nil
+	}
+	v := c.extraViews[ch]
+	return v, v != nil
+}
+
+func (c *Info) setView(ch string, v *View) {
+	if i := channelIndex(ch); i >= 0 {
+		c.viewArr[i] = v
+		return
+	}
+	if c.extraViews == nil {
+		c.extraViews = map[string]*View{}
+	}
+	c.extraViews[ch] = v
+}
+
+// For returns a copy of the view for a channel. An empty name selects Call.
+func (c *Info) For(ch string) (View, bool) {
+	vp, ok := c.viewPtr(ch)
+	if !ok {
+		return View{}, false
+	}
+	v := *vp
+	v.Fields = slices.Clone(v.Fields)
+	v.Outside = slices.Clone(v.Outside)
+	v.Errors = slices.Clone(v.Errors)
+	for i, e := range v.Errors {
+		copy := *e
+		v.Errors[i] = &copy
+	}
+	v.ext = slices.Clone(v.ext)
+	return v, true
+}
+
+// Views yields the base view followed by each exposed channel view.
+func (c *Info) Views() iter.Seq2[string, View] {
+	return func(yield func(string, View) bool) {
+		if v, ok := c.For(""); ok && !yield("", v) {
+			return
+		}
+		for _, ch := range channel.Names {
+			if v, ok := c.For(ch); ok && !yield(ch, v) {
+				return
+			}
+		}
+	}
+}
+
+// CheckZeroInput checks builtin validation on input fields a channel leaves
+// unset. It skips plans with InTransform and never invokes user callbacks.
+func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
+	v, ok := c.viewPtr(ch)
+	if !ok {
+		return nil
+	}
+	var errs []error
+	check := func(p *inputPlan) {
+		if p.hasInTransform {
+			return
+		}
+		state := validationState{zeroInput: p}
+		p.channel(ch).check(reflect.Zero(p.typ), &state)
+		if len(state.bad) != 0 {
+			errs = append(errs, fmt.Errorf("%v: %w", p.typ, validationErrors(c, state.bad...)))
+		}
+	}
+	for _, mw := range v.mws {
+		check(mw.input)
+	}
+	for _, group := range v.befores {
+		for _, hook := range group {
+			check(hook.input)
+		}
+	}
+	for _, key := range v.ext {
+		check(c.s.resolvers[key].input)
+	}
+	check(c.input)
+	return errors.Join(errs...)
+}
+
+// UsesExt reports whether the base view uses the given resolver.
+func (c *Info) UsesExt(name string, t reflect.Type) bool {
+	v, ok := c.viewPtr("")
+	return ok && v.UsesExt(name, t)
+}
+
+// Value retrieves metadata from the command or its nearest enclosing branch.
+func (c *Info) Value(key any) (any, bool) {
+	if key == nil || !reflect.ValueOf(key).Comparable() {
+		return nil, false
+	}
+	for n := c.n; n != nil; n = n.parent {
+		if v, ok := n.meta[key]; ok {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+// Outside describes a value supplied as a header, cookie or flag.
+type Outside struct {
+	Channel, Kind, Name string
+	Field               Field
+}
+
+// RawHTTPHandler returns the raw net/http handler registered with Handler, or nil.
+func (c *Info) RawHTTPHandler(_ channel.Key) http.Handler {
+	if c == nil {
+		return nil
+	}
+	return c.rawHTTP
+}
+
+// Method returns the method for an HTTP command.
+func (c *Info) Method(ch string) string {
+	if ch != "http" {
+		return ""
+	}
+	method, _, _ := strings.Cut(c.n.address[ch], " ")
+	return method
+}
+
+// Address returns the command address, including any branch prefixes.
+func (c *Info) Address(ch string) string {
+	own, ok := c.n.address[ch]
+	if !ok {
+		return ""
+	}
+	if ch == "http" {
+		_, own, _ = strings.Cut(own, " ")
+	}
+	if own == "" || c.n.parent == nil {
+		return own
+	}
+	parts := []string{own}
+	for n := c.n.parent; n != nil; n = n.parent {
+		if a := n.address[ch]; a != "" {
+			parts = append(parts, a)
+		}
+	}
+	slices.Reverse(parts)
+	return strings.Join(parts, joins[ch])
+}
+
+// String identifies a command by an address or by its registration location.
+func (c *Info) String() string {
+	for _, ch := range channel.Names {
+		if a := c.Address(ch); a != "" {
+			return strings.TrimSpace(c.Method(ch) + " " + a)
+		}
+	}
+	return c.At
+}
