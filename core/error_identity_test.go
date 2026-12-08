@@ -175,5 +175,31 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
 			}
 		})
+		t.Run("scalar_string_noinput_resolver/"+tc.name, func(t *testing.T) {
+			type withStr struct {
+				Val string `ext:"str"`
+			}
+			app := New(App{})
+			app.Resolver("str", func(context.Context, NoInput) (string, Err[identityFailure]) { return "", tc.err })
+			cmd := app.Command(func(context.Context, withStr) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			requireBuild(t, app)
+			_, got := cmd.Call(t.Context(), withStr{})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
+		t.Run("scalar_int_input_resolver/"+tc.name, func(t *testing.T) {
+			type withInt struct {
+				Val int `ext:"num"`
+			}
+			app := New(App{})
+			app.Resolver("num", func(context.Context, payload) (int, Err[identityFailure]) { return 0, tc.err })
+			cmd := app.Command(func(context.Context, withInt) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			requireBuild(t, app)
+			_, got := cmd.Call(WithInput(t.Context(), payload{Name: "x"}), withInt{})
+			if got != tc.err || !errors.Is(got, tc.err) {
+				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
+			}
+		})
 	}
 }

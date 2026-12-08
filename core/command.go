@@ -19,9 +19,10 @@ import (
 
 // Command is a registered operation with a typed input and output.
 type Command[I, O any] struct {
-	info   *Info
-	callFn func(context.Context, I) (O, error)
-	run    func(context.Context, source, *View) (O, error)
+	info     *Info
+	callFn   func(context.Context, I) (O, error)
+	run      func(context.Context, source, *View) (O, error)
+	callPool atomic.Pointer[sync.Pool]
 }
 
 // Info returns the registered command's metadata.
@@ -343,7 +344,7 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		}
 	}
 	cmd.run = func(ctx context.Context, src source, v *View) (O, error) {
-		return runTyped(ctx, info, src, v, execute)
+		return runTyped(ctx, info, &cmd.callPool, src, v, execute)
 	}
 	info.execAny = func(ctx context.Context, src source, c *call) (any, error) {
 		out, err := execute(ctx, src, c)
@@ -512,7 +513,7 @@ func withRunContext(ctx context.Context, c *Info, ch string, req channel.Request
 	return withRunContextCapture(ctx, c, ch, req, v, false)
 }
 
-func runTyped[O any](ctx context.Context, c *Info, src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
+func runTyped[O any](ctx context.Context, c *Info, callPool *atomic.Pointer[sync.Pool], src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
 	ctx = withRunContext(ctx, c, src.channel, src.req, v)
 	src.origin = c
 	if len(v.mws) == 0 && len(v.ext) == 0 {
@@ -524,7 +525,7 @@ func runTyped[O any](ctx context.Context, c *Info, src source, v *View, execute 
 		}
 		return out, nil
 	}
-	return runPipelineTyped(ctx, src, v, execute)
+	return runPipelineTyped(ctx, callPool, src, v, execute)
 }
 
 type callRunner interface {
@@ -533,8 +534,9 @@ type callRunner interface {
 
 type typedCall[O any] struct {
 	call
-	out  O
-	exec func(context.Context, source, *call) (O, error)
+	out         O
+	exec        func(context.Context, source, *call) (O, error)
+	inlineSlots [2]resolverSlot
 }
 
 func (tc *typedCall[O]) run(ctx context.Context) error {
@@ -543,45 +545,69 @@ func (tc *typedCall[O]) run(ctx context.Context) error {
 	return err
 }
 
-func runPipelineTyped[O any](ctx context.Context, src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
+func getTypedCall[O any](ap *atomic.Pointer[sync.Pool]) (*sync.Pool, *typedCall[O]) {
+	p := ap.Load()
+	if p == nil {
+		fresh := &sync.Pool{}
+		if ap.CompareAndSwap(nil, fresh) {
+			p = fresh
+		} else {
+			p = ap.Load()
+		}
+	}
+	if raw := p.Get(); raw != nil {
+		return p, raw.(*typedCall[O])
+	}
+	return p, new(typedCall[O])
+}
+
+func allocStepFrames(n int) []stepFrame {
+	switch {
+	case n == 0:
+		return nil
+	case n == 1:
+		var b [1]stepFrame
+		return b[:1]
+	case n <= 3:
+		var b [3]stepFrame
+		return b[:n]
+	case n <= 5:
+		var b [5]stepFrame
+		return b[:n]
+	case n <= 8:
+		var b [8]stepFrame
+		return b[:n]
+	default:
+		return make([]stepFrame, n)
+	}
+}
+
+var (
+	anyCallPool atomic.Pointer[sync.Pool]
+	rawCallPool atomic.Pointer[sync.Pool]
+)
+
+func runPipelineTyped[O any](ctx context.Context, callPool *atomic.Pointer[sync.Pool], src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
 	nFrames := len(v.mws)
 	nSlots := len(v.ext)
-	var tc *typedCall[O]
-	// Allocate call and its inline stepFrames/slots together in common tiers.
-	// Never pool call, stepFrame, or runCtx: lingering goroutines from middleware
-	// could otherwise observe recycled per-request state.
-	switch {
-	case nFrames <= 1 && nSlots <= 1:
-		b := &struct {
-			typedCall[O]
-			inlineFrames [1]stepFrame
-			inlineSlots  [1]resolverSlot
-		}{}
-		tc = &b.typedCall
-		tc.stepFrames = b.inlineFrames[:nFrames]
-		tc.slots = b.inlineSlots[:nSlots]
-	case nFrames <= 3 && nSlots == 0:
-		b := &struct {
-			typedCall[O]
-			inlineFrames [3]stepFrame
-		}{}
-		tc = &b.typedCall
-		tc.stepFrames = b.inlineFrames[:nFrames]
-	case nFrames <= 6 && nSlots <= 2:
-		b := &struct {
-			typedCall[O]
-			inlineFrames [6]stepFrame
-			inlineSlots  [2]resolverSlot
-		}{}
-		tc = &b.typedCall
-		tc.stepFrames = b.inlineFrames[:nFrames]
-		tc.slots = b.inlineSlots[:nSlots]
-	default:
-		tc = &typedCall[O]{}
-		if nFrames > 0 {
-			tc.stepFrames = make([]stepFrame, nFrames)
-		}
-		if nSlots > 0 {
+	var (
+		pool *sync.Pool
+		tc   *typedCall[O]
+	)
+	if callPool != nil {
+		pool, tc = getTypedCall[O](callPool)
+	} else {
+		tc = new(typedCall[O])
+	}
+	// stepFrames stays unpooled because a buggy middleware may retain next()/ctx
+	// past return; call and resolverSlots are pooled safely once stepFrames close.
+	if nFrames > 0 {
+		tc.stepFrames = allocStepFrames(nFrames)
+	}
+	if nSlots > 0 {
+		if nSlots <= len(tc.inlineSlots) {
+			tc.slots = tc.inlineSlots[:nSlots]
+		} else {
 			tc.slots = make([]resolverSlot, nSlots)
 		}
 	}
@@ -589,15 +615,36 @@ func runPipelineTyped[O any](ctx context.Context, src source, v *View, execute f
 	tc.view = v
 	tc.exec = execute
 	tc.runner = tc
-	if err = tc.step(ctx, 0, nil); err != nil {
+	err = tc.step(ctx, 0, nil)
+	completed := tc.cmdCompleted
+	out = tc.out
+	if pool != nil {
+		for i := range min(nSlots, len(tc.inlineSlots)) {
+			tc.inlineSlots[i].val = resolvedValue{}
+			tc.inlineSlots[i].done.Store(false)
+		}
+		tc.src = source{}
+		tc.view = nil
+		tc.stepFrames = nil
+		tc.slots = nil
+		tc.runner = nil
+		tc.exec = nil
+		var zeroO O
+		tc.out = zeroO
+		tc.confirmErr = nil
+		tc.confirmDone = false
+		tc.cmdCompleted = false
+		pool.Put(tc)
+	}
+	if err != nil {
 		var zero O
 		return zero, err
 	}
-	if !tc.cmdCompleted {
+	if !completed {
 		var zero O
 		return zero, errors.New("origo: middleware returned success without completing the command")
 	}
-	return tc.out, nil
+	return out, nil
 }
 
 func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
@@ -609,7 +656,7 @@ func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, s
 		}
 		return out, nil
 	}
-	return runPipelineTyped(rc, src, v, execAny)
+	return runPipelineTyped(rc, &anyCallPool, src, v, execAny)
 }
 
 func recoverCall(err *error) {
@@ -650,7 +697,7 @@ func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel
 		return Internal
 	}
 	src := source{channel: ch, req: req}
-	_, err := runTyped(ctx, c, src, v, func(ctx context.Context, _ source, _ *call) (struct{}, error) {
+	_, err := runTyped(ctx, c, &rawCallPool, src, v, func(ctx context.Context, _ source, _ *call) (struct{}, error) {
 		if fn != nil {
 			fn(ctx)
 		}
@@ -768,10 +815,29 @@ func Current(ctx context.Context) Running {
 	return c
 }
 
+type resolvedKind uint8
+
+const (
+	resolvedReflect resolvedKind = iota
+	resolvedString
+	resolvedInt
+	resolvedUint
+	resolvedBool
+)
+
+type resolvedValue struct {
+	kind resolvedKind
+	b    bool
+	i64  int64
+	u64  uint64
+	str  string
+	rv   reflect.Value
+}
+
 type resolverSlot struct {
 	mu   sync.Mutex
 	done atomic.Bool
-	val  reflect.Value
+	val  resolvedValue
 }
 
 type call struct {
@@ -805,7 +871,7 @@ func confirm(ctx context.Context, ask func(string) error, in any, c *call) error
 	return err
 }
 
-func (c *call) resolve(ctx context.Context, r *resolver) (reflect.Value, error) {
+func (c *call) resolve(ctx context.Context, r *resolver) (resolvedValue, error) {
 	var index int
 	if c.view.singleResolver == r {
 		index = 0
@@ -819,7 +885,7 @@ func (c *call) resolve(ctx context.Context, r *resolver) (reflect.Value, error) 
 	return c.resolveSlow(ctx, r, slot)
 }
 
-func (c *call) resolveSlow(ctx context.Context, r *resolver, slot *resolverSlot) (val reflect.Value, err error) {
+func (c *call) resolveSlow(ctx context.Context, r *resolver, slot *resolverSlot) (val resolvedValue, err error) {
 	slot.mu.Lock()
 	if slot.done.Load() {
 		val = slot.val
