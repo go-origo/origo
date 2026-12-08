@@ -4,7 +4,7 @@
 
 <h1 align="center">Origo</h1>
 
-<p align="center">Run the same typed Go command over HTTP, CLI, MCP, WebSocket, gRPC, and cron, or call it directly from Go.</p>
+<p align="center"><strong>One origin. Every transport.</strong><br>Write a typed Go command once and run it over HTTP, CLI, MCP, WebSocket, gRPC, Cron, or direct Go calls.</p>
 
 <p align="center">
   <a href="https://github.com/go-origo/origo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/go-origo/origo/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="CI"></a>
@@ -165,12 +165,12 @@ flowchart LR
 
 | Channel | How it runs commands |
 | --- | --- |
-| [HTTP](https://go-origo.github.io/website/docs/channels/http-openapi) | `net/http` routes, OpenAPI 3.1.0, and RFC 9457 `application/problem+json` errors |
-| [CLI](https://go-origo.github.io/website/docs/channels/cli) | Flags, positional arguments, help, typo suggestions, and confirmation prompts |
-| [MCP](https://go-origo.github.io/website/docs/channels/mcp) | Protocol version `2025-03-26` over stdio and Streamable HTTP |
-| [WebSocket](https://go-origo.github.io/website/docs/channels/websocket) | Multiplexed JSON calls over RFC 6455 |
-| [gRPC](https://go-origo.github.io/website/docs/channels/grpc) | Unary RPCs via the separate `github.com/go-origo/origo/grpc` module |
-| [Cron](https://go-origo.github.io/website/docs/channels/cron) | Five-field schedules and shortcuts such as `@every` and `@daily` |
+| [HTTP + OpenAPI](https://go-origo.github.io/website/docs/how-to/http-openapi) | `net/http` routes, OpenAPI 3.1.0, Swagger UI, and RFC 9457 `application/problem+json` errors |
+| [CLI](https://go-origo.github.io/website/docs/how-to/cli) | Flags, positional arguments, themed help, typo suggestions, and confirmation prompts |
+| [MCP](https://go-origo.github.io/website/docs/how-to/mcp) | Protocol version `2025-03-26` over stdio and Streamable HTTP |
+| [WebSocket](https://go-origo.github.io/website/docs/how-to/websocket) | Multiplexed JSON calls over RFC 6455 |
+| [gRPC](https://go-origo.github.io/website/docs/how-to/grpc) | Unary RPCs via the separate `github.com/go-origo/origo/grpc` module |
+| [Cron](https://go-origo.github.io/website/docs/how-to/cron) | Five-field schedules and shortcuts such as `@every` and `@daily` |
 
 ## Benchmarks
 
@@ -200,7 +200,7 @@ xychart-beta
 | `POST /echo/large` | 4.56 ms | 90.79 ms |
 | MCP `tools/call` over Streamable HTTP | 0.33 ms | 5.35 ms |
 
-Origo recorded 30.7 allocations per request on `POST /jobs` and 83,947 requests per second on MCP `tools/call`. See the [benchmark dashboard](https://go-origo.github.io/website/docs/guides/benchmarks) and [reproduction guide](bench/README.md).
+Origo recorded 30.7 allocations per request on `POST /jobs` and 83,947 requests per second on MCP `tools/call`. See the [benchmark dashboard](https://go-origo.github.io/website/docs/reference/benchmarks) and [reproduction guide](bench/README.md).
 
 ## Examples
 

@@ -47,7 +47,7 @@ Common [`Justfile`](Justfile) recipes:
   - Shared OpenAPI/JSON Schema types live in `openapi`.
 - **Precompile during `Build()`**: Avoid runtime reflection, regex compilation, or struct-tag parsing on per-request hot paths.
 - **Use shared JSON helpers**: Call `channel.MarshalJSON*` / `channel.UnmarshalJSON` so `time.Duration` and `encoding/json/v2` behavior stay uniform across channels.
-- **Preserve Go 1.27 `Result[L]` error identity**: Always assign generic calls returning `Result[L]` to a local variable before returning as `error` (see [AGENTS.md](AGENTS.md) and [ADR-008](docs/ARCHITECTURE_DECISIONS.md#adr-008-go-127-resultl-interface-conversion-workaround)).
+- **Preserve Go 1.27 `Result[L]` error identity**: Always assign generic calls returning `Result[L]` to a local variable before returning as `error` (see [AGENTS.md](AGENTS.md) and [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md)).
 - **Document exported symbols, skip obvious noise**: Put concise, idiomatic GoDoc on every package and exported symbol. Outside GoDoc, comment only non-obvious *why* invariants, and avoid decorative banners or comments that restate *what* the code does.
 
 See also [AGENTS.md](AGENTS.md) and the Go standards under `docs/go/` when present.
@@ -82,7 +82,7 @@ Before opening a pull request, verify:
 - [ ] `just ci` passes with zero errors and zero lint issues
 - [ ] `just release-check` passes if tooling/release files changed
 - [ ] No unintended changes to `go.mod` or untracked artifacts (`coverage.out`, compiled binaries)
-- [ ] Documentation (`README.md`, `ROADMAP.md`, `docs/ARCHITECTURE_DECISIONS.md`) updated for any public API or behavioral change
+- [ ] Documentation (`README.md`, `ROADMAP.md`, and `go-origo/website`) updated for any public API or behavioral change
 - [ ] Commit messages follow Conventional Commits
 
 
