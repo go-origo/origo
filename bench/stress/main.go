@@ -65,9 +65,9 @@ type middlewareDepth struct{}
 
 func ping(context.Context, core.NoInput) (bool, core.NoErrors) { return true, nil }
 
-func countDepth(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+func countDepth(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) {
 	depth, _ := ctx.Value(middlewareDepth{}).(int)
-	return next(context.WithValue(ctx, middlewareDepth{}, depth+1))
+	return context.WithValue(ctx, middlewareDepth{}, depth+1), nil
 }
 
 func newStressApp(addr string, onReady func(string)) *stressApp {
@@ -100,7 +100,7 @@ func newStressApp(addr string, onReady func(string)) *stressApp {
 	app.Resolver("job", func(_ context.Context, in jobIDIn) (string, core.NoErrors) {
 		return strings.ToUpper(in.ID), nil
 	})
-	app.HTTP("GET /mw/{id}").With(countDepth).With(countDepth).With(countDepth).With(countDepth).With(countDepth).
+	app.HTTP("GET /mw/{id}").Before(countDepth).Before(countDepth).Before(countDepth).Before(countDepth).Before(countDepth).
 		Command(func(ctx context.Context, in struct {
 			Job string `ext:"job"`
 		}) (struct {

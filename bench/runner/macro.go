@@ -34,7 +34,7 @@ func workloads(rate int) []workload {
 			Method: http.MethodPost, Path: "/echo/large"}, body: largeBody(), status: 200},
 		{Scenario: Scenario{ID: "http-list", Title: "HTTP 1,000-item list",
 			Method: http.MethodGet, Path: "/list?n=1000"}, status: 200},
-		{Scenario: Scenario{ID: "http-middleware", Title: "HTTP middleware and resolver", Description: "Five middleware calls and one resolver",
+		{Scenario: Scenario{ID: "http-middleware", Title: "HTTP middleware and resolver", Description: "Five pre-handler context updates and one resolved value",
 			Method: http.MethodGet, Path: "/mw/42"}, status: 200},
 		{Scenario: Scenario{ID: "mcp-tools-call", Title: "MCP tools/call", Channel: "mcp", Method: http.MethodPost, Path: "/mcp"},
 			body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"job_create","arguments":` + job + `}}`, status: 200},

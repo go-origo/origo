@@ -93,6 +93,9 @@ func testChainForwarders(t *testing.T, useCore bool) {
 	chain := forwarding(useCore, branch.Chain, branch.Ext.Chain)(func(a *App) { a.HTTP("GET /value") })
 	chain = forwarding(useCore, chain.Doc, chain.Ext.Doc)(Doc{Summary: "value"})
 	chain = forwarding(useCore, chain.Set, chain.Ext.Set)("key", "value")
+	chain = forwarding(useCore, chain.Before[NoInput, list0], chain.Ext.Before[NoInput, list0])(
+		func(ctx context.Context, _ NoInput) (context.Context, NoErrors) { return ctx, nil },
+	)
 	chain = forwarding(useCore, chain.Timeout, chain.Ext.Timeout)(time.Second)
 	cmd := forwarding(useCore, chain.Command[NoInput, int, list0], chain.Ext.Command[NoInput, int, list0])(
 		func(context.Context, NoInput) (int, NoErrors) { return 7, nil },

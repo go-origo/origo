@@ -630,13 +630,22 @@ func fillInput(ctx context.Context, src source, c *call, in any, plan *inputPlan
 
 func fillInputValue(ctx context.Context, src source, c *call, in any, v reflect.Value, plan *inputPlan) error {
 	ch := plan.channel(src.channel)
-	var inlineResolved [4]reflect.Value
-	var resolved []reflect.Value
-	if n := len(plan.resolvers); n > 0 {
-		if n <= len(inlineResolved) {
-			resolved = inlineResolved[:n]
+	var singleResolved resolvedValue
+	var inlineResolved [4]resolvedValue
+	var resolved []resolvedValue
+	nResolved := len(plan.resolvers)
+	switch {
+	case nResolved == 1:
+		val, err := c.resolve(ctx, plan.resolvers[0].resolver)
+		if err != nil {
+			return err
+		}
+		singleResolved = val
+	case nResolved > 1:
+		if nResolved <= len(inlineResolved) {
+			resolved = inlineResolved[:nResolved]
 		} else {
-			resolved = make([]reflect.Value, n)
+			resolved = make([]resolvedValue, nResolved)
 		}
 		for i, binding := range plan.resolvers {
 			val, err := c.resolve(ctx, binding.resolver)
@@ -647,7 +656,10 @@ func fillInputValue(ctx context.Context, src source, c *call, in any, v reflect.
 		}
 	}
 	if (!src.isCall && !src.own.IsValid() && len(ch.sources) == 0) || (src.isCall && plan.onlyExt) {
-		if len(resolved) > 0 {
+		if nResolved == 1 {
+			f := plan.resolvers[0].field
+			writeResolvedValue(fieldAt(v, f.singleIdx, f.index), singleResolved)
+		} else if nResolved > 1 {
 			writeResolvedValues(v, plan.resolvers, resolved)
 		}
 	} else {
@@ -664,7 +676,10 @@ func fillInputValue(ctx context.Context, src source, c *call, in any, v reflect.
 		} else if err := src.decode(v, ch.sources); err != nil {
 			return err
 		}
-		if len(resolved) > 0 {
+		if nResolved == 1 {
+			f := plan.resolvers[0].field
+			writeResolvedValue(fieldAt(v, f.singleIdx, f.index), singleResolved)
+		} else if nResolved > 1 {
 			writeResolvedValues(v, plan.resolvers, resolved)
 		}
 	}
@@ -672,7 +687,10 @@ func fillInputValue(ctx context.Context, src source, c *call, in any, v reflect.
 		if err := in.(inTransformer).InTransform(ctx); err != nil {
 			return err
 		}
-		if len(resolved) > 0 {
+		if nResolved == 1 {
+			f := plan.resolvers[0].field
+			writeResolvedValue(fieldAt(v, f.singleIdx, f.index), singleResolved)
+		} else if nResolved > 1 {
 			writeResolvedValues(v, plan.resolvers, resolved)
 		}
 	}
@@ -722,10 +740,25 @@ func (src *source) decodeDirectJSON(v reflect.Value, in any, fields []fieldSourc
 	return nil
 }
 
-func writeResolvedValues(v reflect.Value, bindings []inputResolver, values []reflect.Value) {
+func writeResolvedValue(dst reflect.Value, val resolvedValue) {
+	switch val.kind {
+	case resolvedString:
+		dst.SetString(val.str)
+	case resolvedInt:
+		dst.SetInt(val.i64)
+	case resolvedUint:
+		dst.SetUint(val.u64)
+	case resolvedBool:
+		dst.SetBool(val.b)
+	default:
+		dst.Set(val.rv)
+	}
+}
+
+func writeResolvedValues(v reflect.Value, bindings []inputResolver, values []resolvedValue) {
 	for i, binding := range bindings {
 		f := binding.field
-		fieldAt(v, f.singleIdx, f.index).Set(values[i])
+		writeResolvedValue(fieldAt(v, f.singleIdx, f.index), values[i])
 	}
 }
 

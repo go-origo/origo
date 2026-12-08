@@ -37,7 +37,7 @@ Origo takes its name from the Latin *origo*, meaning "origin" or "source". A com
 - **Fail-closed defaults.** Unknown JSON keys fail decoding, `ext:"..."` fields come only from resolvers, undeclared errors map to `500`, and extensions enforce startup rules with `OnBuild`.
 - **41 built-in validation rules.** Recursive struct, slice, array, and pointer checks with custom `Rule[T]`, `InTransform`, and cross-field `Validate` hooks.
 - **Typed error categories.** Declare expected failures with `core.Err`..`core.Err8`; Origo maps them to HTTP status codes, RFC 9457 `application/problem+json`, gRPC status codes, and `core.ExitCode`.
-- **Composable extensions.** Embed `core.Core[App]` and `core.Ext[S]` to add chainable branch methods, cross-channel or per-channel middleware, `Decorate` singletons, and `Lazy[T]` resources.
+- **Composable extensions.** Embed `core.Core[App]` and `core.Ext[S]` to add chainable branch methods, cross-channel or per-channel middleware, `Before` hooks, `Decorate` singletons, and `Lazy[T]` resources.
 - **Built-in static analyzer.** [`origo-check`](cmd/origo-check) catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results.
 
 ## Installation

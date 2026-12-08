@@ -52,6 +52,7 @@ var chainBuilderMethods = map[string]bool{
 	"WithCron": true,
 	"WithWS":   true,
 	"WithGRPC": true,
+	"Before":   true,
 	"Timeout":  true,
 	"Chain":    true,
 }

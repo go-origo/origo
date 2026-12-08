@@ -361,6 +361,67 @@ func (e *Ext[S]) Doc(d Doc) *S {
 
 var noInputT = reflect.TypeFor[NoInput]()
 
+func fillHookInput[I any](ctx context.Context, c *call, plan *inputPlan, inPool *atomic.Pointer[sync.Pool]) (I, error) {
+	var in I
+	if plan == nil || plan.isEmpty {
+		return in, nil
+	}
+	if plan.poolSafe {
+		p, slot := getInputSlot[I](inPool)
+		err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, plan)
+		if err == nil {
+			in = slot.val
+		}
+		var zeroIn I
+		slot.val = zeroIn
+		p.Put(slot)
+		return in, err
+	}
+	var slowIn I
+	if err := c.fill(ctx, &slowIn, plan); err != nil {
+		return in, err
+	}
+	return slowIn, nil
+}
+
+// Before adds a hook for every channel and Call. It runs in registration order
+// alongside middleware, before the command. Return ctx or a context derived
+// from it to continue, or a declared error to stop the downstream execution.
+func (e *Ext[S]) Before[I any, L failures](f func(context.Context, I) (context.Context, Result[L])) *S {
+	x := e.open()
+	if x.n.closed {
+		return x.self
+	}
+	if f == nil {
+		x.n.fail("the before hook is nil")
+		return x.self
+	}
+	inType := reflect.TypeFor[I]()
+	var l L
+	mw := &middleware{at: x.n.caller(), in: inType, errs: l.list()}
+	mw.before = func(ctx context.Context, c *call) (context.Context, error) {
+		var in I
+		if inType != noInputT {
+			var err error
+			in, err = fillHookInput[I](ctx, c, mw.input, &mw.inPool)
+			if err != nil {
+				return nil, err
+			}
+		}
+		// The local assignment preserves the interface identity on Go 1.27.4.
+		nextCtx, failed := f(ctx, in)
+		if failed != nil {
+			return nil, failed
+		}
+		if nextCtx == nil {
+			return nil, errors.New("origo: Before hook returned nil context")
+		}
+		return nextCtx, nil
+	}
+	x.n.middlewares = append(x.n.middlewares, mw)
+	return x.self
+}
+
 type middleware struct {
 	channel string // Empty means all channels and Call.
 	at      string
@@ -369,6 +430,7 @@ type middleware struct {
 	errs    []Failure
 	inPool  atomic.Pointer[sync.Pool]
 	run     func(context.Context, *call, Next) error
+	before  func(context.Context, *call) (context.Context, error)
 }
 
 func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Context, I, Next) Result[L]) *S {
@@ -392,31 +454,13 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 		}
 	} else {
 		mw.run = func(ctx context.Context, c *call, next Next) error {
-			var in I
-			if mw.input != nil && !mw.input.isEmpty {
-				if mw.input.poolSafe {
-					p, slot := getInputSlot[I](&mw.inPool)
-					err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, mw.input)
-					if err == nil {
-						in = slot.val
-					}
-					var zeroIn I
-					slot.val = zeroIn
-					p.Put(slot)
-					if err != nil {
-						return err
-					}
-				} else {
-					var slowIn I
-					if err := c.fill(ctx, &slowIn, mw.input); err != nil {
-						return err
-					}
-					in = slowIn
-				}
+			in, err := fillHookInput[I](ctx, c, mw.input, &mw.inPool)
+			if err != nil {
+				return err
 			}
 			// The local assignment preserves the interface identity on Go 1.27.4.
-			err := m(ctx, in, next)
-			return err
+			failed := m(ctx, in, next)
+			return failed
 		}
 	}
 	x.n.middlewares = append(x.n.middlewares, mw)
@@ -752,7 +796,44 @@ type resolver struct {
 	input  *inputPlan
 	errs   []Failure
 	inPool atomic.Pointer[sync.Pool]
-	run    func(context.Context, *call) (reflect.Value, error)
+	run    func(context.Context, *call) (resolvedValue, error)
+}
+
+func packResolvedString(v string) resolvedValue { return resolvedValue{kind: resolvedString, str: v} }
+func packResolvedInt(v int) resolvedValue       { return resolvedValue{kind: resolvedInt, i64: int64(v)} }
+func packResolvedInt64(v int64) resolvedValue   { return resolvedValue{kind: resolvedInt, i64: v} }
+func packResolvedUint64(v uint64) resolvedValue { return resolvedValue{kind: resolvedUint, u64: v} }
+func packResolvedBool(v bool) resolvedValue     { return resolvedValue{kind: resolvedBool, b: v} }
+
+func scalarResolverRun[I, V any, L failures](
+	inType reflect.Type,
+	r *resolver,
+	fn func(context.Context, I) (V, Result[L]),
+	pack func(V) resolvedValue,
+) func(context.Context, *call) (resolvedValue, error) {
+	if inType == noInputT {
+		return func(ctx context.Context, _ *call) (resolvedValue, error) {
+			var in I
+			// The local assignment preserves the interface identity on Go 1.27.4.
+			v, failed := fn(ctx, in)
+			if failed != nil {
+				return resolvedValue{}, failed
+			}
+			return pack(v), nil
+		}
+	}
+	return func(ctx context.Context, c *call) (resolvedValue, error) {
+		in, err := fillResolverInput[I](ctx, c, r)
+		if err != nil {
+			return resolvedValue{}, err
+		}
+		// The local assignment preserves the interface identity on Go 1.27.4.
+		v, failed := fn(ctx, in)
+		if failed != nil {
+			return resolvedValue{}, failed
+		}
+		return pack(v), nil
+	}
 }
 
 func fillResolverInput[I any](ctx context.Context, c *call, r *resolver) (I, error) {
@@ -798,61 +879,74 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 	inType := reflect.TypeFor[I]()
 	var l L
 	r := &resolver{key: key, at: n.caller(), in: inType, errs: l.list()}
-	if valType.Kind() == reflect.Interface {
-		zeroVal := reflect.Zero(valType)
-		if inType == noInputT {
-			r.run = func(ctx context.Context, _ *call) (reflect.Value, error) {
-				var in I
-				// The local assignment preserves the interface identity on Go 1.27.4.
-				v, failed := f(ctx, in)
-				if failed != nil {
-					return reflect.Value{}, failed
+	switch sf := any(f).(type) {
+	case func(context.Context, I) (string, Result[L]):
+		r.run = scalarResolverRun(inType, r, sf, packResolvedString)
+	case func(context.Context, I) (int, Result[L]):
+		r.run = scalarResolverRun(inType, r, sf, packResolvedInt)
+	case func(context.Context, I) (int64, Result[L]):
+		r.run = scalarResolverRun(inType, r, sf, packResolvedInt64)
+	case func(context.Context, I) (uint64, Result[L]):
+		r.run = scalarResolverRun(inType, r, sf, packResolvedUint64)
+	case func(context.Context, I) (bool, Result[L]):
+		r.run = scalarResolverRun(inType, r, sf, packResolvedBool)
+	default:
+		if valType.Kind() == reflect.Interface {
+			zeroVal := reflect.Zero(valType)
+			if inType == noInputT {
+				r.run = func(ctx context.Context, _ *call) (resolvedValue, error) {
+					var in I
+					// The local assignment preserves the interface identity on Go 1.27.4.
+					v, failed := f(ctx, in)
+					if failed != nil {
+						return resolvedValue{}, failed
+					}
+					if rv := reflect.ValueOf(v); rv.IsValid() {
+						return resolvedValue{kind: resolvedReflect, rv: rv}, nil
+					}
+					return resolvedValue{kind: resolvedReflect, rv: zeroVal}, nil
 				}
-				if rv := reflect.ValueOf(v); rv.IsValid() {
-					return rv, nil
+			} else {
+				r.run = func(ctx context.Context, c *call) (resolvedValue, error) {
+					in, err := fillResolverInput[I](ctx, c, r)
+					if err != nil {
+						return resolvedValue{}, err
+					}
+					// The local assignment preserves the interface identity on Go 1.27.4.
+					v, failed := f(ctx, in)
+					if failed != nil {
+						return resolvedValue{}, failed
+					}
+					if rv := reflect.ValueOf(v); rv.IsValid() {
+						return resolvedValue{kind: resolvedReflect, rv: rv}, nil
+					}
+					return resolvedValue{kind: resolvedReflect, rv: zeroVal}, nil
 				}
-				return zeroVal, nil
 			}
 		} else {
-			r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
-				in, err := fillResolverInput[I](ctx, c, r)
-				if err != nil {
-					return reflect.Value{}, err
+			if inType == noInputT {
+				r.run = func(ctx context.Context, _ *call) (resolvedValue, error) {
+					var in I
+					// The local assignment preserves the interface identity on Go 1.27.4.
+					v, failed := f(ctx, in)
+					if failed != nil {
+						return resolvedValue{}, failed
+					}
+					return resolvedValue{kind: resolvedReflect, rv: reflect.ValueOf(v)}, nil
 				}
-				// The local assignment preserves the interface identity on Go 1.27.4.
-				v, failed := f(ctx, in)
-				if failed != nil {
-					return reflect.Value{}, failed
+			} else {
+				r.run = func(ctx context.Context, c *call) (resolvedValue, error) {
+					in, err := fillResolverInput[I](ctx, c, r)
+					if err != nil {
+						return resolvedValue{}, err
+					}
+					// The local assignment preserves the interface identity on Go 1.27.4.
+					v, failed := f(ctx, in)
+					if failed != nil {
+						return resolvedValue{}, failed
+					}
+					return resolvedValue{kind: resolvedReflect, rv: reflect.ValueOf(v)}, nil
 				}
-				if rv := reflect.ValueOf(v); rv.IsValid() {
-					return rv, nil
-				}
-				return zeroVal, nil
-			}
-		}
-	} else {
-		if inType == noInputT {
-			r.run = func(ctx context.Context, _ *call) (reflect.Value, error) {
-				var in I
-				// The local assignment preserves the interface identity on Go 1.27.4.
-				v, failed := f(ctx, in)
-				if failed != nil {
-					return reflect.Value{}, failed
-				}
-				return reflect.ValueOf(v), nil
-			}
-		} else {
-			r.run = func(ctx context.Context, c *call) (reflect.Value, error) {
-				in, err := fillResolverInput[I](ctx, c, r)
-				if err != nil {
-					return reflect.Value{}, err
-				}
-				// The local assignment preserves the interface identity on Go 1.27.4.
-				v, failed := f(ctx, in)
-				if failed != nil {
-					return reflect.Value{}, failed
-				}
-				return reflect.ValueOf(v), nil
 			}
 		}
 	}
@@ -872,13 +966,27 @@ func (e *Ext[S]) Decorate[V any](name string, value V) {
 		n.fail("only one can give ext:%q of type %v: already registered at %s", name, key.t, prev.at)
 		return
 	}
-	rv := reflect.ValueOf(&value).Elem()
+	var val resolvedValue
+	switch v := any(value).(type) {
+	case string:
+		val = packResolvedString(v)
+	case int:
+		val = packResolvedInt(v)
+	case int64:
+		val = packResolvedInt64(v)
+	case uint64:
+		val = packResolvedUint64(v)
+	case bool:
+		val = packResolvedBool(v)
+	default:
+		val = resolvedValue{kind: resolvedReflect, rv: reflect.ValueOf(&value).Elem()}
+	}
 	r := &resolver{
 		key: key,
 		at:  n.caller(),
 		in:  noInputT,
-		run: func(context.Context, *call) (reflect.Value, error) {
-			return rv, nil
+		run: func(context.Context, *call) (resolvedValue, error) {
+			return val, nil
 		},
 	}
 	n.resolvers[key] = r
@@ -1015,6 +1123,11 @@ func (c *Core[S]) Chain(f func(*App)) *S { return c.Ext.Chain(f) }
 
 // Branch closes the chain with a branch.
 func (c *Core[S]) Branch() *S { return c.Ext.Branch() }
+
+// Before adds a hook before the command for every channel and Call.
+func (c *Core[S]) Before[I any, L failures](f func(context.Context, I) (context.Context, Result[L])) *S {
+	return c.Ext.Before(f)
+}
 
 // With adds middleware for every channel and Call.
 func (c *Core[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {

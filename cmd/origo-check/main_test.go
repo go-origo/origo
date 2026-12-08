@@ -198,6 +198,7 @@ type MyApp struct {
 }
 
 func mw(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors { return next(ctx) }
+func bh(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) { return ctx, nil }
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)      { return core.NoOutput{}, nil }
 
 func setup() {
@@ -205,7 +206,7 @@ func setup() {
 
 	// Valid chains
 	v1 := app.HTTP("/v1").Branch()
-	v1.HTTP("GET /ok").CLI("ok").MCP("ok").Cron("@every 1m").Timeout(time.Second).Doc(core.Doc{Summary: "ok"}).Command(cmd)
+	v1.HTTP("GET /ok").CLI("ok").MCP("ok").Cron("@every 1m").Before(bh).Timeout(time.Second).Doc(core.Doc{Summary: "ok"}).Command(cmd)
 	app.HTTP("GET /raw").Handler(http.NotFoundHandler())
 	app.Chain(func(chain *core.App) {
 		chain.With(mw).WithHTTP(mw)
@@ -224,6 +225,7 @@ func setup() {
 	app.With(mw)
 	app.Cron("@every 5m")
 	app.WithCron(mw)
+	app.Before(bh)
 	app.Timeout(time.Second)
 	app.HTTP("GET /ext").Custom()
 	app.Chain(func(chain *core.App) {
@@ -233,15 +235,16 @@ func setup() {
 `,
 			},
 			want: []string{
-				"app.go:39: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:40: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:43: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:41: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:44: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:45: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:46: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:47: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:48: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:49: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:50: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:51: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 			},
 		},
 		{
