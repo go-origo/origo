@@ -1,7 +1,14 @@
 name: Benchmark comparison
 
+# Manual only: a full comparison takes ~15 minutes and hosted runners are too noisy to gate PRs.
+# Run it from the Actions tab on the branch to measure, or locally with `just bench-compare`.
 on:
-  pull_request:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Base ref or SHA to compare against
+        required: true
+        default: main
 
 permissions:
   contents: read
@@ -9,12 +16,9 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-latest
-    # Hosted runners are noisy: report regressions, do not block merges.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
 
       - uses: actions/setup-go@v5
@@ -24,11 +28,15 @@ jobs:
 
       - uses: extractions/setup-just@v3
 
-      # Hosted runners are noisy, so the gate uses loose thresholds.
       - name: Compare microbenchmarks
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: just bench-compare "$BASE_SHA"
+          BASE_REF: ${{ inputs.base }}
+        run: |
+          # A branch name resolves through origin/; a SHA resolves as is.
+          if git rev-parse --verify --quiet "origin/$BASE_REF^{commit}" >/dev/null; then
+            BASE_REF="origin/$BASE_REF"
+          fi
+          just bench-compare "$BASE_REF"
 
       - uses: actions/upload-artifact@v4
         if: always()
