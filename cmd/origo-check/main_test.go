@@ -487,7 +487,7 @@ func main() {
 func TestAnalyzeTodoApp(t *testing.T) {
 	t.Parallel()
 
-	diags, err := analyze(context.Background(), repoRoot(t), "./examples/todoapp/...")
+	diags, err := analyze(context.Background(), filepath.Join(repoRoot(t), "examples"), "./todoapp/...")
 	if err != nil {
 		t.Fatalf("analyze todoapp: %v", err)
 	}

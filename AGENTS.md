@@ -19,13 +19,13 @@ For Claude-specific operational notes, see [CLAUDE.md](CLAUDE.md).
 | `cron` | `cron/cron.go`, `cron/schedule.go` | Scheduled job channel (`cron.New`, `ParseSchedule`, `Trigger` returning `ErrJobRunning` for a busy job without `Overlap`), 5-field and `@every`/`@daily` cron expressions, DST/leap-year-safe scheduling, overlap policies, and coordinated shutdown alongside `web` in `Exec` | Imports `core`, `internal/channel`, and stdlib. |
 | `ws` | `ws/ws.go`, `ws/frame.go` | Zero-dependency RFC 6455 WebSocket channel (`ws.New`, `ws.Handler`): JSON `{"id","method","input"}` calls multiplexed per connection with `MaxInFlight` backpressure, `ws:"header=..."`/`ws:"cookie=..."` handshake inputs, `Origin` checks, ping/idle timeout, close codes, `$methods` discovery (`DisableMethods`), `HTTPMounter` integration with `web` | Imports `core`, `internal/channel`, and stdlib. |
 | `grpc` (nested module) | `grpc/` (`grpc.go`, `schema.go`, `convert.go`, `proto.go`, own `go.mod`) | Unary gRPC channel on grpc-go: dynamic protobuf descriptors from Go types, `grpc:"field=N"` / `grpc:"header=..."` tags, unknown fields rejected unless `AllowUnknownFields`, category→status mapping (`google.rpc.BadRequest` details), metadata, optional reflection, `grpc.Proto`/`ProtoFiles` export, graceful stop | Separate module so grpc-go stays out of the root `go.mod`; imports `core`, `internal/channel`. Run its checks with `cd grpc && go test ./...` (the `Justfile` does this). |
-| `examples/grpcapp` (nested module) | `examples/grpcapp/` | Reference HTTP and unary gRPC app with reflection, health checks, and proto export | Uses local module replacements for the framework and gRPC channel. |
+| `examples` (nested module) | `examples/` (`go.mod`, `grpcapp/`, `todoapp/`) | Reference apps; `grpcapp` is an HTTP and unary gRPC app with reflection, health checks, and proto export | Separate module that requires the published `github.com/go-origo/origo` and `.../grpc` versions from GitHub (no `replace`), so it builds like a real consumer and cannot import `internal/`. Bump with `go -C examples get github.com/go-origo/origo@<ver> github.com/go-origo/origo/grpc@<ver> && go -C examples mod tidy`. |
 | `cmd/origo-check` | `cmd/origo-check/` (`main.go`, `analyzer.go`) | Zero-dependency Go stdlib static analyzer flagging exported unregistered command functions, unclosed chain builders, discarded `.Branch()` results, and the Go 1.27.4 `return f(...)` `Result[L]` pattern (opt-outs: `//origo:ignore unregistered`, `//origo:ignore unclosed`) | Stdlib only. |
 | `examples/todoapp` | `examples/todoapp/` (`app`, `auth`, `money`, `ops`, `todos`, `main.go`, `ui.go`, `index.html`) | Reference multi-channel application demonstrating extensions, fail-closed auth (`Set` + `OnBuild`), custom `Type`/`Rule`, `InTransform`, `Validate`, `time.Duration`, cookies, CSV export, nested `Call`, `Decorate`, `Lazy`, `SetResponseHeader`, `Cron`, raw `Handler`, `cli.Confirm`, `CLIFormat`, MCP resources/prompts, minimal web UI, and `ExitCode` | Example consumer; demonstrates strict separation of domain commands from transport packages. |
 
 ## Development Workflow & `just` Commands
 
-All standard developer tasks are defined in [`Justfile`](Justfile). Format, analysis, lint, test, race, coverage, benchmarks, fuzz discovery, builds, and CI cover the root, `grpc/`, and `examples/grpcapp/` modules.
+All standard developer tasks are defined in [`Justfile`](Justfile). Format, analysis, lint, test, race, coverage, benchmarks, fuzz discovery, builds, and CI cover the root, `grpc/`, and `examples/` modules.
 
 | Command | Purpose |
 | --- | --- |
@@ -41,7 +41,7 @@ All standard developer tasks are defined in [`Justfile`](Justfile). Format, anal
 | `just check-commands` | Run `go run ./cmd/origo-check ./...` to check for unregistered commands and unclosed chains |
 | `just openapi-codegen-check` | Dump `examples/todoapp` OpenAPI spec and verify `openapi-typescript` + `tsc --noEmit` compatibility |
 | `just check` | Fast local gate: `fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands` |
-| `just build` | Verify `go build ./...` and `go build -o /dev/null ./examples/todoapp` |
+| `just build` | Verify `go build ./...` in the root, `grpc/`, and `examples/` modules |
 | `just ci` | Full local CI parity: `fmt-check`, `staticcheck`, `lint`, `vet`, `vuln`, `check-commands`, `test-cover` (the one race-enabled test run), `build`, non-optimized `TestErrorIdentity` |
 | `just release-check` | Validate `.golangci.yml` (`golangci-lint config verify`) and `.goreleaser.yml` (`goreleaser check`) |
 

@@ -12,21 +12,21 @@ default:
 test:
     go test -shuffle=on ./...
     cd grpc && go test -shuffle=on ./...
-    cd examples/grpcapp && go test -shuffle=on ./...
+    cd examples && go test -shuffle=on ./...
 
 [doc("Run the full test suite with the Go race detector enabled.")]
 [group("Testing")]
 test-race:
     go test -race -shuffle=on -count=1 ./...
     cd grpc && go test -race -shuffle=on -count=1 ./...
-    cd examples/grpcapp && go test -race -shuffle=on -count=1 ./...
+    cd examples && go test -race -shuffle=on -count=1 ./...
 
 [doc("Run tests with race detection and atomic coverage reporting (text + coverage.html).")]
 [group("Testing")]
 test-cover:
     #!/usr/bin/env bash
     set -euo pipefail
-    for module in . grpc examples/grpcapp; do
+    for module in . grpc examples; do
         go -C "$module" test -race -shuffle=on -coverprofile=coverage.out -covermode=atomic ./...
         go -C "$module" tool cover -func=coverage.out
         go -C "$module" tool cover -html=coverage.out -o coverage.html
@@ -37,7 +37,7 @@ test-cover:
 bench:
     go test -run='^$' -bench=. -benchmem ./...
     go -C grpc test -run='^$' -bench=. -benchmem ./...
-    go -C examples/grpcapp test -run='^$' -bench=. -benchmem ./...
+    go -C examples test -run='^$' -bench=. -benchmem ./...
 
 [doc("Measure startup, microbenchmarks, and HTTP/MCP workloads and write a JSON report.")]
 [group("Testing")]
@@ -191,7 +191,7 @@ fuzz fuzztime="3s":
     #!/usr/bin/env bash
     set -euo pipefail
     found=0
-    for module in . grpc examples/grpcapp; do
+    for module in . grpc examples; do
         packages=$(go -C "$module" list ./...)
         for pkg in $packages; do
             targets=$(go -C "$module" test -list='^Fuzz' "$pkg")
@@ -211,7 +211,7 @@ fuzz fuzztime="3s":
 lint:
     golangci-lint run ./...
     cd grpc && golangci-lint run ./...
-    cd examples/grpcapp && golangci-lint run ./...
+    cd examples && golangci-lint run ./...
 
 [doc("Format all Go source files with gofmt.")]
 [group("Quality")]
@@ -236,14 +236,14 @@ fmt-check:
 staticcheck:
     staticcheck ./...
     cd grpc && staticcheck ./...
-    cd examples/grpcapp && staticcheck ./...
+    cd examples && staticcheck ./...
 
 [doc("Run go vet across all modules.")]
 [group("Quality")]
 vet:
     go vet ./...
     go -C grpc vet ./...
-    go -C examples/grpcapp vet ./...
+    go -C examples vet ./...
 
 [doc("Run govulncheck vulnerability analysis across all modules.")]
 [group("Quality")]
@@ -255,7 +255,7 @@ vuln:
     else
         cmd=(go run golang.org/x/vuln/cmd/govulncheck@v1.10.0)
     fi
-    for module in . grpc examples/grpcapp; do
+    for module in . grpc examples; do
         (cd "$module" && "${cmd[@]}" ./...)
     done
 
@@ -267,9 +267,8 @@ check: fmt-check staticcheck lint vet test check-commands
 [group("Build")]
 build:
     go build ./...
-    go build -o /dev/null ./examples/todoapp
     go -C grpc build ./...
-    go -C examples/grpcapp build -o /dev/null ./...
+    go -C examples build -o /dev/null ./...
 
 # test-cover already runs every test with -race, so ci doesn't also run test and test-race.
 [doc("Run the full CI verification pipeline locally.")]
@@ -277,12 +276,18 @@ build:
 ci: fmt-check staticcheck lint vet vuln check-commands test-cover build
     go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
     go -C grpc test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
-    go -C examples/grpcapp test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
+    go -C examples test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
 [doc("Run origo static command and chain analyzer across all packages.")]
 [group("Quality")]
 check-commands:
-    go run ./cmd/origo-check ./...
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmpdir=$(mktemp -d)
+    trap 'rm -rf "$tmpdir"' EXIT
+    go build -o "$tmpdir/origo-check" ./cmd/origo-check
+    "$tmpdir/origo-check" ./...
+    (cd examples && "$tmpdir/origo-check" ./...)
 
 [doc("Export OpenAPI 3.1.0 from todoapp and verify real TypeScript client codegen via openapi-typescript.")]
 [group("Testing")]
@@ -295,7 +300,7 @@ openapi-codegen-check:
     fi
     tmpdir=$(mktemp -d)
     trap 'rm -rf "$tmpdir"' EXIT
-    ORIGO_DUMP_OPENAPI="$tmpdir/openapi.json" go test -count=1 -run '^TestOpenAPI$' ./examples/todoapp >/dev/null
+    ORIGO_DUMP_OPENAPI="$tmpdir/openapi.json" go -C examples test -count=1 -run '^TestOpenAPI$' ./todoapp >/dev/null
     bunx openapi-typescript "$tmpdir/openapi.json" -o "$tmpdir/api.d.ts"
     cat <<'EOF' > "$tmpdir/client.ts"
     import type { paths, operations } from "./api";

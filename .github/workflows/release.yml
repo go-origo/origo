@@ -40,7 +40,7 @@ jobs:
 
       - name: Run test suite
         run: |
-          for module in . grpc examples/grpcapp; do
+          for module in . grpc examples; do
             go -C "$module" test -race -count=1 ./...
             go -C "$module" test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
           done
