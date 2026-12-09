@@ -120,8 +120,8 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return err
 	}
 	s.routeCount = len(b.Commands)
-	openAPIEnabled := !s.cfg.DisableOpenAPI && s.cfg.OpenAPIPath != "-"
-	if openAPIEnabled || s.cfg.Docs != nil {
+	apiPath := s.openAPIPath()
+	if apiPath != "" || s.cfg.Docs != nil {
 		spec, err := s.document(b, endpoints)
 		if err != nil {
 			return err
@@ -135,8 +135,8 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		s.specBuilt = b
 		s.specEndpoints = endpoints
 	}
-	if openAPIEnabled {
-		p := s.cfg.OpenAPIPath
+	if apiPath != "" {
+		p := apiPath
 		if err := s.checkExclusivePath(p, "web: OpenAPIPath"); err != nil {
 			return err
 		}

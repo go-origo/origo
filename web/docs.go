@@ -32,6 +32,9 @@ type DocsInfo struct {
 type DocsRenderer func(info DocsInfo) http.Handler
 
 // DocsConfig enables an optional OpenAPI documentation route on the HTTP channel.
+// A non-nil value turns the route on; the zero value serves Swagger UI at "/docs":
+//
+//	web.New(web.Config{Docs: &web.DocsConfig{}})
 type DocsConfig struct {
 	Path     string       // route path; defaults to "/docs"
 	Renderer DocsRenderer // defaults to SwaggerUI()
