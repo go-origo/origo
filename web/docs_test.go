@@ -211,10 +211,10 @@ func TestDocsCustomRendererParserAndMiddleware(t *testing.T) {
 	}
 
 	app, _ := build(t, Config{
-		Title:          "Custom Parser",
-		DisableOpenAPI: true,
-		Docs:           &DocsConfig{Renderer: customRenderer},
-		Middleware:     []func(http.Handler) http.Handler{mw},
+		Title:       "Custom Parser",
+		OpenAPIPath: "-",
+		Docs:        &DocsConfig{Renderer: customRenderer},
+		Middleware:  []func(http.Handler) http.Handler{mw},
 	}, func(app *API) {
 		app.HTTP("GET /ping").Command(ok)
 	})
@@ -256,15 +256,15 @@ func TestDocsDirectSwaggerUICall(t *testing.T) {
 	}
 
 	app, _ := build(t, Config{
-		DisableOpenAPI: true,
-		Docs:           &DocsConfig{Renderer: SwaggerUI(SwaggerConfig{Title: "Inline UI"})},
+		OpenAPIPath: "-",
+		Docs:        &DocsConfig{Renderer: SwaggerUI(SwaggerConfig{Title: "Inline UI"})},
 	}, func(app *API) {
 		app.HTTP("GET /ping").Command(ok)
 	})
 	rec := do(handler(t, app), http.MethodGet, "/docs", "")
 	wantStatus(t, rec, http.StatusOK)
 	if !strings.Contains(rec.Body.String(), "<title>Inline UI</title>") || !strings.Contains(rec.Body.String(), "spec: JSON.parse(") {
-		t.Errorf("explicit SwaggerUI with DisableOpenAPI failed:\n%s", rec.Body.String())
+		t.Errorf("explicit SwaggerUI with OpenAPIPath \"-\" failed:\n%s", rec.Body.String())
 	}
 }
 
@@ -353,8 +353,8 @@ func TestDocsBuildErrors(t *testing.T) {
 			want: "GET /items/{other}",
 		},
 		{
-			name:  "default swagger with DisableOpenAPI",
-			cfg:   Config{DisableOpenAPI: true, Docs: &DocsConfig{}},
+			name:  `default swagger with OpenAPIPath "-"`,
+			cfg:   Config{OpenAPIPath: "-", Docs: &DocsConfig{}},
 			setup: func(app *API) { app.HTTP("GET /ping").Command(ok) },
 			want:  "requires an active OpenAPI route",
 		},

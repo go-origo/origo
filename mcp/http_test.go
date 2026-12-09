@@ -167,6 +167,10 @@ func TestMountHTTP(t *testing.T) {
 	if path, h := srv.MountHTTP(channel.Key{}); path != "" || h != nil {
 		t.Fatalf("MountHTTP without Path = %q, %v", path, h)
 	}
+	_, srv = newApp(t, mcp.Config{Path: "-"})
+	if path, h := srv.MountHTTP(channel.Key{}); path != "" || h != nil {
+		t.Fatalf("MountHTTP with Path \"-\" = %q, %v", path, h)
+	}
 	var _ channel.HTTPMounter = srv
 }
 
