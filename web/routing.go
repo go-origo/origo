@@ -57,6 +57,9 @@ func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
 
 // Attach plans every command. The core calls it once during Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
+	if err := s.cfg.validate(); err != nil {
+		return err
+	}
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("web: this Server is already attached to an app; call web.New for each app")
 	}

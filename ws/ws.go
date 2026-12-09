@@ -36,16 +36,20 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// Config configures the WebSocket channel. Zero values select the defaults.
+// NoTimeout disables Config.IdleTimeout or WriteTimeout. Other fields reject it.
+const NoTimeout time.Duration = -1
+
+// Config configures the WebSocket channel. Zero values select the defaults. Invalid
+// negative values make Build fail.
 type Config struct {
 	AllowedHosts    []string      // exact HTTP Host values beyond loopback, including port when present
 	DisableMethods  bool          // disables the reserved $methods discovery call
 	Path            string        // route on the web server; default "/ws", "-" mounts nothing
 	AllowedOrigins  []string      // additional permitted HTTP origins
-	MaxMessageBytes int64         // default 1 MiB, across fragments
-	MaxInFlight     int           // concurrent calls per connection; default 16
-	IdleTimeout     time.Duration // closes a silent connection; default 60s, pings every half
-	WriteTimeout    time.Duration // default 10s
+	MaxMessageBytes int64         // default 1 MiB, across fragments; negative is rejected
+	MaxInFlight     int           // concurrent calls per connection; default 16, negative is rejected
+	IdleTimeout     time.Duration // closes a silent connection; default 60s, pings every half; NoTimeout disables both, other negatives are rejected
+	WriteTimeout    time.Duration // default 10s; NoTimeout disables it, other negatives are rejected
 	Subprotocols    []string      // accepted Sec-WebSocket-Protocol values, most preferred first
 	Compression     bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
 }
@@ -73,22 +77,39 @@ func New(cfg Config) *Server {
 	if cfg.Path == "" {
 		cfg.Path = "/ws"
 	}
-	if cfg.MaxMessageBytes <= 0 {
+	if cfg.MaxMessageBytes == 0 {
 		cfg.MaxMessageBytes = 1 << 20
 	}
-	if cfg.MaxInFlight <= 0 {
+	if cfg.MaxInFlight == 0 {
 		cfg.MaxInFlight = 16
 	}
-	if cfg.IdleTimeout <= 0 {
+	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = 60 * time.Second
 	}
-	if cfg.WriteTimeout <= 0 {
+	if cfg.WriteTimeout == 0 {
 		cfg.WriteTimeout = 10 * time.Second
 	}
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	cfg.Subprotocols = slices.Clone(cfg.Subprotocols)
 	return &Server{cfg: cfg, drain: make(chan struct{})}
+}
+
+func (c *Config) validate() error {
+	var errs []error
+	if c.MaxMessageBytes < 0 {
+		errs = append(errs, errors.New("ws: MaxMessageBytes must be nonnegative"))
+	}
+	if c.MaxInFlight < 0 {
+		errs = append(errs, errors.New("ws: MaxInFlight must be nonnegative"))
+	}
+	if c.IdleTimeout < 0 && c.IdleTimeout != NoTimeout {
+		errs = append(errs, errors.New("ws: IdleTimeout must be nonnegative or ws.NoTimeout"))
+	}
+	if c.WriteTimeout < 0 && c.WriteTimeout != NoTimeout {
+		errs = append(errs, errors.New("ws: WriteTimeout must be nonnegative or ws.NoTimeout"))
+	}
+	return errors.Join(errs...)
 }
 
 // Name returns "ws".
@@ -146,6 +167,9 @@ type methodInfo struct {
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if s.drain == nil {
 		return errors.New("ws: use ws.New to construct a server")
+	}
+	if err := s.cfg.validate(); err != nil {
+		return err
 	}
 	for _, protocol := range s.cfg.Subprotocols {
 		if protocol == "" || strings.ContainsFunc(protocol, func(r rune) bool {
@@ -254,7 +278,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if compress {
 		resp += "Sec-WebSocket-Extensions: " + ext + "\r\n"
 	}
-	_ = nc.SetWriteDeadline(time.Now().Add(s.cfg.WriteTimeout))
+	var handshakeDeadline time.Time // zero clears any deadline net/http left on the hijacked conn
+	if s.cfg.WriteTimeout > 0 {
+		handshakeDeadline = time.Now().Add(s.cfg.WriteTimeout)
+	}
+	_ = nc.SetWriteDeadline(handshakeDeadline)
 	_, err = brw.WriteString(resp + "\r\n")
 	if err == nil {
 		err = brw.Flush()
@@ -263,8 +291,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = nc.Close()
 		return
 	}
-	s.serve(r, &conn{br: brw.Reader, nc: nc, maxMessage: s.cfg.MaxMessageBytes, idleTimeout: s.cfg.IdleTimeout,
-		writeTimeout: s.cfg.WriteTimeout, deflate: compress})
+	s.serve(r, &conn{br: brw.Reader, nc: nc, maxMessage: s.cfg.MaxMessageBytes, idleTimeout: max(s.cfg.IdleTimeout, 0),
+		writeTimeout: max(s.cfg.WriteTimeout, 0), deflate: compress})
 }
 
 // subprotocol picks the first of Config.Subprotocols the client offers (RFC 6455 section 4.2.2).
