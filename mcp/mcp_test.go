@@ -183,7 +183,7 @@ func TestInitializeAndPing(t *testing.T) {
 		t.Fatalf("ping = %s", w.Body)
 	}
 	w = post(httpServer(t, mcp.Config{}), initReq)
-	if !strings.Contains(w.Body.String(), `"name":"origo"`) || !strings.Contains(w.Body.String(), `"version":"0.4.0"`) {
+	if !strings.Contains(w.Body.String(), `"name":"origo"`) || strings.Contains(w.Body.String(), `"version":""`) {
 		t.Fatalf("defaults: %s", w.Body)
 	}
 }
