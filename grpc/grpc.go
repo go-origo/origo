@@ -29,15 +29,16 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// Config configures a unary gRPC server.
+// Config configures a unary gRPC server. Zero values select the defaults; invalid
+// negative values make Build fail.
 type Config struct {
 	// AllowUnknownFields ignores unknown request fields, including nested messages.
 	AllowUnknownFields   bool
 	Addr                 string        // defaults to "127.0.0.1:9090"
-	MaxRecvMsgSize       int           // bytes, zero uses the grpc-go default
-	MaxSendMsgSize       int           // bytes, zero uses the grpc-go default
+	MaxRecvMsgSize       int           // bytes, zero uses the grpc-go default; negative is rejected
+	MaxSendMsgSize       int           // bytes, zero uses the grpc-go default; negative is rejected
 	MaxConcurrentStreams uint32        // per connection, defaults to 250
-	ShutdownTimeout      time.Duration // defaults to 10 seconds
+	ShutdownTimeout      time.Duration // defaults to 10 seconds; cannot be disabled, negative is rejected
 	ServerOptions        []grpc.ServerOption
 	Reflection           bool
 	TLS                  *tls.Config // takes precedence over credentials in ServerOptions
@@ -58,7 +59,7 @@ func New(cfg Config) *Server {
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:9090"
 	}
-	if cfg.ShutdownTimeout <= 0 {
+	if cfg.ShutdownTimeout == 0 {
 		cfg.ShutdownTimeout = 10 * time.Second
 	}
 	if cfg.MaxConcurrentStreams == 0 {
@@ -69,6 +70,23 @@ func New(cfg Config) *Server {
 	}
 	cfg.ServerOptions = slices.Clone(cfg.ServerOptions)
 	return &Server{cfg: cfg}
+}
+
+func (c *Config) validate() error {
+	var errs []error
+	if c.MaxRecvMsgSize < 0 {
+		errs = append(errs, errors.New("grpc: MaxRecvMsgSize must be nonnegative"))
+	}
+	if c.MaxSendMsgSize < 0 {
+		errs = append(errs, errors.New("grpc: MaxSendMsgSize must be nonnegative"))
+	}
+	if c.ShutdownTimeout < 0 {
+		errs = append(errs, errors.New("grpc: ShutdownTimeout must be nonnegative"))
+	}
+	if c.TLS != nil && c.TLS.MinVersion != 0 && c.TLS.MinVersion < tls.VersionTLS12 {
+		errs = append(errs, errors.New("grpc: minimum TLS version must be TLS 1.2 or newer"))
+	}
+	return errors.Join(errs...)
 }
 
 // Name returns the channel name.
@@ -135,11 +153,8 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("grpc: channel already attached")
 	}
-	if s.cfg.MaxRecvMsgSize < 0 || s.cfg.MaxSendMsgSize < 0 {
-		return errors.New("grpc: MaxRecvMsgSize and MaxSendMsgSize must be nonnegative")
-	}
-	if s.cfg.TLS != nil && s.cfg.TLS.MinVersion != 0 && s.cfg.TLS.MinVersion < tls.VersionTLS12 {
-		return errors.New("grpc: minimum TLS version must be TLS 1.2 or newer")
+	if err := s.cfg.validate(); err != nil {
+		return err
 	}
 	files := make(map[string]*filePlan)
 	var errs []error
