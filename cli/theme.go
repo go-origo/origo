@@ -10,19 +10,15 @@ type Color string
 type LightDarkFunc func(light, dark Color) Color
 
 // ColorScheme configures the colors used to render CLI help, flags, and prompts.
-// SuggestHead and SuggestCmd are kept for compatibility: "Did you mean" suggestions are
-// part of the returned error, whose message is always plain text.
 type ColorScheme struct {
-	Title       Color
-	Subtitle    Color
-	Command     Color
-	Flag        Color
-	FlagType    Color
-	Required    Color
-	Muted       Color
-	Border      Color
-	SuggestHead Color
-	SuggestCmd  Color
+	Title    Color
+	Subtitle Color
+	Command  Color
+	Flag     Color
+	FlagType Color
+	Required Color
+	Muted    Color
+	Border   Color
 }
 
 // DefaultColorScheme returns the built-in adaptive Origo color scheme anchored on #69D7E4.
@@ -32,30 +28,26 @@ func DefaultColorScheme(ld LightDarkFunc) ColorScheme {
 		ld = func(_, dark Color) Color { return dark }
 	}
 	return ColorScheme{
-		Title:       ld("30", "80"),
-		Subtitle:    ld("24", "117"),
-		Command:     ld("30", "80"),
-		Flag:        ld("30", "86"),
-		FlagType:    ld("130", "214"),
-		Required:    ld("162", "205"),
-		Muted:       ld("241", "245"),
-		Border:      ld("248", "240"),
-		SuggestHead: ld("130", "214"),
-		SuggestCmd:  ld("30", "80"),
+		Title:    ld("30", "80"),
+		Subtitle: ld("24", "117"),
+		Command:  ld("30", "80"),
+		Flag:     ld("30", "86"),
+		FlagType: ld("130", "214"),
+		Required: ld("162", "205"),
+		Muted:    ld("241", "245"),
+		Border:   ld("248", "240"),
 	}
 }
 
 type resolvedTheme struct {
-	title       string
-	subtitle    string
-	command     string
-	flag        string
-	flagType    string
-	required    string
-	muted       string
-	border      string
-	suggestHead string
-	suggestCmd  string
+	title    string
+	subtitle string
+	command  string
+	flag     string
+	flagType string
+	required string
+	muted    string
+	border   string
 }
 
 func resolveTheme(cfg Config) resolvedTheme {
@@ -71,16 +63,14 @@ func resolveTheme(cfg Config) resolvedTheme {
 		mergeColorScheme(&cs, cfg.ColorScheme(ld))
 	}
 	return resolvedTheme{
-		title:       term.ColorCode(string(cs.Title)),
-		subtitle:    term.ColorCode(string(cs.Subtitle)),
-		command:     term.ColorCode(string(cs.Command)),
-		flag:        term.ColorCode(string(cs.Flag)),
-		flagType:    term.ColorCode(string(cs.FlagType)),
-		required:    term.ColorCode(string(cs.Required)),
-		muted:       term.ColorCode(string(cs.Muted)),
-		border:      term.ColorCode(string(cs.Border)),
-		suggestHead: term.ColorCode(string(cs.SuggestHead)),
-		suggestCmd:  term.ColorCode(string(cs.SuggestCmd)),
+		title:    term.ColorCode(string(cs.Title)),
+		subtitle: term.ColorCode(string(cs.Subtitle)),
+		command:  term.ColorCode(string(cs.Command)),
+		flag:     term.ColorCode(string(cs.Flag)),
+		flagType: term.ColorCode(string(cs.FlagType)),
+		required: term.ColorCode(string(cs.Required)),
+		muted:    term.ColorCode(string(cs.Muted)),
+		border:   term.ColorCode(string(cs.Border)),
 	}
 }
 
@@ -108,11 +98,5 @@ func mergeColorScheme(dst *ColorScheme, src ColorScheme) {
 	}
 	if src.Border != "" {
 		dst.Border = src.Border
-	}
-	if src.SuggestHead != "" {
-		dst.SuggestHead = src.SuggestHead
-	}
-	if src.SuggestCmd != "" {
-		dst.SuggestCmd = src.SuggestCmd
 	}
 }
