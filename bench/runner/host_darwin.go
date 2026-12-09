@@ -18,7 +18,7 @@ type hostInfo struct {
 }
 
 func sysctl(ctx context.Context, name string) string {
-	out, err := exec.CommandContext(ctx, "sysctl", "-n", name).Output()
+	out, err := exec.CommandContext(ctx, "sysctl", "-n", name).Output() //nolint:gosec // G204: name is a fixed sysctl key from readHostInfo
 	if err != nil {
 		return ""
 	}
@@ -36,7 +36,7 @@ func readHostInfo(ctx context.Context) (hostInfo, error) {
 
 func processStats(ctx context.Context, pid int) (userTicks, sysTicks, rssBytes, fds uint64, err error) {
 	p := strconv.Itoa(pid)
-	out, err := exec.CommandContext(ctx, "ps", "-o", "utime=,time=,rss=", "-p", p).Output()
+	out, err := exec.CommandContext(ctx, "ps", "-o", "utime=,time=,rss=", "-p", p).Output() //nolint:gosec // G204: p is formatted from an integer PID
 	if err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("ps %s: %w", p, err)
 	}
@@ -56,7 +56,7 @@ func processStats(ctx context.Context, pid int) (userTicks, sysTicks, rssBytes, 
 	if err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("parse rss %q: %w", fields[2], err)
 	}
-	list, err := exec.CommandContext(ctx, "lsof", "-n", "-P", "-Ff", "-p", p).Output()
+	list, err := exec.CommandContext(ctx, "lsof", "-n", "-P", "-Ff", "-p", p).Output() //nolint:gosec // G204: p is formatted from an integer PID
 	if err != nil {
 		return 0, 0, 0, 0, fmt.Errorf("lsof %s: %w", p, err)
 	}
