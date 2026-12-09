@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"reflect"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -45,7 +46,9 @@ type Config struct {
 	// "" selects the default and "-" mounts no route. MCP over HTTP is opt-in, so the default
 	// is no route and "" and "-" both leave MCP unmounted.
 	Path string
-	// Name and Version are reported in serverInfo. Defaults: "origo" and "0.4.0".
+	// Name and Version are reported in serverInfo. Name defaults to "origo". Version defaults
+	// to the main module version from debug.ReadBuildInfo, or "0.0.0" when that is unavailable,
+	// empty, or "(devel)".
 	Name, Version string
 	// AllowedHosts lists exact HTTP Host values beyond loopback, including port when present.
 	AllowedHosts []string
@@ -97,7 +100,7 @@ func New(cfg Config) *Server {
 		cfg.Name = "origo"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.4.0"
+		cfg.Version = buildVersion(debug.ReadBuildInfo())
 	}
 	if cfg.SessionTTL == 0 {
 		cfg.SessionTTL = defaultSessionTTL
@@ -132,6 +135,13 @@ func Handler(app App) (http.Handler, error) {
 		return nil, fmt.Errorf("mcp: the app's mcp channel is %T, not *mcp.Server", ch)
 	}
 	return s.httpHandler(), nil
+}
+
+func buildVersion(info *debug.BuildInfo, ok bool) string {
+	if !ok || info == nil || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "0.0.0"
+	}
+	return info.Main.Version
 }
 
 // MountHTTP lets web serve MCP on its own server when Config.Path is set.
