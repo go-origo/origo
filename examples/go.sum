@@ -1,7 +1,7 @@
-github.com/go-origo/origo v0.0.0-20261209092834-d65e0473cf20 h1:DQ5u0u7oXKE4XMqIRiYcDo0yoYjzpDeTHGE6cKX8zoE=
-github.com/go-origo/origo v0.0.0-20261209092834-d65e0473cf20/go.mod h1:NqYavYchsKo02gBjrO1dulK5XjRfVbFz5tw6Re21jfM=
-github.com/go-origo/origo/grpc v0.0.0-20261209092834-d65e0473cf20 h1:ACFyQVBMUgsgYVq1FtmOOKfQtdPfc3bj4gJ92Tm50iw=
-github.com/go-origo/origo/grpc v0.0.0-20261209092834-d65e0473cf20/go.mod h1:1oluZ+ZOP94LYAE09823SSEECjq0ZR6RGxmt7VsdG+M=
+github.com/go-origo/origo v0.1.0 h1:XFW5JIQkayA5lvrm4MFRpBYUk8K+kaVoHprw8jjLr/8=
+github.com/go-origo/origo v0.1.0/go.mod h1:NqYavYchsKo02gBjrO1dulK5XjRfVbFz5tw6Re21jfM=
+github.com/go-origo/origo/grpc v0.1.0 h1:mEI0rWSRwyF8x4M0bhH63J2jc7WYyKwhVxWI1ERGJrE=
+github.com/go-origo/origo/grpc v0.1.0/go.mod h1:juV7ZaKbaLv8hruu3seVZl6oFW3x9yVVCLXaGsc61aI=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
 github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
