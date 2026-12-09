@@ -62,15 +62,7 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 	}
 	reqCtx, cancelReqs := context.WithCancel(context.WithoutCancel(ctx)) // keeps ctx values, such as a logger
 	defer cancelReqs()
-	srv := &http.Server{
-		Handler:           s.handler,
-		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
-		ReadTimeout:       s.cfg.ReadTimeout,
-		WriteTimeout:      s.cfg.WriteTimeout,
-		IdleTimeout:       s.cfg.IdleTimeout,
-		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
-		BaseContext:       func(net.Listener) context.Context { return reqCtx },
-	}
+	srv := s.httpServer(reqCtx)
 	failed := make(chan error, 1)
 	go func() {
 		if s.cfg.DisableStartupMessage {
@@ -106,4 +98,17 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 		return fmt.Errorf("%w: %d remaining", ErrShutdownTimeout, n)
 	}
 	return nil
+}
+
+// httpServer maps NoTimeout to net/http's 0, which means no limit; Attach rejected every other negative.
+func (s *Server) httpServer(reqCtx context.Context) *http.Server {
+	return &http.Server{
+		Handler:           s.handler,
+		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
+		ReadTimeout:       max(s.cfg.ReadTimeout, 0),
+		WriteTimeout:      max(s.cfg.WriteTimeout, 0),
+		IdleTimeout:       max(s.cfg.IdleTimeout, 0),
+		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
+		BaseContext:       func(net.Listener) context.Context { return reqCtx },
+	}
 }

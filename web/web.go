@@ -4,6 +4,7 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -22,7 +23,11 @@ type Mount struct {
 	Handler http.Handler
 }
 
-// Config configures the HTTP channel. Zero values select the defaults.
+// NoTimeout disables Config.ReadTimeout, WriteTimeout or IdleTimeout. Other fields reject it.
+const NoTimeout time.Duration = -1
+
+// Config configures the HTTP channel. Zero values select the defaults. Invalid
+// negative values make Build fail.
 //
 // Route paths follow the rule shared by web, ws, and mcp: "" selects the channel's default
 // route and "-" mounts no route. Spec works whether or not the OpenAPI route is mounted.
@@ -31,13 +36,13 @@ type Config struct {
 	Title                 string        // of the OpenAPI document (default "API")
 	Version               string        // of the OpenAPI document (default "0.0.0")
 	Description           string        // of the OpenAPI document
-	MaxBodyBytes          int64         // default 1 MiB
-	ReadHeaderTimeout     time.Duration // default 5s
-	ReadTimeout           time.Duration // default 30s
-	WriteTimeout          time.Duration // default 0: no limit, so streams and WebSockets stay open
-	IdleTimeout           time.Duration // default 60s
-	MaxHeaderBytes        int           // default 0: net/http's 1 MiB
-	ShutdownTimeout       time.Duration // default 10s
+	MaxBodyBytes          int64         // default 1 MiB; negative is rejected
+	ReadHeaderTimeout     time.Duration // default 5s; cannot be disabled, negative is rejected
+	ReadTimeout           time.Duration // default 30s; NoTimeout disables it, other negatives are rejected
+	WriteTimeout          time.Duration // default no limit (an exception, so streams and WebSockets stay open); NoTimeout also means no limit, other negatives are rejected
+	IdleTimeout           time.Duration // default 60s; NoTimeout disables it, other negatives are rejected
+	MaxHeaderBytes        int           // default net/http's 1 MiB; negative is rejected
+	ShutdownTimeout       time.Duration // default 10s; cannot be disabled, negative is rejected
 	OpenAPIPath           string        // default "/openapi.json"; "-" registers no route
 	Docs                  *DocsConfig   // optional interactive OpenAPI UI or custom renderer
 	DisableStartupMessage bool          // suppress the startup banner printed when Serve starts
@@ -102,25 +107,51 @@ func New(cfg Config) *Server {
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:8080"
 	}
-	if cfg.MaxBodyBytes <= 0 {
+	if cfg.MaxBodyBytes == 0 {
 		cfg.MaxBodyBytes = 1 << 20
 	}
-	if cfg.ReadHeaderTimeout <= 0 {
+	if cfg.ReadHeaderTimeout == 0 {
 		cfg.ReadHeaderTimeout = 5 * time.Second
 	}
-	if cfg.ReadTimeout <= 0 {
+	if cfg.ReadTimeout == 0 {
 		cfg.ReadTimeout = 30 * time.Second
 	}
-	if cfg.IdleTimeout <= 0 {
+	if cfg.IdleTimeout == 0 {
 		cfg.IdleTimeout = 60 * time.Second
 	}
-	if cfg.ShutdownTimeout <= 0 {
+	if cfg.ShutdownTimeout == 0 {
 		cfg.ShutdownTimeout = 10 * time.Second
 	}
 	if cfg.OpenAPIPath == "" {
 		cfg.OpenAPIPath = "/openapi.json"
 	}
 	return &Server{cfg: cfg}
+}
+
+func (c *Config) validate() error {
+	var errs []error
+	for _, f := range []struct {
+		name    string
+		v       int64
+		timeout bool
+	}{
+		{"MaxBodyBytes", c.MaxBodyBytes, false},
+		{"MaxHeaderBytes", int64(c.MaxHeaderBytes), false},
+		{"ReadHeaderTimeout", int64(c.ReadHeaderTimeout), false},
+		{"ReadTimeout", int64(c.ReadTimeout), true},
+		{"WriteTimeout", int64(c.WriteTimeout), true},
+		{"IdleTimeout", int64(c.IdleTimeout), true},
+		{"ShutdownTimeout", int64(c.ShutdownTimeout), false},
+	} {
+		switch {
+		case f.v >= 0, f.timeout && f.v == int64(NoTimeout):
+		case f.timeout:
+			errs = append(errs, fmt.Errorf("web: %s must be nonnegative or web.NoTimeout", f.name))
+		default:
+			errs = append(errs, fmt.Errorf("web: %s must be nonnegative", f.name))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Name is the channel name.

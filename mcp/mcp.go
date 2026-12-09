@@ -54,6 +54,7 @@ type Config struct {
 	// RequireInitialize rejects tools/list, tools/call, resources/*, and prompts/* until initialize has completed.
 	RequireInitialize bool
 	// SessionTTL sets idle session expiration for HTTP sessions (default: 30m).
+	// It cannot be disabled; a negative value makes Build fail.
 	SessionTTL time.Duration
 	// Resources lists MCP resources exposed via resources/list and resources/read.
 	Resources []Resource
@@ -98,7 +99,7 @@ func New(cfg Config) *Server {
 	if cfg.Version == "" {
 		cfg.Version = "0.4.0"
 	}
-	if cfg.SessionTTL <= 0 {
+	if cfg.SessionTTL == 0 {
 		cfg.SessionTTL = defaultSessionTTL
 	}
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
@@ -153,6 +154,9 @@ type tool struct {
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if s.now == nil {
 		return errors.New("mcp: use mcp.New to construct a server")
+	}
+	if s.cfg.SessionTTL < 0 {
+		return errors.New("mcp: SessionTTL must be nonnegative")
 	}
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("mcp: channel already attached")
