@@ -128,7 +128,6 @@ func TestOpenAPIPaths(t *testing.T) {
 		{"custom", Config{OpenAPIPath: "/docs/api.json"}, "/docs/api.json", true},
 		{"default gone", Config{OpenAPIPath: "/docs/api.json"}, "/openapi.json", false},
 		{"dash", Config{OpenAPIPath: "-"}, "/openapi.json", false},
-		{"disabled", Config{DisableOpenAPI: true}, "/openapi.json", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, _ := build(t, tc.cfg, func(app *API) { app.HTTP("GET /ping").Command(ok) })
@@ -162,7 +161,6 @@ func TestLazyOpenAPIWhenDisabled(t *testing.T) {
 		name string
 		cfg  Config
 	}{
-		{"DisableOpenAPI", Config{Title: "Lazy API", DisableOpenAPI: true}},
 		{"OpenAPIPathDash", Config{Title: "Lazy API", OpenAPIPath: "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -213,7 +211,6 @@ func TestLazyOpenAPIWhenDisabled(t *testing.T) {
 		name string
 		cfg  Config
 	}{
-		{"DisableOpenAPI duplicate", Config{DisableOpenAPI: true}},
 		{"OpenAPIPathDash duplicate", Config{OpenAPIPath: "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,8 +227,8 @@ func TestLazyOpenAPIWhenDisabled(t *testing.T) {
 	// When Docs is configured (or OpenAPI is enabled), spec is still built eagerly during Build.
 	t.Run("eager_with_docs", func(t *testing.T) {
 		_, srv := build(t, Config{
-			DisableOpenAPI: true,
-			Docs:           &DocsConfig{Renderer: SwaggerUI()},
+			OpenAPIPath: "-",
+			Docs:        &DocsConfig{Renderer: SwaggerUI()},
 		}, func(app *API) {
 			app.HTTP("GET /ping").Command(ok)
 		})

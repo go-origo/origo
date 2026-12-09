@@ -44,7 +44,6 @@ type Config struct {
 	MaxHeaderBytes        int           // default net/http's 1 MiB; negative is rejected
 	ShutdownTimeout       time.Duration // default 10s; cannot be disabled, negative is rejected
 	OpenAPIPath           string        // default "/openapi.json"; "-" registers no route
-	DisableOpenAPI        bool          // Deprecated: use OpenAPIPath: "-".
 	Docs                  *DocsConfig   // optional interactive OpenAPI UI or custom renderer
 	DisableStartupMessage bool          // suppress the startup banner printed when Serve starts
 	StartupOutput         io.Writer     // startup banner destination (default: os.Stderr)

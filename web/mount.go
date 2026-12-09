@@ -57,7 +57,7 @@ func (s *Server) registerRoute(at, pattern, path string, h http.Handler) error {
 
 // openAPIPath returns the OpenAPI route path, or "" when no route is registered.
 func (s *Server) openAPIPath() string {
-	if s.cfg.DisableOpenAPI || s.cfg.OpenAPIPath == "-" {
+	if s.cfg.OpenAPIPath == "-" {
 		return ""
 	}
 	return s.cfg.OpenAPIPath

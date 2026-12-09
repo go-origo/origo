@@ -19,10 +19,6 @@ type ColorScheme struct {
 	Required Color
 	Muted    Color
 	Border   Color
-	// Deprecated: suggestions are part of the plain-text error and are never colored.
-	SuggestHead Color
-	// Deprecated: suggestions are part of the plain-text error and are never colored.
-	SuggestCmd Color
 }
 
 // DefaultColorScheme returns the built-in adaptive Origo color scheme anchored on #69D7E4.
