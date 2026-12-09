@@ -27,7 +27,7 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 		if show := c.withPrefix(args); len(show) > 0 {
 			msg += "\n" + strings.TrimSuffix(formatHelp(c.name, args, show, false, false, false, c.theme), "\n")
 		} else if sugs := c.suggest(args); len(sugs) > 0 {
-			msg = formatSuggestionsError(args, sugs, false, c.theme)
+			msg = formatSuggestionsError(args, sugs)
 		}
 		// Answered here rather than by core's fallback, which would echo the raw arguments.
 		return true, core.ChannelError(channel.Key{}, core.CategoryInvalid, "unknown_command", msg)

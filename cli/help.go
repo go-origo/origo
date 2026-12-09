@@ -392,21 +392,20 @@ func editDistance(a, b string) int {
 	return prev[len(br)]
 }
 
-func formatSuggestionsError(args []string, sugs []suggestion, color bool, th resolvedTheme) string {
+func formatSuggestionsError(args []string, sugs []suggestion) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "unknown command: %s\n\n", term.Sanitize(strings.Join(args, " ")))
-	b.WriteString(term.Paint(color, term.Bold+th.suggestHead, "Did you mean:"))
-	b.WriteByte('\n')
+	b.WriteString("Did you mean:\n")
 	width := 0
 	for _, s := range sugs {
 		width = max(width, len(s.phrase))
 	}
 	for _, s := range sugs {
 		b.WriteString("  ")
-		b.WriteString(term.Paint(color, term.Bold+th.suggestCmd, term.PadRight(s.phrase, width)))
+		b.WriteString(term.PadRight(s.phrase, width))
 		if s.summary != "" {
 			b.WriteString("  ")
-			b.WriteString(term.Paint(color, th.muted, s.summary))
+			b.WriteString(s.summary)
 		}
 		b.WriteByte('\n')
 	}
