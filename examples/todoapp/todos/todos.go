@@ -19,7 +19,6 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/examples/todoapp/auth"
 	"github.com/go-origo/origo/examples/todoapp/money"
-	"github.com/go-origo/origo/internal/term"
 )
 
 // Todo represents a todo item.
@@ -295,7 +294,7 @@ type CSVExport struct {
 
 // CLIFormat writes CSV, stripping terminal controls from cells for interactive output.
 func (e CSVExport) CLIFormat(w io.Writer) error {
-	if !term.IsTTY(w) {
+	if !isTTY(w) {
 		_, err := io.WriteString(w, e.Body)
 		return err
 	}
@@ -315,7 +314,7 @@ func writeTerminalCSV(w io.Writer, body string) error {
 			return err
 		}
 		for i, cell := range row {
-			row[i] = csvCell(term.Sanitize(cell))
+			row[i] = csvCell(sanitize(cell))
 		}
 		if err := out.Write(row); err != nil {
 			return err

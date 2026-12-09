@@ -226,7 +226,7 @@ Run the local quality gates before pushing:
 
 ```sh
 just check       # gofmt, staticcheck, golangci-lint, go vet, go test, origo-check
-just test-race   # race detector across root, grpc, and examples/grpcapp
+just test-race   # race detector across root, grpc, and examples
 ```
 
 ## Star history
