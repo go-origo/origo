@@ -41,11 +41,14 @@ func TestStyledHelpAndSuggestionRendering(t *testing.T) {
 		}
 	}
 
-	sugOut := formatSuggestionsError([]string{"reset"}, c.suggest([]string{"reset"}), true, c.theme)
-	for _, want := range []string{term.Amber, "Did you mean:", "todo reset", "Reset todos"} {
+	sugOut := formatSuggestionsError([]string{"reset"}, c.suggest([]string{"reset"}))
+	for _, want := range []string{"Did you mean:", "todo reset", "Reset todos"} {
 		if !strings.Contains(sugOut, want) {
-			t.Fatalf("styled suggestion missing %q:\n%s", want, sugOut)
+			t.Fatalf("suggestion missing %q:\n%s", want, sugOut)
 		}
+	}
+	if strings.Contains(sugOut, "\x1b") {
+		t.Fatalf("suggestion must be plain text:\n%q", sugOut)
 	}
 
 	if ok := c.Help(channel.Key{}, []string{"nope", "--help"}); ok {
