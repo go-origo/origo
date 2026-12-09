@@ -38,21 +38,23 @@ func (s *Server) serve(r *http.Request, c *conn) {
 		}
 		c.stop()
 	}()
-	go func() {
-		t := time.NewTicker(s.cfg.IdleTimeout / 2)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if c.write(opPing, nil) != nil {
-					cancel()
+	if c.idleTimeout > 0 { // NoTimeout: no idle close, so nothing to keep alive
+		go func() {
+			t := time.NewTicker(c.idleTimeout / 2)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
 					return
+				case <-t.C:
+					if c.write(opPing, nil) != nil {
+						cancel()
+						return
+					}
 				}
 			}
-		}
-	}()
+		}()
+	}
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, s.cfg.MaxInFlight)

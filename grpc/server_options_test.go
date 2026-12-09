@@ -158,16 +158,38 @@ func TestHealth(t *testing.T) {
 }
 
 func TestServerConfigValidation(t *testing.T) {
-	for name, cfg := range map[string]Config{
-		"receive": {MaxRecvMsgSize: -1},
-		"send":    {MaxSendMsgSize: -1},
-		"tls":     {TLS: &tls.Config{MinVersion: tls.VersionTLS11}},
+	for name, tc := range map[string]struct {
+		cfg      Config
+		shutdown time.Duration
+		err      string
+	}{
+		"zero":     {shutdown: 10 * time.Second},
+		"positive": {cfg: Config{MaxRecvMsgSize: 1, MaxSendMsgSize: 2, ShutdownTimeout: time.Second}, shutdown: time.Second},
+		"receive":  {cfg: Config{MaxRecvMsgSize: -1}, err: "grpc: MaxRecvMsgSize must be nonnegative"},
+		"send":     {cfg: Config{MaxSendMsgSize: -1}, err: "grpc: MaxSendMsgSize must be nonnegative"},
+		"shutdown": {cfg: Config{ShutdownTimeout: -1}, err: "grpc: ShutdownTimeout must be nonnegative"},
+		"tls":      {cfg: Config{TLS: &tls.Config{MinVersion: tls.VersionTLS11}}, err: "grpc: minimum TLS version"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := core.New(testApp{}, New(cfg)).Build(); err == nil {
-				t.Fatal("Build passed with invalid config")
+			s := New(tc.cfg)
+			err := core.New(testApp{}, s).Build()
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("Build() = %v, want %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Build() = %v", err)
+			}
+			if s.cfg.ShutdownTimeout != tc.shutdown {
+				t.Errorf("ShutdownTimeout = %v, want %v", s.cfg.ShutdownTimeout, tc.shutdown)
 			}
 		})
+	}
+	err := core.New(testApp{}, New(Config{MaxRecvMsgSize: -1, ShutdownTimeout: -1})).Build()
+	if err == nil || !strings.Contains(err.Error(), "MaxRecvMsgSize") || !strings.Contains(err.Error(), "ShutdownTimeout") {
+		t.Errorf("Build() = %v, want both field errors joined", err)
 	}
 
 	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
