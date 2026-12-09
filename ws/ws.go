@@ -37,6 +37,9 @@ import (
 )
 
 // Config configures the WebSocket channel. Zero values select the defaults.
+//
+// Path follows the rule shared by web, ws, and mcp: "" selects the default route and "-"
+// mounts no route.
 type Config struct {
 	AllowedHosts    []string      // exact HTTP Host values beyond loopback, including port when present
 	DisableMethods  bool          // disables the reserved $methods discovery call

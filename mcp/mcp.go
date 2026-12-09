@@ -42,7 +42,9 @@ const (
 type Config struct {
 	In  io.Reader // default: os.Stdin
 	Out io.Writer // default: os.Stdout
-	// Path mounts MCP on the web server's mux. Empty means "do not mount".
+	// Path mounts MCP on the web server's mux. It follows the rule shared by web, ws, and mcp:
+	// "" selects the default and "-" mounts no route. MCP over HTTP is opt-in, so the default
+	// is no route and "" and "-" both leave MCP unmounted.
 	Path string
 	// Name and Version are reported in serverInfo. Name defaults to "origo". Version defaults
 	// to the main module version from debug.ReadBuildInfo, or "0.0.0" when that is unavailable,
@@ -143,7 +145,7 @@ func buildVersion(info *debug.BuildInfo, ok bool) string {
 
 // MountHTTP lets web serve MCP on its own server when Config.Path is set.
 func (s *Server) MountHTTP(channel.Key) (string, http.Handler) {
-	if s.cfg.Path == "" {
+	if s.cfg.Path == "" || s.cfg.Path == "-" {
 		return "", nil
 	}
 	return s.cfg.Path, s.httpHandler()

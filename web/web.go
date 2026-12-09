@@ -23,6 +23,9 @@ type Mount struct {
 }
 
 // Config configures the HTTP channel. Zero values select the defaults.
+//
+// Route paths follow the rule shared by web, ws, and mcp: "" selects the channel's default
+// route and "-" mounts no route. Spec works whether or not the OpenAPI route is mounted.
 type Config struct {
 	Addr                  string        // default "127.0.0.1:8080"
 	Title                 string        // of the OpenAPI document (default "API")
@@ -36,7 +39,7 @@ type Config struct {
 	MaxHeaderBytes        int           // default 0: net/http's 1 MiB
 	ShutdownTimeout       time.Duration // default 10s
 	OpenAPIPath           string        // default "/openapi.json"; "-" registers no route
-	DisableOpenAPI        bool          // registers no OpenAPI route; Spec still works
+	DisableOpenAPI        bool          // Deprecated: use OpenAPIPath: "-".
 	Docs                  *DocsConfig   // optional interactive OpenAPI UI or custom renderer
 	DisableStartupMessage bool          // suppress the startup banner printed when Serve starts
 	StartupOutput         io.Writer     // startup banner destination (default: os.Stderr)

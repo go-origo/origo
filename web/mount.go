@@ -55,6 +55,14 @@ func (s *Server) registerRoute(at, pattern, path string, h http.Handler) error {
 	return nil
 }
 
+// openAPIPath returns the OpenAPI route path, or "" when no route is registered.
+func (s *Server) openAPIPath() string {
+	if s.cfg.DisableOpenAPI || s.cfg.OpenAPIPath == "-" {
+		return ""
+	}
+	return s.cfg.OpenAPIPath
+}
+
 func (s *Server) attachDocs() error {
 	if s.cfg.Docs == nil {
 		return nil
@@ -66,10 +74,7 @@ func (s *Server) attachDocs() error {
 	if err := s.checkExclusivePath(docsPath, "web: Docs.Path"); err != nil {
 		return err
 	}
-	var specURL string
-	if !s.cfg.DisableOpenAPI && s.cfg.OpenAPIPath != "-" {
-		specURL = s.cfg.OpenAPIPath
-	}
+	specURL := s.openAPIPath()
 	if s.cfg.Docs.Renderer == nil && specURL == "" {
 		return errors.New("web: Docs with default SwaggerUI requires an active OpenAPI route")
 	}
