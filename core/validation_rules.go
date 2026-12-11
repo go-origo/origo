@@ -292,6 +292,9 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			out.op = opAfter
 		}
 		out.message = "must be " + r.name + " " + r.arg
+		if out.relative {
+			out.message = relativeTimeMessage(r.name, r.arg[len("now"):], out.duration)
+		}
 	case "unique":
 		if r.arg != "" {
 			return out, fmt.Errorf("%s takes no argument", r.name)
@@ -496,6 +499,27 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 		out.custom = c.check
 	}
 	return out, nil
+}
+
+// relativeTimeMessage phrases a now-relative bound for readers, so
+// "after=now+24h" reads "must be more than 24h from now". The duration is
+// shown as written in the tag, since time.Duration.String prints "24h0m0s".
+func relativeTimeMessage(name, offset string, d time.Duration) string {
+	span := strings.TrimLeft(offset, "+-")
+	switch {
+	case d == 0 && name == "before":
+		return "must be in the past"
+	case d == 0:
+		return "must be in the future"
+	case d < 0 && name == "before":
+		return "must be more than " + span + " ago"
+	case d < 0:
+		return "must be after " + span + " ago"
+	case name == "before":
+		return "must be before " + span + " from now"
+	default:
+		return "must be more than " + span + " from now"
+	}
 }
 
 func lookupStructFieldByName(t reflect.Type, name string) (reflect.StructField, bool) {

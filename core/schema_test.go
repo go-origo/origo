@@ -369,7 +369,7 @@ func TestSchemaNewFormatRules(t *testing.T) {
 	if p["slot"].MultipleOf != nil || !strings.Contains(p["slot"].Description, "must be a multiple of 15m") {
 		t.Fatalf("slot = %#v", p["slot"])
 	}
-	if !strings.Contains(p["due"].Description, "must be after now") || !strings.Contains(p["due"].Description, "must be before 2030-01-01") {
+	if !strings.Contains(p["due"].Description, "must be in the future") || !strings.Contains(p["due"].Description, "must be before 2030-01-01") {
 		t.Fatalf("due = %#v", p["due"])
 	}
 	if p["zone"].Format != "" || p["zone"].Pattern != "" || p["hw"].Format != "" {

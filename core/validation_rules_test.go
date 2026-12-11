@@ -406,3 +406,26 @@ func TestURLSchemeValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRelativeTimeMessages(t *testing.T) {
+	for tag, want := range map[string]string{
+		"before=now":                 "must be in the past",
+		"after=now":                  "must be in the future",
+		"after=now+0s":               "must be in the future",
+		"before=now-1h30m":           "must be more than 1h30m ago",
+		"after=now-24h":              "must be after 24h ago",
+		"before=now+1h":              "must be before 1h from now",
+		"after=now+24h":              "must be more than 24h from now",
+		"before=2030-01-01":          "must be before 2030-01-01",
+		"after=2026-01-01T00:00:00Z": "must be after 2026-01-01T00:00:00Z",
+	} {
+		name, arg, _ := strings.Cut(tag, "=")
+		c, err := compileRule(rule{name, arg}, reflect.TypeFor[time.Time](), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tag, err)
+		}
+		if c.message != want {
+			t.Errorf("%s: message = %q, want %q", tag, c.message, want)
+		}
+	}
+}
