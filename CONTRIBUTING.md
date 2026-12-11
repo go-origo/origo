@@ -6,7 +6,7 @@ Participation in this project follows our [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Prerequisites
 
-- **Go 1.27.4+** (matching [`go.mod`](go.mod))
+- **Go 1.27.5+** (matching [`go.mod`](go.mod))
 - [`just`](https://github.com/casey/just) task runner
 - [`staticcheck`](https://staticcheck.dev/) (`honnef.co/go/tools/cmd/staticcheck@v0.8.2`, configured in [`staticcheck.conf`](staticcheck.conf))
 - [`golangci-lint`](https://golangci-lint.run/) v2.15+ (configured in [`.golangci.yml`](.golangci.yml))
