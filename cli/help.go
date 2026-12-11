@@ -74,30 +74,48 @@ func formatUsageLine(words string, parts []flagPart, color bool, th resolvedThem
 	return b.String()
 }
 
-func formatHelp(name string, prefix []string, show []*command, includeMCP, single, color bool, th resolvedTheme) string {
-	if single && len(show) == 1 && !includeMCP {
+// builtins selects the channel's own commands listed after the app's commands.
+type builtins struct {
+	commands, mcp bool
+}
+
+func (b builtins) rows() (names, summaries []string) {
+	if b.commands {
+		names = append(names, commandsUsage)
+		summaries = append(summaries, commandsSummary)
+	}
+	if b.mcp {
+		names = append(names, "mcp")
+		summaries = append(summaries, mcpHelpSummary)
+	}
+	return names, summaries
+}
+
+func formatHelp(name string, prefix []string, show []*command, extra builtins, single, color bool, th resolvedTheme) string {
+	if single && len(show) == 1 && !extra.mcp {
 		return formatSingleHelp(show[0], color, th)
 	}
 	if color {
-		return formatStyledMultiHelp(name, prefix, show, includeMCP, th)
+		return formatStyledMultiHelp(name, prefix, show, extra, th)
 	}
-	return formatPlainMultiHelp(show, includeMCP)
+	return formatPlainMultiHelp(show, extra)
 }
 
-func formatPlainMultiHelp(show []*command, includeMCP bool) string {
+func formatPlainMultiHelp(show []*command, extra builtins) string {
 	usages := make([]string, len(show))
 	summaries := make([]string, len(show))
 	width := 0
 	for i, cmd := range show {
-		words, parts := cmd.helpParts(len(show) > 1 || includeMCP)
+		words, parts := cmd.helpParts(len(show) > 1 || extra.mcp)
 		usages[i] = formatUsageLine(words, parts, false, resolvedTheme{})
 		summaries[i] = cmd.Doc.Summary
 		width = max(width, len(usages[i]))
 	}
-	if includeMCP {
-		usages = append(usages, "mcp")
-		summaries = append(summaries, mcpHelpSummary)
-		width = max(width, len("mcp"))
+	names, sums := extra.rows()
+	for i, n := range names {
+		usages = append(usages, n)
+		summaries = append(summaries, sums[i])
+		width = max(width, len(n))
 	}
 	var b strings.Builder
 	b.WriteString("Commands:\n")
@@ -111,11 +129,9 @@ func formatPlainMultiHelp(show []*command, includeMCP bool) string {
 	return b.String()
 }
 
-func formatStyledMultiHelp(name string, prefix []string, show []*command, includeMCP bool, th resolvedTheme) string {
-	count := len(show)
-	if includeMCP {
-		count++
-	}
+func formatStyledMultiHelp(name string, prefix []string, show []*command, extra builtins, th resolvedTheme) string {
+	names, sums := extra.rows()
+	count := len(show) + len(names)
 	title := term.Paint(true, term.Bold+th.subtitle, "◎") + " " + term.Paint(true, term.Bold+th.title, "origo") + " " + term.Paint(true, th.subtitle, "CLI")
 	if name != "" {
 		title = term.Paint(true, term.Bold+th.title, term.Sanitize(name))
@@ -143,10 +159,10 @@ func formatStyledMultiHelp(name string, prefix []string, show []*command, includ
 		summaries = append(summaries, cmd.Doc.Summary)
 		width = max(width, term.VisibleLen(line))
 	}
-	if includeMCP {
-		line := term.Paint(true, term.Bold+th.command, "mcp")
+	for i, n := range names {
+		line := term.Paint(true, term.Bold+th.command, n)
 		usages = append(usages, line)
-		summaries = append(summaries, mcpHelpSummary)
+		summaries = append(summaries, sums[i])
 		width = max(width, term.VisibleLen(line))
 	}
 	for i, line := range usages {

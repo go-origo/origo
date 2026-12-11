@@ -66,6 +66,7 @@ type CommandLine struct {
 	theme   resolvedTheme
 	hasMCP  bool
 	cmds    []*command
+	listing commandListing
 }
 
 // New creates the command line channel.
@@ -140,8 +141,8 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 		if !ok || len(words) == 0 {
 			continue
 		}
-		if words[0] == "help" {
-			errs = append(errs, fmt.Errorf("%s: %q is reserved", info.At, "help"))
+		if words[0] == "help" || words[0] == commandsName {
+			errs = append(errs, fmt.Errorf("%s: %q is reserved", info.At, words[0]))
 			continue
 		}
 		if words[0] == "mcp" && hasMCP {
@@ -210,6 +211,7 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 	}
 	c.hasMCP = hasMCP
 	c.cmds = cmds
+	c.listing = newListing(b)
 	return nil
 }
 
@@ -237,6 +239,10 @@ func collectOwnFields(t reflect.Type, order map[string]int) {
 // Help answers "help", "--help", "-help" and "-h" for the app, for "todo" or for "todo create".
 // It returns false when the arguments are not a help request, or name nothing known.
 func (c *CommandLine) Help(_ channel.Key, args []string) bool {
+	if isCommandsHelp(args) {
+		_, _ = fmt.Fprintf(c.out, "%s  %s\n", commandsUsage, commandsSummary)
+		return true
+	}
 	var (
 		prefix     []string
 		show       []*command
@@ -289,9 +295,21 @@ func (c *CommandLine) Help(_ channel.Key, args []string) bool {
 	if len(show) == 0 && !includeMCP {
 		return false
 	}
-	out := formatHelp(c.name, prefix, show, includeMCP, single, c.useColor(c.out), c.theme)
+	out := formatHelp(c.name, prefix, show, builtins{mcp: includeMCP, commands: len(prefix) == 0}, single, c.useColor(c.out), c.theme)
 	_, _ = io.WriteString(c.out, out) // Help can only say true or false: a broken pipe is not a reason to run the command
 	return true
+}
+
+// isCommandsHelp matches "help commands" and "commands" followed by a help flag.
+func isCommandsHelp(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if args[0] == "help" {
+		rest := slices.DeleteFunc(slices.Clone(args[1:]), isHelp)
+		return len(rest) == 1 && rest[0] == commandsName
+	}
+	return args[0] == commandsName && hasHelpArg(args[1:])
 }
 
 func isHelp(a string) bool { return a == "--help" || a == "-h" || a == "-help" }

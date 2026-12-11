@@ -20,12 +20,15 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 	if c.hasMCP && len(args) > 0 && args[0] == "mcp" {
 		return false, nil
 	}
+	if len(args) > 0 && args[0] == commandsName {
+		return true, c.listCommands(args[1:])
+	}
 	cmd, rest := c.find(args)
 	if cmd == nil {
 		// Error messages stay plain text: whoever prints them decides on color.
 		msg := "unknown command: " + term.Sanitize(strings.Join(args, " "))
 		if show := c.withPrefix(args); len(show) > 0 {
-			msg += "\n" + strings.TrimSuffix(formatHelp(c.name, args, show, false, false, false, c.theme), "\n")
+			msg += "\n" + strings.TrimSuffix(formatHelp(c.name, args, show, builtins{}, false, false, c.theme), "\n")
 		} else if sugs := c.suggest(args); len(sugs) > 0 {
 			msg = formatSuggestionsError(args, sugs)
 		}

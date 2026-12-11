@@ -27,14 +27,14 @@ func TestStyledHelpAndSuggestionRendering(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	multi := formatHelp("", nil, c.cmds, true, false, true, c.theme)
+	multi := formatHelp("", nil, c.cmds, builtins{mcp: true}, false, true, c.theme)
 	for _, want := range []string{"╭", "╰", term.Brand, term.Cyan, "origo", "CLI", "todo reset", "mcp", `Run "<command> --help"`} {
 		if !strings.Contains(multi, want) {
 			t.Fatalf("styled multi help missing %q:\n%s", want, multi)
 		}
 	}
 
-	single := formatHelp("", c.cmds[0].words, c.cmds, false, true, true, c.theme)
+	single := formatHelp("", c.cmds[0].words, c.cmds, builtins{}, true, true, c.theme)
 	for _, want := range []string{"╭", "Clears all items", "Flags:", "--title", "required", "--force", "bool", "Confirmation:", term.Pink} {
 		if !strings.Contains(single, want) {
 			t.Fatalf("styled single help missing %q:\n%s", want, single)
@@ -80,7 +80,7 @@ func TestStyledHelpName(t *testing.T) {
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}
-	out := formatHelp(c.name, nil, c.cmds, false, false, true, c.theme)
+	out := formatHelp(c.name, nil, c.cmds, builtins{}, false, true, c.theme)
 	if !strings.Contains(out, "todoapp") || strings.Contains(out, "origo") {
 		t.Fatalf("styled help title:\n%s", out)
 	}
