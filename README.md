@@ -67,8 +67,6 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"os"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
@@ -90,19 +88,18 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 }
 
 func main() {
-	app := origo.New(core.App{}, origo.Config{
-		App:  origo.AppConfig{Name: "greetings"},
-		HTTP: &web.Config{},
-		CLI:  &cli.Config{},
-		MCP:  &mcp.Config{},
-		// WS and Cron are nil, so the app has no WebSocket or cron channel.
+	origo.Run(origo.Options[core.App]{
+		Config: origo.Config{
+			App:  origo.AppConfig{Name: "greetings"},
+			HTTP: &web.Config{},
+			CLI:  &cli.Config{},
+			MCP:  &mcp.Config{},
+			// WS and Cron are nil, so the app has no WebSocket or cron channel.
+		},
+		Routes: func(app *core.App) {
+			app.HTTP("POST /greet").CLI("greet").MCP("greet").Command(Greet)
+		},
 	})
-	app.HTTP("POST /greet").CLI("greet").MCP("greet").Command(Greet)
-
-	if err := app.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(core.ExitCode(err))
-	}
 }
 ```
 
@@ -118,12 +115,21 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"g
   | go run . mcp
 ```
 
-Each channel in `origo.Config` is a pointer: nil leaves the channel out, and `&web.Config{}` enables it with defaults. `App.Name` and `App.Version` fill the OpenAPI title and version, the MCP server info, and the CLI help title unless the channel sets its own. Channels from other modules, such as gRPC, go in `Channels`. For a Laravel-style layout, `origo.Main(origo.Options[App]{App: ..., Config: config.Origo(), Routes: routes.Register})` builds, registers and runs the app in one call. `core.New(app, channels...)` is the low-level form underneath.
+`origo.Run` is the only way to create and start an app. It builds the app from `Options`, calls `Routes`, and runs one command when there are arguments or every server until SIGINT/SIGTERM. On failure it prints the error and exits with `core.ExitCode`.
 
-Save the command handle as `greet` when you register it. Check `app.Build()` for errors before calling it from Go code that returns `(Greeting, error)`.
+Each channel in `origo.Config` is a pointer: nil leaves the channel out, and `&web.Config{}` enables it with defaults. `App.Name` and `App.Version` fill the OpenAPI title and version, the MCP server info, and the CLI help title unless the channel sets its own. Channels from other modules, such as gRPC, go in `Channels`; the built-in ones can only be set through their own field. Bigger apps keep `main.go` to `origo.Run(bootstrap.Options())`, with the config and the routes in their own packages (see [`examples/todoapp`](examples/todoapp)).
+
+Keep the command handle when you register it in `Routes` to call it from Go code, such as another command or a worker, once `origo.Run` has built the app:
 
 ```go
-out, err := greet.Call(context.Background(), GreetInput{Name: "Ada"})
+var greet *core.Command[GreetInput, Greeting]
+
+Routes: func(app *core.App) {
+	greet = app.HTTP("POST /greet").CLI("greet").Command(Greet)
+},
+
+// later, in Go code that returns (Greeting, error):
+out, err := greet.Call(ctx, GreetInput{Name: "Ada"})
 return out, err
 ```
 
@@ -219,8 +225,8 @@ Origo recorded 24.2 allocations per request on `POST /jobs` and 87,031 requests 
 
 ## Examples
 
-- [`examples/todoapp`](examples/todoapp): multi-channel app with auth extensions, validation, OpenAPI, CLI confirmation prompts, MCP resources and prompts, and cron jobs.
-- [`examples/grpcapp`](examples/grpcapp): HTTP and unary gRPC service with reflection, health checks, and `.proto` export.
+- [`examples/todoapp`](examples/todoapp): multi-channel app laid out Laravel-style (`main.go` → `bootstrap/`, `config/`, `routes/`), with auth extensions, validation, OpenAPI, CLI confirmation prompts, MCP resources and prompts, and cron jobs.
+- [`examples/grpcapp`](examples/grpcapp): HTTP and unary gRPC service with reflection, health checks, and `.proto` export (`grpcapp proto`); gRPC is added through `origo.Config.Channels`.
 - [`go-origo/website`](https://github.com/go-origo/website): full documentation and interactive benchmark dashboard.
 
 ## Contributing

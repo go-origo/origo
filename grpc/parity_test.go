@@ -20,6 +20,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
@@ -51,7 +53,7 @@ func registerParityFailure[F core.Failure](app *testApp, method, code string, ca
 
 func TestChannelParity(t *testing.T) {
 	s := New(Config{Reflection: true})
-	app := core.New(testApp{}, s, web.New(web.Config{}))
+	app := boot.New(testApp{}, s, web.New(web.Config{}))
 	echo := app.HTTP("POST /echo").GRPC("demo.v1.Echo/RoundTrip").Command(func(_ context.Context, in parityInput) (parityOutput, core.NoErrors) {
 		out := in.parityOutput
 		out.Name += in.Token

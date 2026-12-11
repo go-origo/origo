@@ -1,11 +1,12 @@
-// Package origo bootstraps an application from one configuration struct.
+// Package origo runs an application described by one Options value. Run is the only
+// way to create and start an app.
 //
 // Config has one pointer field per channel. A nil field leaves that channel out of the
 // app; a non-nil one enables it, and its zero fields select the channel's defaults.
 // A Laravel-style layout keeps main.go to one line:
 //
 //	// main.go
-//	func main() { origo.Main(bootstrap.Options()) }
+//	func main() { origo.Run(bootstrap.Options()) }
 //
 //	// bootstrap/app.go
 //	func Options() origo.Options[app.App] {
@@ -25,8 +26,6 @@
 //			MCP:  &mcp.Config{Path: "/mcp"},
 //		}
 //	}
-//
-// core.New(app, channels...) remains the low-level form for custom setups.
 package origo
 
 import (
@@ -37,6 +36,8 @@ import (
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
+	"github.com/go-origo/origo/internal/boot"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
@@ -60,6 +61,8 @@ type Config struct {
 	WS   *ws.Config
 	Cron *cron.Config
 	// Channels adds channels from other modules, such as grpc.New, after the ones above.
+	// The channels above are configured only through their own field: passing one here,
+	// such as web.New, makes the app fail to build.
 	Channels []core.Channel
 }
 
@@ -91,21 +94,40 @@ func (c Config) channels() []core.Channel {
 	if c.Cron != nil {
 		chs = append(chs, cron.New(*c.Cron))
 	}
-	return append(chs, c.Channels...)
+	for _, ch := range c.Channels {
+		if _, ok := fieldOf[nameOf(ch)]; ok {
+			ch = misplaced{ch}
+		}
+		chs = append(chs, ch)
+	}
+	return chs
 }
 
-// New configures app with the channels enabled in cfg. S must be a struct that embeds
-// core.Core[S] by value, as for core.New. A duplicate or nil entry in cfg.Channels
-// makes Build fail.
-func New[S any](app S, cfg Config) *S {
-	return core.New(app, cfg.channels()...)
+// fieldOf maps each built-in channel to its Config field.
+var fieldOf = map[string]string{"http": "HTTP", "cli": "CLI", "mcp": "MCP", "ws": "WS", "cron": "Cron"}
+
+// nameOf tolerates nil so that the app build, not this package, reports it.
+func nameOf(ch core.Channel) string {
+	if ch == nil {
+		return ""
+	}
+	return ch.Name()
+}
+
+// misplaced keeps the channel's name, so a duplicate is still reported, and fails Build.
+type misplaced struct{ core.Channel }
+
+func (m misplaced) Attach(channel.Key, *core.Built) error {
+	name := m.Name()
+	return fmt.Errorf("origo: the %s channel is configured with Config.%s, not Config.Channels", name, fieldOf[name])
 }
 
 // Options describes a whole application: its extensions, its configuration and its
 // commands.
 type Options[S any] struct {
-	// App is the application value with its extensions configured. Its zero value is fine
-	// when the extensions need no configuration.
+	// App is the application value with its extensions configured. Its zero value is
+	// fine when the extensions need no configuration. S must be a struct that embeds
+	// core.Core[S] by value.
 	App    S
 	Config Config
 	// Routes registers the commands. It may be nil.
@@ -113,25 +135,34 @@ type Options[S any] struct {
 }
 
 // Run creates the application from o, registers its commands and runs it with the
-// program arguments, as core.Core.Run does.
+// program arguments: one command when there are arguments, otherwise every server
+// until SIGINT or SIGTERM. On failure it prints the error to stderr and exits with
+// core.ExitCode.
 func Run[S any, P interface {
 	*S
 	Run() error
-}](o Options[S]) error {
-	app := New(o.App, o.Config)
-	if o.Routes != nil {
-		o.Routes(app)
-	}
-	return P(app).Run()
-}
-
-// Main calls Run. On error it prints the error to stderr and exits with core.ExitCode.
-func Main[S any, P interface {
-	*S
-	Run() error
 }](o Options[S]) {
-	if err := Run[S, P](o); err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
+	if err := P(build(o)).Run(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(core.ExitCode(err))
 	}
+}
+
+func init() {
+	boot.FromOptions = func(o any) any { return o.(interface{ build() any }).build() }
+}
+
+func (o Options[S]) build() any { return build(o) }
+
+// build creates the app and registers its routes. For a non-struct S it panics, as
+// any use of the nil app would.
+func build[S any](o Options[S]) *S {
+	a := boot.New(o.App, o.Config.channels()...)
+	if a == nil {
+		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
+	}
+	if o.Routes != nil {
+		o.Routes(a)
+	}
+	return a
 }

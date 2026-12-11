@@ -19,11 +19,13 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func conversionMethod(t testing.TB, allowUnknown bool) *method {
 	t.Helper()
-	app := core.New(testApp{}, New(Config{AllowUnknownFields: allowUnknown}))
+	app := boot.New(testApp{}, New(Config{AllowUnknownFields: allowUnknown}))
 	cmd := app.GRPC("Service/Convert").Command(func(_ context.Context, in payload) (payload, core.NoErrors) {
 		return in, nil
 	})
@@ -75,7 +77,7 @@ func TestInvalidSchemaTags(t *testing.T) {
 		Value string `grpc:"field=1"`
 	}
 	t.Run("output", func(t *testing.T) {
-		app := core.New(testApp{}, New(Config{}))
+		app := boot.New(testApp{}, New(Config{}))
 		app.GRPC("Service/Check").Command(func(context.Context, core.NoInput) (unnamed, core.NoErrors) {
 			return unnamed{}, nil
 		})
@@ -84,7 +86,7 @@ func TestInvalidSchemaTags(t *testing.T) {
 		}
 	})
 	t.Run("input", func(t *testing.T) {
-		app := core.New(testApp{}, New(Config{}))
+		app := boot.New(testApp{}, New(Config{}))
 		app.GRPC("Service/Check").Command(func(context.Context, unnamed) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
@@ -96,7 +98,7 @@ func TestInvalidSchemaTags(t *testing.T) {
 		type input struct {
 			Value string `grpc:"header=X-Data-Bin"`
 		}
-		app := core.New(testApp{}, New(Config{}))
+		app := boot.New(testApp{}, New(Config{}))
 		app.GRPC("Service/Check").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
@@ -109,7 +111,7 @@ func TestInvalidSchemaTags(t *testing.T) {
 			Value []byte `grpc:"header=X-Data-Bin"`
 		}
 		srv := New(Config{})
-		app := core.New(testApp{}, srv)
+		app := boot.New(testApp{}, srv)
 		raw := []byte{0, 0xff, 'a'}
 		cmd := app.GRPC("Service/Check").Command(func(_ context.Context, in input) (core.NoOutput, core.NoErrors) {
 			if string(in.Value) != string(raw) {
@@ -134,7 +136,7 @@ func TestErrorIdentity(t *testing.T) {
 	var raw error = want
 	wrapped := fmt.Errorf("handler: %w", raw)
 	srv := New(Config{})
-	app := core.New(testApp{}, srv)
+	app := boot.New(testApp{}, srv)
 	app.WithGRPC(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		got := next(ctx)
 		if ptr, ok := errors.AsType[*identityFailure](got); got != wrapped || !ok || ptr != want {

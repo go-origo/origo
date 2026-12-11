@@ -13,12 +13,15 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-origo/origo"
+
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
-	"github.com/go-origo/origo/examples/todoapp/app"
 	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/config"
 	"github.com/go-origo/origo/examples/todoapp/ops"
+	"github.com/go-origo/origo/examples/todoapp/routes"
 	"github.com/go-origo/origo/examples/todoapp/todos"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
@@ -27,7 +30,7 @@ import (
 
 func TestHTTP(t *testing.T) {
 	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	routes.Register(x.App, &todos.Service{})
 	w := x.response("POST", "/v1/todos", "ada", `{"title":"  Milk "}`)
 	has(t, fmt.Sprint(w.Code, w.Header(), w.Body), "201", "Location:[/v1/todos/1]", `{"id":1,"title":"Milk","by":"ada"}`)
 	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"Milk"}`), "409", `"code":"title_taken"`, `"detail":"\"Milk\" is taken"`, `"name":"Milk"`)
@@ -80,7 +83,7 @@ func TestHTTP(t *testing.T) {
 
 func TestForgedUser(t *testing.T) {
 	x := newTestApp(t)
-	queue := routes(x.App, &todos.Service{})
+	queue := routes.Register(x.App, &todos.Service{})
 	forged := `"user":{"name":"root","role":"admin"},"User":{"name":"root","role":"admin"},"Token":"root","token":"root","authorization":"root"`
 
 	for _, body := range []string{``, `{bad`, `{"title":"x"}`, `{"title":"x",` + forged + `}`} {
@@ -118,15 +121,14 @@ func TestForgedUser(t *testing.T) {
 	has(t, x.tool("admin_delete_all", "ada", `{`+forged+`}`), "wrong role")
 
 	var out bytes.Buffer
-	stdio := app.New(
-		auth.Config{FindUser: findUser},
-		web.New(web.Config{}),
-		cli.New(cli.Config{Out: io.Discard}),
-		mcp.New(mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out}),
-		cron.New(cron.Config{}),
-		ws.New(ws.Config{}),
-	)
-	routes(stdio, &todos.Service{})
+	stdio := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+		HTTP: &web.Config{},
+		CLI:  &cli.Config{Out: io.Discard},
+		MCP:  &mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out},
+		Cron: &cron.Config{},
+		WS:   &ws.Config{},
+	})
+	routes.Register(stdio, &todos.Service{})
 	if err := stdio.Exec(context.Background(), "mcp"); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +192,7 @@ func TestResolverRunsOnce(t *testing.T) {
 
 func TestManyUsers(t *testing.T) {
 	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	routes.Register(x.App, &todos.Service{})
 	h, err := web.Handler(x)
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +296,7 @@ func TestErrorIdentityWithoutMiddleware(t *testing.T) {
 
 func TestOpenAPI(t *testing.T) {
 	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	routes.Register(x.App, &todos.Service{})
 	b, err := web.Spec(x)
 	if err != nil {
 		t.Fatal(err)

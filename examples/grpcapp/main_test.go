@@ -1,9 +1,14 @@
 package main
 
 import (
+	"bytes"
+	"strings"
+
 	"context"
 	"errors"
 	"fmt"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/internal/origotest"
 	"net"
 	"testing"
 	"time"
@@ -26,7 +31,7 @@ import (
 
 func TestScheduleWindow(t *testing.T) {
 	rpc := channelgrpc.New(channelgrpc.Config{Reflection: true})
-	app := newApp(rpc)
+	app := origotest.New(options(rpc))
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +103,7 @@ func TestScheduleWindow(t *testing.T) {
 }
 
 func TestErrorIdentity(t *testing.T) {
-	app := newApp(channelgrpc.New(channelgrpc.Config{}))
+	app := origotest.New(options(channelgrpc.New(channelgrpc.Config{})))
 	want := errors.New("schedule backend unavailable")
 	wrapped := fmt.Errorf("schedule window: %w", want)
 	cmd := app.GRPC("todo.v1.Todos/Fail").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
@@ -115,5 +120,17 @@ func TestErrorIdentity(t *testing.T) {
 	}
 	if _, got := cmd.Call(t.Context(), core.NoInput{}); got != wrapped || !errors.Is(got, want) {
 		t.Fatalf("Call = %v, want original wrapped error %v", got, wrapped)
+	}
+}
+
+func TestProtoCommand(t *testing.T) {
+	var out bytes.Buffer
+	o := options(channelgrpc.New(channelgrpc.Config{}))
+	o.Config.CLI = &cli.Config{Out: &out}
+	if err := origotest.New(o).Exec(t.Context(), "proto"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "service Todos") || !strings.Contains(out.String(), "rpc ScheduleWindow") {
+		t.Fatalf("proto output:\n%s", out.String())
 	}
 }

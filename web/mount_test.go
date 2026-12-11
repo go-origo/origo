@@ -10,6 +10,8 @@ import (
 	"testing/fstest"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func TestConfigMounts(t *testing.T) {
@@ -284,7 +286,7 @@ func TestConfigMountBuildErrors(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(API{}, append([]core.Channel{New(tc.cfg)}, tc.extra...)...)
+			app := boot.New(API{}, append([]core.Channel{New(tc.cfg)}, tc.extra...)...)
 			if tc.setup != nil {
 				tc.setup(app)
 			} else {

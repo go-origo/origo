@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/web"
 )
 
@@ -23,7 +25,7 @@ func FuzzHTTPRequest(f *testing.F) {
 		ID    int `json:"id"`
 		Count int `json:"count"`
 	}
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := boot.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /widgets/{id}").Command(func(_ context.Context, in input) (output, core.NoErrors) {
 		return output{in.ID, in.Limit + len(in.Trace) + len(in.Session) + len(in.Labels)}, nil
 	})

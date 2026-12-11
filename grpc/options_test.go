@@ -8,6 +8,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 type optionsApp struct {
@@ -17,7 +19,7 @@ type optionsApp struct {
 
 func TestGRPCOptionsMethod(t *testing.T) {
 	s := New(Config{})
-	app := core.New(optionsApp{}, s)
+	app := boot.New(optionsApp{}, s)
 	app.GRPC("demo.v1.Echo/Lenient").AllowUnknownFields(true).Command(echo)
 	cc := connect(t, app, s)
 	in := &emptypb.Empty{}

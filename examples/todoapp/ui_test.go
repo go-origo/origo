@@ -8,31 +8,34 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-origo/origo"
+
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/cron"
-	"github.com/go-origo/origo/examples/todoapp/app"
 	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/config"
+	"github.com/go-origo/origo/examples/todoapp/routes"
 	"github.com/go-origo/origo/examples/todoapp/todos"
+	"github.com/go-origo/origo/examples/todoapp/ui"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
 )
 
 func TestPlaygroundUI(t *testing.T) {
-	a := app.New(
-		auth.Config{FindUser: findUser},
-		web.New(web.Config{
+	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+		HTTP: &web.Config{
 			Title:      "Todos",
 			Version:    "test",
 			Docs:       &web.DocsConfig{},
-			Middleware: []func(http.Handler) http.Handler{uiMiddleware},
-		}),
-		cli.New(cli.Config{Out: io.Discard}),
-		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
-		cron.New(cron.Config{}),
-		ws.New(ws.Config{}),
-	)
-	routes(a, &todos.Service{})
+			Middleware: []func(http.Handler) http.Handler{ui.Middleware},
+		},
+		CLI:  &cli.Config{Out: io.Discard},
+		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
+		Cron: &cron.Config{},
+		WS:   &ws.Config{},
+	})
+	routes.Register(a, &todos.Service{})
 
 	h, err := web.Handler(a)
 	if err != nil {

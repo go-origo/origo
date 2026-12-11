@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/term"
 )
@@ -16,7 +18,7 @@ func TestStyledHelpAndSuggestionRendering(t *testing.T) {
 		Force bool   `json:"force"`
 	}
 	c := New(Config{})
-	app := core.New(core.App{}, c)
+	app := boot.New(core.App{}, c)
 	app.Set(Confirm, "Proceed?").CLI("todo reset").Doc(core.Doc{
 		Summary:     "Reset todos",
 		Description: "Clears all items when confirmed.",
@@ -73,7 +75,7 @@ func TestCustomColorScheme(t *testing.T) {
 
 func TestStyledHelpName(t *testing.T) {
 	c := New(Config{Name: "todoapp"})
-	app := core.New(core.App{}, c)
+	app := boot.New(core.App{}, c)
 	app.CLI("ping").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})

@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func TestAllowUnknownFieldsPerMethod(t *testing.T) {
@@ -18,7 +18,7 @@ func TestAllowUnknownFieldsPerMethod(t *testing.T) {
 	name := protowire.AppendString(protowire.AppendTag(nil, 5, protowire.BytesType), "demo")
 	for _, global := range []bool{false, true} {
 		s := New(Config{AllowUnknownFields: global})
-		app := core.New(testApp{}, s)
+		app := boot.New(testApp{}, s)
 		svc := app.GRPC("demo.v1.Echo").Branch()
 		svc.GRPC("Default").Command(echo)
 		svc.GRPC("Flipped").Set(AllowUnknownFields, !global).Command(echo)
@@ -36,7 +36,7 @@ func TestAllowUnknownFieldsPerMethod(t *testing.T) {
 }
 
 func TestAllowUnknownFieldsRejectsNonBool(t *testing.T) {
-	app := core.New(testApp{}, New(Config{}))
+	app := boot.New(testApp{}, New(Config{}))
 	app.GRPC("demo.v1.Echo/RoundTrip").Set(AllowUnknownFields, "yes").Command(echo)
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "grpc.AllowUnknownFields requires a bool value, got string") {
 		t.Fatalf("Build = %v", err)

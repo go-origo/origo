@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func TestSessionTTLValidation(t *testing.T) {
@@ -19,7 +21,7 @@ func TestSessionTTLValidation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New(Config{SessionTTL: tc.ttl})
-			err := core.New(core.App{}, s).Build()
+			err := boot.New(core.App{}, s).Build()
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("Build() = %v, want %q", err, tc.err)

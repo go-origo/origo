@@ -10,7 +10,7 @@ Ordered by implementation effort, quickest first.
 
 - **Command listing**: A built-in `<app> commands [--json]` listing every command and its per-channel bindings from `core.Built`.
 - **Per-command body limit**: Override `web.Config.MaxBodyBytes` for a single command. Decide first how a chain carries transport-specific settings without `core` importing `web`.
-- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity. Ecosystem module fakes build on it.
+- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity. Ecosystem module fakes build on it. Since `origo.Run` is the only public way to create an app, it builds the app from the same `origo.Options` (`origotest.New(t, bootstrap.Options())`) and overrides only what a test needs, such as CLI streams.
 - **Presence-aware input (`core.Opt[T]`)**: Distinguishes an absent field from a zero value (for PATCH-style updates), emitted as a non-required schema property. Touches decoding on every channel.
 - **Streaming commands**: A `core.Stream[T]` command shape for gRPC server streaming, WebSocket server push, and MCP SSE response streams.
 
@@ -62,5 +62,5 @@ Start after `origotest`, so every module's fake targets it from day one. `hash` 
 
 ## Open Architectural Questions
 
-1. **Typed channels on `App` vs `core.New(...)`**: Today channels pass into `core.New(app, channels...)`. Revisit only if Go's type system or production usage makes compile-time channel gating worth the extra boilerplate and loss of runtime channel flexibility. `origo.Config` now centralizes channel setup (one nil-able field per channel) on top of `core.New`; binding a command to a channel the config leaves out still fails at `Build()` rather than at compile time.
+1. **Compile-time channel gating**: Apps are created only by `origo.Run`, and channels are configured only through `origo.Config`. Binding a command to a channel the config leaves out fails at `Build()`, not at compile time. Revisit only if Go's type system makes compile-time gating worth the extra boilerplate.
 2. **Upstream Go 1.27 `Result[L]` issue tracking**: Submit the standalone reproducer in [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md) upstream and verify across subsequent Go toolchain releases before removing the `out, err := ...` guard.

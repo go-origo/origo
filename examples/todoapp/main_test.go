@@ -13,11 +13,16 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/internal/origotest"
+
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
 	"github.com/go-origo/origo/examples/todoapp/app"
 	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/config"
+	"github.com/go-origo/origo/examples/todoapp/routes"
 	"github.com/go-origo/origo/examples/todoapp/todos"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
@@ -35,26 +40,30 @@ type testApp struct {
 	found *atomic.Int64
 }
 
+// newApp builds the app like origo.Run does, without running it.
+func newApp(authConfig auth.Config, cfg origo.Config) *app.App {
+	return origotest.New(origo.Options[app.App]{App: app.App{Auth: auth.New[app.App](authConfig)}, Config: cfg})
+}
+
 func newTestApp(t *testing.T) *testApp {
 	t.Helper()
 	x := &testApp{t: t, out: &bytes.Buffer{}, found: &atomic.Int64{}}
-	x.App = app.New(
-		auth.Config{FindUser: func(ctx context.Context, token string) (auth.User, error) {
-			x.found.Add(1)
-			if token == "lost" {
-				return auth.User{}, errLost
-			}
-			if strings.HasPrefix(token, "user-") { // TestManyUsers
-				return auth.User{Name: token}, nil
-			}
-			return findUser(ctx, token)
-		}},
-		web.New(web.Config{Title: "Todos", Version: "test"}),
-		cli.New(cli.Config{Out: x.out}),
-		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
-		cron.New(cron.Config{}),
-		ws.New(ws.Config{}),
-	)
+	x.App = newApp(auth.Config{FindUser: func(ctx context.Context, token string) (auth.User, error) {
+		x.found.Add(1)
+		if token == "lost" {
+			return auth.User{}, errLost
+		}
+		if strings.HasPrefix(token, "user-") { // TestManyUsers
+			return auth.User{Name: token}, nil
+		}
+		return config.FindUser(ctx, token)
+	}}, origo.Config{
+		HTTP: &web.Config{Title: "Todos", Version: "test"},
+		CLI:  &cli.Config{Out: x.out},
+		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
+		Cron: &cron.Config{},
+		WS:   &ws.Config{},
+	})
 	return x
 }
 
@@ -302,15 +311,14 @@ func TestLazyStartupSkippedOnHelpAndSpec(t *testing.T) {
 	}, nil)
 	svc := &todos.Service{Audit: audit}
 	var out bytes.Buffer
-	a := app.New(
-		auth.Config{FindUser: findUser},
-		web.New(web.Config{Title: "Todos", Version: "test"}),
-		cli.New(cli.Config{Out: &out}),
-		mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
-		cron.New(cron.Config{}),
-		ws.New(ws.Config{}),
-	)
-	routes(a, svc)
+	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+		HTTP: &web.Config{Title: "Todos", Version: "test"},
+		CLI:  &cli.Config{Out: &out},
+		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
+		Cron: &cron.Config{},
+		WS:   &ws.Config{},
+	})
+	routes.Register(a, svc)
 
 	if err := a.Exec(context.Background(), "--help"); err != nil {
 		t.Fatal(err)
@@ -341,21 +349,20 @@ func TestNewFeaturesShowcase(t *testing.T) {
 	var out bytes.Buffer
 	var errOut bytes.Buffer
 	inBuf := strings.NewReader("n\n")
-	a := app.New(
-		auth.Config{FindUser: findUser},
-		web.New(web.Config{Title: "Todos", Version: "0.4.0", Docs: &web.DocsConfig{}}),
-		cli.New(cli.Config{In: inBuf, Out: &out, Err: &errOut}),
-		mcp.New(mcp.Config{
+	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+		HTTP: &web.Config{Title: "Todos", Version: "0.4.0", Docs: &web.DocsConfig{}},
+		CLI:  &cli.Config{In: inBuf, Out: &out, Err: &errOut},
+		MCP: &mcp.Config{
 			Path:      "/mcp",
 			Name:      "todoapp",
 			Version:   "0.4.0",
-			Resources: mcpResources(svc),
-			Prompts:   mcpPrompts(),
-		}),
-		cron.New(cron.Config{}),
-		ws.New(ws.Config{}),
-	)
-	routes(a, svc)
+			Resources: config.MCPResources(svc),
+			Prompts:   config.MCPPrompts(),
+		},
+		Cron: &cron.Config{},
+		WS:   &ws.Config{},
+	})
+	routes.Register(a, svc)
 
 	h, err := web.Handler(a)
 	if err != nil {
@@ -437,7 +444,7 @@ func TestNewFeaturesShowcase(t *testing.T) {
 
 func TestInvalidTokenIs401(t *testing.T) {
 	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	routes.Register(x.App, &todos.Service{})
 	got := x.http("GET", "/v1/me", "mallory", "")
 	has(t, got, "401", `"code":"invalid_token"`)
 	hasNot(t, got, "mallory")

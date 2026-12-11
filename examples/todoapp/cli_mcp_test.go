@@ -6,10 +6,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-origo/origo"
+
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/cron"
-	"github.com/go-origo/origo/examples/todoapp/app"
 	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/config"
+	"github.com/go-origo/origo/examples/todoapp/routes"
 	"github.com/go-origo/origo/examples/todoapp/todos"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
@@ -18,7 +21,7 @@ import (
 
 func TestCLIAndMCP(t *testing.T) {
 	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	routes.Register(x.App, &todos.Service{})
 	has(t, x.cli("--help"), "todo create --title ... [--authorization] Create a todo", "admin delete-all", "[--trace-id]")
 	has(t, x.cli("help"), "todo list")
 	group := x.cli("todo", "--help")
@@ -46,15 +49,14 @@ func TestCLIAndMCP(t *testing.T) {
 func TestMCPStops(t *testing.T) {
 	in, keepOpen := io.Pipe()
 	defer func() { _ = keepOpen.Close() }()
-	a := app.New(
-		auth.Config{FindUser: findUser},
-		web.New(web.Config{}),
-		cli.New(cli.Config{Out: io.Discard}),
-		mcp.New(mcp.Config{In: in, Out: io.Discard}),
-		cron.New(cron.Config{}),
-		ws.New(ws.Config{}),
-	)
-	routes(a, &todos.Service{})
+	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+		HTTP: &web.Config{},
+		CLI:  &cli.Config{Out: io.Discard},
+		MCP:  &mcp.Config{In: in, Out: io.Discard},
+		Cron: &cron.Config{},
+		WS:   &ws.Config{},
+	})
+	routes.Register(a, &todos.Service{})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Exec(ctx, "mcp") }()

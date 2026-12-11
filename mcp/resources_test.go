@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 )
@@ -241,7 +243,7 @@ func TestResourcesAndPromptsBuildErrors(t *testing.T) {
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			app := core.New(core.App{}, mcp.New(cfg))
+			app := boot.New(core.App{}, mcp.New(cfg))
 			if err := app.Build(); err == nil {
 				t.Fatalf("%s: Build succeeded, want error", name)
 			}
@@ -345,7 +347,7 @@ func TestRequireInitializeBatchesResourcesAndPrompts(t *testing.T) {
 	}, "\n") + "\n")
 	cfg.Out = &out
 	srv := mcp.New(cfg)
-	app := core.New(core.App{}, srv)
+	app := boot.New(core.App{}, srv)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}

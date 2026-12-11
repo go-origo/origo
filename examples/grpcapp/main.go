@@ -1,15 +1,14 @@
-// Command grpcapp serves the todo scheduling command over HTTP and gRPC.
+// Command grpcapp serves the todo scheduling command over HTTP and gRPC. Run
+// "grpcapp proto" to print the proto3 schema.
 package main
 
 import (
 	"context"
-	"flag"
-	"log"
-	"os"
-	"os/signal"
-	"syscall"
+	"io"
 	"time"
 
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/examples/todoapp/auth"
 	"github.com/go-origo/origo/examples/todoapp/todos"
@@ -41,31 +40,35 @@ func scheduleWindow(ctx context.Context, in windowInput) (windowOutput, core.NoE
 	return windowOutput(out), err
 }
 
-func newApp(rpc *grpc.Server) *core.App {
-	app := core.New(core.App{}, web.New(web.Config{Addr: "127.0.0.1:8081"}), rpc)
-	app.HTTP("POST /windows").GRPC("todo.v1.Todos/ScheduleWindow").Command(scheduleWindow)
-	return app
+// options describes the app. rpc is a parameter so tests can serve it on a bufconn.
+func options(rpc *grpc.Server) origo.Options[core.App] {
+	return origo.Options[core.App]{
+		Config: origo.Config{
+			App:  origo.AppConfig{Name: "todo-grpc"},
+			HTTP: &web.Config{Addr: "127.0.0.1:8081"},
+			CLI:  &cli.Config{},
+			// gRPC lives in its own module, so it is added through Channels.
+			Channels: []core.Channel{rpc},
+		},
+		Routes: func(app *core.App) {
+			app.HTTP("POST /windows").GRPC("todo.v1.Todos/ScheduleWindow").Command(scheduleWindow)
+			app.CLI("proto").Doc(core.Doc{Summary: "Print the proto3 schema"}).
+				Command(func(context.Context, core.NoInput) (protoFile, core.NoErrors) {
+					schema, err := grpc.Proto(app)
+					return protoFile(schema), err
+				})
+		},
+	}
+}
+
+// protoFile prints as the raw .proto text on the CLI.
+type protoFile []byte
+
+func (p protoFile) CLIFormat(w io.Writer) error {
+	_, err := w.Write(p)
+	return err
 }
 
 func main() {
-	exportProto := flag.Bool("proto", false, "print the proto3 schema and exit")
-	flag.Parse()
-	app := newApp(grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true, Health: true}))
-	if *exportProto {
-		schema, err := grpc.Proto(app)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if _, err := os.Stdout.Write(schema); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	context.AfterFunc(ctx, stop)
-	err := app.Exec(ctx, flag.Args()...)
-	stop()
-	if err != nil {
-		log.Fatal(err)
-	}
+	origo.Run(options(grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true, Health: true})))
 }

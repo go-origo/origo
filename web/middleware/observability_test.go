@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/web/middleware"
 )
@@ -24,7 +26,7 @@ func TestLoggerAndWebIntegration(t *testing.T) {
 	type jobIn struct {
 		ID string `json:"id"`
 	}
-	app := core.New(core.App{}, web.New(web.Config{
+	app := boot.New(core.App{}, web.New(web.Config{
 		Middleware: []func(http.Handler) http.Handler{
 			middleware.RequestID(middleware.WithRequestIDGenerator(func() string { return "req-42" })),
 			middleware.Logger(log),

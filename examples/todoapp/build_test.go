@@ -5,10 +5,14 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/internal/origotest"
+
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/examples/todoapp/app"
 	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/config"
 	"github.com/go-origo/origo/examples/todoapp/money"
 	"github.com/go-origo/origo/examples/todoapp/todos"
 	"github.com/go-origo/origo/web"
@@ -211,7 +215,10 @@ func TestBuildErrors(t *testing.T) {
 		"rule twice":              {func(a *app.App) { a.Rule("positive", func(money.Money, string) error { return nil }) }, `rule "positive" for money.Money is already registered`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			a := app.New(auth.Config{FindUser: findUser}, web.New(web.Config{}), cli.New(cli.Config{}))
+			a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+				HTTP: &web.Config{},
+				CLI:  &cli.Config{},
+			})
 			c.do(a)
 			err := a.Build()
 			if err == nil || !strings.Contains(err.Error(), c.want) {
@@ -223,7 +230,10 @@ func TestBuildErrors(t *testing.T) {
 		})
 	}
 
-	a := app.New(auth.Config{FindUser: findUser}, web.New(web.Config{}), cli.New(cli.Config{}))
+	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+		HTTP: &web.Config{},
+		CLI:  &cli.Config{},
+	})
 	a.Public().HTTP("POST /tree").Command(echo[tree])
 	a.HTTP("POST /embedded").Command(echo[embedded])
 	a.Rule("positive", func(string, string) error { return nil }) // same name, other type: an overload
@@ -262,20 +272,20 @@ func TestWithoutExtension(t *testing.T) {
 		"no tag": func(a *bare) { a.HTTP("POST /x").Command(echo[noTag]) },
 		"typo":   func(a *bare) { a.HTTP("POST /x").Command(echo[typo]) },
 	} {
-		a := core.New(bare{}, web.New(web.Config{}))
+		a := origotest.New(origo.Options[bare]{Config: origo.Config{HTTP: &web.Config{}}})
 		f(a)
 		if err := a.Build(); err == nil {
 			t.Errorf("%s: the user could come from a client", name)
 		}
 	}
-	if err := app.New(auth.Config{}).Build(); err == nil || !strings.Contains(err.Error(), "FindUser") {
+	if err := newApp(auth.Config{}, origo.Config{}).Build(); err == nil || !strings.Contains(err.Error(), "FindUser") {
 		t.Fatalf("expected FindUser error, got %v", err)
 	}
-	if err := core.New(copied{Auth: auth.New[bare](auth.Config{FindUser: findUser})}).Build(); err == nil || !strings.Contains(err.Error(), "write [copied]") {
+	if err := origotest.New(origo.Options[copied]{App: copied{Auth: auth.New[bare](auth.Config{FindUser: config.FindUser})}}).Build(); err == nil || !strings.Contains(err.Error(), "write [copied]") {
 		t.Fatalf("expected write [copied] error, got %v", err)
 	}
 
-	a := core.New(core.App{})
+	a := origotest.New(origo.Options[core.App]{})
 	a.Resolver("c", func(context.Context, needB) (A, core.NoErrors) { return A{}, nil })
 	a.Resolver("c", func(context.Context, needA) (B, core.NoErrors) { return B{}, nil })
 	if err := a.Build(); err == nil || !strings.Contains(err.Error(), "resolver cycle") {

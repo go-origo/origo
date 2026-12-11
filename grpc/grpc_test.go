@@ -35,6 +35,8 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 )
 
@@ -74,7 +76,7 @@ func echo(ctx context.Context, in echoInput) (payload, core.NoErrors) {
 
 func echoApp(cfg Config) (*testApp, *Server) {
 	s := New(cfg)
-	app := core.New(testApp{}, s)
+	app := boot.New(testApp{}, s)
 	app.GRPC("demo.v1.Echo").Branch().GRPC("RoundTrip").Command(echo)
 	return app, s
 }
@@ -226,7 +228,7 @@ func failWith[F core.Failure](failure F) func(context.Context, core.NoInput) (co
 
 func TestErrorCodes(t *testing.T) {
 	s := New(Config{})
-	app := core.New(testApp{}, s)
+	app := boot.New(testApp{}, s)
 	api := app.GRPC("test.Status").Branch()
 	api.GRPC("Invalid").Command(failWith(invalid{}))
 	api.GRPC("Unauthenticated").Command(failWith(unauthenticated{}))
@@ -316,7 +318,7 @@ func TestBuildRejects(t *testing.T) {
 		{"unsupported recursive slice", "unsupported protobuf collection element", registerResponseAt[recursiveSlice]("test.Service/Get")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(testApp{}, New(Config{}))
+			app := boot.New(testApp{}, New(Config{}))
 			tc.register(app)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "grpc_test.go:") {
 				t.Errorf("Build = %v, want file:line and %q", err, tc.want)
@@ -354,7 +356,7 @@ func TestProtoGolden(t *testing.T) {
 }
 
 func TestProtoFiles(t *testing.T) {
-	app := core.New(testApp{}, New(Config{}))
+	app := boot.New(testApp{}, New(Config{}))
 	registerResponse[core.NoOutput](app, "second.Service/Ping")
 	registerResponse[core.NoOutput](app, "first.Service/Ping")
 	files, err := ProtoFiles(app)
@@ -368,7 +370,7 @@ func TestProtoFiles(t *testing.T) {
 
 func TestMessageLimit(t *testing.T) {
 	s := New(Config{MaxRecvMsgSize: 10})
-	app := core.New(testApp{}, s)
+	app := boot.New(testApp{}, s)
 	app.GRPC("Service/Check").Command(func(_ context.Context, in struct {
 		Value string `json:"value"`
 	}) (string, core.NoErrors) {
@@ -391,7 +393,7 @@ func TestMessageLimit(t *testing.T) {
 func FuzzConversion(f *testing.F) {
 	f.Add("sample", []byte{0, 1}, int64(7), float64(0.25), true)
 	f.Add("", []byte{}, int64(math.MinInt64), float64(math.Inf(1)), false)
-	app := core.New(testApp{}, New(Config{}))
+	app := boot.New(testApp{}, New(Config{}))
 	cmd := app.GRPC("Service/Convert").Command(func(context.Context, core.NoInput) (payload, core.NoErrors) {
 		return payload{}, nil
 	})
@@ -452,7 +454,7 @@ func (c cliOnly) Name() string                        { return c.name }
 func (cliOnly) Attach(channel.Key, *core.Built) error { return nil }
 
 func TestIgnoresCommandsWithoutGRPCAddress(t *testing.T) {
-	app := core.New(testApp{}, New(Config{}), cliOnly{"cli"})
+	app := boot.New(testApp{}, New(Config{}), cliOnly{"cli"})
 	app.GRPC("demo.v1.Echo/RoundTrip").Command(echo)
 	app.CLI("other").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	if err := app.Build(); err != nil {
@@ -471,7 +473,7 @@ type customSlice []int
 func (customSlice) MarshalJSON() ([]byte, error) { return []byte(`[]`), nil }
 
 func TestCollidingRPCMessages(t *testing.T) {
-	app := core.New(testApp{}, New(Config{}))
+	app := boot.New(testApp{}, New(Config{}))
 	f := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 	a := app.GRPC("test.User_Admin/Get").Command(f)
 	b := app.GRPC("test.User/Admin_Get").Command(f)
@@ -483,7 +485,7 @@ func TestCollidingRPCMessages(t *testing.T) {
 }
 
 func TestNoCommands(t *testing.T) {
-	app := core.New(testApp{}, New(Config{}))
+	app := boot.New(testApp{}, New(Config{}))
 	if data, err := Proto(app); err == nil || err.Error() != "grpc: no gRPC commands registered" || data != nil {
 		t.Fatalf("Proto = %q, %v", data, err)
 	}
@@ -494,10 +496,10 @@ func TestNoCommands(t *testing.T) {
 
 func TestAttachTwice(t *testing.T) {
 	s := New(Config{})
-	if err := core.New(testApp{}, s).Build(); err != nil {
+	if err := boot.New(testApp{}, s).Build(); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.New(testApp{}, s).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
+	if err := boot.New(testApp{}, s).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
 		t.Fatalf("second Build = %v", err)
 	}
 }
@@ -516,7 +518,7 @@ func TestResponseMetadataAndErrorInfo(t *testing.T) {
 		return next(ctx, req)
 	}
 	s := New(Config{ServerOptions: []grpc.ServerOption{grpc.UnaryInterceptor(interceptor)}})
-	app := core.New(testApp{}, s)
+	app := boot.New(testApp{}, s)
 	api := app.GRPC("test.Service").Branch()
 	f := func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[orderConflict]) {
 		core.SetResponseHeader(ctx, "X-ID", "good")

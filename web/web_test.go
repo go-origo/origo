@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 type API struct{ core.Core[API] }
@@ -131,7 +133,7 @@ func ok(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", ni
 func build(t *testing.T, cfg Config, setup func(*API), extra ...core.Channel) (*API, *Server) {
 	t.Helper()
 	srv := New(cfg)
-	app := core.New(API{}, append([]core.Channel{srv}, extra...)...)
+	app := boot.New(API{}, append([]core.Channel{srv}, extra...)...)
 	setup(app)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)

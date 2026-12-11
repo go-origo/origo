@@ -70,7 +70,7 @@ type session struct {
 	lastUsed time.Time
 }
 
-// Server is the channel. Pass it to core.New.
+// Server is the MCP channel. origo.Run builds it from origo.Config.MCP.
 type Server struct {
 	attached      atomic.Bool
 	cfg           Config

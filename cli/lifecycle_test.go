@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/boot"
 )
 
 type deleteItemIn struct {
@@ -154,7 +155,7 @@ func TestCLIConfirmDynamic(t *testing.T) {
 			out := &bytes.Buffer{}
 			errOut := &bytes.Buffer{}
 			ran := false
-			app := core.New(core.App{}, cli.New(cli.Config{
+			app := boot.New(core.App{}, cli.New(cli.Config{
 				In:  strings.NewReader(tc.in),
 				Out: out,
 				Err: errOut,
@@ -189,7 +190,7 @@ func TestCLIConfirmDynamic(t *testing.T) {
 func TestCLIConfirmRunsAfterValidationAndAuth(t *testing.T) {
 	t.Run("invalid input fails before prompt", func(t *testing.T) {
 		errOut := &bytes.Buffer{}
-		app := core.New(core.App{}, cli.New(cli.Config{
+		app := boot.New(core.App{}, cli.New(cli.Config{
 			In:  strings.NewReader("y\n"),
 			Out: &bytes.Buffer{},
 			Err: errOut,
@@ -209,7 +210,7 @@ func TestCLIConfirmRunsAfterValidationAndAuth(t *testing.T) {
 	t.Run("auth error fails before prompt", func(t *testing.T) {
 		errOut := &bytes.Buffer{}
 		ran := false
-		app := core.New(core.App{}, cli.New(cli.Config{
+		app := boot.New(core.App{}, cli.New(cli.Config{
 			In:  strings.NewReader("y\n"),
 			Out: &bytes.Buffer{},
 			Err: errOut,
@@ -237,7 +238,7 @@ func TestCLIConfirmStaticNoInputAndBranch(t *testing.T) {
 	runCase := func(t *testing.T, stdin string, args ...string) (ran bool, prompt string, err error) {
 		t.Helper()
 		errOut := &bytes.Buffer{}
-		app := core.New(core.App{}, cli.New(cli.Config{
+		app := boot.New(core.App{}, cli.New(cli.Config{
 			In:  strings.NewReader(stdin),
 			Out: &bytes.Buffer{},
 			Err: errOut,
@@ -293,7 +294,7 @@ func TestCLIYesFlagParsingAndHelp(t *testing.T) {
 	t.Run("help displays [--yes] and respects --yes --help", func(t *testing.T) {
 		out := &bytes.Buffer{}
 		ran := false
-		app := core.New(core.App{}, cli.New(cli.Config{
+		app := boot.New(core.App{}, cli.New(cli.Config{
 			In:  strings.NewReader(""),
 			Out: out,
 			Err: &bytes.Buffer{},
@@ -327,7 +328,7 @@ func TestCLIYesFlagParsingAndHelp(t *testing.T) {
 	})
 
 	t.Run("positional args never bind --yes and bad --yes errors cleanly", func(t *testing.T) {
-		app := core.New(core.App{}, cli.New(cli.Config{
+		app := boot.New(core.App{}, cli.New(cli.Config{
 			In:  strings.NewReader("y\n"),
 			Out: &bytes.Buffer{},
 			Err: &bytes.Buffer{},
@@ -352,7 +353,7 @@ func TestCLIYesFlagParsingAndHelp(t *testing.T) {
 			t.Fatalf("duplicate --yes err = %v", err)
 		}
 
-		app2 := core.New(core.App{}, cli.New(cli.Config{
+		app2 := boot.New(core.App{}, cli.New(cli.Config{
 			In:  strings.NewReader("y\n"),
 			Out: &bytes.Buffer{},
 			Err: &bytes.Buffer{},
@@ -430,7 +431,7 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
+			app := boot.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
 			tc.reg(app)
 			err := app.Build()
 			if err == nil || !strings.Contains(err.Error(), "the flag --yes has two meanings, or is reserved") {
@@ -440,7 +441,7 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 	}
 
 	t.Run("non-string cli.Confirm rejected at Build", func(t *testing.T) {
-		app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
+		app := boot.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
 		app.CLI("bad").Set(cli.Confirm, 42).
 			Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
@@ -453,7 +454,7 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 
 	t.Run("json yes allowed when command does not confirm", func(t *testing.T) {
 		out := &bytes.Buffer{}
-		app := core.New(core.App{}, cli.New(cli.Config{Out: out}))
+		app := boot.New(core.App{}, cli.New(cli.Config{Out: out}))
 		app.CLI("ok").Command(func(_ context.Context, in struct {
 			Yes bool `json:"yes"`
 		}) (bool, core.NoErrors) {
@@ -473,7 +474,7 @@ func TestCLIConfirmHonorsContext(t *testing.T) {
 	defer pw.Close()
 	errOut := &bytes.Buffer{}
 	ran := false
-	app := core.New(core.App{}, cli.New(cli.Config{In: pr, Out: &bytes.Buffer{}, Err: errOut}))
+	app := boot.New(core.App{}, cli.New(cli.Config{In: pr, Out: &bytes.Buffer{}, Err: errOut}))
 	app.CLI("db reset").Set(cli.Confirm, "Reset?").
 		Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			ran = true

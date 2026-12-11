@@ -1,7 +1,7 @@
 package origo_test
 
 import (
-	"fmt"
+	"context"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
@@ -9,24 +9,28 @@ import (
 	"github.com/go-origo/origo/web"
 )
 
-func ExampleNew() {
-	app := origo.New(core.App{}, origo.Config{
-		App:  origo.AppConfig{Name: "Greetings", Version: "1.0.0"},
-		HTTP: &web.Config{},
-		CLI:  &cli.Config{},
-		// MCP, WS and Cron are nil, so the app has no such channels.
-	})
-	app.HTTP("POST /greet").CLI("greet").Command(greet)
-	fmt.Println(app.Build())
-	// Output: <nil>
+type GreetInput struct {
+	Name string `json:"name"`
+}
+
+type Greeting struct {
+	Message string `json:"message"`
+}
+
+func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
+	return Greeting{Message: "Hello, " + in.Name + "!"}, nil
 }
 
 func ExampleRun() {
-	opts := origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}},
-		Routes: func(app *core.App) {
-			app.HTTP("POST /greet").CLI("greet").Command(greet)
+	origo.Run(origo.Options[core.App]{
+		Config: origo.Config{
+			App:  origo.AppConfig{Name: "greetings", Version: "1.0.0"},
+			HTTP: &web.Config{},
+			CLI:  &cli.Config{},
+			// MCP, WS and Cron are nil, so the app has no such channels.
 		},
-	}
-	_ = opts // in main: origo.Main(opts)
+		Routes: func(app *core.App) {
+			app.HTTP("POST /greet").CLI("greet").Command(Greet)
+		},
+	})
 }

@@ -107,22 +107,50 @@ type node struct {
 	reused      bool
 }
 
-// New configures an app and its channels. S must be a struct that embeds
-// Core[S] by value. For a non-struct S, New returns nil.
-func New[S any](app S, channels ...Channel) *S {
+func init() {
+	channel.NewApp = func(self any, channels []any) bool {
+		chs := make([]Channel, len(channels))
+		for i, ch := range channels {
+			chs[i], _ = ch.(Channel)
+		}
+		return newApp(self, chs)
+	}
+}
+
+// coreMarker finds Core[S] among the fields without knowing S.
+type coreMarker interface {
+	appTypes() (app, ext reflect.Type)
+}
+
+func (*Core[S]) appTypes() (app, ext reflect.Type) {
+	return reflect.TypeFor[S](), reflect.TypeFor[Ext[S]]()
+}
+
+// newApp configures *S and its channels. S must be a struct that embeds Core[S] by
+// value; for any other S, newApp reports false. Applications reach it through
+// origo.Run, which builds the channels from one origo.Config.
+func newApp(self any, channels []Channel) bool {
 	n := &node{shared: &shared{
 		channelNames: map[string]Channel{},
 		resolvers:    map[resolverKey]*resolver{},
 		rules:        map[string]map[reflect.Type]customRule{},
 		types:        map[reflect.Type]registeredType{},
 	}}
-	t := reflect.TypeFor[S]()
+	t := reflect.TypeOf(self).Elem()
 	if t.Kind() != reflect.Struct {
-		return nil
+		return false
 	}
-	coreType := reflect.TypeFor[Core[S]]()
-	extType := reflect.TypeFor[Ext[S]]()
-	hasCore := false
+	var coreType, extType reflect.Type
+	for f := range t.Fields() {
+		if !f.Anonymous || !f.IsExported() || f.Type.Kind() != reflect.Struct {
+			continue
+		}
+		if m, ok := reflect.New(f.Type).Interface().(coreMarker); ok && f.Type.PkgPath() == reflect.TypeFor[App]().PkgPath() {
+			if app, ext := m.appTypes(); app == t {
+				coreType, extType = f.Type, ext
+			}
+		}
+	}
 	for i := range t.NumField() {
 		f := t.Field(i)
 		switch {
@@ -133,9 +161,6 @@ func New[S any](app S, channels ...Channel) *S {
 		case !reflect.PointerTo(f.Type).Implements(reflect.TypeFor[binder]()):
 			n.fail("%v.%s must be core.Core or an extension", t, f.Name)
 		default:
-			if f.Anonymous && f.Type == coreType {
-				hasCore = true
-			}
 			name, _, _ := strings.Cut(f.Type.Name(), "[")
 			prefix := f.Type.PkgPath() + "."
 			n.skip = append(n.skip, prefix+"(*"+name+"[", prefix+"(*"+name+").",
@@ -145,7 +170,7 @@ func New[S any](app S, channels ...Channel) *S {
 			}
 		}
 	}
-	if !hasCore {
+	if coreType == nil {
 		n.fail("%v must anonymously embed core.Core[%v]", t, t)
 	}
 	for _, ch := range channels {
@@ -161,10 +186,9 @@ func New[S any](app S, channels ...Channel) *S {
 		n.channelNames[name] = ch
 		n.channels = append(n.channels, ch)
 	}
-	self := &app
 	fields := reflect.ValueOf(self).Elem()
 	if err := bindFields(fields, self, n); err != nil {
-		return self
+		return true
 	}
 	n.setupDepth++
 	defer func() { n.setupDepth-- }()
@@ -179,7 +203,7 @@ func New[S any](app S, channels ...Channel) *S {
 			}
 		}
 	}
-	return self
+	return true
 }
 
 func copyLockPath(t, coreType, extType reflect.Type) string {
@@ -273,7 +297,9 @@ func (s *shared) caller() string {
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		f, more := frames.Next()
-		if !s.isInsideFrame(f.Function) || strings.HasSuffix(f.File, "_test.go") || !more {
+		// The test-only New lives in a _test.go file but is not the caller.
+		testFile := strings.HasSuffix(f.File, "_test.go") && !strings.HasPrefix(f.Function, pkgPath+".New[")
+		if !s.isInsideFrame(f.Function) || testFile || !more {
 			return fmt.Sprintf("%s:%d", filepath.Base(f.File), f.Line)
 		}
 	}
@@ -284,6 +310,7 @@ func (s *shared) isInsideFrame(fn string) bool {
 		strings.HasPrefix(fn, "iter.") ||
 		strings.HasPrefix(fn, "runtime.") ||
 		strings.HasPrefix(fn, pkgPath+".") ||
+		strings.HasPrefix(fn, modPath+".") ||
 		strings.HasPrefix(fn, modPath+"/internal/") ||
 		strings.HasPrefix(fn, modPath+"/web.") ||
 		strings.HasPrefix(fn, modPath+"/cli.") ||

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
@@ -71,7 +73,7 @@ func countDepth(ctx context.Context, _ core.NoInput) (context.Context, core.NoEr
 }
 
 func newStressApp(addr string, onReady func(string)) *stressApp {
-	app := core.New(
+	app := boot.New(
 		stressApp{},
 		web.New(web.Config{
 			Addr:                  addr,

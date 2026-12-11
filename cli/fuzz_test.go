@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 )
 
@@ -21,7 +22,7 @@ func FuzzCLIParse(f *testing.F) {
 		Token string        `cli:"flag=token"`
 	}
 	commandLine := cli.New(cli.Config{Out: io.Discard})
-	app := core.New(core.App{}, commandLine)
+	app := boot.New(core.App{}, commandLine)
 	app.CLI("job create").Command(func(_ context.Context, in input) (string, core.NoErrors) { return in.Name, nil })
 	app.CLI("job list").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
