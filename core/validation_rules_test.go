@@ -63,6 +63,32 @@ func TestCompiledValidationRules(t *testing.T) {
 		{"gte=1s", time.Second, time.Second - 1},
 		{"lt=1s", time.Second - 1, time.Second},
 		{"lte=1s", time.Second, time.Second + 1},
+		{"ulid", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "81ARZ3NDEKTSV4RRFFQ69G5FAV"},
+		{"ulid", "01arz3ndektsv4rrffq69g5fav", "01ARZ3NDEKTSV4RRFFQ69G5FAU"},
+		{"base64", "aGVsbG8=", "aGVsbG8"},
+		{"base64", "aGk=", "aGl="},
+		{"base64", "aGVs", "aGVs\nbG8="},
+		{"json", `{"a":[1,true,null]}`, `{"a":1,"a":2}`},
+		{"json", `"text"`, `{a:1}`},
+		{"mac", "00:00:5e:00:53:01", "00:00:5e:00:53"},
+		{"timezone", "Europe/Rome", "Local"},
+		{"timezone", "UTC", "Mars/Olympus"},
+		{"timezone", "America/New_York", "../zoneinfo/UTC"},
+		{"digits=6", "012345", "01234a"},
+		{"digits=6", "000000", "1234567"},
+		{"multipleof=5", 15, 16},
+		{"multipleof=5", int8(-10), int8(-11)},
+		{"multipleof=3", uint64(1 << 63 / 3 * 3), uint64(1 << 63)},
+		{"multipleof=0.1", 0.3, 0.35},
+		{"multipleof=0.25", float32(1.75), float32(1.8)},
+		{"multipleof=0.5", 1e9 + 0.5, 1e9 + 0.25},
+		{"multipleof=15m", 45 * time.Minute, 50 * time.Minute},
+		{"before=2026-01-01", time.Date(2025, 12, 31, 23, 59, 59, 0, time.UTC), time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)},
+		{"after=2026-01-01T00:00:00+01:00", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2025, 12, 31, 23, 0, 0, 0, time.UTC)},
+		{"before=now", time.Now().Add(-time.Hour), time.Now().Add(time.Hour)},
+		{"after=now", time.Now().Add(time.Hour), time.Now().Add(-time.Hour)},
+		{"after=now-24h", time.Now().Add(-time.Hour), time.Now().Add(-25 * time.Hour)},
+		{"before=now+1h", time.Now().Add(30 * time.Minute), time.Now().Add(2 * time.Hour)},
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
 			app := New(App{})
@@ -108,6 +134,15 @@ func TestValidationRejectsInvalidRulesAtBuild(t *testing.T) {
 		"lowercase=x": "", "uppercase=x": "", "datetime=": "", "excludes=": "",
 		"regexp=": "", "regexp=[": "", "ip": 1, "unique=x": []string{},
 		"unique": "", "unique ": [][]int{},
+		"ulid=x": "", "base64=x": "", "json=x": "", "mac=x": "", "timezone=x": "",
+		"ulid": 1, "json": []byte{}, "timezone": time.Time{},
+		"digits": "", "digits=0": "", "digits=-1": "", "digits=x": "", "digits=3": 123,
+		"multipleof": 1, "multipleof=0": 1, "multipleof=-2": 1, "multipleof=1.5": 1,
+		"multipleof=x": 1.0, "multipleof=+Inf": 1.0, "multipleof=NaN": 1.0, "multipleof=0 ": uint(1),
+		"multipleof=0s": time.Second, "multipleof=-1s": time.Second, "multipleof=2": "",
+		"before": time.Time{}, "before=": time.Time{}, "before=tomorrow": time.Time{},
+		"before=now1h": time.Time{}, "after=now+x": time.Time{}, "after=2026-13-01": time.Time{},
+		"after=now": "", "before=2026-01-01": time.Second,
 	} {
 		t.Run(rule, func(t *testing.T) {
 			app := New(App{})
@@ -124,8 +159,8 @@ func TestValidationRejectsInvalidRulesAtBuild(t *testing.T) {
 		app.Rule(name, func(string, string) error { return nil })
 		requireError(t, app.Build(), "already exists")
 	}
-	if len(builtinRules) != 41 {
-		t.Fatalf("have %d built-in rules, want 41", len(builtinRules))
+	if len(builtinRules) != 50 {
+		t.Fatalf("have %d built-in rules, want 50", len(builtinRules))
 	}
 }
 
@@ -368,6 +403,29 @@ func TestURLSchemeValidation(t *testing.T) {
 	} {
 		if got := r.matches(reflect.ValueOf(input)); got != want {
 			t.Errorf("url validation for %q = %t, want %t", input, got, want)
+		}
+	}
+}
+
+func TestRelativeTimeMessages(t *testing.T) {
+	for tag, want := range map[string]string{
+		"before=now":                 "must be in the past",
+		"after=now":                  "must be in the future",
+		"after=now+0s":               "must be in the future",
+		"before=now-1h30m":           "must be more than 1h30m ago",
+		"after=now-24h":              "must be after 24h ago",
+		"before=now+1h":              "must be before 1h from now",
+		"after=now+24h":              "must be more than 24h from now",
+		"before=2030-01-01":          "must be before 2030-01-01",
+		"after=2026-01-01T00:00:00Z": "must be after 2026-01-01T00:00:00Z",
+	} {
+		name, arg, _ := strings.Cut(tag, "=")
+		c, err := compileRule(rule{name, arg}, reflect.TypeFor[time.Time](), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", tag, err)
+		}
+		if c.message != want {
+			t.Errorf("%s: message = %q, want %q", tag, c.message, want)
 		}
 	}
 }

@@ -107,6 +107,27 @@ func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
 			}
 		case "regexp":
 			o.Pattern = r.arg
+		case "ulid":
+			if o.Pattern == "" {
+				o.Pattern = `^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$`
+			}
+		case "digits":
+			if o.Pattern == "" {
+				o.Pattern = "^[0-9]{" + strconv.Itoa(c.length) + "}$"
+			}
+		case "base64":
+			o.ContentEncoding = "base64"
+		case "json":
+			o.ContentMediaType = "application/json"
+		case "multipleof":
+			if base == durationT {
+				o.Description = strings.TrimSpace(o.Description + " Value " + c.message + ".")
+			} else {
+				step := c.number
+				o.MultipleOf = &step
+			}
+		case "before", "after":
+			o.Description = strings.TrimSpace(o.Description + " Value " + c.message + ".")
 		case "unique":
 			if o.Type != "string" {
 				o.UniqueItems = true
@@ -183,6 +204,7 @@ func cloneSchema(s *Schema) *Schema {
 	cp.Maximum = cloneBound(s.Maximum)
 	cp.ExclusiveMinimum = cloneBound(s.ExclusiveMinimum)
 	cp.ExclusiveMaximum = cloneBound(s.ExclusiveMaximum)
+	cp.MultipleOf = cloneBound(s.MultipleOf)
 	cp.MinLength = cloneBound(s.MinLength)
 	cp.MaxLength = cloneBound(s.MaxLength)
 	cp.MinItems = cloneBound(s.MinItems)
