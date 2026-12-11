@@ -175,7 +175,7 @@ func TestMountHTTP(t *testing.T) {
 }
 
 func TestHandlerErrors(t *testing.T) {
-	app := core.New(channel.Key{}, core.App{})
+	app := core.New(core.App{})
 	if _, err := mcp.Handler(app); err == nil {
 		t.Fatal("Handler without the mcp channel must fail")
 	}
@@ -217,7 +217,7 @@ func TestContentType(t *testing.T) {
 }
 
 func TestZeroValueServerRejected(t *testing.T) {
-	if err := core.New(channel.Key{}, core.App{}, &mcp.Server{}).Build(); err == nil {
+	if err := core.New(core.App{}, &mcp.Server{}).Build(); err == nil {
 		t.Fatal("Build accepted a zero-value MCP server")
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/openapi"
 	"github.com/go-origo/origo/web"
 )
@@ -89,7 +88,7 @@ func (*compatToken) UnmarshalText(b []byte) error {
 }
 
 func buildCompatApp() *core.App {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{
+	app := core.New(core.App{}, web.New(web.Config{
 		Title:       "Compat API",
 		Version:     "2.1.0",
 		Description: "OpenAPI 3.1.0 compatibility surface",

@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/go-origo/origo/internal/channel"
 )
 
 func TestSchemaCompiledValidationConstraints(t *testing.T) {
@@ -26,7 +24,7 @@ func TestSchemaCompiledValidationConstraints(t *testing.T) {
 		Duration *time.Duration `json:"duration" validate:"min=1s,max=5m,gt=2s,gte=3s,lt=4m,lte=3m"`
 	}
 
-	app := New(channel.Key{}, App{}, &testChannel{name: "cli"})
+	app := New(App{}, &testChannel{name: "cli"})
 	cmd := app.CLI("inspect").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 	channel := app.n.channelNames["cli"].(*testChannel)
@@ -78,7 +76,7 @@ func TestSchemaCustomDurationWins(t *testing.T) {
 		Delay *time.Duration `json:"delay" validate:"max=5m"`
 	}
 	cli := &testChannel{name: "cli"}
-	app := New(channel.Key{}, App{}, cli)
+	app := New(App{}, cli)
 	app.Type[time.Duration](Schema{Type: "string", Pattern: "custom pattern", Example: "2s", Description: "Custom duration."})
 	cmd := app.CLI("duration").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
@@ -110,7 +108,7 @@ type schemaAnonymousCycle []struct {
 
 func TestSchemaRecursiveTypesAndStableOutput(t *testing.T) {
 	cli := &testChannel{name: "cli"}
-	app := New(channel.Key{}, App{}, cli)
+	app := New(App{}, cli)
 	app.CLI("schema").Command(emptyCommand)
 	requireBuild(t, app)
 
@@ -153,7 +151,7 @@ func (*testCustomWidget) UnmarshalText([]byte) error { return nil }
 
 func TestRegisteredTypeSchemaNotMutatedDirectly(t *testing.T) {
 	cli := &testChannel{name: "cli"}
-	app := New(channel.Key{}, App{}, cli)
+	app := New(App{}, cli)
 	app.Type[testCustomWidget](Schema{
 		Type:        "object",
 		Description: "Original",
@@ -209,7 +207,7 @@ func TestSchemaNewValidationRules(t *testing.T) {
 	}
 
 	cli := &testChannel{name: "cli"}
-	app := New(channel.Key{}, App{}, cli)
+	app := New(App{}, cli)
 	app.Type[testCustomWidget](Schema{Type: "array", Items: &Schema{Type: "string"}, UniqueItems: true})
 	cmd := app.CLI("check").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
@@ -257,7 +255,7 @@ func TestSchemaWithCrossFieldValidation(t *testing.T) {
 	}
 
 	cli := &testChannel{name: "cli"}
-	app := New(channel.Key{}, App{}, cli)
+	app := New(App{}, cli)
 	cmd := app.CLI("range").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 
@@ -292,7 +290,7 @@ func TestByteSchemas(t *testing.T) {
 		Array [2]byte `json:"array" validate:"len=2,unique"`
 		Named []octet `json:"named" validate:"len=2,unique"`
 	}
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 	view, _ := cmd.Info().For("")
@@ -313,7 +311,7 @@ func TestByteSchemas(t *testing.T) {
 }
 
 func TestRegisteredSchemaClonesBounds(t *testing.T) {
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	min, max, gt, lt := 1.0, 2.0, 3.0, 4.0
 	minLen, maxLen, minItems, maxItems := 5, 6, 7, 8
 	app.Type[time.Duration](Schema{
@@ -350,7 +348,7 @@ func TestSchemaNewFormatRules(t *testing.T) {
 		Zone  string        `json:"zone" validate:"timezone"`
 		MAC   string        `json:"hw" validate:"mac"`
 	}
-	app := New(channel.Key{}, App{}, &testChannel{name: "cli"})
+	app := New(App{}, &testChannel{name: "cli"})
 	cmd := app.CLI("inspect").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 	schemas := app.n.channelNames["cli"].(*testChannel).built.Schemas("#/$defs/")

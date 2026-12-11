@@ -7,8 +7,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/go-origo/origo/internal/channel"
 )
 
 func TestCrossFieldValidation(t *testing.T) {
@@ -50,7 +48,7 @@ func TestCrossFieldValidation(t *testing.T) {
 		Ranges      []nestedRange `json:"ranges"`
 	}
 
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 
@@ -178,7 +176,7 @@ func TestCrossFieldValidationBuildErrors(t *testing.T) {
 	}
 	for name, typ := range cases {
 		t.Run(name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			if _, err := app.n.compileInput(typ, true); err == nil {
 				t.Fatal("expected build-time validation error")
 			}

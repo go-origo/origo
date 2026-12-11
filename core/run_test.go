@@ -51,7 +51,7 @@ func TestExecRouting(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	app := New(channel.Key{}, App{}, ch)
+	app := New(App{}, ch)
 	if err := app.Exec(ctx, "--help"); err != nil {
 		t.Fatal(err)
 	}
@@ -66,10 +66,10 @@ func TestExecRouting(t *testing.T) {
 	if err := app.Exec(ctx); err != context.Canceled {
 		t.Fatalf("Exec = %v, want context cancellation", err)
 	}
-	requireError(t, New(channel.Key{}, App{}).Exec(context.Background()), "nothing to serve")
+	requireError(t, New(App{}).Exec(context.Background()), "nothing to serve")
 
 	helpShown := false
-	cliOnly := New(channel.Key{}, App{}, &helpOnlyChannel{
+	cliOnly := New(App{}, &helpOnlyChannel{
 		testChannel: &testChannel{name: "cli"},
 		help: func(args []string) bool {
 			helpShown = slices.Equal(args, []string{"--help"})
@@ -94,7 +94,7 @@ func TestRunPreservesUnrelatedCancellation(t *testing.T) {
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
 	os.Args = []string{"origo-test"}
-	app := New(channel.Key{}, App{}, &execChannel{
+	app := New(App{}, &execChannel{
 		testChannel: &testChannel{name: "http"},
 		serve:       func(context.Context) error { return context.Canceled },
 	})
@@ -108,7 +108,7 @@ func TestRunSignalCancellation(t *testing.T) {
 	if mode := os.Getenv(env); mode != "" {
 		unrelated := errors.New("shutdown failure")
 		os.Args = []string{"origo-signal-test"}
-		app := New(channel.Key{}, App{}, &execChannel{
+		app := New(App{}, &execChannel{
 			testChannel: &testChannel{name: "http"},
 			serve: func(ctx context.Context) error {
 				proc, err := os.FindProcess(os.Getpid())
@@ -148,7 +148,7 @@ func TestExecMultiServer(t *testing.T) {
 	t.Run("parent cancel stops all servers", func(t *testing.T) {
 		var started sync.WaitGroup
 		started.Add(2)
-		app := New(channel.Key{}, App{},
+		app := New(App{},
 			&execChannel{
 				testChannel: &testChannel{name: "http"},
 				serve: func(ctx context.Context) error {
@@ -180,7 +180,7 @@ func TestExecMultiServer(t *testing.T) {
 		errBoom := errors.New("listen failed")
 		var ready sync.WaitGroup
 		ready.Add(2)
-		app := New(channel.Key{}, App{},
+		app := New(App{},
 			&execChannel{
 				testChannel: &testChannel{name: "http"},
 				serve: func(context.Context) error {
@@ -209,7 +209,7 @@ func TestExecMultiServer(t *testing.T) {
 		errShutdown := errors.New("flush failed")
 		var ready sync.WaitGroup
 		ready.Add(2)
-		app := New(channel.Key{}, App{},
+		app := New(App{},
 			&execChannel{
 				testChannel: &testChannel{name: "http"},
 				serve: func(context.Context) error {
@@ -236,7 +236,7 @@ func TestExecMultiServer(t *testing.T) {
 	t.Run("unexpected first context.Canceled is preserved", func(t *testing.T) {
 		var ready sync.WaitGroup
 		ready.Add(2)
-		app := New(channel.Key{}, App{},
+		app := New(App{},
 			&execChannel{
 				testChannel: &testChannel{name: "http"},
 				serve: func(context.Context) error {
@@ -262,7 +262,7 @@ func TestExecMultiServer(t *testing.T) {
 	t.Run("early nil server cancels its sibling", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
-		app := New(channel.Key{}, App{},
+		app := New(App{},
 			&execChannel{
 				testChannel: &testChannel{name: "http"},
 				serve:       func(context.Context) error { return nil },

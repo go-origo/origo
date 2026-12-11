@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 )
 
 // Custom CLI output formatting tests verify that:
@@ -76,7 +75,7 @@ func (headerOnlyFormattedOut) CLIFormat(w io.Writer) error {
 func TestCLIFormat(t *testing.T) {
 	t.Run("value receiver", func(t *testing.T) {
 		out := &bytes.Buffer{}
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: out}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: out}))
 		app.CLI("report value").Command(func(context.Context, core.NoInput) (valueFormattedOut, core.NoErrors) {
 			return valueFormattedOut{Name: "open", Count: 3}, nil
 		})
@@ -90,7 +89,7 @@ func TestCLIFormat(t *testing.T) {
 
 	t.Run("pointer receiver on value return", func(t *testing.T) {
 		out := &bytes.Buffer{}
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: out}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: out}))
 		app.CLI("report ptr").Command(func(context.Context, core.NoInput) (ptrFormattedOut, core.NoErrors) {
 			return ptrFormattedOut{Items: []string{"a", "b"}}, nil
 		})
@@ -104,7 +103,7 @@ func TestCLIFormat(t *testing.T) {
 
 	t.Run("pointer receiver on pointer return and nil pointer fallback", func(t *testing.T) {
 		out := &bytes.Buffer{}
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: out}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: out}))
 		app.CLI("report nonnil").Command(func(context.Context, core.NoInput) (*ptrFormattedOut, core.NoErrors) {
 			return &ptrFormattedOut{Items: []string{"x"}}, nil
 		})
@@ -128,7 +127,7 @@ func TestCLIFormat(t *testing.T) {
 
 	t.Run("result wrapper inner and outer formatters", func(t *testing.T) {
 		out := &bytes.Buffer{}
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: out}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: out}))
 		app.CLI("wrap inner").Command(func(context.Context, core.NoInput) (wrappedInnerFormatted, core.NoErrors) {
 			return wrappedInnerFormatted{Status: 200, Body: valueFormattedOut{Name: "done", Count: 7}}, nil
 		})
@@ -152,7 +151,7 @@ func TestCLIFormat(t *testing.T) {
 
 	t.Run("json default when CLIFormat not implemented", func(t *testing.T) {
 		out := &bytes.Buffer{}
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: out}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: out}))
 		app.CLI("report json").Command(func(context.Context, core.NoInput) (jsonOnlyOut, core.NoErrors) {
 			return jsonOnlyOut{Name: "plain"}, nil
 		})
@@ -165,7 +164,7 @@ func TestCLIFormat(t *testing.T) {
 	})
 
 	t.Run("formatter error propagates", func(t *testing.T) {
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
 		app.CLI("report fail").Command(func(context.Context, core.NoInput) (failFormatOut, core.NoErrors) {
 			return failFormatOut{}, nil
 		})
@@ -177,7 +176,7 @@ func TestCLIFormat(t *testing.T) {
 
 	t.Run("header-only output with CLIFormat", func(t *testing.T) {
 		out := &bytes.Buffer{}
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: out}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: out}))
 		app.CLI("report status").Command(func(context.Context, core.NoInput) (headerOnlyFormattedOut, core.NoErrors) {
 			return headerOnlyFormattedOut{Status: 204}, nil
 		})

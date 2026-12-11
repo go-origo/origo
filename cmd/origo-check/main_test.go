@@ -102,11 +102,11 @@ func TestHelperNotFlagged(_ context.Context, _ In) (Out, core.NoErrors) {
 
 import (
 	"example.com/testapp/cmds"
-	"github.com/go-origo/origo"; "github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func main() {
-	app := origo.New(core.App{}, origo.Config{})
+	app := core.New(core.App{})
 	svc := &cmds.Service{}
 	app.HTTP("GET /fn").Command(cmds.RegisteredFunc)
 	app.HTTP("GET /method").Command(svc.RegisteredMethod)
@@ -185,7 +185,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/go-origo/origo"; "github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 type CustomExt[S any] struct{ core.Ext[S] }
@@ -202,7 +202,7 @@ func bh(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) { 
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)      { return core.NoOutput{}, nil }
 
 func setup() {
-	app := origo.New(MyApp{}, origo.Config{})
+	app := core.New(MyApp{})
 
 	// Valid chains
 	v1 := app.HTTP("/v1").Branch()
@@ -283,7 +283,7 @@ func UnusedSecond(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErro
 import (
 	"context"
 
-	"github.com/go-origo/origo"; "github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func FirstUnregistered(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -291,7 +291,7 @@ func FirstUnregistered(_ context.Context, _ core.NoInput) (core.NoOutput, core.N
 }
 
 func setupRoutes() {
-	app := origo.New(core.App{}, origo.Config{})
+	app := core.New(core.App{})
 	repo := &Repo[string]{}
 	app.HTTP("GET /fetch").Command(repo.Fetch)
 	app.HTTP("POST /gen").Command(GenericCmd[string])
@@ -314,13 +314,13 @@ func setupRoutes() {
 import (
 	"context"
 
-	"github.com/go-origo/origo"; "github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 
 func setup() {
-	app := origo.New(core.App{}, origo.Config{})
+	app := core.New(core.App{})
 	v1 := app.HTTP("/v1").Branch()
 	v1.HTTP("GET /a").Command(cmd)
 	app.HTTP("/v2").Branch()
@@ -429,7 +429,7 @@ func TestRunCLI(t *testing.T) {
 import (
 	"context"
 
-	"github.com/go-origo/origo"; "github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func Ping(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -437,7 +437,7 @@ func Ping(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 }
 
 func main() {
-	app := origo.New(core.App{}, origo.Config{})
+	app := core.New(core.App{})
 	app.HTTP("GET /ping").Command(Ping)
 }
 `,
@@ -456,7 +456,7 @@ func main() {
 import (
 	"context"
 
-	"github.com/go-origo/origo"; "github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -464,7 +464,7 @@ func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 }
 
 func main() {
-	app := origo.New(core.App{}, origo.Config{})
+	app := core.New(core.App{})
 	app.HTTP("GET /unclosed")
 }
 `,
@@ -514,7 +514,7 @@ import "C"
 import (
 	"context"
 
-	"github.com/go-origo/origo"; "github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/core"
 )
 
 func Answer(context.Context, core.NoInput) (int, core.NoErrors) { return int(C.answer()), nil }
@@ -522,7 +522,7 @@ func Answer(context.Context, core.NoInput) (int, core.NoErrors) { return int(C.a
 func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 
 func main() {
-	origo.New(core.App{}, origo.Config{}).CLI("answer").Command(Answer)
+	core.New(core.App{}).CLI("answer").Command(Answer)
 }
 `,
 	})

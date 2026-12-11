@@ -38,7 +38,7 @@ func FuzzReadJSON(f *testing.F) {
 		Delay time.Duration `json:"delay"`
 		Items []*item       `json:"items"`
 	}
-	plan, err := New(channel.Key{}, App{}).n.compileInput(reflect.TypeFor[payload](), true)
+	plan, err := New(App{}).n.compileInput(reflect.TypeFor[payload](), true)
 	if err != nil {
 		f.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func FuzzValidation(f *testing.F) {
 	type payload struct {
 		Rules []*rules `json:"rules"`
 	}
-	plan, err := New(channel.Key{}, App{}).n.compileInput(reflect.TypeFor[payload](), true)
+	plan, err := New(App{}).n.compileInput(reflect.TypeFor[payload](), true)
 	if err != nil {
 		f.Fatal(err)
 	}

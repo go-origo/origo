@@ -64,7 +64,7 @@ func TestValidationErrors(t *testing.T) {
 }
 
 func TestPublicFailurePayload(t *testing.T) {
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	app := New(App{}, &testChannel{name: "http"})
 	app.HTTP("GET /").Command(func(context.Context, NoInput) (NoOutput, Err[rateLimited]) {
 		return NoOutput{}, wrapTestFailure(&rateLimited{Seconds: 2, Wait: 2 * time.Second})
 	})
@@ -109,7 +109,7 @@ func TestPublicInternalErrors(t *testing.T) {
 		{"ordinary", errors.New("private")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{}, &testChannel{name: "cli"})
+			app := New(App{}, &testChannel{name: "cli"})
 			cmd := app.CLI("fail").Command(func(context.Context, NoInput) (NoOutput, Err[missingItem]) {
 				return NoOutput{}, tc.err
 			})
@@ -138,7 +138,7 @@ type wrongCategory struct{ Invalid[missingArg] }
 type pointerCategory struct{ *Invalid[pointerCategory] }
 
 func TestErrorDeclarations(t *testing.T) {
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	app := New(App{}, &testChannel{name: "http"})
 	app.HTTP("GET /codes").Command(func(context.Context, NoInput) (NoOutput, Err2[firstCode, secondCode]) {
 		return NoOutput{}, nil
 	})
@@ -180,7 +180,7 @@ type (
 
 func assertReservedCodeRejected[F Failure](t *testing.T, code string) {
 	t.Helper()
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	app := New(App{}, &testChannel{name: "http"})
 	app.HTTP("GET /test").Command(func(context.Context, NoInput) (NoOutput, Err[F]) {
 		return NoOutput{}, nil
 	})
@@ -232,7 +232,7 @@ func TestDefaultErrorDetectionAndWriteBodyFast(t *testing.T) {
 		t.Fatalf("valOverrideErr defaultError = %t, %v, want false", eVal != nil && eVal.defaultError, err)
 	}
 
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	app := New(App{}, &testChannel{name: "http"})
 	app.HTTP("GET /val").Command(func(context.Context, NoInput) (NoOutput, Err[valOverrideErr]) {
 		return NoOutput{}, valOverrideErr{Detail: "custom"}
 	})

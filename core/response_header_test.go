@@ -12,7 +12,7 @@ func TestResponseHeaderHelpers(t *testing.T) {
 	type headerInput struct {
 		Dep string `ext:"hdr"`
 	}
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
+	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
 	app.Resolver("hdr", func(ctx context.Context, _ NoInput) (string, NoErrors) {
 		SetResponseHeader(ctx, "X-Resolver", "from-resolver")
 		return "ok", nil

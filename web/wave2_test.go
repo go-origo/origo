@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
 
@@ -27,7 +26,7 @@ func mustHandler(t *testing.T, app web.App) http.Handler {
 }
 
 func TestRawHandlerPanicBeforeWrite(t *testing.T) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /panic-before-write").Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Length", "7")
 		panic("before-write")
@@ -99,7 +98,7 @@ func TestBuildRejects(t *testing.T) {
 		}, "GET /files/{key} is also documented at"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+			app := core.New(core.App{}, web.New(web.Config{}))
 			c.setup(app)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("Build() = %v, want %q", err, c.want)
@@ -110,10 +109,10 @@ func TestBuildRejects(t *testing.T) {
 
 func TestAttachTwice(t *testing.T) {
 	srv := web.New(web.Config{})
-	if err := core.New(channel.Key{}, core.App{}, srv).Build(); err != nil {
+	if err := core.New(core.App{}, srv).Build(); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.New(channel.Key{}, core.App{}, srv).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
+	if err := core.New(core.App{}, srv).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
 		t.Fatalf("second Build() = %v, want already attached", err)
 	}
 }
@@ -122,7 +121,7 @@ func TestBodyNeedsJSONContentType(t *testing.T) {
 	type in struct {
 		Name string `json:"name"`
 	}
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /x").Command(func(_ context.Context, in in) (string, core.NoErrors) { return in.Name, nil })
 	h := mustHandler(t, app)
 	req := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(`{"name":"a"}`))
@@ -154,7 +153,7 @@ type ptrSliceOut struct {
 }
 
 func TestReplyBodies(t *testing.T) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /none").Command(func(context.Context, core.NoInput) (noContentOut, core.NoErrors) {
 		return noContentOut{Status: 204, Text: "dropped"}, nil
 	})
@@ -199,7 +198,7 @@ func TestOpenAPIHeadersAndNoContent(t *testing.T) {
 		Accept string `http:"header=accept"`
 		Trace  string `http:"header=X-Trace"`
 	}
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /x").Command(func(context.Context, in) (noContentOut, core.NoErrors) { return noContentOut{}, nil })
 	spec, err := web.Spec(app)
 	if err != nil {
@@ -257,7 +256,7 @@ type ctxKey struct{}
 
 func TestServeKeepsContextValues(t *testing.T) {
 	ready := make(chan string, 1)
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{
+	app := core.New(core.App{}, web.New(web.Config{
 		Addr: "127.0.0.1:0", DisableStartupMessage: true, WriteTimeout: time.Minute, MaxHeaderBytes: 4096,
 		OnReady: func(addr string) { ready <- addr },
 	}))
@@ -285,7 +284,7 @@ func TestCrossOrigin(t *testing.T) {
 	type in struct {
 		Name string `json:"name"`
 	}
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{CrossOrigin: http.NewCrossOriginProtection()}))
+	app := core.New(core.App{}, web.New(web.Config{CrossOrigin: http.NewCrossOriginProtection()}))
 	app.HTTP("POST /x").Command(func(_ context.Context, in in) (string, core.NoErrors) { return in.Name, nil })
 	h := mustHandler(t, app)
 	if rec := doReq(h, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "cross-site"); rec.Code != http.StatusForbidden {

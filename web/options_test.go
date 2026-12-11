@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
 
@@ -17,7 +16,7 @@ type optionsApp struct {
 }
 
 func TestHTTPOptionsMethods(t *testing.T) {
-	app := core.New(channel.Key{}, optionsApp{}, web.New(web.Config{MaxBodyBytes: 32}))
+	app := core.New(optionsApp{}, web.New(web.Config{MaxBodyBytes: 32}))
 	app.HTTP("POST /bigger").MaxBody(128).HTTPReadTimeout(time.Minute).HTTPWriteTimeout(time.Minute).Command(echoNote)
 	internal := app.HTTP("/internal").Undocumented().Branch()
 	internal.HTTP("POST /notes").Command(echoNote)
@@ -41,7 +40,7 @@ func TestHTTPOptionsMethods(t *testing.T) {
 }
 
 func TestHTTPOptionsValidatedAtBuild(t *testing.T) {
-	app := core.New(channel.Key{}, optionsApp{}, web.New(web.Config{}))
+	app := core.New(optionsApp{}, web.New(web.Config{}))
 	app.HTTP("POST /x").MaxBody(0).Command(echoNote)
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "options_test.go") || !strings.Contains(err.Error(), "web.MaxBody must be positive") {
 		t.Fatalf("err = %v", err)

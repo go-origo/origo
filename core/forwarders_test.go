@@ -36,7 +36,7 @@ func TestCoreForwarders(t *testing.T) {
 
 func testAddressForwarders(t *testing.T, useCore bool) {
 	t.Helper()
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	for _, tc := range []struct {
 		channel, address string
 		register         func(string) *App
@@ -57,7 +57,7 @@ func testAddressForwarders(t *testing.T, useCore bool) {
 
 func testMiddlewareForwarders(t *testing.T, useCore bool) {
 	t.Helper()
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	for _, tc := range []struct {
 		channel  string
 		register func(func(context.Context, NoInput, Next) NoErrors) *App
@@ -87,7 +87,7 @@ func testMiddlewareForwarders(t *testing.T, useCore bool) {
 
 func testChainForwarders(t *testing.T, useCore bool) {
 	t.Helper()
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	app := New(App{}, &testChannel{name: "http"})
 	prefix := app.HTTP("/api")
 	branch := forwarding(useCore, prefix.Branch, prefix.Ext.Branch)()
 	chain := forwarding(useCore, branch.Chain, branch.Ext.Chain)(func(a *App) { a.HTTP("GET /value") })
@@ -125,7 +125,7 @@ func testRegistrationForwarders(t *testing.T, useCore bool) {
 		S string `ext:"string"`
 		V int    `json:"value" validate:"parity"`
 	}
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	forwarding(useCore, app.Resolver[NoInput, int, list0], app.Ext.Resolver[NoInput, int, list0])(
 		"number", func(context.Context, NoInput) (int, NoErrors) { return 4, nil },
 	)

@@ -21,7 +21,7 @@ func FuzzCLIParse(f *testing.F) {
 		Token string        `cli:"flag=token"`
 	}
 	commandLine := cli.New(cli.Config{Out: io.Discard})
-	app := core.New(channel.Key{}, core.App{}, commandLine)
+	app := core.New(core.App{}, commandLine)
 	app.CLI("job create").Command(func(_ context.Context, in input) (string, core.NoErrors) { return in.Name, nil })
 	app.CLI("job list").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil

@@ -50,9 +50,9 @@ func TestChannelsFollowConfig(t *testing.T) {
 		{"all", origo.Config{
 			HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}, WS: &ws.Config{}, Cron: &cron.Config{},
 		}, []string{"http", "cli", "mcp", "ws", "cron"}},
-		{"extra", origo.Config{Channels: []core.Channel{customChannel{}}}, []string{"custom"}},
+		{"extra", origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, []string{"http"}},
 	}
-	all := []string{"http", "cli", "mcp", "ws", "cron", "custom"}
+	all := []string{"http", "cli", "mcp", "ws", "cron"}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			app := origo.New(core.App{}, tc.cfg)
@@ -141,57 +141,20 @@ func TestChannelValuesWinOverAppConfig(t *testing.T) {
 
 func TestDuplicateChannelFailsBuild(t *testing.T) {
 	app := origo.New(core.App{}, origo.Config{
-		Channels: []core.Channel{customChannel{}, customChannel{}, nil},
+		HTTP:     &web.Config{},
+		Channels: []core.Channel{web.New(web.Config{}), nil},
 	})
 	err := app.Build()
-	if err == nil || !strings.Contains(err.Error(), `channel "custom" is registered twice`) ||
+	if err == nil || !strings.Contains(err.Error(), `channel "http" is registered twice`) ||
 		!strings.Contains(err.Error(), "channel is nil") {
 		t.Fatalf("Build = %v", err)
 	}
 }
 
-func TestBuiltinChannelInChannelsFailsBuild(t *testing.T) {
-	tests := []struct {
-		ch    core.Channel
-		field string
-	}{
-		{web.New(web.Config{}), "HTTP"},
-		{cli.New(cli.Config{}), "CLI"},
-		{mcp.New(mcp.Config{}), "MCP"},
-		{ws.New(ws.Config{}), "WS"},
-		{cron.New(cron.Config{}), "Cron"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.field, func(t *testing.T) {
-			app := origo.New(core.App{}, origo.Config{Channels: []core.Channel{tc.ch}})
-			err := app.Build()
-			want := "configured with Config." + tc.field + ", not Config.Channels"
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Build = %v, want %q", err, want)
-			}
-		})
-	}
-}
-
-func TestBuiltinChannelTwiceFailsBuild(t *testing.T) {
-	app := origo.New(core.App{}, origo.Config{
-		HTTP:     &web.Config{},
-		Channels: []core.Channel{web.New(web.Config{})},
-	})
-	if err := app.Build(); err == nil || !strings.Contains(err.Error(), `channel "http" is registered twice`) {
-		t.Fatalf("Build = %v", err)
-	}
-}
-
-type customChannel struct{}
-
-func (customChannel) Name() string                          { return "custom" }
-func (customChannel) Attach(channel.Key, *core.Built) error { return nil }
-
 func TestRunCallsRoutesAndReturnsBuildError(t *testing.T) {
 	called := false
 	err := origo.Run(origo.Options[core.App]{
-		Config: origo.Config{Channels: []core.Channel{customChannel{}, customChannel{}}},
+		Config: origo.Config{HTTP: &web.Config{}, Channels: []core.Channel{web.New(web.Config{})}},
 		Routes: func(app *core.App) {
 			called = true
 			register(app)

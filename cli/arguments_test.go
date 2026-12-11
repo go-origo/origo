@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 )
 
 func TestPositionalArgumentsPreferCommandFieldsOverMiddleware(t *testing.T) {
@@ -27,7 +26,7 @@ func TestPositionalArgumentsPreferCommandFieldsOverMiddleware(t *testing.T) {
 	var gotEnv, gotMwSecond string
 	var gotCmd cmdIn
 	buf := &bytes.Buffer{}
-	app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: buf}))
+	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
 	app.With(func(ctx context.Context, in mwIn, next core.Next) core.NoErrors {
 		gotEnv, gotMwSecond = in.Env, in.Second
 		err := next(ctx)
@@ -53,7 +52,7 @@ func TestPositionalArgumentsPreferCommandFieldsOverMiddleware(t *testing.T) {
 func TestSliceFlagKinds(t *testing.T) {
 	run := func(args ...string) (string, error) {
 		buf := &bytes.Buffer{}
-		app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: buf}))
+		app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
 		app.CLI("tag").Command(func(_ context.Context, in sliceKindsIn) (sliceKindsIn, core.NoErrors) {
 			return in, nil
 		})
@@ -81,7 +80,7 @@ type signedIn struct {
 
 func TestSingleDashTokens(t *testing.T) {
 	buf := &bytes.Buffer{}
-	app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: buf}))
+	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
 	app.CLI("move").Command(func(_ context.Context, in signedIn) (signedIn, core.NoErrors) {
 		return in, nil
 	})

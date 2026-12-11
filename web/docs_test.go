@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/openapi"
 )
 
@@ -373,7 +372,7 @@ func TestDocsBuildErrors(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(channel.Key{}, API{}, append([]core.Channel{New(tc.cfg)}, tc.extra...)...)
+			app := core.New(API{}, append([]core.Channel{New(tc.cfg)}, tc.extra...)...)
 			tc.setup(app)
 			err := app.Build()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {

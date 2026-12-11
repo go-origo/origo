@@ -16,7 +16,7 @@ func TestStyledHelpAndSuggestionRendering(t *testing.T) {
 		Force bool   `json:"force"`
 	}
 	c := New(Config{})
-	app := core.New(channel.Key{}, core.App{}, c)
+	app := core.New(core.App{}, c)
 	app.Set(Confirm, "Proceed?").CLI("todo reset").Doc(core.Doc{
 		Summary:     "Reset todos",
 		Description: "Clears all items when confirmed.",
@@ -73,7 +73,7 @@ func TestCustomColorScheme(t *testing.T) {
 
 func TestStyledHelpName(t *testing.T) {
 	c := New(Config{Name: "todoapp"})
-	app := core.New(channel.Key{}, core.App{}, c)
+	app := core.New(core.App{}, c)
 	app.CLI("ping").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})

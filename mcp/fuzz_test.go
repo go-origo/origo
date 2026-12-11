@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 )
 
@@ -19,7 +18,7 @@ func FuzzMCPAnswer(f *testing.F) {
 		Name  string        `json:"name" validate:"required"`
 		Delay time.Duration `json:"delay"`
 	}
-	app := core.New(channel.Key{}, core.App{}, mcp.New(mcp.Config{}))
+	app := core.New(core.App{}, mcp.New(mcp.Config{}))
 	app.MCP("echo").Command(func(_ context.Context, in input) (string, core.NoErrors) { return in.Name, nil })
 	handler, err := mcp.Handler(app)
 	if err != nil {

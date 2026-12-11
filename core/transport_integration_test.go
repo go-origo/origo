@@ -81,9 +81,9 @@ func buildIntegrationApp(t *testing.T, cliOut *bytes.Buffer, addr string, mcpFir
 
 	var app *integrationApp
 	if mcpFirst {
-		app = core.New(channel.Key{}, integrationApp{}, wsSrv, mcpSrv, cliSrv, webSrv)
+		app = core.New(integrationApp{}, wsSrv, mcpSrv, cliSrv, webSrv)
 	} else {
-		app = core.New(channel.Key{}, integrationApp{}, webSrv, cliSrv, mcpSrv, wsSrv)
+		app = core.New(integrationApp{}, webSrv, cliSrv, mcpSrv, wsSrv)
 	}
 
 	app.Resolver("auth", func(ctx context.Context, in tokenInput) (callerUser, core.Err[needLogin]) {

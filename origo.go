@@ -25,6 +25,8 @@
 //			MCP:  &mcp.Config{Path: "/mcp"},
 //		}
 //	}
+//
+// core.New(app, channels...) remains the low-level form for custom setups.
 package origo
 
 import (
@@ -35,7 +37,6 @@ import (
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
@@ -59,8 +60,6 @@ type Config struct {
 	WS   *ws.Config
 	Cron *cron.Config
 	// Channels adds channels from other modules, such as grpc.New, after the ones above.
-	// The channels above can only be configured through their own field: passing one
-	// here, such as web.New, makes Build fail.
 	Channels []core.Channel
 }
 
@@ -92,38 +91,14 @@ func (c Config) channels() []core.Channel {
 	if c.Cron != nil {
 		chs = append(chs, cron.New(*c.Cron))
 	}
-	for _, ch := range c.Channels {
-		if _, ok := fieldOf[nameOf(ch)]; ok {
-			ch = misplaced{ch}
-		}
-		chs = append(chs, ch)
-	}
-	return chs
-}
-
-// misplaced keeps the channel's name, so a duplicate is still reported, and fails Build.
-type misplaced struct{ core.Channel }
-
-func (m misplaced) Attach(channel.Key, *core.Built) error {
-	name := m.Name()
-	return fmt.Errorf("origo: the %s channel is configured with Config.%s, not Config.Channels", name, fieldOf[name])
-}
-
-// fieldOf maps each built-in channel to its Config field.
-var fieldOf = map[string]string{"http": "HTTP", "cli": "CLI", "mcp": "MCP", "ws": "WS", "cron": "Cron"}
-
-// nameOf tolerates nil so that core.New, not this package, reports it.
-func nameOf(ch core.Channel) string {
-	if ch == nil {
-		return ""
-	}
-	return ch.Name()
+	return append(chs, c.Channels...)
 }
 
 // New configures app with the channels enabled in cfg. S must be a struct that embeds
-// core.Core[S] by value. A duplicate or nil entry in cfg.Channels makes Build fail.
+// core.Core[S] by value, as for core.New. A duplicate or nil entry in cfg.Channels
+// makes Build fail.
 func New[S any](app S, cfg Config) *S {
-	return core.New(channel.Key{}, app, cfg.channels()...)
+	return core.New(app, cfg.channels()...)
 }
 
 // Options describes a whole application: its extensions, its configuration and its

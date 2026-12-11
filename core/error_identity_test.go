@@ -31,7 +31,7 @@ func TestErrorIdentity(t *testing.T) {
 		} {
 			t.Run(name+"/"+tc.name, func(t *testing.T) {
 				ctx := context.Background()
-				app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"},
+				app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"},
 					&testChannel{name: "cron"}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
 				mw := func(ctx context.Context, _ NoInput, next Next) Err[identityFailure] {
 					if tc.err != nil {
@@ -127,7 +127,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 		{"value", value}, {"wrapped", wrapped}, {"sentinel", sentinel},
 	} {
 		t.Run("non_noinput_command/"+tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			cmd := app.Command(func(context.Context, payload) (NoOutput, Err[identityFailure]) { return NoOutput{}, tc.err })
 			requireBuild(t, app)
 			_, got := cmd.Call(t.Context(), payload{Name: "x"})
@@ -136,7 +136,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			}
 		})
 		t.Run("non_noinput_middleware/"+tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			cmd := app.With(func(context.Context, payload, Next) Err[identityFailure] { return tc.err }).
 				Command(func(context.Context, payload) (NoOutput, NoErrors) { return NoOutput{}, nil })
 			requireBuild(t, app)
@@ -146,7 +146,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			}
 		})
 		t.Run("non_noinput_resolver/"+tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			app.Resolver("val", func(context.Context, payload) (payload, Err[identityFailure]) { return payload{}, tc.err })
 			cmd := app.Command(func(context.Context, withStruct) (NoOutput, NoErrors) { return NoOutput{}, nil })
 			requireBuild(t, app)
@@ -156,7 +156,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			}
 		})
 		t.Run("iface_noinput_resolver/"+tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			app.Resolver("iface", func(context.Context, NoInput) (iface, Err[identityFailure]) { return nil, tc.err })
 			cmd := app.Command(func(context.Context, withIface) (NoOutput, NoErrors) { return NoOutput{}, nil })
 			requireBuild(t, app)
@@ -166,7 +166,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			}
 		})
 		t.Run("iface_input_resolver/"+tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			app.Resolver("iface", func(context.Context, payload) (iface, Err[identityFailure]) { return nil, tc.err })
 			cmd := app.Command(func(context.Context, withIface) (NoOutput, NoErrors) { return NoOutput{}, nil })
 			requireBuild(t, app)
@@ -179,7 +179,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			type withStr struct {
 				Val string `ext:"str"`
 			}
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			app.Resolver("str", func(context.Context, NoInput) (string, Err[identityFailure]) { return "", tc.err })
 			cmd := app.Command(func(context.Context, withStr) (NoOutput, NoErrors) { return NoOutput{}, nil })
 			requireBuild(t, app)
@@ -192,7 +192,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			type withInt struct {
 				Val int `ext:"num"`
 			}
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			app.Resolver("num", func(context.Context, payload) (int, Err[identityFailure]) { return 0, tc.err })
 			cmd := app.Command(func(context.Context, withInt) (NoOutput, NoErrors) { return NoOutput{}, nil })
 			requireBuild(t, app)
@@ -202,7 +202,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			}
 		})
 		t.Run("before_noinput/"+tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			cmd := app.Before(func(ctx context.Context, _ NoInput) (context.Context, Err[identityFailure]) { return ctx, tc.err }).
 				Command(emptyCommand)
 			requireBuild(t, app)
@@ -212,7 +212,7 @@ func TestErrorIdentitySpecialized(t *testing.T) {
 			}
 		})
 		t.Run("before_input/"+tc.name, func(t *testing.T) {
-			app := New(channel.Key{}, App{})
+			app := New(App{})
 			cmd := app.Before(func(ctx context.Context, _ payload) (context.Context, Err[identityFailure]) { return ctx, tc.err }).
 				Command(func(context.Context, payload) (NoOutput, NoErrors) { return NoOutput{}, nil })
 			requireBuild(t, app)

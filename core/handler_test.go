@@ -26,7 +26,7 @@ func TestHandlerRegistrationAndRunRaw(t *testing.T) {
 		HandlerExt[handlerApp]
 	}
 
-	app := New(channel.Key{}, handlerApp{}, &testChannel{name: "http"})
+	app := New(handlerApp{}, &testChannel{name: "http"})
 	app.Decorate("tag", handlerTag("v1"))
 	raw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
@@ -138,7 +138,7 @@ func TestHandlerRegistrationAndRunRaw(t *testing.T) {
 	if err := hookSaw.RunRaw(channel.Key{}, context.Background(), "cli", channel.Request{}, nil); err != Internal {
 		t.Fatalf("RunRaw(cli) = %v, want Internal", err)
 	}
-	typedApp := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	typedApp := New(App{}, &testChannel{name: "http"})
 	typedApp.HTTP("GET /typed").Command(emptyCommand)
 	requireBuild(t, typedApp)
 	if err := typedApp.Commands()[0].RunRaw(channel.Key{}, context.Background(), "http", channel.Request{}, nil); err != Internal {
@@ -147,7 +147,7 @@ func TestHandlerRegistrationAndRunRaw(t *testing.T) {
 }
 
 func TestHandlerFastPathPanicAndMiddlewareSkip(t *testing.T) {
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	app := New(App{}, &testChannel{name: "http"})
 	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	app.HTTP("GET /fast").Handler(h)
 	app.WithHTTP(func(context.Context, NoInput, Next) NoErrors {
@@ -175,7 +175,7 @@ func TestHandlerBuildValidation(t *testing.T) {
 	h := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	var typedNil http.HandlerFunc
 
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"}, &testChannel{name: "cron"})
+	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"}, &testChannel{name: "cron"})
 	app.HTTP("GET /nil").Handler(nil)
 	app.HTTP("GET /typed-nil").Handler(typedNil)
 	app.Handler(h)
@@ -214,7 +214,7 @@ func TestHandlerBuildValidation(t *testing.T) {
 		requireError(t, err, want)
 	}
 
-	noHTTP := New(channel.Key{}, App{})
+	noHTTP := New(App{})
 	noHTTP.HTTP("GET /raw").Handler(h)
 	requireError(t, noHTTP.Build(), "doesn't have the channel HTTP")
 

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 )
 
 type routeID struct {
@@ -219,7 +218,7 @@ func TestParamRouterMuxPrecedence(t *testing.T) {
 	})
 
 	t.Run("conflicting_exact_mount_rejected", func(t *testing.T) {
-		app := core.New(channel.Key{}, API{}, New(Config{}), &mockMount{"/mcp", mountAccepted})
+		app := core.New(API{}, New(Config{}), &mockMount{"/mcp", mountAccepted})
 		app.HTTP("GET /{slug}").Command(echoSlug)
 		if err := app.Build(); err == nil {
 			t.Fatal("Build() succeeded for conflicting exact mount and GET /{slug}, want error")

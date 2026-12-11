@@ -13,7 +13,6 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/openapi"
 	"github.com/go-origo/origo/web"
@@ -80,7 +79,7 @@ type (
 )
 
 func TestCommandFormsCompile(t *testing.T) {
-	app := core.New(channel.Key{}, compileApp{}, web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{}))
+	app := core.New(compileApp{}, web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{}))
 	pass := func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		return next(ctx)
 	}
@@ -163,21 +162,21 @@ func TestInvalidCommandFormsDoNotCompile(t *testing.T) {
 	}{
 		{"plain-error", `
 func bad(ctx context.Context, in core.NoInput) (string, error) { return "", nil }
-func reject() { origo.New(core.App{}, origo.Config{}).Command(bad) }
+func reject() { core.New(core.App{}).Command(bad) }
 `, "Result"},
 		{"wrong-call-input", `
 type WrongInput struct{ Other string }
-func reject() { origo.New(core.App{}, origo.Config{}).Command(ok).Call(context.Background(), WrongInput{}) }
+func reject() { core.New(core.App{}).Command(ok).Call(context.Background(), WrongInput{}) }
 `, "as core.NoInput value"},
 		{"missing-auth-extension", `
-func reject() { origo.New(core.App{}, origo.Config{}).WithAuth() }
+func reject() { core.New(core.App{}).WithAuth() }
 `, "WithAuth undefined"},
 		{"mismatched-extension", `
 type Other struct{ core.Core[Other] }
 type Auth[S any] struct{ core.Ext[S] }
 func (a *Auth[S]) WithAuth() *S { return a.Set("auth", true) }
 type App struct{ core.Core[App]; Auth[Other] }
-var _ *App = origo.New(App{}, origo.Config{}).WithAuth()
+var _ *App = core.New(App{}).WithAuth()
 `, "as *App value"},
 		{"external-channel", `
 type externalChannel struct{}
@@ -186,14 +185,11 @@ func (externalChannel) Attach(channel.Key, *core.Built) error { return nil }
 var _ core.Channel = externalChannel{}
 `, "use of internal package"},
 		{"with-after-command", `
-func reject() { origo.New(core.App{}, origo.Config{}).Command(ok).With(nil) }
+func reject() { core.New(core.App{}).Command(ok).With(nil) }
 `, "With undefined"},
 		{"http-after-command", `
-func reject() { origo.New(core.App{}, origo.Config{}).Command(ok).HTTP("GET /") }
+func reject() { core.New(core.App{}).Command(ok).HTTP("GET /") }
 `, "HTTP undefined"},
-		{"sealed-core-new", `
-func reject() { core.New(core.App{}) }
-`, "not enough arguments in call to core.New"},
 		{"ambiguous-failure", `
 type Ambiguous struct {
 	core.Invalid[Ambiguous]
@@ -213,9 +209,6 @@ var _ core.Err[Ambiguous]
 import ("context"; "github.com/go-origo/origo/core")
 func ok(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 `
-			if strings.Contains(tc.source, "origo.New") {
-				source = strings.Replace(source, "import (", `import ("github.com/go-origo/origo"; `, 1)
-			}
 			if tc.name == "external-channel" {
 				source = strings.Replace(source, "import (", `import ("github.com/go-origo/origo/internal/channel"; `, 1)
 			}

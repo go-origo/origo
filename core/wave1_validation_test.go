@@ -20,7 +20,7 @@ func TestValidationTraversalLimits(t *testing.T) {
 	type input struct {
 		Nodes []*node `json:"nodes"`
 	}
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	visits := 0
 	app.Rule("count", func(value string, _ string) error {
 		visits++
@@ -84,7 +84,7 @@ func TestValidationMapValues(t *testing.T) {
 		Items map[string]item `json:"items"`
 		Tree  tree            `json:"tree"`
 	}
-	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
+	app := New(App{}, &testChannel{name: "http"})
 	cmd := app.HTTP("POST /").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 
@@ -116,7 +116,7 @@ func TestValidationMapValues(t *testing.T) {
 	type badInput struct {
 		Items map[int]badItem `json:"items"`
 	}
-	bad := New(channel.Key{}, App{})
+	bad := New(App{})
 	bad.Command(func(context.Context, badInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireError(t, bad.Build(), `unknown rule "unknown"`)
 }
@@ -130,7 +130,7 @@ func TestValidationMemoizesSharedMaps(t *testing.T) {
 		Root tree `json:"root"`
 	}
 	var visits int
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	app.Rule("count", func(string, string) error {
 		visits++
 		return nil
@@ -156,7 +156,7 @@ func TestValidationMapKeysWithSamePathSpelling(t *testing.T) {
 	type input struct {
 		Items map[any]item `json:"items"`
 	}
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	app.Rule("echo", func(s string, _ string) error { return errors.New(s) })
 	cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
@@ -206,7 +206,7 @@ func TestValidationDynamicComparability(t *testing.T) {
 		NotEq  any       `json:"not_eq" validate:"nefield=Other"`
 		Other  any       `json:"other"`
 	}
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 	in := input{Unique: []wrapped{{[]int{1}}}, Equal: []int{1}, NotEq: []int{2}, Other: []int{1}}
@@ -239,7 +239,7 @@ func TestValidationRuleOverloads(t *testing.T) {
 		Fallback *string `json:"fallback" validate:"check"`
 		Number   int     `json:"number" validate:"check"`
 	}
-	app := New(channel.Key{}, App{})
+	app := New(App{})
 	app.Rule("check", func(*int, string) error { return errors.New("pointer overload") })
 	app.Rule("check", func(string, string) error { return errors.New("string overload") })
 	app.Rule("check", func(int, string) error { return errors.New("integer overload") })

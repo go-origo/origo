@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
@@ -133,7 +132,7 @@ func runHTTPBenchmark(b *testing.B, app *core.App, c httpBenchmarkCase) {
 }
 
 func BenchmarkHTTP_Get(b *testing.B) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (httpBenchmarkPage, core.NoErrors) {
 		return httpBenchmarkPage(in), nil
 	})
@@ -141,7 +140,7 @@ func BenchmarkHTTP_Get(b *testing.B) {
 }
 
 func BenchmarkHTTP_PostJSON(b *testing.B) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /jobs").Command(func(_ context.Context, in httpBenchmarkJob) (httpBenchmarkJob, core.NoErrors) {
 		in.Delay *= 2
 		return in, nil
@@ -150,7 +149,7 @@ func BenchmarkHTTP_PostJSON(b *testing.B) {
 }
 
 func BenchmarkHTTP_Error(b *testing.B) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /jobs/{id}").Command(func(_ context.Context, in httpBenchmarkGet) (core.NoOutput, core.Err[httpBenchmarkMissing]) {
 		return core.NoOutput{}, httpBenchmarkMissing{ID: in.ID}
 	})
@@ -158,7 +157,7 @@ func BenchmarkHTTP_Error(b *testing.B) {
 }
 
 func BenchmarkHTTP_MountedMCP(b *testing.B) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp"}))
+	app := core.New(core.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp"}))
 	app.MCP("job_create").Command(func(_ context.Context, in httpBenchmarkJob) (httpBenchmarkJob, core.NoErrors) {
 		in.Delay *= 2
 		return in, nil

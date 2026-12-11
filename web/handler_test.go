@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
@@ -32,7 +31,7 @@ func TestHandlerBranchPrefixMiddlewareAndAuth(t *testing.T) {
 	}
 
 	var hits atomic.Int32
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.Decorate("env", envTag("prod"))
 	app.OnBuild(func(info *core.Info) error {
 		if v, ok := info.Value("requireAuth"); ok && v == true && info.Address("http") == "" {
@@ -132,7 +131,7 @@ func TestHandlerBranchPrefixMiddlewareAndAuth(t *testing.T) {
 	}
 
 	// OnBuild can fail-closed on raw Handler routes missing auth metadata.
-	failApp := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	failApp := core.New(core.App{}, web.New(web.Config{}))
 	failApp.OnBuild(func(info *core.Info) error {
 		if pub, ok := info.Value("public"); !ok || pub != true {
 			return errors.New("route must opt into auth or public")
@@ -153,7 +152,7 @@ func TestHandlerMiddlewarePanicAndSkipRecovery(t *testing.T) {
 	var panicHits atomic.Int32
 	var skipHits atomic.Int32
 
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.WithHTTP(func(ctx context.Context, _ core.NoInput, _ core.Next) core.NoErrors {
 		core.SetResponseHeader(ctx, "X-Before-Panic", "yes")
 		panic("boom")
@@ -231,7 +230,7 @@ func TestHandlerPreservesUnreadBody(t *testing.T) {
 		Key    string `http:"header=X-Upload-Key" validate:"required"`
 	}
 
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{MaxBodyBytes: 16}))
+	app := core.New(core.App{}, web.New(web.Config{MaxBodyBytes: 16}))
 	app.WithHTTP(func(ctx context.Context, in uploadIn, next core.Next) core.NoErrors {
 		core.SetResponseHeader(ctx, "X-Bucket", in.Bucket)
 		return next(ctx)
@@ -343,7 +342,7 @@ func TestHandlerRouteConflicts(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(channel.Key{}, core.App{}, append([]core.Channel{web.New(tc.cfg)}, tc.extra...)...)
+			app := core.New(core.App{}, append([]core.Channel{web.New(tc.cfg)}, tc.extra...)...)
 			tc.setup(app)
 			err := app.Build()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -361,7 +360,7 @@ func TestHandlerOmittedFromOpenAPISpec(t *testing.T) {
 		SecretHeader string `http:"header=X-Raw-Only"`
 	}
 
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{Title: "Mixed", Version: "1.0"}))
+	app := core.New(core.App{}, web.New(web.Config{Title: "Mixed", Version: "1.0"}))
 	app.HTTP("GET /ping").Doc(core.Doc{Summary: "Ping", OperationID: "ping"}).Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 		return "pong", nil
 	})

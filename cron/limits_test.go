@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 )
 
 func TestJobCapacity(t *testing.T) {
@@ -29,7 +28,7 @@ func TestJobCapacity(t *testing.T) {
 }
 
 func TestAttachRejectsSubMillisecondInterval(t *testing.T) {
-	app := core.New(channel.Key{}, core.App{}, New(Config{}))
+	app := core.New(core.App{}, New(Config{}))
 	app.Cron("@every 1µs").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})

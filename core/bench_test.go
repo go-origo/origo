@@ -49,7 +49,7 @@ func buildBenchmark(b *testing.B, app *core.App) {
 func BenchmarkBuild(b *testing.B) {
 	quietBenchmark(b)
 	for b.Loop() {
-		app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}), cli.New(cli.Config{Out: io.Discard}), mcp.New(mcp.Config{Path: "/mcp"}))
+		app := core.New(core.App{}, web.New(web.Config{}), cli.New(cli.Config{Out: io.Discard}), mcp.New(mcp.Config{Path: "/mcp"}))
 		jobs := app.HTTP("/api").CLI("jobs").MCP("jobs").Branch()
 		jobs.HTTP("POST /jobs").CLI("create").MCP("create").Command(benchmarkJob)
 		jobs.HTTP("POST /jobs/preview").CLI("preview").MCP("preview").Command(benchmarkJob)
@@ -60,7 +60,7 @@ func BenchmarkBuild(b *testing.B) {
 
 func BenchmarkCommandCall_NoInput(b *testing.B) {
 	quietBenchmark(b)
-	app := core.New(channel.Key{}, core.App{})
+	app := core.New(core.App{})
 	cmd := app.Command(compileVersion)
 	buildBenchmark(b, app)
 	ctx := b.Context()
@@ -73,7 +73,7 @@ func BenchmarkCommandCall_NoInput(b *testing.B) {
 
 func BenchmarkCommandCall_InputAndValidate(b *testing.B) {
 	quietBenchmark(b)
-	app := core.New(channel.Key{}, core.App{})
+	app := core.New(core.App{})
 	cmd := app.Command(benchmarkJob)
 	buildBenchmark(b, app)
 	ctx := b.Context()
@@ -92,7 +92,7 @@ func BenchmarkCommandCall_MiddlewareChain(b *testing.B) {
 		n, _ := ctx.Value(counterKey{}).(int)
 		return next(context.WithValue(ctx, counterKey{}, n+1))
 	}
-	app := core.New(channel.Key{}, core.App{})
+	app := core.New(core.App{})
 	cmd := app.With(count).With(count).With(count).
 		Command(func(ctx context.Context, _ core.NoInput) (int, core.NoErrors) {
 			return ctx.Value(counterKey{}).(int), nil
@@ -119,7 +119,7 @@ func BenchmarkCommandCall_FiveHooks(b *testing.B) {
 	for _, name := range []string{"With", "Before", "Mixed"} {
 		b.Run(name, func(b *testing.B) {
 			quietBenchmark(b)
-			app := core.New(channel.Key{}, core.App{})
+			app := core.New(core.App{})
 			var chain *core.App
 			switch name {
 			case "With":
@@ -152,7 +152,7 @@ func BenchmarkCommandCall_Resolver(b *testing.B) {
 	type userInput struct {
 		User user `ext:"user"`
 	}
-	app := core.New(channel.Key{}, core.App{})
+	app := core.New(core.App{})
 	app.Resolver("user", func(_ context.Context, in token) (user, core.NoErrors) {
 		return user(strings.TrimPrefix(in.Value, "Bearer ")), nil
 	})
@@ -177,7 +177,7 @@ type benchmarkMissing struct {
 
 func BenchmarkInputBinding_JSON(b *testing.B) {
 	quietBenchmark(b)
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	cmd := app.HTTP("POST /jobs").Command(benchmarkJob)
 	buildBenchmark(b, app)
 	view, ok := cmd.Info().For("http")
@@ -213,7 +213,7 @@ func BenchmarkValidation(b *testing.B) {
 		Mode     string        `json:"mode" validate:"oneof=immediate scheduled"`
 		Interval time.Duration `json:"interval" validate:"gte=1s,lte=1h"`
 	}
-	app := core.New(channel.Key{}, core.App{})
+	app := core.New(core.App{})
 	cmd := app.Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})

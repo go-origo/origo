@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
 
@@ -32,7 +31,7 @@ func postJSON(t *testing.T, h http.Handler, path string, size int) int {
 }
 
 func TestMaxBodyOverridesConfig(t *testing.T) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{MaxBodyBytes: 32}))
+	app := core.New(core.App{}, web.New(web.Config{MaxBodyBytes: 32}))
 	app.HTTP("POST /default").Command(echoNote)
 	app.HTTP("POST /bigger").Set(web.MaxBody, 128).Command(echoNote)
 	app.HTTP("POST /smaller").Set(web.MaxBody, int64(16)).Command(echoNote)
@@ -74,7 +73,7 @@ func TestMaxBodyLimitsRawHandler(t *testing.T) {
 		}
 		_, _ = io.WriteString(w, strings.Repeat("x", int(n)))
 	}
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{MaxBodyBytes: 8}))
+	app := core.New(core.App{}, web.New(web.Config{MaxBodyBytes: 8}))
 	app.HTTP("POST /raw").Handler(http.HandlerFunc(read))
 	app.HTTP("POST /limited").Set(web.MaxBody, 16).Handler(http.HandlerFunc(read))
 	h, err := web.Handler(app)
@@ -98,7 +97,7 @@ func TestMaxBodyRejectsInvalidValues(t *testing.T) {
 		"zero": 0, "negative": int64(-1), "string": "1MB", "uint": uint(10), "float": 1e6,
 	} {
 		t.Run(name, func(t *testing.T) {
-			app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+			app := core.New(core.App{}, web.New(web.Config{}))
 			app.HTTP("POST /x").Set(web.MaxBody, value).Command(echoNote)
 			err := app.Build()
 			if err == nil || !strings.Contains(err.Error(), "web.MaxBody") {
@@ -125,7 +124,7 @@ func (b *slowBody) Read(p []byte) (int, error) {
 }
 
 func TestReadTimeoutOverridesServer(t *testing.T) {
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /default").Command(echoNote)
 	app.HTTP("POST /slow").Set(web.ReadTimeout, 5*time.Second).Command(echoNote)
 	app.HTTP("POST /unlimited").Set(web.ReadTimeout, web.NoTimeout).Command(echoNote)
@@ -165,7 +164,7 @@ func TestWriteTimeoutOverridesServer(t *testing.T) {
 		time.Sleep(200 * time.Millisecond)
 		return noteIn{Text: "late"}, nil
 	}
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /default").Command(slow)
 	app.HTTP("GET /bounded").Set(web.WriteTimeout, 50*time.Millisecond).Command(slow)
 	h, err := web.Handler(app)
@@ -200,7 +199,7 @@ func TestTimeoutSettingsRejectInvalidValues(t *testing.T) {
 		"undocumented":  func(a *core.App) *core.App { return a.Set(web.Undocumented, "yes") },
 	} {
 		t.Run(name, func(t *testing.T) {
-			app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+			app := core.New(core.App{}, web.New(web.Config{}))
 			set(app).HTTP("POST /x").Command(echoNote)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), "web.") {
 				t.Fatalf("err = %v", err)
@@ -214,7 +213,7 @@ func TestUndocumentedLeavesOpenAPI(t *testing.T) {
 		Hidden int `json:"hidden"`
 	}
 	stats := func(context.Context, core.NoInput) (internalStats, core.NoErrors) { return internalStats{}, nil }
-	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
+	app := core.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /notes").Command(echoNote)
 	app.HTTP("GET /internal/stats").Set(web.Undocumented, true).Command(stats)
 	ops := app.HTTP("/ops").Set(web.Undocumented, true).Branch()

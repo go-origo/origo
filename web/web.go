@@ -74,7 +74,7 @@ type staticRoute struct {
 	h  http.Handler
 }
 
-// Server is the HTTP channel. origo.New builds it from origo.Config.HTTP.
+// Server is the HTTP channel. Pass it to core.New.
 type Server struct {
 	cfg               Config
 	attached          atomic.Bool
@@ -157,7 +157,7 @@ func (c *Config) validate() error {
 // Name is the channel name.
 func (*Server) Name() string { return "http" }
 
-// App is any app made by origo.New.
+// App is any app made by core.New.
 type App interface {
 	Channel(channel.Key, string) (core.Channel, error)
 }
