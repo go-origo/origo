@@ -8,3 +8,5 @@ dist/
 /examples/grpcapp/grpcapp
 
 /bench/results/
+
+.claude/worktrees
