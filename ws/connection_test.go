@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -125,6 +126,49 @@ func TestMountedOnWeb(t *testing.T) {
 	c := dial(t, srv, nil)
 	if got := c.call(t, `{"id":1,"method":"ping"}`); got["output"].(map[string]any)["ok"] != true {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// A web.Config.Middleware wraps the mounted upgrade route, so it can refuse a
+// handshake before the connection is hijacked.
+func TestMiddlewareRejectsHandshake(t *testing.T) {
+	requireSession := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := r.Cookie("session"); err != nil {
+				http.Error(w, "unauthenticated", http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	app := core.New(core.App{}, web.New(web.Config{Middleware: []func(http.Handler) http.Handler{requireSession}}), New(Config{}))
+	app.WS("ping").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		return core.NoOutput{}, nil
+	})
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	req, _ := http.NewRequest(http.MethodGet, srv.URL+"/ws", nil)
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("handshake without session: status %d, want %d", resp.StatusCode, http.StatusUnauthorized)
+	}
+
+	c := dial(t, srv, http.Header{"Cookie": {"session=abc"}})
+	if got := c.call(t, `{"id":1,"method":"ping"}`); got["id"] != 1.0 || got["error"] != nil {
+		t.Fatalf("handshake with session: %v", got)
 	}
 }
 
