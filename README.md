@@ -70,6 +70,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/mcp"
@@ -89,11 +90,13 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 }
 
 func main() {
-	app := core.New(core.App{},
-		web.New(web.Config{Title: "Greetings"}),
-		cli.New(cli.Config{}),
-		mcp.New(mcp.Config{Name: "greetings"}),
-	)
+	app := origo.New(core.App{}, origo.Config{
+		App:  origo.AppConfig{Name: "greetings"},
+		HTTP: &web.Config{},
+		CLI:  &cli.Config{},
+		MCP:  &mcp.Config{},
+		// WS and Cron are nil, so the app has no WebSocket or cron channel.
+	})
 	app.HTTP("POST /greet").CLI("greet").MCP("greet").Command(Greet)
 
 	if err := app.Run(); err != nil {
@@ -114,6 +117,8 @@ go run . greet --name Ada
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}' \
   | go run . mcp
 ```
+
+Each channel in `origo.Config` is a pointer: nil leaves the channel out, and `&web.Config{}` enables it with defaults. `App.Name` and `App.Version` fill the OpenAPI title and version, the MCP server info, and the CLI help title unless the channel sets its own. Channels from other modules, such as gRPC, go in `Channels`. For a Laravel-style layout, `origo.Main(origo.Options[App]{App: ..., Config: config.Origo(), Routes: routes.Register})` builds, registers and runs the app in one call. `core.New(app, channels...)` is the low-level form underneath.
 
 Save the command handle as `greet` when you register it. Check `app.Build()` for errors before calling it from Go code that returns `(Greeting, error)`.
 
