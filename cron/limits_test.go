@@ -10,18 +10,17 @@ import (
 
 func TestJobCapacity(t *testing.T) {
 	for _, limit := range []int{1, 16} {
-		s := New(Config{Overlap: limit > 1})
-		var j job
+		j := &job{overlap: limit > 1}
 		for i := range limit {
-			if !s.acquire(&j) {
+			if !j.acquire() {
 				t.Fatalf("run %d refused before reaching limit %d", i+1, limit)
 			}
 		}
-		if s.acquire(&j) {
+		if j.acquire() {
 			t.Fatalf("accepted a run above limit %d", limit)
 		}
 		j.running.Add(-1)
-		if !s.acquire(&j) {
+		if !j.acquire() {
 			t.Fatal("refused a run after capacity was released")
 		}
 	}
