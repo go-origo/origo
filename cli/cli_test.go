@@ -284,6 +284,11 @@ func TestAttachErrors(t *testing.T) {
 				return core.NoOutput{}, nil
 			})
 		}, `"help" is reserved`},
+		{"reserved commands", func(a *core.App) {
+			a.CLI("commands").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+				return core.NoOutput{}, nil
+			})
+		}, `"commands" is reserved`},
 		{"help flag", func(a *core.App) {
 			a.CLI("x").Command(func(context.Context, helpFlag) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		}, "--help"},

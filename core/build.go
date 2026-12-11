@@ -92,6 +92,12 @@ func (b *Built) EditOpenAPI(doc *openapi.Document) {
 	}
 }
 
+// All returns every command of the app, including those not connected to
+// this channel, in registration order.
+func (b *Built) All(_ channel.Key) []*Info {
+	return slices.Clone(b.s.cmds)
+}
+
 // HasChannel reports whether the named channel is attached to this app.
 func (b *Built) HasChannel(_ channel.Key, name string) bool {
 	return b.s.channelNames[name] != nil

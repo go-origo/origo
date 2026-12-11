@@ -166,7 +166,7 @@ flowchart LR
 | Channel | How it runs commands |
 | --- | --- |
 | [HTTP + OpenAPI](https://go-origo.github.io/website/docs/how-to/http-openapi) | `net/http` routes, OpenAPI 3.1.0, Swagger UI, and RFC 9457 `application/problem+json` errors |
-| [CLI](https://go-origo.github.io/website/docs/how-to/cli) | Flags, positional arguments, themed help, typo suggestions, and confirmation prompts |
+| [CLI](https://go-origo.github.io/website/docs/how-to/cli) | Flags, positional arguments, themed help, typo suggestions, confirmation prompts, and a `commands [--json]` listing of every channel binding |
 | [MCP](https://go-origo.github.io/website/docs/how-to/mcp) | Protocol version `2025-03-26` over stdio and Streamable HTTP |
 | [WebSocket](https://go-origo.github.io/website/docs/how-to/websocket) | Multiplexed JSON calls over RFC 6455 |
 | [gRPC](https://go-origo.github.io/website/docs/how-to/grpc) | Unary RPCs via the separate `github.com/go-origo/origo/grpc` module |
