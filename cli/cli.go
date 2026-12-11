@@ -151,14 +151,10 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 		}
 		own := map[string]int{}
 		collectOwnFields(info.In, own)
-		var staticPrompt string
-		if rawPrompt, hasConfirm := info.Value(Confirm); hasConfirm {
-			var isStr bool
-			staticPrompt, isStr = rawPrompt.(string)
-			if !isStr {
-				errs = append(errs, fmt.Errorf("%s: cli.Confirm requires a string prompt, got %T", info.At, rawPrompt))
-				continue
-			}
+		staticPrompt, _, err := channel.Setting[string](info, Confirm, "cli.Confirm")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", info.At, err))
+			continue
 		}
 		hasDynamicConfirmer := info.In != nil && (info.In.Implements(cliConfirmerT) || reflect.PointerTo(info.In).Implements(cliConfirmerT))
 		cmd := &command{

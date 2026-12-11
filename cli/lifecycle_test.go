@@ -446,7 +446,7 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 				return core.NoOutput{}, nil
 			})
 		err := app.Build()
-		if err == nil || !strings.Contains(err.Error(), "cli.Confirm requires a string prompt") {
+		if err == nil || !strings.Contains(err.Error(), "cli.Confirm requires a string value") {
 			t.Fatalf("Build err = %v, want non-string cli.Confirm error", err)
 		}
 	})
