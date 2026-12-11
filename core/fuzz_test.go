@@ -110,6 +110,16 @@ func FuzzValidation(f *testing.F) {
 		AtLeast   int64         `json:"atleast" validate:"gtefield=Reference"`
 		Less      int64         `json:"less" validate:"ltfield=Reference"`
 		AtMost    int64         `json:"atmost" validate:"ltefield=Reference"`
+		ULID      string        `json:"ulid" validate:"ulid"`
+		Base64    string        `json:"base64" validate:"base64"`
+		JSON      string        `json:"json" validate:"json"`
+		MAC       string        `json:"mac" validate:"mac"`
+		Zone      string        `json:"zone" validate:"timezone"`
+		Digits    string        `json:"digits" validate:"digits=4"`
+		Step      float64       `json:"step" validate:"multipleof=0.1"`
+		IntStep   int64         `json:"int_step" validate:"multipleof=7"`
+		Before    time.Time     `json:"before" validate:"before=2030-01-01"`
+		After     time.Time     `json:"after" validate:"after=now-1h"`
 	}
 	covered := map[string]bool{}
 	for field := range reflect.TypeFor[rules]().Fields() {
@@ -130,7 +140,7 @@ func FuzzValidation(f *testing.F) {
 	if err != nil {
 		f.Fatal(err)
 	}
-	for _, s := range []string{"", "π", "green", "123", "prefixmidfix", "ada@example.org", "https://example.org/a", "550e8400-E29B-41d4-A716-446655440000", "127.0.0.1", "::1", "192.0.2.0/24", "example.org", "2026-12-05", "+3901234567", "1.2.3-beta", "#abc"} {
+	for _, s := range []string{"", "π", "green", "123", "prefixmidfix", "ada@example.org", "https://example.org/a", "550e8400-E29B-41d4-A716-446655440000", "127.0.0.1", "::1", "192.0.2.0/24", "example.org", "2026-12-05", "+3901234567", "1.2.3-beta", "#abc", "01ARZ3NDEKTSV4RRFFQ69G5FAV", "aGk=", `{"a":1}`, "00:00:5e:00:53:01", "Europe/Rome", "1234"} {
 		f.Add(s, 1.25, int64(-2), int64(time.Second))
 	}
 	f.Add("\xff", -4.25, int64(-1<<63), int64(1<<63-1))
@@ -143,7 +153,8 @@ func FuzzValidation(f *testing.F) {
 			FQDN: s, Date: s, E164: s, SemVer: s, Hex: s,
 			Lower: s, Upper: s, Excludes: s, Pattern: s, Tags: []string{s, "green"},
 			Reference: nanos, Eq: i, Ne: i, Greater: i, AtLeast: i,
-			Less: i, AtMost: i,
+			Less: i, AtMost: i, ULID: s, Base64: s, JSON: s, MAC: s, Zone: s,
+			Digits: s, Step: n, IntStep: i, Before: time.Unix(0, nanos), After: time.Unix(0, nanos),
 		}}}
 		_ = plan.channel("").validate(reflect.ValueOf(in), nil)
 	})

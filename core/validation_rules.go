@@ -20,7 +20,8 @@ var builtinRules = map[string]struct{}{
 	"fqdn": {}, "datetime": {}, "e164": {}, "semver": {}, "hexcolor": {},
 	"lowercase": {}, "uppercase": {}, "excludes": {}, "regexp": {}, "unique": {},
 	"eqfield": {}, "nefield": {}, "gtfield": {}, "gtefield": {}, "ltfield": {},
-	"ltefield": {},
+	"ltefield": {}, "ulid": {}, "base64": {}, "json": {}, "mac": {},
+	"timezone": {}, "multipleof": {}, "digits": {}, "before": {}, "after": {},
 }
 
 func readRules(tag reflect.StructTag) []rule {
@@ -80,6 +81,15 @@ const (
 	opLowercase
 	opUppercase
 	opRegexp
+	opULID
+	opBase64
+	opJSON
+	opMAC
+	opTimezone
+	opDigits
+	opMultipleOf
+	opBefore
+	opAfter
 )
 
 type boundKind uint8
@@ -108,6 +118,9 @@ type compiledRule struct {
 	options        []string
 	re             *regexp.Regexp
 	layout         string
+	when           time.Time
+	relative       bool
+	float32        bool
 	otherIndex     []int
 	otherSingleIdx int
 	otherDeref     int
@@ -217,6 +230,68 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 			"len": "must be exactly ", "gt": "must be greater than ", "lt": "must be less than ",
 		}
 		out.message = prefix[r.name] + r.arg + unit
+	case "multipleof":
+		var err error
+		switch k := base.Kind(); {
+		case base == durationT:
+			out.bKind = boundDuration
+			out.duration, err = time.ParseDuration(r.arg)
+			if err != nil || out.duration <= 0 {
+				return out, fmt.Errorf("multipleof needs a positive Go duration")
+			}
+		case k >= reflect.Int && k <= reflect.Int64:
+			out.bKind = boundInt
+			out.iBound, err = strconv.ParseInt(r.arg, 10, 64)
+			if err != nil || out.iBound <= 0 {
+				return out, fmt.Errorf("multipleof needs a positive integer for %v", t)
+			}
+		case k >= reflect.Uint && k <= reflect.Uintptr:
+			out.bKind = boundUint
+			out.uBound, err = strconv.ParseUint(r.arg, 10, 64)
+			if err != nil || out.uBound == 0 {
+				return out, fmt.Errorf("multipleof needs a positive integer for %v", t)
+			}
+		case k == reflect.Float32 || k == reflect.Float64:
+			out.bKind = boundFloat
+			out.float32 = k == reflect.Float32
+			out.number, err = strconv.ParseFloat(r.arg, 64)
+			if err != nil || !(out.number > 0) || math.IsInf(out.number, 0) {
+				return out, fmt.Errorf("multipleof needs a positive finite number")
+			}
+		default:
+			return out, fmt.Errorf("multipleof cannot be used with %v", t)
+		}
+		if out.bKind != boundFloat {
+			out.number, _ = strconv.ParseFloat(r.arg, 64)
+		}
+		out.op = opMultipleOf
+		out.message = "must be a multiple of " + r.arg
+	case "before", "after":
+		if base != timeT {
+			return out, fmt.Errorf("%s needs a time.Time field", r.name)
+		}
+		if rest, ok := strings.CutPrefix(r.arg, "now"); ok {
+			out.relative = true
+			if rest != "" {
+				offset, err := time.ParseDuration(rest)
+				if err != nil || rest[0] != '+' && rest[0] != '-' {
+					return out, fmt.Errorf("%s needs now, now+<duration>, now-<duration>, an RFC 3339 time, or a 2006-01-02 date", r.name)
+				}
+				out.duration = offset
+			}
+		} else if when, err := time.Parse(time.RFC3339, r.arg); err == nil {
+			out.when = when
+		} else if when, err := time.Parse(time.DateOnly, r.arg); err == nil {
+			out.when = when
+		} else {
+			return out, fmt.Errorf("%s needs now, now+<duration>, now-<duration>, an RFC 3339 time, or a 2006-01-02 date", r.name)
+		}
+		if r.name == "before" {
+			out.op = opBefore
+		} else {
+			out.op = opAfter
+		}
+		out.message = "must be " + r.name + " " + r.arg
 	case "unique":
 		if r.arg != "" {
 			return out, fmt.Errorf("%s takes no argument", r.name)
@@ -230,7 +305,8 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 		out.op = opUnique
 		out.message = "must contain unique items"
 	case "oneof", "email", "url", "uuid", "alpha", "alphanum", "numeric", "ascii", "startswith", "endswith", "contains",
-		"ip", "ipv4", "ipv6", "cidr", "hostname", "fqdn", "datetime", "e164", "semver", "hexcolor", "lowercase", "uppercase", "excludes", "regexp":
+		"ip", "ipv4", "ipv6", "cidr", "hostname", "fqdn", "datetime", "e164", "semver", "hexcolor", "lowercase", "uppercase", "excludes", "regexp",
+		"ulid", "base64", "json", "mac", "timezone", "digits":
 		if base.Kind() != reflect.String {
 			return out, fmt.Errorf("%s needs a string field", r.name)
 		}
@@ -273,6 +349,14 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 				out.layout = time.RFC3339
 			}
 			out.message = "must match datetime format " + r.arg
+		case "digits":
+			n, err := strconv.Atoi(r.arg)
+			if err != nil || n <= 0 {
+				return out, fmt.Errorf("digits needs a positive integer count")
+			}
+			out.op = opDigits
+			out.length = n
+			out.message = "must be exactly " + r.arg + " digits"
 		case "regexp":
 			if r.arg == "" {
 				return out, fmt.Errorf("regexp needs a pattern argument")
@@ -307,6 +391,11 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 				"hexcolor":  opHexcolor,
 				"lowercase": opLowercase,
 				"uppercase": opUppercase,
+				"ulid":      opULID,
+				"base64":    opBase64,
+				"json":      opJSON,
+				"mac":       opMAC,
+				"timezone":  opTimezone,
 			}
 			out.op = ops[r.name]
 			message := map[string]string{
@@ -328,6 +417,11 @@ func compileRuleWithParent(parentType reflect.Type, self Field, r rule, rules ma
 				"hexcolor":  "must be a valid hex color",
 				"lowercase": "must be lowercase",
 				"uppercase": "must be uppercase",
+				"ulid":      "must be a valid ULID",
+				"base64":    "must be valid base64",
+				"json":      "must be valid JSON",
+				"mac":       "must be a valid MAC address",
+				"timezone":  "must be a valid IANA time zone",
 			}
 			out.message = message[r.name]
 		}

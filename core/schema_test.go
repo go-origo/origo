@@ -333,3 +333,51 @@ func TestRegisteredSchemaClonesBounds(t *testing.T) {
 		*s.MinLength, *s.MaxLength, *s.MinItems, *s.MaxItems = 0, 0, 0, 0
 	}
 }
+
+func TestSchemaNewFormatRules(t *testing.T) {
+	type input struct {
+		ID    string        `json:"id" validate:"ulid"`
+		Blob  string        `json:"blob" validate:"base64"`
+		Raw   string        `json:"raw" validate:"json"`
+		PIN   string        `json:"pin" validate:"digits=06"`
+		Code  string        `json:"code" validate:"regexp=^9+$,digits=4"`
+		Price float64       `json:"price" validate:"multipleof=0.01"`
+		Count *int          `json:"count" validate:"multipleof=5"`
+		Slot  time.Duration `json:"slot" validate:"multipleof=15m"`
+		Due   time.Time     `json:"due" validate:"after=now,before=2030-01-01"`
+		Zone  string        `json:"zone" validate:"timezone"`
+		MAC   string        `json:"hw" validate:"mac"`
+	}
+	app := New(App{}, &testChannel{name: "cli"})
+	cmd := app.CLI("inspect").Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	requireBuild(t, app)
+	schemas := app.n.channelNames["cli"].(*testChannel).built.Schemas("#/$defs/")
+	view, _ := cmd.Info().For("cli")
+	p := schemas.Object(view.Fields).Properties
+	if p["id"].Pattern != `^[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}$` {
+		t.Fatalf("ulid schema = %#v", p["id"])
+	}
+	if p["blob"].ContentEncoding != "base64" || p["raw"].ContentMediaType != "application/json" {
+		t.Fatalf("blob = %#v, raw = %#v", p["blob"], p["raw"])
+	}
+	if p["pin"].Pattern != "^[0-9]{6}$" || p["code"].Pattern != "^9+$" {
+		t.Fatalf("pin = %q, code = %q", p["pin"].Pattern, p["code"].Pattern)
+	}
+	if p["price"].MultipleOf == nil || *p["price"].MultipleOf != 0.01 || p["count"].MultipleOf == nil || *p["count"].MultipleOf != 5 {
+		t.Fatalf("price = %#v, count = %#v", p["price"], p["count"])
+	}
+	if p["slot"].MultipleOf != nil || !strings.Contains(p["slot"].Description, "must be a multiple of 15m") {
+		t.Fatalf("slot = %#v", p["slot"])
+	}
+	if !strings.Contains(p["due"].Description, "must be after now") || !strings.Contains(p["due"].Description, "must be before 2030-01-01") {
+		t.Fatalf("due = %#v", p["due"])
+	}
+	if p["zone"].Format != "" || p["zone"].Pattern != "" || p["hw"].Format != "" {
+		t.Fatalf("zone = %#v, hw = %#v", p["zone"], p["hw"])
+	}
+	cp := cloneSchema(p["price"])
+	*cp.MultipleOf = 1
+	if *p["price"].MultipleOf != 0.01 {
+		t.Fatal("cloneSchema shares MultipleOf")
+	}
+}

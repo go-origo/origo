@@ -35,7 +35,7 @@ Origo takes its name from the Latin *origo*, meaning "origin" or "source". A com
 - **Compile once at `Build()`.** Origo inspects struct tags at startup to compile input binding, validation trees, resolver graphs, OpenAPI 3.1.0 documents, and MCP tool schemas ahead of requests.
 - **Seven transports, one handler.** Bind a single Go function to HTTP, CLI, MCP, WebSocket, gRPC, cron, and direct typed Go `Call`.
 - **Fail-closed defaults.** Unknown JSON keys fail decoding, `ext:"..."` fields come only from resolvers, undeclared errors map to `500`, and extensions enforce startup rules with `OnBuild`.
-- **41 built-in validation rules.** Recursive struct, slice, array, and pointer checks with custom `Rule[T]`, `InTransform`, and cross-field `Validate` hooks.
+- **50 built-in validation rules.** Recursive struct, slice, array, and pointer checks with custom `Rule[T]`, `InTransform`, and cross-field `Validate` hooks.
 - **Typed error categories.** Declare expected failures with `core.Err`..`core.Err8`; Origo maps them to HTTP status codes, RFC 9457 `application/problem+json`, gRPC status codes, and `core.ExitCode`.
 - **Composable extensions.** Embed `core.Core[App]` and `core.Ext[S]` to add chainable branch methods, cross-channel or per-channel middleware, `Before` hooks, `Decorate` singletons, and `Lazy[T]` resources.
 - **Built-in static analyzer.** [`origo-check`](cmd/origo-check) catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results.
@@ -142,7 +142,7 @@ flowchart LR
     MW["Middleware"]
     Bind["ext Resolvers & Decode"]
     Transform["InTransform"]
-    Validate["41 Rules & Validate()"]
+    Validate["50 Rules & Validate()"]
     Cmd["Typed Command"]
     Encode["Channel Output / Typed Error"]
   end

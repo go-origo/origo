@@ -80,6 +80,7 @@ type Schema struct {
 	Type                 string             `json:"type,omitzero"`
 	Format               string             `json:"format,omitzero"`
 	ContentMediaType     string             `json:"contentMediaType,omitzero"`
+	ContentEncoding      string             `json:"contentEncoding,omitzero"`
 	Description          string             `json:"description,omitzero"`
 	Example              string             `json:"example,omitzero"`
 	Examples             []any              `json:"examples,omitempty"`
@@ -94,6 +95,7 @@ type Schema struct {
 	Maximum              *float64           `json:"maximum,omitzero"`
 	ExclusiveMinimum     *float64           `json:"exclusiveMinimum,omitzero"`
 	ExclusiveMaximum     *float64           `json:"exclusiveMaximum,omitzero"`
+	MultipleOf           *float64           `json:"multipleOf,omitzero"`
 	MinLength            *int               `json:"minLength,omitzero"`
 	MaxLength            *int               `json:"maxLength,omitzero"`
 	MinItems             *int               `json:"minItems,omitzero"`

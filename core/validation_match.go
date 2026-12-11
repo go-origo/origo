@@ -2,6 +2,10 @@ package core
 
 import (
 	"cmp"
+	"encoding/base64"
+	"encoding/json/jsontext"
+	"math"
+	"net"
 	"net/mail"
 	"net/netip"
 	"net/url"
@@ -10,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -67,6 +72,86 @@ func isHexcolor(s string) bool {
 		}
 	}
 	return true
+}
+
+// isULID accepts the 26-character Crockford base32 form, case-insensitively,
+// whose first character keeps the 128-bit value in range.
+func isULID(s string) bool {
+	if len(s) != 26 || s[0] < '0' || s[0] > '7' {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i] | 0x20
+		switch {
+		case s[i] >= '0' && s[i] <= '9':
+		case c >= 'a' && c <= 'z' && c != 'i' && c != 'l' && c != 'o' && c != 'u':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// isBase64 accepts canonical padded standard base64. The decoder skips CR and
+// LF even in strict mode, so they are rejected here.
+func isBase64(s string) bool {
+	if s == "" || strings.ContainsAny(s, "\r\n") {
+		return false
+	}
+	_, err := base64.StdEncoding.Strict().DecodeString(s)
+	return err == nil
+}
+
+const maxCachedZones = 1024
+
+var (
+	knownZones     sync.Map
+	knownZoneCount atomic.Int32
+)
+
+// isTimezone loads IANA names through time.LoadLocation. Only names that
+// loaded are cached, and the cache is capped because case-insensitive
+// filesystems accept many spellings of one zone.
+func isTimezone(s string) bool {
+	if s == "" || s == "Local" {
+		return false
+	}
+	if _, ok := knownZones.Load(s); ok {
+		return true
+	}
+	if _, err := time.LoadLocation(s); err != nil {
+		return false
+	}
+	if knownZoneCount.Add(1) <= maxCachedZones {
+		knownZones.Store(s, struct{}{})
+	}
+	return true
+}
+
+func isMultipleOf(r *compiledRule, v reflect.Value) bool {
+	switch r.bKind {
+	case boundDuration:
+		return v.Int()%int64(r.duration) == 0
+	case boundInt:
+		return v.Int()%r.iBound == 0
+	case boundUint:
+		return v.Uint()%r.uBound == 0
+	}
+	f := v.Float()
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return false
+	}
+	q := f / r.number
+	if math.IsInf(q, 0) {
+		return false
+	}
+	// Decimal steps such as 0.1 have no exact binary form, so the quotient is
+	// compared with a tolerance scaled to the field's precision.
+	floor, rel := 1e-9, 1e-15
+	if r.float32 {
+		floor, rel = 1e-6, 5e-7
+	}
+	return math.Abs(q-math.Round(q)) <= math.Max(floor, rel*math.Abs(q))
 }
 
 func withinOp[T cmp.Ordered](op ruleOp, value, limit T) bool {
@@ -280,6 +365,21 @@ func (r *compiledRule) matches(v reflect.Value) bool {
 			seen[key] = struct{}{}
 		}
 		return true
+	case opMultipleOf:
+		return isMultipleOf(r, v)
+	case opBefore, opAfter:
+		t, ok := reflect.TypeAssert[time.Time](v)
+		if !ok {
+			return false
+		}
+		when := r.when
+		if r.relative {
+			when = time.Now().Add(r.duration)
+		}
+		if r.op == opBefore {
+			return t.Before(when)
+		}
+		return t.After(when)
 	}
 	s := v.String()
 	switch r.op {
@@ -340,6 +440,19 @@ func (r *compiledRule) matches(v reflect.Value) bool {
 		return s == strings.ToUpper(s)
 	case opRegexp:
 		return r.re.MatchString(s)
+	case opULID:
+		return isULID(s)
+	case opBase64:
+		return isBase64(s)
+	case opJSON:
+		return jsontext.Value(s).IsValid()
+	case opMAC:
+		_, err := net.ParseMAC(s)
+		return err == nil
+	case opTimezone:
+		return isTimezone(s)
+	case opDigits:
+		return len(s) == r.length && isNumeric(s)
 	}
 	return false
 }
