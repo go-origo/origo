@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
@@ -23,6 +24,10 @@ type endpoint struct {
 	body                  []core.Field
 	bodySet               *core.FieldSet
 	maxBody               int64
+	rawMaxBody            int64         // 0: the raw Handler reads the body unlimited
+	readTimeout           time.Duration // 0: the server's; NoTimeout: none
+	writeTimeout          time.Duration // 0: the server's; NoTimeout: none
+	undocumented          bool
 	status                int
 	errStatus             map[string]int
 	contentType           bool
@@ -44,11 +49,23 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	if !ok {
 		return nil, errors.New("the command has no HTTP view")
 	}
+	set, err := readSettings(cmd)
+	if err != nil {
+		return nil, err
+	}
+	ownLimit := set.maxBody > 0
+	if ownLimit {
+		maxBody = set.maxBody
+	}
 	method, path := cmd.Method("http"), cmd.Address("http")
 	e := &endpoint{
 		cmd: cmd, view: view, out: cmd.Output(), raw: cmd.RawHTTPHandler(channel.Key{}), maxBody: maxBody,
 		method: method, path: path, pattern: routePattern(method, path),
 	}
+	if ownLimit && e.raw != nil {
+		e.rawMaxBody = maxBody
+	}
+	e.readTimeout, e.writeTimeout, e.undocumented = set.readTimeout, set.writeTimeout, set.undocumented
 	pathPos := map[string]int{}
 	for seg := range strings.SplitSeq(e.path, "/") {
 		if name, _, ok := channel.PathParam(seg); ok {
@@ -162,6 +179,7 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.serveMatched(w, r, nil)
 		return
 	}
+	e.applyDeadlines(w)
 	r.Pattern = e.pattern
 	q := getRequest(e, w, r)
 	defer putRequest(q)
@@ -176,7 +194,11 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		hdrs := sink.snapshot()
 		applyResponseHeaders(w, hdrs)
 		ran, applied = true, len(hdrs)
-		e.raw.ServeHTTP(rw.wrap(), r.WithContext(ctx))
+		rr := r.WithContext(ctx)
+		if e.rawMaxBody > 0 && rr.Body != nil {
+			rr.Body = http.MaxBytesReader(rw, rr.Body, e.rawMaxBody)
+		}
+		e.raw.ServeHTTP(rw.wrap(), rr)
 	})
 	if err == nil || rw.wrote || rw.hijacked {
 		return // once the handler has answered, the status can't change
@@ -189,6 +211,7 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // serveMatched runs a typed endpoint with captures from the trie, if present.
 func (e *endpoint) serveMatched(w http.ResponseWriter, r *http.Request, fastParams []string) {
+	e.applyDeadlines(w)
 	r.Pattern = e.pattern
 	var req channel.Request
 	if e.needsReq {

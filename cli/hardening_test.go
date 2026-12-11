@@ -57,7 +57,7 @@ func TestAttachReportsEveryError(t *testing.T) {
 	if err == nil {
 		t.Fatal("Build() = nil")
 	}
-	for _, want := range []string{`"help" is reserved`, "cli.Confirm requires a string prompt", "the flag --help has two meanings"} {
+	for _, want := range []string{`"help" is reserved`, "cli.Confirm requires a string value", "the flag --help has two meanings"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Build() = %v, missing %q", err, want)
 		}

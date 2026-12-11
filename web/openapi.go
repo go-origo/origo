@@ -22,6 +22,9 @@ func validateOpenAPIPaths(endpoints []*endpoint) error {
 	var errs []error
 	at := make(map[[2]string]string, len(endpoints))
 	for _, e := range endpoints {
+		if e.undocumented {
+			continue
+		}
 		path, method := specPath(e.path), strings.ToLower(e.method)
 		if prev, dup := at[[2]string{path, method}]; dup { // such as {key} and {key...}
 			errs = append(errs, fmt.Errorf("%s: %s %s is also documented at %s", e.cmd.At, e.method, path, prev))
@@ -33,6 +36,7 @@ func validateOpenAPIPaths(endpoints []*endpoint) error {
 }
 
 func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) {
+	endpoints = slices.DeleteFunc(slices.Clone(endpoints), func(e *endpoint) bool { return e.undocumented })
 	if err := validateOpenAPIPaths(endpoints); err != nil {
 		return nil, err
 	}
