@@ -44,10 +44,11 @@ type (
 		Tools []toolInfo `json:"tools"`
 	}
 	toolInfo struct {
-		Name         string       `json:"name"`
-		Description  string       `json:"description,omitzero"`
-		InputSchema  *core.Schema `json:"inputSchema"`
-		OutputSchema *core.Schema `json:"outputSchema,omitzero"`
+		Name         string           `json:"name"`
+		Description  string           `json:"description,omitzero"`
+		InputSchema  *core.Schema     `json:"inputSchema"`
+		OutputSchema *core.Schema     `json:"outputSchema,omitzero"`
+		Annotations  *ToolAnnotations `json:"annotations,omitzero"`
 	}
 	toolResult struct {
 		IsError           bool           `json:"isError"`

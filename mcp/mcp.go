@@ -199,6 +199,10 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		if typ != nil && typ.Kind() == reflect.Pointer {
 			outputSchema = nil
 		}
+		annotations, err := readAnnotations(cmd)
+		if err != nil {
+			return fmt.Errorf("%s: %w", cmd.At, err)
+		}
 		s.tools[t.name] = t
 		desc := strings.TrimSpace(cmd.Doc.Summary + "\n\n" + cmd.Doc.Description)
 		infos = append(infos, toolInfo{
@@ -206,6 +210,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			Description:  desc,
 			InputSchema:  t.schema,
 			OutputSchema: outputSchema,
+			Annotations:  annotations,
 		})
 	}
 	slices.SortFunc(infos, func(a, b toolInfo) int { return strings.Compare(a.Name, b.Name) })
