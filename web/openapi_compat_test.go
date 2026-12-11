@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -119,7 +120,7 @@ func buildCompatApp() *core.App {
 		})
 
 	app.HTTP("POST /tenants/{tenant}/accounts").
-		Doc(core.Doc{Summary: "Create account", Description: "Creates an account", OperationID: "createAccount"}).
+		Doc(core.Doc{Summary: "Create account", Description: "Creates an account", OperationID: "createAccount", Tags: []string{"accounts", "tenants"}}).
 		Command(func(context.Context, compatCreateIn) (compatCreateOut, core.Err3[compatNotFound, compatConflict, compatCustomStatus]) {
 			return compatCreateOut{}, nil
 		})
@@ -206,6 +207,14 @@ func TestOpenAPI310CompatAndCodegenReadiness(t *testing.T) {
 	}
 	if _, ok := paths["/assets/{path}"]; !ok {
 		t.Fatalf("expected wildcard path normalized to /assets/{path}, got %v", paths)
+	}
+
+	create := paths["/tenants/{tenant}/accounts"].(map[string]any)["post"].(map[string]any)
+	if got := fmt.Sprint(create["tags"]); got != "[accounts tenants]" {
+		t.Fatalf("createAccount tags = %s, want [accounts tenants]", got)
+	}
+	if _, ok := paths["/health"].(map[string]any)["get"].(map[string]any)["tags"]; ok {
+		t.Fatal("untagged operation has tags")
 	}
 
 	seenOpIDs := map[string]bool{}

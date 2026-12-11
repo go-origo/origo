@@ -35,7 +35,15 @@ type (
 )
 
 // Doc describes a command.
-type Doc struct{ Summary, Description, OperationID string }
+type Doc struct {
+	Summary, Description, OperationID string
+	// Tags group the command in OpenAPI, where client generators split code by tag.
+	Tags []string
+}
+
+func (d Doc) isZero() bool {
+	return d.Summary == "" && d.Description == "" && d.OperationID == "" && len(d.Tags) == 0
+}
 
 // Channel is HTTP, CLI or MCP. Only origo can write one.
 type Channel interface {
@@ -351,9 +359,19 @@ func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method) }
 // Doc describes the command.
 func (e *Ext[S]) Doc(d Doc) *S {
 	x := e.open()
-	if !x.n.closed {
-		x.n.doc = d
+	if x.n.closed {
+		return x.self
 	}
+	for i, tag := range d.Tags {
+		if strings.TrimSpace(tag) == "" {
+			x.n.fail("Doc tag %d is empty", i)
+		} else if slices.Contains(d.Tags[:i], tag) {
+			x.n.fail("Doc tag %q is repeated", tag)
+		}
+	}
+	// The caller keeps the slice; a later change to it must not reach the built command.
+	d.Tags = slices.Clone(d.Tags)
+	x.n.doc = d
 	return x.self
 }
 
@@ -410,7 +428,7 @@ func (e *Ext[S]) Branch() *S {
 			x.n.fail("%s(%q) isn't a prefix such as %s", strings.ToUpper(ch), a, examples[ch])
 		}
 	}
-	if x.n.doc != (Doc{}) {
+	if !x.n.doc.isZero() {
 		x.n.fail("Doc is only for a command")
 	}
 	b := &node{shared: x.n.shared, parent: x.n, at: x.n.at}
