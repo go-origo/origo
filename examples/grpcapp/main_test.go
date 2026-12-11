@@ -7,11 +7,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/go-origo/origo/cli"
-	"github.com/go-origo/origo/internal/origotest"
 	"net"
 	"testing"
 	"time"
+
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/internal/origotest"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
