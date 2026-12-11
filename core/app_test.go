@@ -492,3 +492,25 @@ func TestBuildTrimsBuildOnlyState(t *testing.T) {
 		t.Fatalf("Schemas after Build = %+v", schema)
 	}
 }
+
+func TestDocTags(t *testing.T) {
+	tags := []string{"todos", "admin"}
+	app := New(App{})
+	app.Doc(Doc{Summary: "List", Tags: tags}).Command(emptyCommand)
+	tags[0] = "changed"
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+	if got := app.Commands()[0].Doc.Tags; !slices.Equal(got, []string{"todos", "admin"}) {
+		t.Fatalf("Tags = %v, want [todos admin]", got)
+	}
+
+	bad := New(App{})
+	bad.Doc(Doc{Tags: []string{"todos", " "}}).CLI("empty").Command(emptyCommand)
+	bad.Doc(Doc{Tags: []string{"todos", "todos"}}).CLI("repeated").Command(emptyCommand)
+	bad.Doc(Doc{Tags: []string{"todos"}}).Branch().CLI("branch").Command(emptyCommand)
+	err := bad.Build()
+	for _, want := range []string{"app_test.go:", `Doc tag 1 is empty`, `Doc tag "todos" is repeated`, "Doc is only for a command"} {
+		requireError(t, err, want)
+	}
+}

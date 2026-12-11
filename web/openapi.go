@@ -77,6 +77,7 @@ func (e *endpoint) operation(s *core.Schemas) *openapi.Operation {
 		Summary:     e.cmd.Doc.Summary,
 		Description: e.cmd.Doc.Description,
 		OperationID: e.cmd.Doc.OperationID,
+		Tags:        slices.Clone(e.cmd.Doc.Tags),
 		Responses:   map[string]*openapi.Response{},
 	}
 	for _, p := range e.params {
