@@ -6,19 +6,19 @@ Status of **`origo` v0.x**.
 
 ### Todo
 
-- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity.
-- **Per-command timeout**: `.Timeout(d)` on a chain that cancels the command context and returns `CategoryTimeout` on every channel.
-- **Presence-aware input (`core.Opt[T]`)**: Distinguishes an absent field from a zero value (for PATCH-style updates), emitted as a non-required schema property.
-- **Per-command body limit**: Override `web.Config.MaxBodyBytes` for a single command.
+Ordered by implementation effort, quickest first.
+
 - **Command listing**: A built-in `<app> commands [--json]` listing every command and its per-channel bindings from `core.Built`.
-- **More validation rules**: `ulid`, `base64`, `json`, `mac`, `timezone`, `multipleof`, `digits`, and date bounds (`before`/`after`), compiled at build time.
+- **Per-command body limit**: Override `web.Config.MaxBodyBytes` for a single command. Decide first how a chain carries transport-specific settings without `core` importing `web`.
+- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity. Ecosystem module fakes build on it.
+- **Presence-aware input (`core.Opt[T]`)**: Distinguishes an absent field from a zero value (for PATCH-style updates), emitted as a non-required schema property. Touches decoding on every channel.
 - **Streaming commands**: A `core.Stream[T]` command shape for gRPC server streaming, WebSocket server push, and MCP SSE response streams.
 
 ### Needs design
 
-- **Rate limiting**: Transport-agnostic middleware returning `CategoryLimited`, keyed by a resolver and backed by an in-memory stdlib token bucket.
+- **Rate limiting**: Transport-agnostic middleware returning `CategoryLimited`, keyed by a resolver and backed by an in-memory stdlib token bucket. Likely ships as the memory driver of the `origo/cache` rate limiter instead of a separate core feature.
 - **Validation labels and messages**: A `label:"..."` tag (and custom messages) for human-readable field names in errors, consistent with per-channel field remapping.
-- **Clock in context**: A `Now(ctx)` clock with freeze/travel helpers in the testing package so `cron` schedules and time-dependent commands can be tested without waiting.
+- **Clock in context**: A `Now(ctx)` clock with freeze/travel helpers in the testing package so `cron` schedules, `before=now`/`after=now` rules, and time-dependent commands can be tested without waiting. Comes after `origotest`.
 
 ## Ecosystem Modules
 
@@ -50,11 +50,14 @@ Application-level packages inspired by Laravel (and its Go ports such as Goravel
 
 ### Suggested order
 
-1. `hash` → `database` → `cache` (+ rate limiter)
-2. `session` → `auth` (core guards + gates/policies)
-3. `queue` → `mail` → `drive`
-4. `auth/social`, `auth/passkeys`, `auth/twofactor`
-5. `notifications`, `utils` (as needs appear)
+Start after `origotest`, so every module's fake targets it from day one. `hash` goes first because it is small and also sets up the nested-module layout, `Justfile`, and CI that later modules reuse.
+
+1. `hash` → `cache` (memory driver + rate limiter) → `database`
+2. `session` → `mail` (SMTP + fake)
+3. `queue` (needs `database`) → `drive`
+4. `auth` (core guards + gates/policies)
+5. `auth/social`, `auth/passkeys`, `auth/twofactor`
+6. `notifications`, `utils` (as needs appear)
 
 ## Open Architectural Questions
 
