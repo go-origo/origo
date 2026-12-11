@@ -79,12 +79,12 @@ func echoApp(cfg Config) (*testApp, *Server) {
 	return app, s
 }
 
-func connect(t *testing.T, app *testApp, s *Server) *grpc.ClientConn {
+func connect(t *testing.T, app interface{ Build() error }, s *Server) *grpc.ClientConn {
 	t.Helper()
 	return connectWithCredentials(t, app, s, insecure.NewCredentials())
 }
 
-func connectWithCredentials(t *testing.T, app *testApp, s *Server, creds credentials.TransportCredentials, opts ...grpc.DialOption) *grpc.ClientConn {
+func connectWithCredentials(t *testing.T, app interface{ Build() error }, s *Server, creds credentials.TransportCredentials, opts ...grpc.DialOption) *grpc.ClientConn {
 	t.Helper()
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
