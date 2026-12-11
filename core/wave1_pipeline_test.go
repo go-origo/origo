@@ -21,7 +21,7 @@ func TestTextFloatsRejectNonfinite(t *testing.T) {
 		Small float32 `json:"small"`
 		Large float64 `json:"large"`
 	}
-	app := New(App{}, &testChannel{name: "cli"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "cli"})
 	cmd := app.CLI("numbers").Command(func(_ context.Context, in input) (string, NoErrors) {
 		return fmt.Sprint(in.Small, " ", in.Large), nil
 	})
@@ -53,7 +53,7 @@ func TestBuiltinDecorationsAllowClientFields(t *testing.T) {
 		Server  string `ext:"version"`
 		Limit   int    `ext:"max"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Decorate("version", "1.0")
 	app.Decorate("max", 10)
 	cmd := app.Command(func(_ context.Context, in input) (string, NoErrors) {
@@ -69,7 +69,7 @@ func TestBuiltinDecorationsAllowClientFields(t *testing.T) {
 	type pointerInput struct {
 		User *user `json:"user"`
 	}
-	secured := New(App{})
+	secured := New(channel.Key{}, App{})
 	secured.Decorate("user", &user{})
 	secured.Command(func(context.Context, pointerInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireError(t, secured.Build(), "only a resolver can give it")
@@ -99,7 +99,7 @@ type safeApp struct {
 }
 
 func TestExtensionCopySafetyAndCallerFrames(t *testing.T) {
-	app := New(lockedApp{})
+	app := New(channel.Key{}, lockedApp{})
 	err := app.Build()
 	requireError(t, err, "LockedExtension contains State (once (sync.Once)) by value")
 	requireError(t, err, "wave1_pipeline_test.go:")
@@ -113,7 +113,7 @@ func TestExtensionCopySafetyAndCallerFrames(t *testing.T) {
 		}
 	}
 
-	safe := New(safeApp{})
+	safe := New(channel.Key{}, safeApp{})
 	requireBuild(t, safe)
 	for _, fn := range []any{(*SafeExtension).pointerMethod, SafeExtension.valueMethod} {
 		name := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
@@ -132,7 +132,7 @@ func TestExtensionCopySafetyAndCallerFrames(t *testing.T) {
 }
 
 func TestRegistrationConflictsIdentifyPreviousSite(t *testing.T) {
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	rule := func(string, string) error { return nil }
 	_, _, line, _ := runtime.Caller(0)
 	app.Rule("duplicate", rule)
@@ -148,7 +148,7 @@ func TestRegistrationConflictsIdentifyPreviousSite(t *testing.T) {
 }
 
 func TestBuildPanicIncludesStackAndKeepsInfoIdentity(t *testing.T) {
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	cmd := app.Command(emptyCommand)
 	var seen *Info
 	app.OnBuild(func(info *Info) error {
@@ -160,7 +160,7 @@ func TestBuildPanicIncludesStackAndKeepsInfoIdentity(t *testing.T) {
 		t.Fatal("command Info changed identity")
 	}
 
-	failed := New(App{})
+	failed := New(channel.Key{}, App{})
 	failed.Command(emptyCommand)
 	failed.OnBuild(func(*Info) error { panic("build hook failed") })
 	err := failed.Build()
@@ -179,7 +179,7 @@ func TestChannelErrorReservations(t *testing.T) {
 			t.Errorf("%q is available to user failures", code)
 		}
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Command(func(context.Context, NoInput) (NoOutput, Err[grpcTaggedFailure]) { return NoOutput{}, nil })
 	requireError(t, app.Build(), `grpc:"field=2"`)
 }
@@ -194,7 +194,7 @@ func TestNestedInvalidInputIsPrivate(t *testing.T) {
 	type invalidInput struct {
 		Name string `json:"name" validate:"required"`
 	}
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	inner := app.HTTP("POST /inner").Command(func(context.Context, invalidInput) (NoOutput, NoErrors) {
 		return NoOutput{}, nil
 	})
@@ -231,7 +231,7 @@ func TestCheckEmptyAfterMiddlewareAndResolvers(t *testing.T) {
 	}
 	var order []string
 	var denied bool
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	app.Resolver("auth", func(context.Context, NoInput) (int, NoErrors) {
 		order = append(order, "resolver")
 		return 1, nil
@@ -271,7 +271,7 @@ func TestCheckEmptyAfterMiddlewareAndResolvers(t *testing.T) {
 }
 
 func TestNestedCallCannotWriteOuterResponseHeaders(t *testing.T) {
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	inner := app.Command(func(ctx context.Context, _ NoInput) (NoOutput, NoErrors) {
 		SetResponseHeader(ctx, "X-Nested", "1")
 		return NoOutput{}, nil
@@ -294,7 +294,7 @@ func TestNestedCallCannotWriteOuterResponseHeaders(t *testing.T) {
 func TestAbortHandlerPanicPassesThroughPipeline(t *testing.T) {
 	for _, useMiddleware := range []bool{false, true} {
 		t.Run(fmt.Sprint("middleware=", useMiddleware), func(t *testing.T) {
-			app := New(App{}, &testChannel{name: "http"})
+			app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 			chain := app.HTTP("GET /")
 			if useMiddleware {
 				chain = chain.With(passThrough)

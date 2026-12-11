@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
@@ -17,7 +18,7 @@ import (
 func newListingApp(t *testing.T) (*core.App, *bytes.Buffer) {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}), web.New(web.Config{}), mcp.New(mcp.Config{}))
+	app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: buf}), web.New(web.Config{}), mcp.New(mcp.Config{}))
 	noop := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 	app.HTTP("POST /todos").CLI("todo create").MCP("todo_create").
 		Doc(core.Doc{Summary: "Create a todo\twith\nnewlines"}).Command(noop)
@@ -75,7 +76,7 @@ func TestCommandsJSON(t *testing.T) {
 
 func TestCommandsWithNoReachableCommands(t *testing.T) {
 	buf := &bytes.Buffer{}
-	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
+	app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: buf}))
 	app.Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	if err := app.Exec(t.Context(), "commands", "--json"); err != nil {
 		t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func BenchmarkScheduleNext(b *testing.B) {
@@ -24,7 +25,7 @@ func BenchmarkScheduleNext(b *testing.B) {
 }
 
 func BenchmarkTrigger(b *testing.B) {
-	app := core.New(core.App{}, cron.New(cron.Config{}))
+	app := core.New(channel.Key{}, core.App{}, cron.New(cron.Config{}))
 	cmd := app.Cron("@daily").Command(emptyCmd)
 	if err := app.Build(); err != nil {
 		b.Fatal(err)

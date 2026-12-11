@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
@@ -38,7 +39,7 @@ func runTogether(count int, run func(int)) {
 }
 
 func TestConcurrentBuild(t *testing.T) {
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	cmd := app.HTTP("GET /status").Command(compileVersion)
 	var builds atomic.Int32
 	app.OnBuild(func(*core.Info) error {
@@ -126,7 +127,7 @@ type concurrentResponse struct {
 func TestConcurrentTransportCalls(t *testing.T) {
 	const count = 240
 	ctx := t.Context()
-	app := core.New(core.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp", RequireInitialize: true}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp", RequireInitialize: true}))
 	calls := make(map[string]*atomic.Int32, count)
 	for i := range count {
 		calls[fmt.Sprintf("user-%d", i)] = new(atomic.Int32)
@@ -225,7 +226,7 @@ func TestConcurrentTransportCalls(t *testing.T) {
 }
 
 func TestConcurrentMiddlewareRetries(t *testing.T) {
-	app := core.New(core.App{})
+	app := core.New(channel.Key{}, core.App{})
 	type attemptKey struct{}
 	type attempt struct {
 		entered, release chan struct{}
@@ -281,7 +282,7 @@ func TestConcurrentMiddlewareRetries(t *testing.T) {
 }
 
 func TestConcurrentNestedCallsWithInput(t *testing.T) {
-	app := core.New(core.App{})
+	app := core.New(channel.Key{}, core.App{})
 	type scopeInput struct {
 		Scope string `json:"scope"`
 	}
@@ -326,7 +327,7 @@ func TestConcurrentNestedCallsWithInput(t *testing.T) {
 }
 
 func TestMiddlewareEarlyReturnAndPostReturnNext(t *testing.T) {
-	app := core.New(core.App{})
+	app := core.New(channel.Key{}, core.App{})
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	bgDone := make(chan error, 1)

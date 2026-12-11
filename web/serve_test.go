@@ -153,7 +153,7 @@ func TestServeListenError(t *testing.T) {
 func TestExecServes(t *testing.T) {
 	ready := make(chan string, 1)
 	srv := New(Config{Addr: "127.0.0.1:0", OnReady: func(addr string) { ready <- addr }})
-	app := core.New(API{}, srv)
+	app := core.New(channel.Key{}, API{}, srv)
 	app.HTTP("GET /ping").Command(ok)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

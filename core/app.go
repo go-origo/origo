@@ -109,7 +109,10 @@ type node struct {
 
 // New configures an app and its channels. S must be a struct that embeds
 // Core[S] by value. For a non-struct S, New returns nil.
-func New[S any](app S, channels ...Channel) *S {
+//
+// Applications call origo.New, which builds the channels from one origo.Config.
+// The Key keeps New first-party, so channels are never passed one by one.
+func New[S any](_ channel.Key, app S, channels ...Channel) *S {
 	n := &node{shared: &shared{
 		channelNames: map[string]Channel{},
 		resolvers:    map[resolverKey]*resolver{},

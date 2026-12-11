@@ -50,7 +50,7 @@ func noop(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 func newApp(t testing.TB, cfg mcp.Config) (*core.App, *mcp.Server) {
 	t.Helper()
 	srv := mcp.New(cfg)
-	app := core.New(core.App{}, srv)
+	app := core.New(channel.Key{}, core.App{}, srv)
 	app.MCP("zeta_noop").Command(noop)
 	app.MCP("echo").Doc(core.Doc{Summary: "Say hello"}).Command(echo)
 	app.MCP("missing").Command(missing)
@@ -366,7 +366,7 @@ func TestJSONRPCErrors(t *testing.T) {
 
 func TestResolverRunsBeforeArguments(t *testing.T) {
 	srv := mcp.New(mcp.Config{})
-	app := core.New(core.App{}, srv)
+	app := core.New(channel.Key{}, core.App{}, srv)
 	app.Resolver("auth", func(_ context.Context, in struct {
 		Token string `mcp:"header=Authorization"`
 	}) (authedUser, core.Err[authDenied]) {
@@ -428,7 +428,7 @@ func TestNoInputArguments(t *testing.T) {
 
 func TestAttachTwice(t *testing.T) {
 	_, srv := newApp(t, mcp.Config{})
-	if err := core.New(core.App{}, srv).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
+	if err := core.New(channel.Key{}, core.App{}, srv).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
 		t.Fatalf("second Build = %v", err)
 	}
 }

@@ -62,5 +62,5 @@ Start after `origotest`, so every module's fake targets it from day one. `hash` 
 
 ## Open Architectural Questions
 
-1. **Typed channels on `App` vs `core.New(...)`**: Today channels pass into `core.New(app, channels...)`. Revisit only if Go's type system or production usage makes compile-time channel gating worth the extra boilerplate and loss of runtime channel flexibility. `origo.Config` now centralizes channel setup (one nil-able field per channel) on top of `core.New`; binding a command to a channel the config leaves out still fails at `Build()` rather than at compile time.
+1. **Compile-time channel gating**: Channels are configured only through `origo.Config` (`core.New` is sealed with `channel.Key`). Binding a command to a channel the config leaves out fails at `Build()`, not at compile time. Revisit only if Go's type system makes compile-time gating worth the extra boilerplate.
 2. **Upstream Go 1.27 `Result[L]` issue tracking**: Submit the standalone reproducer in [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md) upstream and verify across subsequent Go toolchain releases before removing the `out, err := ...` guard.

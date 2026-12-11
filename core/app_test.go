@@ -95,7 +95,7 @@ func TestBuildLifecycle(t *testing.T) {
 			return nil
 		},
 	}
-	app := New(App{}, web, mcp)
+	app := New(channel.Key{}, App{}, web, mcp)
 	app.OnOpenAPI(func(d *openapi.Document) { d.Info.Title = "hooks" })
 	cmd := app.HTTP("GET /health").Command(emptyCommand)
 	app.MCP("ping").Command(emptyCommand)
@@ -123,7 +123,7 @@ func TestBuildLifecycle(t *testing.T) {
 }
 
 func TestBuildPublication(t *testing.T) {
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	cmd := app.Command(emptyCommand)
 	start, finish := make(chan struct{}), make(chan struct{})
 	app.OnBuild(func(*Info) error {
@@ -186,7 +186,7 @@ type extendedApp struct {
 
 func TestBuildDuringSetupAndChain(t *testing.T) {
 	var setupErr, chainErr error
-	app := New(extendedApp{SetupExtension: SetupExtension[extendedApp]{buildErr: &setupErr}})
+	app := New(channel.Key{}, extendedApp{SetupExtension: SetupExtension[extendedApp]{buildErr: &setupErr}})
 	app.Chain(func(chain *App) {
 		chainErr = chain.Build()
 		chain.With(passThrough)
@@ -205,12 +205,12 @@ type badExtensionApp struct {
 type namedCoreApp struct{ Named Core[namedCoreApp] }
 
 func TestNewValidation(t *testing.T) {
-	if New(1) != nil || New((*App)(nil)) != nil {
+	if New(channel.Key{}, 1) != nil || New(channel.Key{}, (*App)(nil)) != nil {
 		t.Fatal("New accepted a non-struct app")
 	}
-	requireError(t, New(namedCoreApp{}).Named.Build(), "anonymously embed")
+	requireError(t, New(channel.Key{}, namedCoreApp{}).Named.Build(), "anonymously embed")
 	config := badExtensionApp{hidden: 1}
-	app := New(config, (*testChannel)(nil), &testChannel{name: "cli"}, &testChannel{name: "cli"})
+	app := New(channel.Key{}, config, (*testChannel)(nil), &testChannel{name: "cli"}, &testChannel{name: "cli"})
 	if app.hidden != config.hidden {
 		t.Fatal("configuration changed")
 	}
@@ -222,7 +222,7 @@ func TestNewValidation(t *testing.T) {
 
 func TestBuildRejectsRegistrationsBeforeHooks(t *testing.T) {
 	attached := false
-	app := New(App{}, &testChannel{name: "http", attach: func(*Built) error { attached = true; return nil }})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http", attach: func(*Built) error { attached = true; return nil }})
 	var nilMiddleware func(context.Context, NoInput, Next) NoErrors
 	var nilCommand func(context.Context, NoInput) (NoOutput, NoErrors)
 	app.With(nilMiddleware).Command(emptyCommand)
@@ -254,7 +254,7 @@ func TestBuildRejectsRegistrationsBeforeHooks(t *testing.T) {
 }
 
 func TestBuildChainValidation(t *testing.T) {
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	app.Doc(Doc{})
 	app.WithHTTP(passThrough).CLI("absent").Command(emptyCommand)
 	app.WithMCP(passThrough).Command(emptyCommand)
@@ -271,7 +271,7 @@ func TestBuildChainValidation(t *testing.T) {
 }
 
 func TestBuildHooksMustPassBeforeAttach(t *testing.T) {
-	app := New(App{}, &testChannel{name: "http", attach: func(*Built) error {
+	app := New(channel.Key{}, App{}, &testChannel{name: "http", attach: func(*Built) error {
 		t.Error("channel attached after a failed hook")
 		return nil
 	}})
@@ -287,7 +287,7 @@ func TestHTTPViewsAndPrefixes(t *testing.T) {
 	type input struct {
 		ID int `json:"id" http:"path=key"`
 	}
-	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"})
 	base := app.HTTP("/v1").CLI("v1").Set("owner", "base").Branch()
 	nested := base.HTTP("/things").Branch()
 	nested.HTTP("HEAD /{key}").CLI("get").Set("owner", "head").Command(func(_ context.Context, in input) (int, NoErrors) {
@@ -329,7 +329,7 @@ func TestHTTPPlanRejections(t *testing.T) {
 	type path struct {
 		ID int `json:"id" http:"path"`
 	}
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	for _, method := range []string{"GET", "DELETE", "HEAD", "OPTIONS"} {
 		app.HTTP(method + " /items").Command(func(context.Context, body) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	}
@@ -345,7 +345,7 @@ func TestWSAndGRPCAddresses(t *testing.T) {
 		ID int `json:"id" grpc:"field=1"`
 	}
 	cmd := func(context.Context, in) (NoOutput, NoErrors) { return NoOutput{}, nil }
-	app := New(App{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
 	todos := app.WS("todo").GRPC("todo.v1.Todos").Branch()
 	c := todos.WS("get").GRPC("Get").Command(cmd)
 	app.WS("ping").GRPC("health.v1.Health/Check").Command(cmd)
@@ -375,7 +375,7 @@ func TestWSAndGRPCBuildErrors(t *testing.T) {
 			})
 		},
 	} {
-		app := New(App{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"}, &testChannel{name: "http"})
+		app := New(channel.Key{}, App{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"}, &testChannel{name: "http"})
 		f(app)
 		if err := app.Build(); err == nil {
 			t.Errorf("%s: Build succeeded, want error", name)
@@ -388,7 +388,7 @@ func TestWSAndGRPCWithExtensions(t *testing.T) {
 		Core[extApp]
 		OtherExtension[extApp]
 	}
-	app := New(extApp{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
+	app := New(channel.Key{}, extApp{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
 	app.WS("x").GRPC("x.v1.X/Y").WithWS(passThrough).WithGRPC(passThrough).Command(emptyCommand)
 	requireBuild(t, app)
 }
@@ -461,7 +461,7 @@ func TestAddressValidatorParity(t *testing.T) {
 
 func TestBuildTrimsBuildOnlyState(t *testing.T) {
 	httpCh := &testChannel{name: "http"}
-	app := New(App{}, httpCh)
+	app := New(channel.Key{}, App{}, httpCh)
 	app.Type[time.Duration](Schema{Type: "string", Format: "duration"})
 	app.Rule("nonempty", func(s string, _ string) error {
 		if s == "" {
@@ -495,7 +495,7 @@ func TestBuildTrimsBuildOnlyState(t *testing.T) {
 
 func TestDocTags(t *testing.T) {
 	tags := []string{"todos", "admin"}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Doc(Doc{Summary: "List", Tags: tags}).Command(emptyCommand)
 	tags[0] = "changed"
 	if err := app.Build(); err != nil {
@@ -505,7 +505,7 @@ func TestDocTags(t *testing.T) {
 		t.Fatalf("Tags = %v, want [todos admin]", got)
 	}
 
-	bad := New(App{})
+	bad := New(channel.Key{}, App{})
 	bad.Doc(Doc{Tags: []string{"todos", " "}}).CLI("empty").Command(emptyCommand)
 	bad.Doc(Doc{Tags: []string{"todos", "todos"}}).CLI("repeated").Command(emptyCommand)
 	bad.Doc(Doc{Tags: []string{"todos"}}).Branch().CLI("branch").Command(emptyCommand)

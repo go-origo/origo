@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Server, http.Handler, *time.Time) {
@@ -17,7 +18,7 @@ func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Serve
 	srv := New(Config{SessionTTL: ttl})
 	srv.maxSessions = capLimit
 	srv.now = func() time.Time { return now }
-	app := core.New(core.App{}, srv)
+	app := core.New(channel.Key{}, core.App{}, srv)
 	app.MCP("ping_cmd").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 		return "ok", nil
 	})

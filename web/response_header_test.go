@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
 
@@ -58,7 +59,7 @@ func TestResponseHeaderSuccess200And201(t *testing.T) {
 		OK     bool `result:"*"`
 	}
 
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	app.Resolver("user", func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
 		core.SetResponseHeader(ctx, "X-User", "alice")
 		return "alice", nil
@@ -133,7 +134,7 @@ func TestResponseHeaderOverridePrecedence(t *testing.T) {
 		Body string `result:"*"`
 	}
 
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	mw := app.WithHTTP(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		core.SetResponseHeader(ctx, "X-Version", "mw-v1")
 		core.AddResponseHeader(ctx, "X-Single", "mw-a")
@@ -204,7 +205,7 @@ func TestResponseHeaderOnDeclaredErrors401And404(t *testing.T) {
 		Token string `http:"header=Authorization"`
 	}
 
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	authed := app.WithHTTP(func(ctx context.Context, in authIn, next core.Next) core.Err[rhAuthErr] {
 		core.SetResponseHeader(ctx, "Content-Type", "text/plain")
 		core.AddResponseHeader(ctx, "X-Err-List", "mw")
@@ -284,7 +285,7 @@ func TestResponseHeaderOnRawHandler(t *testing.T) {
 		Deny string `http:"header=X-Deny"`
 	}
 
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	app.WithHTTP(func(ctx context.Context, in authIn, next core.Next) core.Err[rhAuthErr] {
 		core.SetResponseHeader(ctx, "X-MW", "ok")
 		core.AddResponseHeader(ctx, "X-Multi", "a")
@@ -334,7 +335,7 @@ func TestResponseHeaderOnRawHandler(t *testing.T) {
 }
 
 func TestResponseHeaderInvalidAndCRLFIgnoredSafely(t *testing.T) {
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	app.WithHTTP(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		core.SetResponseHeader(ctx, "Bad\r\nName", "val")
 		core.AddResponseHeader(ctx, "Bad Name", "val")
@@ -376,7 +377,7 @@ func TestResponseHeaderConcurrentSafety(t *testing.T) {
 		ID string `json:"id" http:"path=id"`
 	}
 
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	mw := app.WithHTTP(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		core.SetResponseHeader(ctx, "X-Layer", "mw")
 		return next(ctx)
@@ -449,7 +450,7 @@ func TestResponseHeaderOnErrorReplies(t *testing.T) {
 		Mode string `json:"mode" http:"query=mode"`
 		N    int    `json:"n" http:"query=n"`
 	}
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	app.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 		core.SetResponseHeader(ctx, "X-Request-Id", "r-1")
 		core.SetResponseHeader(ctx, "Retry-After", "999")
@@ -500,7 +501,7 @@ func TestResponseHeaderPointerZero(t *testing.T) {
 		Unset    *int   `http:"header=X-Unset"`
 		Body     string `result:"*"`
 	}
-	app := core.New(core.App{}, web.New(web.Config{}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /zero").Command(func(context.Context, core.NoInput) (out, core.NoErrors) {
 		zero, no := 0, false
 		return out{CountPtr: &zero, FlagPtr: &no, Body: "ok"}, nil

@@ -20,7 +20,7 @@ func listTools(t *testing.T, register func(*core.App)) map[string]json.RawMessag
 	t.Helper()
 	var out bytes.Buffer
 	srv := mcp.New(mcp.Config{In: strings.NewReader(listReq + "\n"), Out: &out})
-	app := core.New(core.App{}, srv)
+	app := core.New(channel.Key{}, core.App{}, srv)
 	register(app)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
@@ -83,7 +83,7 @@ func TestToolAnnotationsRejectedAtBuild(t *testing.T) {
 		"read-only destructive": mcp.ToolAnnotations{ReadOnlyHint: new(true), DestructiveHint: new(true)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			app := core.New(core.App{}, mcp.New(mcp.Config{}))
+			app := core.New(channel.Key{}, core.App{}, mcp.New(mcp.Config{}))
 			app.MCP("x").Set(mcp.Annotations, value).Command(noopTool)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), "mcp.Annotations") {
 				t.Fatalf("err = %v", err)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func TestHelpOfHelp(t *testing.T) {
@@ -48,7 +49,7 @@ func TestAttachReportsEveryError(t *testing.T) {
 	type dup struct {
 		Help string `json:"help"`
 	}
-	app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
+	app := core.New(channel.Key{}, core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
 	noop := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 	app.CLI("help me").Command(noop)
 	app.Set(cli.Confirm, 42).CLI("wipe").Command(noop)

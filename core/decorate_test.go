@@ -40,7 +40,7 @@ func TestDecorate(t *testing.T) {
 	}
 	type mwKey struct{}
 
-	app := New(decorateApp{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
+	app := New(channel.Key{}, decorateApp{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
 	app.Decorate("cfg", decorateConfig{Env: "prod"})
 	app.DecorateExt.Decorate("greet", decorateGreeting(staticGreeting("hello")))
 	app.Decorate("shared", 42)
@@ -73,7 +73,7 @@ func TestDecorateValidation(t *testing.T) {
 	type payload struct {
 		Cfg decorateConfig `json:"cfg"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Decorate("", decorateConfig{})
 	app.Decorate("cfg", decorateConfig{Env: "a"})
 	app.Decorate("cfg", decorateConfig{Env: "b"})
@@ -90,7 +90,7 @@ func TestCronAndWithCron(t *testing.T) {
 	}
 	type cronCountKey struct{}
 
-	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
 	app.WithCron(func(ctx context.Context, _ NoInput, next Next) NoErrors {
 		return next(context.WithValue(ctx, cronCountKey{}, "cron-mw"))
 	}).HTTP("GET /run").Cron("@hourly").Command(func(ctx context.Context, _ NoInput) (string, NoErrors) {
@@ -121,7 +121,7 @@ func TestCronAndWithCron(t *testing.T) {
 		t.Fatalf("Run(http) = %v, %v", out, err)
 	}
 
-	bad := New(App{}, &testChannel{name: "http"})
+	bad := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	bad.Cron("@hourly").Branch()
 	bad.Doc(Doc{OperationID: "opOnly"}).Branch().HTTP("GET /op").Command(emptyCommand)
 	bad.Cron("  @hourly").Command(emptyCommand)
@@ -142,7 +142,7 @@ func TestCronAndWithCron(t *testing.T) {
 		requireError(t, err, want)
 	}
 
-	noCronCmds := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
+	noCronCmds := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
 	noCronCmds.WithCron(passThrough).HTTP("GET /only-http").Command(emptyCommand)
 	requireError(t, noCronCmds.Build(), "WithCRON has no CRON commands")
 }
@@ -172,7 +172,7 @@ func (in *ptrConfirmInput) CLIConfirm(context.Context) string {
 }
 
 func TestCLIConfirmHook(t *testing.T) {
-	app := New(App{}, &testChannel{name: "cli"}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "cli"}, &testChannel{name: "http"})
 	app.Decorate("tag", confirmTag("prod"))
 
 	var ran bool
@@ -285,7 +285,7 @@ func TestErrorIdentityWithCronAndDecorate(t *testing.T) {
 		{"nil", nil}, {"value", value}, {"wrapped", wrapped}, {"sentinel", sentinel},
 	} {
 		t.Run("cron/"+tc.name, func(t *testing.T) {
-			app := New(App{}, &testChannel{name: "cron"})
+			app := New(channel.Key{}, App{}, &testChannel{name: "cron"})
 			app.Decorate("dep", dep{Error: tc.err})
 			var got error
 			app.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {

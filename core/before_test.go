@@ -16,7 +16,7 @@ type beforeMissing struct {
 
 func TestBeforeChainOrderContextAndShortCircuit(t *testing.T) {
 	type orderKey struct{}
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	appendOrder := func(tag string) func(context.Context, NoInput) (context.Context, NoErrors) {
 		return func(ctx context.Context, _ NoInput) (context.Context, NoErrors) {
 			order, _ := ctx.Value(orderKey{}).(string)
@@ -80,7 +80,7 @@ func TestBeforeInputValidationResolverAndPanic(t *testing.T) {
 		Who string `ext:"who"`
 	}
 
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	app.Resolver("who", func(_ context.Context, in authIn) (string, NoErrors) {
 		return "user:" + in.Token, nil
 	})
@@ -148,7 +148,7 @@ func TestBeforeInputValidationResolverAndPanic(t *testing.T) {
 }
 
 func TestBeforeBuildErrors(t *testing.T) {
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Before[NoInput, list0](nil).Command(emptyCommand)
 	err := app.Build()
 	requireError(t, err, "the before hook is nil")
@@ -156,7 +156,7 @@ func TestBeforeBuildErrors(t *testing.T) {
 
 func TestBeforeRetryAfterAsyncPanic(t *testing.T) {
 	type retryKey struct{}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	attempts := 0
 	cmd := app.With(func(ctx context.Context, _ NoInput, next Next) Err[beforeMissing] {
 		result := make(chan error, 1)

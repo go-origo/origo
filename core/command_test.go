@@ -32,7 +32,7 @@ func TestMiddlewareRetryAndCompletion(t *testing.T) {
 		{"swallow", func(ctx context.Context, _ NoInput, next Next) NoErrors { _ = next(ctx); return nil }, 0, "without completing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := New(App{})
+			app := New(channel.Key{}, App{})
 			attempts := 0
 			cmd := app.With(tc.mw).Command(func(context.Context, NoInput) (int, NoErrors) {
 				attempts++
@@ -56,7 +56,7 @@ func TestMiddlewareRetryAndCompletion(t *testing.T) {
 }
 
 func TestMiddlewareConcurrentNextAndSpill(t *testing.T) {
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	started, release := make(chan struct{}), make(chan struct{})
 	chain := app.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {
 		first := make(chan error, 1)
@@ -90,7 +90,7 @@ func TestMiddlewareConcurrentNextAndSpill(t *testing.T) {
 type nextTestKey struct{}
 
 func TestCommandAndMiddlewarePanicRecovery(t *testing.T) {
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	cmd := app.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {
 		err := next(ctx)
 		if err == nil || !strings.Contains(err.Error(), "panic: inner panic") {
@@ -120,7 +120,7 @@ func TestResolverMemoizationAndPanic(t *testing.T) {
 	type secured struct {
 		Token token `ext:"main"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	for i := range 5 {
 		app.Resolver(fmt.Sprintf("unused%d", i), func(context.Context, NoInput) (token, NoErrors) { return token{}, nil })
 	}
@@ -175,7 +175,7 @@ func TestUnusedResolverValidation(t *testing.T) {
 	type needB struct {
 		B b `ext:"b"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Resolver("a", func(context.Context, needB) (a, NoErrors) { return 0, nil })
 	app.Resolver("b", func(context.Context, needA) (b, NoErrors) { return 0, nil })
 	app.Resolver("unused", func(context.Context, int) (bool, NoErrors) { return false, nil })
@@ -203,7 +203,7 @@ func (in *transformInput) InTransform(context.Context) error {
 }
 
 func TestInputTransformValidationAndJSON(t *testing.T) {
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	app.Resolver("auth", func(context.Context, NoInput) (resolverIdentity, NoErrors) { return resolverIdentity{7}, nil })
 	app.HTTP("POST /").Command(func(_ context.Context, in transformInput) (transformInput, NoErrors) { return in, nil })
 	requireBuild(t, app)
@@ -252,7 +252,7 @@ func TestResolverRunsBeforeChannelReads(t *testing.T) {
 		Principal principal `ext:"auth"`
 		Text      string    `json:"text"`
 	}
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	app.Resolver("auth", func(context.Context, NoInput) (principal, Err[testUnauthorized]) {
 		return principal{}, testUnauthorized{}
 	})
@@ -281,7 +281,7 @@ func TestNestedResolverForging(t *testing.T) {
 	type input struct {
 		Value nested `json:"value"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Resolver("auth", func(context.Context, NoInput) (token, NoErrors) { return token{}, nil })
 	app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireError(t, app.Build(), "only a resolver can give it")
@@ -295,7 +295,7 @@ func TestWithInputIsolationAndPrecedence(t *testing.T) {
 	type mainInput struct {
 		Value int `json:"value"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	type secretKey struct{}
 	inner := app.With(func(ctx context.Context, in extra, next Next) NoErrors {
 		return next(context.WithValue(ctx, secretKey{}, in.Secret))
@@ -333,7 +333,7 @@ func TestSchemasAndCustomRule(t *testing.T) {
 		Title string `json:"title" validate:"required,min=2,lower"`
 	}
 	cli := &testChannel{name: "cli"}
-	app := New(App{}, cli)
+	app := New(channel.Key{}, App{}, cli)
 	app.Rule("lower", func(s string, _ string) error {
 		if strings.ToLower(s) != s {
 			return errors.New("must be lowercase")
@@ -363,7 +363,7 @@ func TestRetryResolverFailureAndCLIConfirmation(t *testing.T) {
 	transient := errors.New("temporary resolver failure")
 	refusal := errors.New("declined")
 	for _, confirmErr := range []error{nil, refusal} {
-		app := New(App{}, &testChannel{name: "cli"})
+		app := New(channel.Key{}, App{}, &testChannel{name: "cli"})
 		var resolves, confirms, commands int
 		app.Resolver("token", func(context.Context, NoInput) (int, NoErrors) {
 			resolves++
@@ -426,7 +426,7 @@ func (in *testDirectTransformInput) Validate(context.Context) error {
 }
 
 func TestDirectCallFastPathAndHooks(t *testing.T) {
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	inner := app.With(func(ctx context.Context, in struct {
 		Tag string `json:"tag"`
 	}, next Next) NoErrors {
@@ -485,7 +485,7 @@ func TestResolverInterfacePointerAndDecorateSpecializations(t *testing.T) {
 		DecVal      int        `ext:"dec_val"`
 		DecIfaceNil iface      `ext:"dec_iface_nil"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Resolver("ptr_val", func(context.Context, NoInput) (*ptrTarget, NoErrors) { return &ptrTarget{v: 7}, nil })
 	app.Resolver("ptr_nil", func(context.Context, NoInput) (*ptrTarget, NoErrors) { return nil, nil })
 	app.Resolver("iface_val", func(context.Context, NoInput) (iface, NoErrors) { return &testIfaceImpl{id: 9}, nil })

@@ -21,7 +21,7 @@ func TestTriggerEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := core.New(core.App{}, web.New(web.Config{}), cron.New(cron.Config{Location: ny}))
+	app := core.New(channel.Key{}, core.App{}, web.New(web.Config{}), cron.New(cron.Config{Location: ny}))
 	httpOnly := app.HTTP("GET /ping").Command(emptyCmd)
 	var firstCount, secondCount int
 	first := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -52,7 +52,7 @@ func TestTriggerEdgeCases(t *testing.T) {
 		t.Fatalf("counts = (%d, %d), want (1, 1)", firstCount, secondCount)
 	}
 
-	noCronApp := core.New(core.App{}, web.New(web.Config{}))
+	noCronApp := core.New(channel.Key{}, core.App{}, web.New(web.Config{}))
 	c := noCronApp.HTTP("GET /only").Command(emptyCmd)
 	if err := cron.Trigger(t.Context(), noCronApp, c.Info()); err == nil {
 		t.Fatal("expected error when app has no cron channel")
@@ -72,7 +72,7 @@ func TestTriggerWhileTickRunning(t *testing.T) {
 	defer cancel()
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	app := core.New(core.App{}, cron.New(cron.Config{}))
+	app := core.New(channel.Key{}, core.App{}, cron.New(cron.Config{}))
 	cmd := app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		once.Do(func() { close(started) })
 		<-release
@@ -94,7 +94,7 @@ func TestTriggerWhileTickRunning(t *testing.T) {
 
 func TestTriggerOverlapAllowsConcurrentRuns(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	app := core.New(core.App{}, cron.New(cron.Config{Overlap: true}))
+	app := core.New(channel.Key{}, core.App{}, cron.New(cron.Config{Overlap: true}))
 	cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		started <- struct{}{}
 		<-release

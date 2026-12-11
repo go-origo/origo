@@ -86,7 +86,7 @@ func TestCompiledInputSourcesAndSetters(t *testing.T) {
 		Tags    []*inputText   `json:"tags"`
 		Cookie  string         `http:"cookie=session"`
 	}
-	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
 	var decoded payload
 	cmd := app.HTTP("GET /files/{rest...}").CLI("files").MCP("files").Command(func(_ context.Context, in payload) (NoOutput, NoErrors) {
 		decoded = in
@@ -153,7 +153,7 @@ func TestInputJSONRejectsUnknownNestedMembers(t *testing.T) {
 			Delay *time.Duration `json:"delay"`
 		} `json:"nested"`
 	}
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	cmd := app.HTTP("POST /").Command(func(_ context.Context, in input) (input, NoErrors) { return in, nil })
 	requireBuild(t, app)
 	for _, body := range []string{`{"delay":"2s"}`, `{"delay":"2s","other":1}`, `{"delay":2000}`} {
@@ -200,7 +200,7 @@ func TestInputRejectsResolverTypesAcrossContainers(t *testing.T) {
 		"customReader":    reflect.TypeFor[forgeWrapper](),
 	} {
 		t.Run(name, func(t *testing.T) {
-			app := New(App{})
+			app := New(channel.Key{}, App{})
 			app.Resolver("token", func(context.Context, NoInput) (forgeToken, NoErrors) { return forgeToken{}, nil })
 			input := reflect.StructOf([]reflect.StructField{{Name: "Value", Type: typ, Tag: `json:"value"`}})
 			_, err := app.n.compileInput(input, true)
@@ -208,7 +208,7 @@ func TestInputRejectsResolverTypesAcrossContainers(t *testing.T) {
 		})
 	}
 	t.Run("top-level embedding", func(t *testing.T) {
-		app := New(App{})
+		app := New(channel.Key{}, App{})
 		app.Resolver("token", func(context.Context, NoInput) (forgeToken, NoErrors) { return forgeToken{}, nil })
 		app.Command(func(context.Context, struct{ forgeToken }) (NoOutput, NoErrors) { return NoOutput{}, nil })
 		requireError(t, app.Build(), "only a resolver can give it")
@@ -226,17 +226,17 @@ func TestEmbeddedPointersRejectedAtBuild(t *testing.T) {
 		*plain
 	}
 	t.Run("input", func(t *testing.T) {
-		app := New(App{})
+		app := New(channel.Key{}, App{})
 		app.Command(func(_ context.Context, in pointerInput) (bool, NoErrors) { return in.plain != nil, nil })
 		requireError(t, app.Build(), "embedded pointer")
 	})
 	t.Run("nested input", func(t *testing.T) {
-		app := New(App{})
+		app := New(channel.Key{}, App{})
 		app.Command(func(context.Context, nestedInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
 		requireError(t, app.Build(), "embedded pointer")
 	})
 	t.Run("failure", func(t *testing.T) {
-		app := New(App{})
+		app := New(channel.Key{}, App{})
 		app.Command(func(context.Context, NoInput) (NoOutput, Err[pointerFailure]) {
 			return NoOutput{}, pointerFailure{plain: &plain{}}
 		})
@@ -268,7 +268,7 @@ func TestSharedTransformRejectedInEveryView(t *testing.T) {
 	mw := func(ctx context.Context, _ exposedInput, next Next) NoErrors { return next(ctx) }
 	for _, ch := range []string{"", "http", "cli", "mcp"} {
 		t.Run(ch, func(t *testing.T) {
-			app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
+			app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
 			app.Resolver("inner", func(context.Context, sharedTransform) (outerToken, NoErrors) { return 0, nil })
 			app.Resolver("outer", func(context.Context, outerInput) (leafToken, NoErrors) { return 0, nil })
 			var cmd *App
@@ -287,7 +287,7 @@ func TestSharedTransformRejectedInEveryView(t *testing.T) {
 		})
 	}
 	t.Run("same type", func(t *testing.T) {
-		app := New(App{})
+		app := New(channel.Key{}, App{})
 		cmd := app.With(func(ctx context.Context, in sharedTransform, next Next) NoErrors {
 			if in.Word != "ok" {
 				t.Errorf("middleware word = %q", in.Word)
@@ -317,7 +317,7 @@ func TestFromCallCopiesTransitiveInputs(t *testing.T) {
 	type input struct {
 		Value int `json:"value"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Resolver("token", func(_ context.Context, in resolverInput) (token, NoErrors) {
 		return token{in.Value + in.Offset}, nil
 	})
@@ -338,7 +338,7 @@ func TestEmptyInputPlanAndTypedPrivateState(t *testing.T) {
 	type private struct {
 		Value int `json:"-"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	empty := app.Command(emptyCommand)
 	cmd := app.Command(func(_ context.Context, in private) (int, NoErrors) { return in.Value, nil })
 	requireBuild(t, app)

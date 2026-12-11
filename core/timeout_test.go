@@ -12,7 +12,7 @@ import (
 )
 
 func TestTimeoutNormalAndExpired(t *testing.T) {
-	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"})
 	fast := app.HTTP("GET /fast").CLI("fast").Timeout(time.Second).Command(func(ctx context.Context, _ NoInput) (string, NoErrors) {
 		if _, ok := ctx.Deadline(); !ok {
 			return "", errors.New("expected deadline on context")
@@ -71,7 +71,7 @@ func TestTimeoutNormalAndExpired(t *testing.T) {
 
 func TestTimeoutParentCancellationAndNonDeadlineErrors(t *testing.T) {
 	otherErr := errors.New("storage failure")
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	waitDone := app.HTTP("GET /wait").Timeout(time.Second).Command(func(ctx context.Context, _ NoInput) (NoOutput, NoErrors) {
 		<-ctx.Done()
 		return NoOutput{}, ctx.Err()
@@ -110,7 +110,7 @@ func TestTimeoutParentCancellationAndNonDeadlineErrors(t *testing.T) {
 }
 
 func TestTimeoutBranchNestedAndBuildValidation(t *testing.T) {
-	app := New(App{}, &testChannel{name: "http"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"})
 	api := app.HTTP("/api").Timeout(time.Second).Branch()
 	inner := api.HTTP("GET /inner").Timeout(15 * time.Millisecond).Command(func(ctx context.Context, _ NoInput) (NoOutput, NoErrors) {
 		<-ctx.Done()
@@ -136,7 +136,7 @@ func TestTimeoutBranchNestedAndBuildValidation(t *testing.T) {
 		t.Fatalf("outer Run err = %v, want Internal", err)
 	}
 
-	bad := New(App{})
+	bad := New(channel.Key{}, App{})
 	bad.Timeout(0).Command(emptyCommand)
 	bad.Timeout(-time.Second).Command(emptyCommand)
 	buildErr := bad.Build()
@@ -148,7 +148,7 @@ func TestTimeoutConcurrent(t *testing.T) {
 	type in struct {
 		Sleep time.Duration `json:"sleep"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	cmd := app.Timeout(25 * time.Millisecond).Command(func(ctx context.Context, req in) (string, NoErrors) {
 		timer := time.NewTimer(req.Sleep)
 		defer timer.Stop()

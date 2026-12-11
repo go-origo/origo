@@ -28,7 +28,7 @@ type Config struct {
 	OnError func(cmd *core.Info, err error)
 }
 
-// App is any application created by core.New.
+// App is any application created by origo.New.
 type App interface {
 	Channel(channel.Key, string) (core.Channel, error)
 }

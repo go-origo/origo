@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type benchJob struct {
@@ -23,7 +24,7 @@ var benchArgs = []string{"job", "create", "nightly", "--tags", "a", "--tags=b", 
 func benchCLI(b *testing.B) (*core.App, *CommandLine) {
 	b.Helper()
 	c := New(Config{Out: io.Discard, Err: io.Discard})
-	app := core.New(core.App{}, c)
+	app := core.New(channel.Key{}, core.App{}, c)
 	app.CLI("job create").Command(func(_ context.Context, in benchJob) (string, core.NoErrors) { return in.Name, nil })
 	app.CLI("job list").Command(func(context.Context, core.NoInput) ([]string, core.NoErrors) { return nil, nil })
 	if err := app.Build(); err != nil {

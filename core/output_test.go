@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type TestPayload struct {
@@ -25,7 +27,7 @@ func TestOutputPlan(t *testing.T) {
 		CookiePtrs  []*http.Cookie `http:"header=Set-Cookie"`
 		Other       []string       `http:"header=X-Other"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Command(func(context.Context, NoInput) (output, NoErrors) { return output{}, nil })
 	app.Command(func(context.Context, NoInput) (TestPayload, NoErrors) { return TestPayload{}, nil })
 	app.Command(emptyCommand)
@@ -65,7 +67,7 @@ func TestOutputPlanRejections(t *testing.T) {
 	type nested struct {
 		Items []mixed
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Command(func(context.Context, NoInput) (pointer, NoErrors) { return pointer{}, nil })
 	app.Command(func(context.Context, NoInput) (mixed, NoErrors) { return mixed{}, nil })
 	app.Command(func(context.Context, NoInput) (invalidHeader, NoErrors) { return invalidHeader{}, nil })

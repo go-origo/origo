@@ -42,7 +42,7 @@ func TestNestedValidationPathsAndCycles(t *testing.T) {
 		Items    []*item `json:"items"`
 		Array    [1]item `json:"array"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 	cycle := &item{}
@@ -75,7 +75,7 @@ func (*hookInput) Validate(ctx context.Context) error {
 type hookFailure struct{ Forbidden[hookFailure] }
 
 func TestValidateHookErrorTrees(t *testing.T) {
-	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
+	app := New(channel.Key{}, App{}, &testChannel{name: "http"}, &testChannel{name: "cli"}, &testChannel{name: "mcp"})
 	cmd := app.HTTP("GET /").CLI("hook").MCP("hook").Command(func(context.Context, hookInput) (NoOutput, Err[hookFailure]) {
 		return NoOutput{}, nil
 	})
@@ -209,7 +209,7 @@ func TestIsZeroValueParity(t *testing.T) {
 		F32 float32 `json:"f32" validate:"required"`
 		F64 float64 `json:"f64" validate:"required"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	cmd := app.Command(func(context.Context, floatInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireBuild(t, app)
 	if _, err := cmd.Call(t.Context(), floatInput{F32: negZero32, F64: negZero64}); err == nil {

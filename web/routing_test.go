@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/openapi"
 )
 
@@ -30,7 +31,7 @@ func TestTrailingSlashIsExact(t *testing.T) {
 }
 
 func TestRouteConflict(t *testing.T) {
-	app := core.New(API{}, New(Config{}))
+	app := core.New(channel.Key{}, API{}, New(Config{}))
 	app.HTTP("GET /a/{x}").Command(func(context.Context, pathX) (string, core.NoErrors) { return "", nil })
 	app.HTTP("GET /a/{y}").Command(func(context.Context, pathY) (string, core.NoErrors) { return "", nil })
 	err := app.Build()

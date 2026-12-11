@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func TestCompiledValidationRules(t *testing.T) {
@@ -91,7 +93,7 @@ func TestCompiledValidationRules(t *testing.T) {
 		{"before=now+1h", time.Now().Add(30 * time.Minute), time.Now().Add(2 * time.Hour)},
 	} {
 		t.Run(tc.tag, func(t *testing.T) {
-			app := New(App{})
+			app := New(channel.Key{}, App{})
 			typ := reflect.StructOf([]reflect.StructField{{
 				Name: "Value", Type: reflect.TypeOf(tc.good), Tag: reflect.StructTag(fmt.Sprintf(`json:"value" validate:"%s"`, tc.tag)),
 			}})
@@ -123,7 +125,7 @@ func TestValidationRejectsInvalidRulesAtBuild(t *testing.T) {
 		Tree []*invalidTree `json:"tree"`
 		Leaf [1]invalidLeaf `json:"leaf"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	app.Command(func(context.Context, invalidTree) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	requireError(t, app.Build(), "min needs a Go duration")
 	for rule, value := range map[string]any{
@@ -145,7 +147,7 @@ func TestValidationRejectsInvalidRulesAtBuild(t *testing.T) {
 		"after=now": "", "before=2026-01-01": time.Second,
 	} {
 		t.Run(rule, func(t *testing.T) {
-			app := New(App{})
+			app := New(channel.Key{}, App{})
 			typ := reflect.StructOf([]reflect.StructField{{
 				Name: "Value", Type: reflect.TypeOf(value), Tag: reflect.StructTag(fmt.Sprintf(`json:"value" validate:"%s"`, strings.TrimSpace(rule))),
 			}})
@@ -155,7 +157,7 @@ func TestValidationRejectsInvalidRulesAtBuild(t *testing.T) {
 		})
 	}
 	for name := range builtinRules {
-		app := New(App{})
+		app := New(channel.Key{}, App{})
 		app.Rule(name, func(string, string) error { return nil })
 		requireError(t, app.Build(), "already exists")
 	}
@@ -172,7 +174,7 @@ func TestValidatePointerRulesAndCustomDispatch(t *testing.T) {
 		Pointer  *string        `json:"pointer" validate:"direct=yes"`
 		Duration *time.Duration `json:"duration" validate:"min=1s"`
 	}
-	app := New(App{})
+	app := New(channel.Key{}, App{})
 	valueCalls, pointerCalls := 0, 0
 	app.Rule("case", func(v string, arg string) error {
 		valueCalls++
@@ -237,7 +239,7 @@ func TestNewFormatAndCollectionValidation(t *testing.T) {
 		{"regexp=^[a-z]+=[0-9]+$", []string{"a=1", "abc=42"}, []string{"", "A=1", "abc=x"}},
 	} {
 		t.Run(tc.rule, func(t *testing.T) {
-			app := New(App{})
+			app := New(channel.Key{}, App{})
 			typ := reflect.StructOf([]reflect.StructField{{
 				Name: "Value", Type: reflect.TypeFor[string](), Tag: reflect.StructTag(fmt.Sprintf(`json:"value" validate:"%s"`, tc.rule)),
 			}})
@@ -268,7 +270,7 @@ func TestNewFormatAndCollectionValidation(t *testing.T) {
 			Tags []string `json:"tags" validate:"unique"`
 			Any  []any    `json:"any" validate:"unique"`
 		}
-		app := New(App{})
+		app := New(channel.Key{}, App{})
 		cmd := app.Command(func(context.Context, input) (NoOutput, NoErrors) { return NoOutput{}, nil })
 		requireBuild(t, app)
 		if _, err := cmd.Call(t.Context(), input{Tags: nil}); err != nil {
