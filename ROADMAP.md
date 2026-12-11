@@ -18,7 +18,8 @@ Ordered by implementation effort, quickest first.
 
 - **Rate limiting**: Transport-agnostic middleware returning `CategoryLimited`, keyed by a resolver and backed by an in-memory stdlib token bucket. Likely ships as the memory driver of the `origo/cache` rate limiter instead of a separate core feature.
 - **Validation labels and messages**: A `label:"..."` tag (and custom messages) for human-readable field names in errors, consistent with per-channel field remapping.
-- **Clock in context**: A `Now(ctx)` clock with freeze/travel helpers in the testing package so `cron` schedules, `before=now`/`after=now` rules, and time-dependent commands can be tested without waiting. Comes after `origotest`.
+- **Per-connection WebSocket handle (`ws.Conn`)**: A handle to push messages to one connection, for per-connection state that topics ([#21](https://github.com/go-origo/origo/issues/21)) don't fit. To design: keeping domain packages free of `ws` (e.g. a transport-free interface injected via `ext`), the lifecycle of goroutines that outlive the call (disconnect, shutdown, `Send` after close), and overlap with **Streaming commands**.
+- **Clock in context**: A `Now(ctx)` clock with freeze/travel helpers in the testing package so `cron` schedules and time-dependent commands can be tested without waiting.
 
 ## Ecosystem Modules
 
