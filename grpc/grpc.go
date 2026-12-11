@@ -132,6 +132,14 @@ func ProtoFiles(app App) (map[string][]byte, error) {
 	return files, nil
 }
 
+// AllowUnknownFieldsKey is the type of AllowUnknownFields.
+type AllowUnknownFieldsKey struct{}
+
+// AllowUnknownFields overrides Config.AllowUnknownFields for a method or a
+// branch, in either direction: Set(grpc.AllowUnknownFields, true) lets one
+// method accept fields from newer clients while the rest stay strict.
+var AllowUnknownFields = AllowUnknownFieldsKey{}
+
 type method struct {
 	cmd               *core.Info
 	service, name     string
@@ -165,6 +173,14 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			continue
 		}
 		m.allowUnknown = s.cfg.AllowUnknownFields
+		if v, ok := cmd.Value(AllowUnknownFields); ok {
+			allow, isBool := v.(bool)
+			if !isBool {
+				errs = append(errs, fmt.Errorf("%s: grpc.AllowUnknownFields requires a bool value, got %T", cmd.At, v))
+				continue
+			}
+			m.allowUnknown = allow
+		}
 		if s.cfg.Health && m.service == healthpb.Health_ServiceDesc.ServiceName {
 			errs = append(errs, fmt.Errorf("%s: gRPC service name %q is reserved for health", cmd.At, m.service))
 			continue
