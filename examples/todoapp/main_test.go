@@ -14,8 +14,6 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo"
-	"github.com/go-origo/origo/internal/origotest"
-
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
@@ -40,15 +38,19 @@ type testApp struct {
 	found *atomic.Int64
 }
 
-// newApp builds the app like origo.Run does, without running it.
-func newApp(authConfig auth.Config, cfg origo.Config) *app.App {
-	return origotest.New(origo.Options[app.App]{App: app.App{Auth: auth.New[app.App](authConfig)}, Config: cfg})
+// newApp creates and builds the app with origo.New.
+func newApp(authConfig auth.Config, cfg origo.Config, register func(*app.App)) (*app.App, error) {
+	return origo.New(origo.Options[app.App]{
+		App:    app.App{Auth: auth.New[app.App](authConfig)},
+		Config: cfg,
+		Routes: register,
+	})
 }
 
-func newTestApp(t *testing.T) *testApp {
+func newTestApp(t *testing.T, register func(*app.App)) *testApp {
 	t.Helper()
 	x := &testApp{t: t, out: &bytes.Buffer{}, found: &atomic.Int64{}}
-	x.App = newApp(auth.Config{FindUser: func(ctx context.Context, token string) (auth.User, error) {
+	a, err := newApp(auth.Config{FindUser: func(ctx context.Context, token string) (auth.User, error) {
 		x.found.Add(1)
 		if token == "lost" {
 			return auth.User{}, errLost
@@ -63,7 +65,11 @@ func newTestApp(t *testing.T) *testApp {
 		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
 		Cron: &cron.Config{},
 		WS:   &ws.Config{},
-	})
+	}, register)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.App = a
 	return x
 }
 
@@ -136,16 +142,17 @@ func hasNot(t *testing.T, got string, bad ...string) {
 
 func TestChainsAndBranches(t *testing.T) {
 	ok := func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil }
-	x := newTestApp(t)
-	admin := x.HTTP("/admin").CLI("admin").MCP("admin").WithAuth().Branch()
-	admin.HTTP("GET /http").Command(ok)
-	admin.WithRole("admin").HTTP("GET /role").Command(ok)
-	admin.HTTP("GET /after").Command(ok)
-	users := admin.HTTP("/users").CLI("users").Branch()
-	users.HTTP("GET /all").CLI("all").MCP("all").Command(ok)
-	x.Public().WithOps(1).HTTP("GET /ops-first").Command(ok)
-	x.Public().HTTP("GET /ops-last").WithOps(1).Command(ok)
-	x.Public().HTTP("GET /public").Command(ok)
+	x := newTestApp(t, func(a *app.App) {
+		admin := a.HTTP("/admin").CLI("admin").MCP("admin").WithAuth().Branch()
+		admin.HTTP("GET /http").Command(ok)
+		admin.WithRole("admin").HTTP("GET /role").Command(ok)
+		admin.HTTP("GET /after").Command(ok)
+		users := admin.HTTP("/users").CLI("users").Branch()
+		users.HTTP("GET /all").CLI("all").MCP("all").Command(ok)
+		a.Public().WithOps(1).HTTP("GET /ops-first").Command(ok)
+		a.Public().HTTP("GET /ops-last").WithOps(1).Command(ok)
+		a.Public().HTTP("GET /public").Command(ok)
+	})
 
 	has(t, x.http("GET", "/public", "", ""), "200")
 	has(t, x.http("GET", "/admin/http", "", ""), "401")
@@ -179,9 +186,11 @@ func TestSharedInput(t *testing.T) {
 		return next(ctx)
 	}
 	why := func(ctx context.Context, _ reason, next core.Next) core.NoErrors { return next(ctx) }
-	x := newTestApp(t)
-	move := x.WithAuth().With(team).With(why).HTTP("POST /move").CLI("move").MCP("move").
-		Command(func(_ context.Context, in moveInput) (int, core.NoErrors) { return in.TeamID, nil })
+	var move *core.Command[moveInput, int]
+	x := newTestApp(t, func(a *app.App) {
+		move = a.WithAuth().With(team).With(why).HTTP("POST /move").CLI("move").MCP("move").
+			Command(func(_ context.Context, in moveInput) (int, core.NoErrors) { return in.TeamID, nil })
+	})
 	has(t, x.http("POST", "/move", "ada", `{"teamId":7,"reason":"x"}`), "200 7")
 	has(t, x.http("POST", "/move", "ada", `{"teamId":7}`), "400", `"field":"reason"`)
 	has(t, x.http("POST", "/move", "ada", `{"teamId":7,"reason":"x","teamId":8}`), "400")
@@ -215,13 +224,7 @@ type (
 )
 
 func TestChannelMiddleware(t *testing.T) {
-	x := newTestApp(t)
 	var mcpResolved atomic.Int64
-	x.Resolver("mcp_tag", func(context.Context, core.NoInput) (mcpTag, core.NoErrors) {
-		mcpResolved.Add(1)
-		return mcpTag{"from-mcp"}, nil
-	})
-
 	var seenReasons []string
 	var seenClients []string
 	var seenDryRuns []bool
@@ -245,13 +248,20 @@ func TestChannelMiddleware(t *testing.T) {
 	}
 
 	svc := &todos.Service{}
-	api := x.HTTP("/v1").
-		WithHTTP(trackHTTP).
-		WithCLI(trackCLI).
-		WithMCP(needsReason).
-		Branch()
-	create := api.HTTP("POST /todos").CLI("todo create").MCP("todo_create").Command(svc.Create)
-	api.HTTP("GET /health").Public().Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil })
+	var create *core.Command[todos.NewTodo, todos.Created]
+	x := newTestApp(t, func(a *app.App) {
+		a.Resolver("mcp_tag", func(context.Context, core.NoInput) (mcpTag, core.NoErrors) {
+			mcpResolved.Add(1)
+			return mcpTag{"from-mcp"}, nil
+		})
+		api := a.HTTP("/v1").
+			WithHTTP(trackHTTP).
+			WithCLI(trackCLI).
+			WithMCP(needsReason).
+			Branch()
+		create = api.HTTP("POST /todos").CLI("todo create").MCP("todo_create").Command(svc.Create)
+		api.HTTP("GET /health").Public().Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil })
+	})
 
 	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"FromHTTP"}`), "201", `"title":"FromHTTP"`)
 	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"Bad","reason":"x"}`), "400", "is not a known field")
@@ -311,14 +321,18 @@ func TestLazyStartupSkippedOnHelpAndSpec(t *testing.T) {
 	}, nil)
 	svc := &todos.Service{Audit: audit}
 	var out bytes.Buffer
-	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
 		HTTP: &web.Config{Title: "Todos", Version: "test"},
 		CLI:  &cli.Config{Out: &out},
 		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
 		Cron: &cron.Config{},
 		WS:   &ws.Config{},
+	}, func(a *app.App) {
+		routes.Register(a, svc)
 	})
-	routes.Register(a, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if err := a.Exec(context.Background(), "--help"); err != nil {
 		t.Fatal(err)
@@ -349,7 +363,7 @@ func TestNewFeaturesShowcase(t *testing.T) {
 	var out bytes.Buffer
 	var errOut bytes.Buffer
 	inBuf := strings.NewReader("n\n")
-	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
 		HTTP: &web.Config{Title: "Todos", Version: "0.4.0", Docs: &web.DocsConfig{}},
 		CLI:  &cli.Config{In: inBuf, Out: &out, Err: &errOut},
 		MCP: &mcp.Config{
@@ -361,8 +375,12 @@ func TestNewFeaturesShowcase(t *testing.T) {
 		},
 		Cron: &cron.Config{},
 		WS:   &ws.Config{},
+	}, func(a *app.App) {
+		routes.Register(a, svc)
 	})
-	routes.Register(a, svc)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	h, err := web.Handler(a)
 	if err != nil {
@@ -443,8 +461,9 @@ func TestNewFeaturesShowcase(t *testing.T) {
 }
 
 func TestInvalidTokenIs401(t *testing.T) {
-	x := newTestApp(t)
-	routes.Register(x.App, &todos.Service{})
+	x := newTestApp(t, func(a *app.App) {
+		routes.Register(a, &todos.Service{})
+	})
 	got := x.http("GET", "/v1/me", "mallory", "")
 	has(t, got, "401", `"code":"invalid_token"`)
 	hasNot(t, got, "mallory")

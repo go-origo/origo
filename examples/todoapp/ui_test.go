@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo"
-
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/cron"
+	"github.com/go-origo/origo/examples/todoapp/app"
 	"github.com/go-origo/origo/examples/todoapp/auth"
 	"github.com/go-origo/origo/examples/todoapp/config"
 	"github.com/go-origo/origo/examples/todoapp/routes"
@@ -23,7 +23,7 @@ import (
 )
 
 func TestPlaygroundUI(t *testing.T) {
-	a := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
 		HTTP: &web.Config{
 			Title:      "Todos",
 			Version:    "test",
@@ -34,8 +34,12 @@ func TestPlaygroundUI(t *testing.T) {
 		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
 		Cron: &cron.Config{},
 		WS:   &ws.Config{},
+	}, func(a *app.App) {
+		routes.Register(a, &todos.Service{})
 	})
-	routes.Register(a, &todos.Service{})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	h, err := web.Handler(a)
 	if err != nil {

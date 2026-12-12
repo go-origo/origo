@@ -2,17 +2,18 @@ package main
 
 import (
 	"bytes"
-	"strings"
-
 	"context"
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
-	"github.com/go-origo/origo/internal/origotest"
+	"github.com/go-origo/origo/core"
+	channelgrpc "github.com/go-origo/origo/grpc"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -25,15 +26,11 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 	"google.golang.org/protobuf/types/dynamicpb"
 	"google.golang.org/protobuf/types/known/durationpb"
-
-	"github.com/go-origo/origo/core"
-	channelgrpc "github.com/go-origo/origo/grpc"
 )
 
 func TestScheduleWindow(t *testing.T) {
 	rpc := channelgrpc.New(channelgrpc.Config{Reflection: true})
-	app := origotest.New(options(rpc))
-	if err := app.Build(); err != nil {
+	if _, err := origo.New(options(rpc)); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -104,19 +101,24 @@ func TestScheduleWindow(t *testing.T) {
 }
 
 func TestErrorIdentity(t *testing.T) {
-	app := origotest.New(options(channelgrpc.New(channelgrpc.Config{})))
 	want := errors.New("schedule backend unavailable")
 	wrapped := fmt.Errorf("schedule window: %w", want)
-	cmd := app.GRPC("todo.v1.Todos/Fail").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
-		got := next(ctx)
-		if got != wrapped {
-			t.Errorf("middleware received %v, want original error %v", got, wrapped)
-		}
-		return got
-	}).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
-		return core.NoOutput{}, wrapped
-	})
-	if err := app.Build(); err != nil {
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	o := options(channelgrpc.New(channelgrpc.Config{}))
+	baseRoutes := o.Routes
+	o.Routes = func(app *core.App) {
+		baseRoutes(app)
+		cmd = app.GRPC("todo.v1.Todos/Fail").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+			got := next(ctx)
+			if got != wrapped {
+				t.Errorf("middleware received %v, want original error %v", got, wrapped)
+			}
+			return got
+		}).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, wrapped
+		})
+	}
+	if _, err := origo.New(o); err != nil {
 		t.Fatal(err)
 	}
 	if _, got := cmd.Call(t.Context(), core.NoInput{}); got != wrapped || !errors.Is(got, want) {
@@ -128,7 +130,11 @@ func TestProtoCommand(t *testing.T) {
 	var out bytes.Buffer
 	o := options(channelgrpc.New(channelgrpc.Config{}))
 	o.Config.CLI = &cli.Config{Out: &out}
-	if err := origotest.New(o).Exec(t.Context(), "proto"); err != nil {
+	app, err := origo.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Exec(t.Context(), "proto"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "service Todos") || !strings.Contains(out.String(), "rpc ScheduleWindow") {
