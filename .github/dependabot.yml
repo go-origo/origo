@@ -1,0 +1,17 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  # The root module has no dependencies; grpc and examples do.
+  - package-ecosystem: gomod
+    directories: [/grpc, /examples]
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns: ["*"]

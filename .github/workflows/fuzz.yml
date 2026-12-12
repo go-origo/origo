@@ -1,0 +1,56 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: Time per fuzz target
+        default: 60s
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz every target
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GOWORK: "off"
+      FUZZTIME: ${{ inputs.fuzztime || '60s' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+          cache-dependency-path: |
+            grpc/go.sum
+            examples/go.sum
+
+      - name: Fuzz
+        run: |
+          status=0
+          for module in . grpc examples; do
+            for pkg in $(go -C "$module" list ./...); do
+              for fn in $(go -C "$module" test -list='^Fuzz' "$pkg" | grep '^Fuzz' || true); do
+                echo "::group::$pkg $fn"
+                go -C "$module" test -run='^$' -fuzz="^${fn}\$" -fuzztime="$FUZZTIME" "$pkg" || status=1
+                echo "::endgroup::"
+              done
+            done
+          done
+          exit "$status"
+
+      # Commit these files under testdata/fuzz so the failure becomes a regular test case.
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-failures
+          path: "**/testdata/fuzz/**"
