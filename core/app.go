@@ -79,6 +79,9 @@ type shared struct {
 	nodes        []*node
 	branches     []*node
 	cmds         []*Info
+	subs         []*Subscription
+	listeners    []*pendingListener
+	events       *Events
 	resolvers    map[resolverKey]*resolver
 	resolverList []*resolver
 	rules        map[string]map[reflect.Type]customRule
@@ -100,6 +103,7 @@ type node struct {
 	at          string
 	middlewares []*middleware
 	address     map[string]string
+	events      []EventSpec
 	meta        map[any]any
 	doc         Doc
 	chain       bool
@@ -108,12 +112,13 @@ type node struct {
 }
 
 func init() {
-	channel.NewApp = func(self any, channels []any) bool {
+	channel.NewApp = func(self any, channels []any, events any) bool {
 		chs := make([]Channel, len(channels))
 		for i, ch := range channels {
 			chs[i], _ = ch.(Channel)
 		}
-		return newApp(self, chs)
+		dispatcher, _ := events.(*Events)
+		return newApp(self, chs, dispatcher)
 	}
 }
 
@@ -129,13 +134,19 @@ func (*Core[S]) appTypes() (app, ext reflect.Type) {
 // newApp configures *S and its channels. S must be a struct that embeds Core[S] by
 // value; for any other S, newApp reports false. Applications reach it through
 // origo.New or origo.Run, which build the channels from one origo.Config.
-func newApp(self any, channels []Channel) bool {
-	n := &node{shared: &shared{
+func newApp(self any, channels []Channel, events *Events) bool {
+	s := &shared{
 		channelNames: map[string]Channel{},
 		resolvers:    map[resolverKey]*resolver{},
 		rules:        map[string]map[reflect.Type]customRule{},
 		types:        map[reflect.Type]registeredType{},
-	}}
+	}
+	if events == nil {
+		events = &Events{}
+	}
+	s.events = events
+	events.s = s
+	n := &node{shared: s}
 	t := reflect.TypeOf(self).Elem()
 	if t.Kind() != reflect.Struct {
 		return false
@@ -473,6 +484,9 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	n.closed = true
 	if isNil(h) {
 		n.fail("the handler is nil")
+	}
+	if len(n.allEvents()) > 0 {
+		n.fail("Handler cannot be combined with On")
 	}
 	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc"} {
 		if _, ok := n.address[ch]; ok {

@@ -119,6 +119,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"g
 
 Each channel in `origo.Config` is a pointer: nil leaves the channel out, and `&web.Config{}` enables it with defaults. `App.Name` and `App.Version` fill the OpenAPI title and version, the MCP server info, and the CLI help title unless the channel sets its own. Channels from other modules, such as gRPC, go in `Channels`; the built-in ones can only be set through their own field. Bigger apps keep `main.go` to `origo.Run(bootstrap.Options())`, with the config and the routes in their own packages (see [`examples/todoapp`](examples/todoapp)).
 
+Domain events run local listeners registered with `app.On(event).Command(fn)`. Set `origo.Config.Broker` once for [WebSocket push](https://go-origo.github.io/website/docs/how-to/websocket). Only events exposed through `app.WS(...).Subscribe(event, authorize)` or listed in `Config.Broadcast` reach the broker. Workers can publish through `Config.Broadcast` without enabling WebSocket.
+
 Environment variables (from the process and an optional `.env` file, where process variables win) override enabled channel settings automatically — for example `APP_NAME`, `HTTP_ADDR`, `HTTP_SHUTDOWN_TIMEOUT`, `HTTP_MAX_BODY_BYTES`, `MCP_PATH`, `WS_PATH`, or `CRON_LOCATION`. Set `Options.EnvPrefix` to namespace built-in variable names, use `Options.Configure(cfg, env)` for custom settings, or pass `Env: origo.NewEnv(nil)` in tests to stay isolated from the host environment. Invalid values fail closed in `New`/`Run` with the variable name, and disabled (`nil`) channels are never enabled by environment variables.
 
 Keep the command handle when you register it in `Routes` to call it from Go code, such as another command or a worker, once `origo.New` or `origo.Run` has built the app:
@@ -181,7 +183,7 @@ flowchart LR
 | [HTTP + OpenAPI](https://go-origo.github.io/website/docs/how-to/http-openapi) | `net/http` routes, OpenAPI 3.1.0, Swagger UI, and RFC 9457 `application/problem+json` errors |
 | [CLI](https://go-origo.github.io/website/docs/how-to/cli) | Flags, positional arguments, themed help, typo suggestions, confirmation prompts, and a `commands [--json]` listing of every channel binding |
 | [MCP](https://go-origo.github.io/website/docs/how-to/mcp) | Protocol version `2025-03-26` over stdio and Streamable HTTP |
-| [WebSocket](https://go-origo.github.io/website/docs/how-to/websocket) | Multiplexed JSON calls over RFC 6455 |
+| [WebSocket](https://go-origo.github.io/website/docs/how-to/websocket) | Multiplexed JSON calls and authorized event subscriptions over RFC 6455 |
 | [gRPC](https://go-origo.github.io/website/docs/how-to/grpc) | Unary RPCs via the separate `github.com/go-origo/origo/grpc` module |
 | [Cron](https://go-origo.github.io/website/docs/how-to/cron) | Five-field schedules and shortcuts such as `@every` and `@daily` |
 

@@ -309,33 +309,10 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	if t == nil {
 		return toolResult{}, &rpcError{-32602, "unknown tool"}
 	}
-	args := bytes.TrimSpace(p.Arguments)
-	if bytes.Equal(args, []byte("null")) {
-		args = nil
-	}
-	var (
-		read     func(string) (channel.Raw, bool, error)
-		readErr  error
-		readOnce bool
-	)
+	read, checkEmpty := core.JSONRequest(channel.Key{}, p.Arguments, t.fieldSet)
 	out, err := t.cmd.Run(channel.Key{}, ctx, "mcp", channel.Request{
-		Read: func(field string) (channel.Raw, bool, error) {
-			if !readOnce {
-				readOnce = true
-				read, readErr = core.ReadJSONSet(channel.Key{}, args, t.fieldSet)
-			}
-			if readErr != nil {
-				return channel.Raw{}, false, readErr
-			}
-			return read(field)
-		},
-		CheckEmpty: func() error {
-			if readOnce {
-				return readErr
-			}
-			_, err := core.ReadJSONSet(channel.Key{}, args, nil)
-			return err
-		},
+		Read:       read,
+		CheckEmpty: checkEmpty,
 		Outside: func(kind, name string) ([]string, bool) {
 			if kind != "header" || header == nil {
 				return nil, false

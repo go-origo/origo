@@ -410,3 +410,104 @@ func TestNewWithCustomAppAndExtension(t *testing.T) {
 		t.Fatalf("New with prefix = (%v, %v)", app, err)
 	}
 }
+
+func TestWorkerBroadcast(t *testing.T) {
+	hub := core.NewMemoryBroker()
+	created := core.Event[greetIn]("created")
+	updated := core.KeyedEvent[greetIn]("updated")
+	private := core.Event[greetIn]("private")
+	var topics []string
+	for _, topic := range []string{"created", "updated/7", "private", "unknown"} {
+		unsub, err := hub.Subscribe(t.Context(), topic, func([]byte) { topics = append(topics, topic) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unsub)
+	}
+	cfg := Config{CLI: &cli.Config{}, Broker: hub, Broadcast: []core.EventSpec{created, updated}}
+	var local int
+	app, err := New(Options[core.App]{
+		Config: cfg, Env: NewEnv(nil),
+		Routes: func(a *core.App) {
+			a.On(private).On(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) {
+				local++
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []core.Event[greetIn]{private, "unknown", created} {
+		if err := event.Dispatch(t.Context(), app.Events(), greetIn{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := updated.Dispatch(t.Context(), app.Events(), "7", greetIn{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Event[string]("created").Dispatch(t.Context(), app.Events(), "unexpected"); err == nil {
+		t.Fatal("accepted a different payload under a public event name")
+	}
+	if err := core.KeyedEvent[greetIn]("created").Dispatch(t.Context(), app.Events(), "7", greetIn{}); err == nil {
+		t.Fatal("accepted a keyed variant of an unkeyed event")
+	}
+	if local != 2 || !slices.Equal(topics, []string{"created", "updated/7"}) {
+		t.Fatalf("listeners ran %d times, broker saw %v", local, topics)
+	}
+}
+
+func TestBroadcastConfig(t *testing.T) {
+	event := core.Event[int]("count")
+	for _, tc := range []struct {
+		name   string
+		broker core.Broker
+		events []core.EventSpec
+		want   string
+	}{
+		{"missing broker", nil, []core.EventSpec{event}, "Broker"},
+		{"typed nil", (*core.MemoryBroker)(nil), nil, "Broker"},
+		{"nil event", core.NewMemoryBroker(), []core.EventSpec{nil}, "Broadcast[0]"},
+		{"invalid name", core.NewMemoryBroker(), []core.EventSpec{core.Event[int]("x/y")}, "invalid event"},
+		{"conflict", core.NewMemoryBroker(), []core.EventSpec{event, core.KeyedEvent[int]("count")}, "conflicts"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := New(Options[core.App]{Env: NewEnv(nil), Config: Config{Broker: tc.broker, Broadcast: tc.events}})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("New = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestBroadcastWithWS(t *testing.T) {
+	event := core.Event[greetIn]("hello")
+	hub := core.NewMemoryBroker()
+	var calls int
+	unsub, err := hub.Subscribe(t.Context(), event.Name(), func([]byte) { calls++ })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsub()
+	cfg := Config{WS: &ws.Config{}, HTTP: &web.Config{}, Broadcast: []core.EventSpec{core.Event[greetIn]("original")}}
+	opts := Options[core.App]{Config: cfg, Env: NewEnv(nil), Configure: func(c *Config, _ *Env) {
+		c.Broker = hub
+		c.Broadcast[0] = event
+	}, Routes: func(a *core.App) {
+		a.WS("hello").Subscribe(event, func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+	}}
+	app, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := event.Dispatch(t.Context(), app.Events(), greetIn{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || cfg.Broadcast[0] == event {
+		t.Fatalf("calls=%d, original config=%v", calls, cfg.Broadcast)
+	}
+	opts.Configure = func(c *Config, _ *Env) { c.Broker = hub; c.Broadcast[0] = core.Event[int]("hello") }
+	if _, err := New(opts); err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("expected conflicting WS declaration, got %v", err)
+	}
+}

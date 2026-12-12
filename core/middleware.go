@@ -11,14 +11,14 @@ import (
 
 var noInputT = reflect.TypeFor[NoInput]()
 
-func fillHookInput[I any](ctx context.Context, c *call, plan *inputPlan, inPool *atomic.Pointer[sync.Pool]) (I, error) {
+func fillPooledInput[I any](ctx context.Context, src source, c *call, plan *inputPlan, inPool *atomic.Pointer[sync.Pool]) (I, error) {
 	var in I
 	if plan == nil || plan.isEmpty {
 		return in, nil
 	}
 	if plan.poolSafe {
 		p, slot := getInputSlot[I](inPool)
-		err := fillInputValue(ctx, c.src, c, slot.ptr, slot.rv, plan)
+		err := fillInputValue(ctx, src, c, slot.ptr, slot.rv, plan)
 		if err == nil {
 			in = slot.val
 		}
@@ -28,7 +28,7 @@ func fillHookInput[I any](ctx context.Context, c *call, plan *inputPlan, inPool 
 		return in, err
 	}
 	var slowIn I
-	if err := c.fill(ctx, &slowIn, plan); err != nil {
+	if err := fillInput(ctx, src, c, &slowIn, plan); err != nil {
 		return in, err
 	}
 	return slowIn, nil
@@ -53,7 +53,7 @@ func (e *Ext[S]) Before[I any, L failures](f func(context.Context, I) (context.C
 		var in I
 		if inType != noInputT {
 			var err error
-			in, err = fillHookInput[I](ctx, c, mw.input, &mw.inPool)
+			in, err = fillPooledInput[I](ctx, c.src, c, mw.input, &mw.inPool)
 			if err != nil {
 				return nil, err
 			}
@@ -104,7 +104,7 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 		}
 	} else {
 		mw.run = func(ctx context.Context, c *call, next Next) error {
-			in, err := fillHookInput[I](ctx, c, mw.input, &mw.inPool)
+			in, err := fillPooledInput[I](ctx, c.src, c, mw.input, &mw.inPool)
 			if err != nil {
 				return err
 			}

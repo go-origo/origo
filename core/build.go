@@ -79,10 +79,11 @@ func (e *Ext[S]) OnOpenAPI(f func(*openapi.Document)) {
 	n.openapi = append(n.openapi, f)
 }
 
-// Built is what a channel gets from Build: the commands connected to it.
+// Built is what a channel gets from Build: the commands and subscriptions connected to it.
 type Built struct {
-	Commands []*Info
-	s        *shared
+	Commands      []*Info
+	Subscriptions []*Subscription
+	s             *shared
 }
 
 // EditOpenAPI runs the functions given to OnOpenAPI.
@@ -101,6 +102,11 @@ func (b *Built) All(_ channel.Key) []*Info {
 // HasChannel reports whether the named channel is attached to this app.
 func (b *Built) HasChannel(_ channel.Key, name string) bool {
 	return b.s.channelNames[name] != nil
+}
+
+// Broker returns the application broker for client transports.
+func (b *Built) Broker(_ channel.Key) Broker {
+	return b.s.events.broker
 }
 
 // Build validates the app and attaches its channels once. Build hooks and
@@ -166,7 +172,9 @@ func (s *shared) validateBuild() error {
 		}
 	}
 	for _, b := range s.branches {
-		if !slices.ContainsFunc(s.cmds, func(c *Info) bool { return slices.Contains(c.n.above(), b) }) {
+		hasCmd := slices.ContainsFunc(s.cmds, func(c *Info) bool { return slices.Contains(c.n.above(), b) })
+		hasSub := slices.ContainsFunc(s.subs, func(sub *Subscription) bool { return slices.Contains(sub.Authorizer.n.above(), b) })
+		if !hasCmd && !hasSub {
 			errs = append(errs, fmt.Errorf("%s: this branch has no commands", b.at))
 		}
 	}
@@ -175,9 +183,13 @@ func (s *shared) validateBuild() error {
 			if m.channel == "" || s.channelNames[m.channel] == nil {
 				continue
 			}
-			if !slices.ContainsFunc(s.cmds, func(c *Info) bool {
+			hasCmd := slices.ContainsFunc(s.cmds, func(c *Info) bool {
 				return c.Address(m.channel) != "" && slices.Contains(c.n.above(), n)
-			}) {
+			})
+			hasSub := slices.ContainsFunc(s.subs, func(sub *Subscription) bool {
+				return sub.Authorizer.Address(m.channel) != "" && slices.Contains(sub.Authorizer.n.above(), n)
+			})
+			if !hasCmd && !hasSub {
 				ch := strings.ToUpper(m.channel)
 				errs = append(errs, fmt.Errorf("%s: With%s has no %s commands", m.at, ch, ch))
 			}
@@ -219,6 +231,30 @@ func (s *shared) validateBuild() error {
 			}
 		}
 	}
+	subPlaces := map[string]string{}
+	for _, sub := range s.subs {
+		c := sub.Authorizer
+		if err := c.plan(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", c.At, err))
+		}
+		for _, ch := range channel.Names {
+			if _, exposed := c.n.address[ch]; !exposed {
+				continue
+			}
+			place := ch + " " + c.Address(ch)
+			if prev, exists := subPlaces[place]; exists {
+				errs = append(errs, fmt.Errorf("%s: %s subscription is already used at %s", c.At, place, prev))
+			} else {
+				subPlaces[place] = c.At
+			}
+			if s.channelNames[ch] == nil {
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: enable it in origo.Config", c.At, strings.ToUpper(ch)))
+			}
+		}
+	}
+	if err := s.validateEvents(); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -234,6 +270,13 @@ func (s *shared) build() error {
 			}
 		}
 	}
+	for _, sub := range s.subs {
+		for _, hook := range s.onBuild {
+			if err := hook(sub.Authorizer); err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", sub.Authorizer.At, err))
+			}
+		}
+	}
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
@@ -242,6 +285,11 @@ func (s *shared) build() error {
 		for _, cmd := range s.cmds {
 			if cmd.Address(ch.Name()) != "" {
 				b.Commands = append(b.Commands, cmd)
+			}
+		}
+		for _, sub := range s.subs {
+			if sub.Authorizer.Address(ch.Name()) != "" {
+				b.Subscriptions = append(b.Subscriptions, sub)
 			}
 		}
 		if err := ch.Attach(channel.Key{}, b); err != nil {
@@ -270,5 +318,6 @@ func (s *shared) build() error {
 	s.onBuild = nil
 	s.branches = nil
 	s.nodes = nil
+	s.listeners = nil
 	return nil
 }
