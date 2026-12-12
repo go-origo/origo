@@ -193,33 +193,10 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 		return encodeError(req.ID, errUnknownTopic)
 	}
 
-	in := bytes.TrimSpace(p.Input)
-	if bytes.Equal(in, []byte("null")) {
-		in = nil
-	}
-	var (
-		read     func(string) (channel.Raw, bool, error)
-		readErr  error
-		readOnce bool
-	)
+	read, checkEmpty := core.JSONRequest(channel.Key{}, p.Input, ts.fieldSet)
 	out, err := ts.sub.Authorizer.Run(channel.Key{}, ctx, "ws", channel.Request{
-		Read: func(field string) (channel.Raw, bool, error) {
-			if !readOnce {
-				readOnce = true
-				read, readErr = core.ReadJSONSet(channel.Key{}, in, ts.fieldSet)
-			}
-			if readErr != nil {
-				return channel.Raw{}, false, readErr
-			}
-			return read(field)
-		},
-		CheckEmpty: func() error {
-			if readOnce {
-				return readErr
-			}
-			_, err := core.ReadJSONSet(channel.Key{}, in, nil)
-			return err
-		},
+		Read:       read,
+		CheckEmpty: checkEmpty,
 		Outside: func(kind, name string) ([]string, bool) {
 			return handshakeOutside(r, kind, name)
 		},
