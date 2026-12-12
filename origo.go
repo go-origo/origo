@@ -1,5 +1,6 @@
-// Package origo runs an application described by one Options value. Run is the only
-// way to create and start an app.
+// Package origo creates and runs an application described by one Options value.
+// Use Run in main for the common one-liner, or New to get the built *S back without
+// running it (for tests, custom lifecycle and cleanup, or mounting web.Handler).
 //
 // Config has one pointer field per channel. A nil field leaves that channel out of the
 // app; a non-nil one enables it, and its zero fields select the channel's defaults.
@@ -134,25 +135,38 @@ type Options[S any] struct {
 	Routes func(*S)
 }
 
+// New creates the application from o, registers its commands and builds it without
+// running it. Wiring errors are returned from Build.
+func New[S any, P interface {
+	*S
+	Build() error
+}](o Options[S]) (*S, error) {
+	a := build(o)
+	if err := P(a).Build(); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
 // Run creates the application from o, registers its commands and runs it with the
 // program arguments: one command when there are arguments, otherwise every server
 // until SIGINT or SIGTERM. On failure it prints the error to stderr and exits with
 // core.ExitCode.
 func Run[S any, P interface {
 	*S
+	Build() error
 	Run() error
 }](o Options[S]) {
-	if err := P(build(o)).Run(); err != nil {
+	a, err := New[S, P](o)
+	if err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
+		os.Exit(core.ExitCode(err))
+	}
+	if err := P(a).Run(); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(core.ExitCode(err))
 	}
 }
-
-func init() {
-	boot.FromOptions = func(o any) any { return o.(interface{ build() any }).build() }
-}
-
-func (o Options[S]) build() any { return build(o) }
 
 // build creates the app and registers its routes. For a non-struct S it panics, as
 // any use of the nil app would.

@@ -55,7 +55,7 @@ var (
 // maxConfirmInput caps how much stdin a confirmation prompt reads.
 const maxConfirmInput = 1024
 
-// CommandLine is the channel. origo.Run builds it from origo.Config.CLI.
+// CommandLine is the channel. origo.New and origo.Run build it from origo.Config.CLI.
 type CommandLine struct {
 	in      io.Reader
 	out     io.Writer

@@ -115,11 +115,11 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"g
   | go run . mcp
 ```
 
-`origo.Run` is the only way to create and start an app. It builds the app from `Options`, calls `Routes`, and runs one command when there are arguments or every server until SIGINT/SIGTERM. On failure it prints the error and exits with `core.ExitCode`.
+`origo.Run` creates the app from `Options`, calls `Routes`, builds it, and runs one command when there are arguments or every server until SIGINT/SIGTERM. On failure it prints the error and exits with `core.ExitCode`. When you need the built `*App` back without starting it — for tests (`httptest`, `app.Exec`, `Call`), `defer` cleanup in `main`, or mounting `web.Handler(app)` in an existing server — call `origo.New(opts)` instead.
 
 Each channel in `origo.Config` is a pointer: nil leaves the channel out, and `&web.Config{}` enables it with defaults. `App.Name` and `App.Version` fill the OpenAPI title and version, the MCP server info, and the CLI help title unless the channel sets its own. Channels from other modules, such as gRPC, go in `Channels`; the built-in ones can only be set through their own field. Bigger apps keep `main.go` to `origo.Run(bootstrap.Options())`, with the config and the routes in their own packages (see [`examples/todoapp`](examples/todoapp)).
 
-Keep the command handle when you register it in `Routes` to call it from Go code, such as another command or a worker, once `origo.Run` has built the app:
+Keep the command handle when you register it in `Routes` to call it from Go code, such as another command or a worker, once `origo.New` or `origo.Run` has built the app:
 
 ```go
 var greet *core.Command[GreetInput, Greeting]

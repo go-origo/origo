@@ -60,7 +60,7 @@ type Config struct {
 // methodsMethod lists the methods. Addresses can't contain '$', so it never shadows a command.
 const methodsMethod = "$methods"
 
-// Server is the WebSocket channel. origo.Run builds it from origo.Config.WS.
+// Server is the WebSocket channel. origo.New and origo.Run build it from origo.Config.WS.
 type Server struct {
 	attached  atomic.Bool
 	cfg       Config

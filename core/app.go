@@ -128,7 +128,7 @@ func (*Core[S]) appTypes() (app, ext reflect.Type) {
 
 // newApp configures *S and its channels. S must be a struct that embeds Core[S] by
 // value; for any other S, newApp reports false. Applications reach it through
-// origo.Run, which builds the channels from one origo.Config.
+// origo.New or origo.Run, which build the channels from one origo.Config.
 func newApp(self any, channels []Channel) bool {
 	n := &node{shared: &shared{
 		channelNames: map[string]Channel{},

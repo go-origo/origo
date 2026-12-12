@@ -307,3 +307,94 @@ func TestDisabledChannelFailsBuild(t *testing.T) {
 		t.Fatalf("Build = %v, want a missing CLI channel error", err)
 	}
 }
+
+func TestNewBuildsAppWithoutRunning(t *testing.T) {
+	var out bytes.Buffer
+	app, err := New(Options[core.App]{
+		Config: Config{
+			App:  AppConfig{Name: "greeter"},
+			HTTP: &web.Config{},
+			CLI:  &cli.Config{Out: &out},
+		},
+		Routes: func(app *core.App) {
+			app.HTTP("POST /greet").CLI("greet").Command(greet)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Exec(t.Context(), "greet", "--name", "Ada"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"hi Ada"`) {
+		t.Fatalf("CLI output = %q", out.String())
+	}
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "http://localhost/greet", strings.NewReader(`{"name":"Grace"}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"hi Grace"`) {
+		t.Fatalf("HTTP = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestNewAllowsNilRoutes(t *testing.T) {
+	app, err := New(Options[core.App]{})
+	if err != nil || app == nil {
+		t.Fatalf("New = (%v, %v), want non-nil app and nil error", app, err)
+	}
+}
+
+func TestNewReturnsBuildErrorWithCallerLine(t *testing.T) {
+	app, err := New(Options[core.App]{
+		Config: Config{HTTP: &web.Config{}},
+		Routes: func(app *core.App) {
+			app.HTTP("POST /greet").CLI("greet").Command(greet)
+		},
+	})
+	if app != nil {
+		t.Fatalf("New returned non-nil app on build error: %v", app)
+	}
+	if err == nil || !strings.Contains(err.Error(), "channel CLI") || !strings.Contains(err.Error(), "origo_test.go:") {
+		t.Fatalf("New err = %v, want missing CLI channel with origo_test.go line", err)
+	}
+}
+
+type CustomExt[S any] struct {
+	core.Ext[S]
+	prefix string
+}
+
+func (e *CustomExt[S]) Setup(app *core.App) error {
+	if e.prefix == "" {
+		return errors.New("missing prefix")
+	}
+	return nil
+}
+
+type customApp struct {
+	core.Core[customApp]
+	CustomExt[customApp]
+}
+
+func TestNewWithCustomAppAndExtension(t *testing.T) {
+	if app, err := New(Options[customApp]{}); app != nil || err == nil || !strings.Contains(err.Error(), "missing prefix") {
+		t.Fatalf("New without prefix = (%v, %v)", app, err)
+	}
+	app, err := New(Options[customApp]{
+		App: customApp{CustomExt: CustomExt[customApp]{prefix: "/api"}},
+		Config: Config{
+			HTTP: &web.Config{},
+		},
+		Routes: func(a *customApp) {
+			a.HTTP("POST /greet").Command(greet)
+		},
+	})
+	if err != nil || app == nil {
+		t.Fatalf("New with prefix = (%v, %v)", app, err)
+	}
+}

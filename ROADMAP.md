@@ -60,5 +60,5 @@ Start after `origotest`, so every module's fake targets it from day one. `hash` 
 
 ## Open Architectural Questions
 
-1. **Compile-time channel gating**: Apps are created only by `origo.Run`, and channels are configured only through `origo.Config`. Binding a command to a channel the config leaves out fails at `Build()`, not at compile time. Revisit only if Go's type system makes compile-time gating worth the extra boilerplate.
+1. **Compile-time channel gating**: Apps are created through `origo.New` or `origo.Run`, and channels are configured through `origo.Config`. Binding a command to a channel the config leaves out fails at `Build()`, not at compile time. Revisit only if Go's type system makes compile-time gating worth the extra boilerplate.
 2. **Upstream Go 1.27 `Result[L]` issue tracking**: Submit the standalone reproducer in [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md) upstream and verify across subsequent Go toolchain releases before removing the `out, err := ...` guard.
