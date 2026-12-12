@@ -7,7 +7,9 @@
 //	hashed, err := hash.Make(ctx, in.Password)
 //	ok, err := hash.Check(ctx, in.Password, user.PasswordHash)
 //
-// Passwords use argon2id by default, or bcrypt. Check accepts both formats, and
+// Passwords use argon2id by default, or bcrypt. The defaults are strong (RFC 9106
+// argon2id with 64 MiB, bcrypt cost 12), and New rejects settings below the OWASP
+// minimums, so a typo in .env can't weaken stored hashes. Check accepts both formats, and
 // NeedsRehash reports hashes made with another driver or other parameters, so
 // stored hashes can be upgraded at the next successful login.
 //
@@ -32,25 +34,52 @@ import (
 	"github.com/go-origo/origo"
 )
 
+// Driver is the algorithm Make uses.
+type Driver string
+
+// Drivers accepted by HASH_DRIVER.
+const (
+	Argon2id Driver = "argon2id"
+	Bcrypt   Driver = "bcrypt"
+)
+
 // Config is the hash module configuration. Each field has an environment
-// variable, shown in its comment.
+// variable, shown in its comment. Override it in bootstrap with
+// origo.Section[hash.Config](cfg).
 type Config struct {
-	// Driver is "argon2id" or "bcrypt" (HASH_DRIVER). Make uses it; Check accepts both.
-	Driver string
-	// BcryptCost is the bcrypt work factor, 4 to 31 (HASH_BCRYPT_COST).
-	BcryptCost int
-	// Argon2Memory is the argon2id memory in KiB (HASH_ARGON2_MEMORY).
-	Argon2Memory int
-	// Argon2Time is the number of argon2id passes (HASH_ARGON2_TIME).
-	Argon2Time int
-	// Argon2Threads is the argon2id parallelism, 1 to 255 (HASH_ARGON2_THREADS).
-	Argon2Threads int
+	// Driver is the algorithm Make uses (HASH_DRIVER). Check accepts both.
+	Driver Driver
+	Argon2 Argon2Config
+	Bcrypt BcryptConfig
 	// Key is a base64-encoded 32-byte key for Encrypt and Decrypt (HASH_KEY).
 	// Without it, Encrypt and Decrypt return ErrNoKey.
 	Key string
 	// PreviousKeys are older keys that Decrypt still accepts (HASH_PREVIOUS_KEYS, comma-separated).
 	PreviousKeys []string
 }
+
+// Argon2Config holds the argon2id cost parameters.
+type Argon2Config struct {
+	// Memory in KiB, at least 19456 (HASH_ARGON2_MEMORY).
+	Memory int
+	// Time is the number of passes, at least 2 (HASH_ARGON2_TIME).
+	Time int
+	// Threads is the parallelism, 1 to 255 (HASH_ARGON2_THREADS).
+	Threads int
+}
+
+// BcryptConfig holds the bcrypt cost parameter.
+type BcryptConfig struct {
+	// Cost is the work factor, 10 to 31 (HASH_BCRYPT_COST).
+	Cost int
+}
+
+// Minimums from the OWASP Password Storage Cheat Sheet.
+const (
+	minArgon2Memory = 19 * 1024
+	minArgon2Time   = 2
+	minBcryptCost   = 10
+)
 
 // ErrNoKey is returned by Encrypt and Decrypt when HASH_KEY is not set.
 var ErrNoKey = errors.New("hash: HASH_KEY is not set")
@@ -60,14 +89,18 @@ var ErrDecrypt = errors.New("hash: the value can't be decrypted")
 
 var module = origo.Register(origo.Module[Config, *hasher]{
 	Name: "hash",
-	// argon2id parameters are the second recommended option of RFC 9106.
-	Default: Config{Driver: "argon2id", BcryptCost: 12, Argon2Memory: 64 * 1024, Argon2Time: 3, Argon2Threads: 4},
+	Default: Config{
+		Driver: Argon2id,
+		// The second recommended option of RFC 9106.
+		Argon2: Argon2Config{Memory: 64 * 1024, Time: 3, Threads: 4},
+		Bcrypt: BcryptConfig{Cost: 12},
+	},
 	Env: func(c *Config, env *origo.Env) {
-		c.Driver = env.String("DRIVER", c.Driver)
-		c.BcryptCost = env.Int("BCRYPT_COST", c.BcryptCost)
-		c.Argon2Memory = env.Int("ARGON2_MEMORY", c.Argon2Memory)
-		c.Argon2Time = env.Int("ARGON2_TIME", c.Argon2Time)
-		c.Argon2Threads = env.Int("ARGON2_THREADS", c.Argon2Threads)
+		c.Driver = Driver(env.String("DRIVER", string(c.Driver)))
+		c.Argon2.Memory = env.Int("ARGON2_MEMORY", c.Argon2.Memory)
+		c.Argon2.Time = env.Int("ARGON2_TIME", c.Argon2.Time)
+		c.Argon2.Threads = env.Int("ARGON2_THREADS", c.Argon2.Threads)
+		c.Bcrypt.Cost = env.Int("BCRYPT_COST", c.Bcrypt.Cost)
 		c.Key = env.String("KEY", c.Key)
 		if keys := env.List("PREVIOUS_KEYS"); keys != nil {
 			c.PreviousKeys = keys
@@ -137,21 +170,21 @@ type argon2Params struct {
 
 func newHasher(cfg Config) (*hasher, error) {
 	var errs []error
-	if cfg.Driver != "argon2id" && cfg.Driver != "bcrypt" {
+	if cfg.Driver != Argon2id && cfg.Driver != Bcrypt {
 		errs = append(errs, fmt.Errorf("HASH_DRIVER is %q: use argon2id or bcrypt", cfg.Driver))
 	}
-	if cfg.BcryptCost < bcrypt.MinCost || cfg.BcryptCost > bcrypt.MaxCost {
-		errs = append(errs, fmt.Errorf("HASH_BCRYPT_COST is %d: use %d to %d", cfg.BcryptCost, bcrypt.MinCost, bcrypt.MaxCost))
+	if c := cfg.Bcrypt.Cost; c < minBcryptCost || c > bcrypt.MaxCost {
+		errs = append(errs, fmt.Errorf("HASH_BCRYPT_COST is %d: use %d to %d", c, minBcryptCost, bcrypt.MaxCost))
 	}
-	if cfg.Argon2Threads < 1 || cfg.Argon2Threads > 255 {
-		errs = append(errs, fmt.Errorf("HASH_ARGON2_THREADS is %d: use 1 to 255", cfg.Argon2Threads))
+	a := cfg.Argon2
+	if a.Threads < 1 || a.Threads > 255 {
+		errs = append(errs, fmt.Errorf("HASH_ARGON2_THREADS is %d: use 1 to 255", a.Threads))
 	}
-	if cfg.Argon2Time < 1 || int64(cfg.Argon2Time) > 1<<32-1 {
-		errs = append(errs, fmt.Errorf("HASH_ARGON2_TIME is %d: use at least 1", cfg.Argon2Time))
+	if a.Time < minArgon2Time || int64(a.Time) > 1<<32-1 {
+		errs = append(errs, fmt.Errorf("HASH_ARGON2_TIME is %d: use at least %d", a.Time, minArgon2Time))
 	}
-	// argon2 needs at least 8 KiB per thread.
-	if cfg.Argon2Memory < 8*max(cfg.Argon2Threads, 1) || int64(cfg.Argon2Memory) > 1<<32-1 {
-		errs = append(errs, fmt.Errorf("HASH_ARGON2_MEMORY is %d KiB: use at least 8 KiB per thread", cfg.Argon2Memory))
+	if a.Memory < minArgon2Memory || a.Memory > maxArgon2Memory {
+		errs = append(errs, fmt.Errorf("HASH_ARGON2_MEMORY is %d KiB: use %d to %d", a.Memory, minArgon2Memory, maxArgon2Memory))
 	}
 	h := &hasher{cfg: cfg}
 	if cfg.Key != "" {
@@ -173,7 +206,7 @@ func newHasher(cfg Config) (*hasher, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	h.argon2P = argon2Params{memory: uint32(cfg.Argon2Memory), time: uint32(cfg.Argon2Time), threads: uint8(cfg.Argon2Threads)} //nolint:gosec // G115: ranges checked above
+	h.argon2P = argon2Params{memory: uint32(a.Memory), time: uint32(a.Time), threads: uint8(a.Threads)} //nolint:gosec // G115: ranges checked above
 	return h, nil
 }
 
@@ -190,8 +223,8 @@ func newAEAD(key string) (cipher.AEAD, error) {
 }
 
 func (h *hasher) make(password string) (string, error) {
-	if h.cfg.Driver == "bcrypt" {
-		b, err := bcrypt.GenerateFromPassword([]byte(password), h.cfg.BcryptCost)
+	if h.cfg.Driver == Bcrypt {
+		b, err := bcrypt.GenerateFromPassword([]byte(password), h.cfg.Bcrypt.Cost)
 		return string(b), err
 	}
 	salt := make([]byte, 16)
@@ -224,13 +257,13 @@ func (h *hasher) needsRehash(hashed string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		return h.cfg.Driver != "bcrypt" || cost != h.cfg.BcryptCost, nil
+		return h.cfg.Driver != Bcrypt || cost != h.cfg.Bcrypt.Cost, nil
 	}
 	p, _, _, err := parseArgon2(hashed)
 	if err != nil {
 		return false, err
 	}
-	return h.cfg.Driver != "argon2id" || p != h.argon2P, nil
+	return h.cfg.Driver != Argon2id || p != h.argon2P, nil
 }
 
 func isBcrypt(hashed string) bool {

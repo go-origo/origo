@@ -13,8 +13,8 @@ import (
 	"github.com/go-origo/origo/hash"
 )
 
-// fast keeps argon2id cheap in tests.
-var fast = map[string]string{"HASH_ARGON2_MEMORY": "64", "HASH_ARGON2_TIME": "1", "HASH_ARGON2_THREADS": "1", "HASH_BCRYPT_COST": "4"}
+// fast is the cheapest configuration New accepts.
+var fast = map[string]string{"HASH_ARGON2_MEMORY": "19456", "HASH_ARGON2_TIME": "2", "HASH_ARGON2_THREADS": "1", "HASH_BCRYPT_COST": "10"}
 
 func newKey(t *testing.T) string {
 	t.Helper()
@@ -101,7 +101,7 @@ func TestRehashAcrossDrivers(t *testing.T) {
 	if err := run(t, nil, func(ctx context.Context) { fresh, _ = hash.Make(ctx, "pw") }); err != nil {
 		t.Fatal(err)
 	}
-	if err := run(t, map[string]string{"HASH_ARGON2_TIME": "2"}, func(ctx context.Context) {
+	if err := run(t, map[string]string{"HASH_ARGON2_TIME": "3"}, func(ctx context.Context) {
 		if r, _ := hash.NeedsRehash(ctx, fresh); !r {
 			t.Error("argon2id hash with other parameters isn't reported for rehash")
 		}
@@ -168,9 +168,10 @@ func TestEncryptWithKeyRotation(t *testing.T) {
 func TestBadConfigFailsAtStartup(t *testing.T) {
 	for name, env := range map[string]map[string]string{
 		"driver":         {"HASH_DRIVER": "md5"},
-		"bcrypt cost":    {"HASH_BCRYPT_COST": "3"},
+		"bcrypt cost":    {"HASH_BCRYPT_COST": "9"},
+		"argon2 time":    {"HASH_ARGON2_TIME": "1"},
 		"argon2 threads": {"HASH_ARGON2_THREADS": "0"},
-		"argon2 memory":  {"HASH_ARGON2_MEMORY": "4"},
+		"argon2 memory":  {"HASH_ARGON2_MEMORY": "19455"},
 		"short key":      {"HASH_KEY": base64.StdEncoding.EncodeToString([]byte("short"))},
 		"bad base64 key": {"HASH_KEY": "not base64!"},
 		"previous alone": {"HASH_PREVIOUS_KEYS": newKey(t)},
@@ -195,7 +196,7 @@ func TestConfigureOverridesEnv(t *testing.T) {
 	_, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(fast),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			origo.Section[hash.Config](cfg).Driver = "bcrypt"
+			origo.Section[hash.Config](cfg).Driver = hash.Bcrypt
 		},
 		Routes: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
@@ -210,5 +211,24 @@ func TestConfigureOverridesEnv(t *testing.T) {
 	h, _ := cmd.Call(t.Context(), core.NoInput{})
 	if !strings.HasPrefix(h, "$2a$") {
 		t.Fatalf("hash %q isn't bcrypt", h)
+	}
+}
+
+func TestStrongDefaults(t *testing.T) {
+	var cmd *core.Command[core.NoInput, string]
+	if _, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil),
+		Routes: func(app *core.App) {
+			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
+				h, _ := hash.Make(ctx, "pw")
+				return h, nil
+			})
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := cmd.Call(t.Context(), core.NoInput{})
+	if !strings.HasPrefix(h, "$argon2id$v=19$m=65536,t=3,p=4$") {
+		t.Fatalf("default hash %q isn't argon2id with the RFC 9106 parameters", h)
 	}
 }
