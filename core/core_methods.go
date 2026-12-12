@@ -91,6 +91,11 @@ func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, R
 // Handler closes the chain with a raw net/http handler on HTTP.
 func (c *Core[S]) Handler(h http.Handler) { c.Ext.Handler(h) }
 
+// Subscribe closes the chain with a topic subscription authorized by f.
+func (c *Core[S]) Subscribe[I, O any, L failures](topic TopicSpec, f func(context.Context, I) (O, Result[L])) {
+	c.Ext.Subscribe(topic, f)
+}
+
 // Resolver registers a function for an ext field.
 func (c *Core[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {
 	c.Ext.Resolver(name, f)

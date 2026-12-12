@@ -20,15 +20,16 @@ import (
 const corePkgPath = "github.com/go-origo/origo/core"
 
 var registrationMethods = map[string]bool{
-	"Command":  true,
-	"Resolver": true,
-	"With":     true,
-	"WithHTTP": true,
-	"WithCLI":  true,
-	"WithMCP":  true,
-	"WithCron": true,
-	"WithWS":   true,
-	"WithGRPC": true,
+	"Command":   true,
+	"Subscribe": true,
+	"Resolver":  true,
+	"With":      true,
+	"WithHTTP":  true,
+	"WithCLI":   true,
+	"WithMCP":   true,
+	"WithCron":  true,
+	"WithWS":    true,
+	"WithGRPC":  true,
 }
 
 var chainBuilderMethods = map[string]bool{
@@ -53,9 +54,10 @@ var chainBuilderMethods = map[string]bool{
 }
 
 var chainCloserMethods = map[string]bool{
-	"Command": true,
-	"Branch":  true,
-	"Handler": true,
+	"Command":   true,
+	"Branch":    true,
+	"Handler":   true,
+	"Subscribe": true,
 }
 
 type diagnostic struct {

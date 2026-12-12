@@ -24,11 +24,12 @@ const (
 	opPing         = 0x9
 	opPong         = 0xA
 
-	closeGoingAway   = 1001
-	closeProtocol    = 1002
-	closeNoStatus    = 1005
-	closeInvalidData = 1007
-	closeTooBig      = 1009
+	closeGoingAway     = 1001
+	closeProtocol      = 1002
+	closeNoStatus      = 1005
+	closeInvalidData   = 1007
+	closeTooBig        = 1009
+	closeTryAgainLater = 1013
 
 	maxControlPayload = 125
 	maxFragments      = 1024

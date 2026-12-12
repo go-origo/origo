@@ -79,6 +79,7 @@ type shared struct {
 	nodes        []*node
 	branches     []*node
 	cmds         []*Info
+	subs         []*Subscription
 	resolvers    map[resolverKey]*resolver
 	resolverList []*resolver
 	rules        map[string]map[reflect.Type]customRule
