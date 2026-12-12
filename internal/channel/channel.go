@@ -17,7 +17,7 @@ type Key struct{}
 // NewApp is set by core. It configures self, a pointer to the user's App, with the
 // channels, and reports false when the App is not a struct. Keeping it here keeps
 // the constructor out of core's public API; boot.New is its typed form.
-var NewApp func(self any, channels []any) bool
+var NewApp func(self any, channels []any, values map[any]any) bool
 
 // ResponseHeader records a single response header mutation from core.SetResponseHeader or AddResponseHeader.
 type ResponseHeader struct {
