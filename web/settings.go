@@ -10,40 +10,42 @@ import (
 )
 
 type (
-	// MaxBodyKey is the type of MaxBody.
-	MaxBodyKey struct{}
-	// ReadTimeoutKey is the type of ReadTimeout.
-	ReadTimeoutKey struct{}
-	// WriteTimeoutKey is the type of WriteTimeout.
-	WriteTimeoutKey struct{}
-	// UndocumentedKey is the type of Undocumented.
-	UndocumentedKey struct{}
+	maxBodyKey      struct{}
+	readTimeoutKey  struct{}
+	writeTimeoutKey struct{}
+	undocumentedKey struct{}
 )
 
-var (
-	// MaxBody overrides Config.MaxBodyBytes for a command or a branch:
-	// Set(web.MaxBody, 10<<20). The value is a positive byte count. A raw
-	// Handler, which otherwise reads its body without limit, gets the body
-	// wrapped with http.MaxBytesReader.
-	MaxBody = MaxBodyKey{}
+// MaxBody overrides Config.MaxBodyBytes for a command or a branch:
+// HTTP("POST /imports", web.MaxBody(10<<20)). bytes must be positive. A raw
+// Handler, which otherwise reads its body without limit, gets the body
+// wrapped with http.MaxBytesReader.
+func MaxBody(bytes int64) core.HTTPOption {
+	return core.NewHTTPOption(channel.Key{}, maxBodyKey{}, bytes)
+}
 
-	// ReadTimeout overrides Config.ReadTimeout for reading the request body of a
-	// command or a branch: Set(web.ReadTimeout, 5*time.Minute). NoTimeout removes
-	// the deadline. It is applied through http.ResponseController once the route
-	// matches, so headers stay under the server's timeouts, and it has no effect
-	// when Middleware wraps the ResponseWriter without an Unwrap method.
-	ReadTimeout = ReadTimeoutKey{}
+// ReadTimeout overrides Config.ReadTimeout for reading the request body of a
+// command or a branch: HTTP("POST /imports", web.ReadTimeout(5*time.Minute)).
+// NoTimeout removes the deadline. It is applied through http.ResponseController
+// once the route matches, so headers stay under the server's timeouts, and it
+// has no effect when Middleware wraps the ResponseWriter without an Unwrap method.
+func ReadTimeout(d time.Duration) core.HTTPOption {
+	return core.NewHTTPOption(channel.Key{}, readTimeoutKey{}, d)
+}
 
-	// WriteTimeout overrides Config.WriteTimeout for writing the response of a
-	// command or a branch: Set(web.WriteTimeout, 30*time.Second). NoTimeout
-	// removes the deadline. It has the same ResponseController caveat as
-	// ReadTimeout.
-	WriteTimeout = WriteTimeoutKey{}
+// WriteTimeout overrides Config.WriteTimeout for writing the response of a
+// command or a branch: HTTP("GET /export", web.WriteTimeout(30*time.Second)).
+// NoTimeout removes the deadline. It has the same ResponseController caveat as
+// ReadTimeout.
+func WriteTimeout(d time.Duration) core.HTTPOption {
+	return core.NewHTTPOption(channel.Key{}, writeTimeoutKey{}, d)
+}
 
-	// Undocumented leaves a command or a branch out of the OpenAPI document:
-	// Set(web.Undocumented, true). The route still serves requests.
-	Undocumented = UndocumentedKey{}
-)
+// Undocumented leaves a command or a branch out of the OpenAPI document:
+// HTTP("/internal", web.Undocumented()). The route still serves requests.
+func Undocumented() core.HTTPOption {
+	return core.NewHTTPOption(channel.Key{}, undocumentedKey{}, true)
+}
 
 type settings struct {
 	maxBody                   int64
@@ -53,11 +55,8 @@ type settings struct {
 
 func readSettings(cmd *core.Info) (settings, error) {
 	var s settings
-	var err error
-	if s.maxBody, _, err = channel.Setting[int64](cmd, MaxBody, "web.MaxBody"); err != nil {
-		return s, err
-	}
-	if s.maxBody < 0 || s.maxBody == 0 && isSet(cmd, MaxBody) {
+	var ok bool
+	if s.maxBody, ok = channel.Setting[int64](cmd, maxBodyKey{}); ok && s.maxBody <= 0 {
 		return s, fmt.Errorf("web.MaxBody must be positive, got %d", s.maxBody)
 	}
 	for _, t := range []struct {
@@ -65,25 +64,17 @@ func readSettings(cmd *core.Info) (settings, error) {
 		name string
 		dst  *time.Duration
 	}{
-		{ReadTimeout, "web.ReadTimeout", &s.readTimeout},
-		{WriteTimeout, "web.WriteTimeout", &s.writeTimeout},
+		{readTimeoutKey{}, "web.ReadTimeout", &s.readTimeout},
+		{writeTimeoutKey{}, "web.WriteTimeout", &s.writeTimeout},
 	} {
-		d, ok, err := channel.Setting[time.Duration](cmd, t.key, t.name)
-		if err != nil {
-			return s, err
-		}
+		d, ok := channel.Setting[time.Duration](cmd, t.key)
 		if ok && d <= 0 && d != NoTimeout {
 			return s, fmt.Errorf("%s must be positive or web.NoTimeout, got %v", t.name, d)
 		}
 		*t.dst = d
 	}
-	s.undocumented, _, err = channel.Setting[bool](cmd, Undocumented, "web.Undocumented")
-	return s, err
-}
-
-func isSet(cmd *core.Info, key any) bool {
-	_, ok := cmd.Value(key)
-	return ok
+	s.undocumented, _ = channel.Setting[bool](cmd, undocumentedKey{})
+	return s, nil
 }
 
 // applyDeadlines replaces the server-wide deadlines for this request. Errors

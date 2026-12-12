@@ -11,16 +11,16 @@ import (
 // Core repeats the methods of Ext. Otherwise they would be ambiguous in an App with extensions.
 
 // HTTP sets the HTTP address or prefix.
-func (c *Core[S]) HTTP(pattern string) *S { return c.Ext.HTTP(pattern) }
+func (c *Core[S]) HTTP(pattern string, opts ...HTTPOption) *S { return c.Ext.HTTP(pattern, opts...) }
 
 // CLI sets the CLI address or prefix.
-func (c *Core[S]) CLI(name string) *S { return c.Ext.CLI(name) }
+func (c *Core[S]) CLI(name string, opts ...CLIOption) *S { return c.Ext.CLI(name, opts...) }
 
 // MCP sets the MCP address or prefix.
-func (c *Core[S]) MCP(name string) *S { return c.Ext.MCP(name) }
+func (c *Core[S]) MCP(name string, opts ...MCPOption) *S { return c.Ext.MCP(name, opts...) }
 
 // Cron sets the cron schedule expression.
-func (c *Core[S]) Cron(spec string) *S { return c.Ext.Cron(spec) }
+func (c *Core[S]) Cron(spec string, opts ...CronOption) *S { return c.Ext.Cron(spec, opts...) }
 
 // WS sets the WebSocket method name or prefix.
 func (c *Core[S]) WS(name string) *S { return c.Ext.WS(name) }

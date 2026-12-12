@@ -29,22 +29,22 @@ type Config struct {
 }
 
 type (
-	// LocationKey is the type of Location.
-	LocationKey struct{}
-	// OverlapKey is the type of Overlap.
-	OverlapKey struct{}
+	locationKey struct{}
+	overlapKey  struct{}
 )
 
-var (
-	// Location overrides Config.Location for a job or a branch of jobs:
-	// Set(cron.Location, rome). The value is a non-nil *time.Location.
-	// It changes calendar schedules (5-field, @daily, ...), not @every intervals.
-	Location = LocationKey{}
+// Location overrides Config.Location for a job or a branch of jobs:
+// Cron("0 9 * * *", cron.Location(rome)). loc must not be nil. It changes
+// calendar schedules (5-field, @daily, ...), not @every intervals.
+func Location(loc *time.Location) core.CronOption {
+	return core.NewCronOption(channel.Key{}, locationKey{}, loc)
+}
 
-	// Overlap overrides Config.Overlap for a job or a branch of jobs:
-	// Set(cron.Overlap, true). It also governs Trigger's ErrJobRunning.
-	Overlap = OverlapKey{}
-)
+// Overlap overrides Config.Overlap for a job or a branch of jobs:
+// Cron("@every 1m", cron.Overlap(true)). It also governs Trigger's ErrJobRunning.
+func Overlap(allow bool) core.CronOption {
+	return core.NewCronOption(channel.Key{}, overlapKey{}, allow)
+}
 
 // App is any application created by origo.New or origo.Run.
 type App interface {
@@ -138,21 +138,13 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 }
 
 func jobSettings(cmd *core.Info, loc *time.Location, overlap bool) (*time.Location, bool, error) {
-	l, ok, err := channel.Setting[*time.Location](cmd, Location, "cron.Location")
-	if err != nil {
-		return nil, false, err
-	}
-	if ok {
+	if l, ok := channel.Setting[*time.Location](cmd, locationKey{}); ok {
 		if l == nil {
 			return nil, false, errors.New("cron.Location is a nil *time.Location")
 		}
 		loc = l
 	}
-	o, ok, err := channel.Setting[bool](cmd, Overlap, "cron.Overlap")
-	if err != nil {
-		return nil, false, err
-	}
-	if ok {
+	if o, ok := channel.Setting[bool](cmd, overlapKey{}); ok {
 		overlap = o
 	}
 	return loc, overlap, nil

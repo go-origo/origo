@@ -12,6 +12,8 @@ import (
 	"github.com/go-origo/origo/openapi"
 )
 
+type optionKey struct{}
+
 func forwarding[F any](useCore bool, onCore, onExt F) F {
 	if useCore {
 		return onCore
@@ -37,20 +39,28 @@ func TestCoreForwarders(t *testing.T) {
 func testAddressForwarders(t *testing.T, useCore bool) {
 	t.Helper()
 	app := New(App{})
+	opt := setting{optionKey{}, "set"}
 	for _, tc := range []struct {
 		channel, address string
 		register         func(string) *App
 	}{
-		{"http", "POST /path", forwarding(useCore, app.HTTP, app.Ext.HTTP)},
-		{"cli", "send", forwarding(useCore, app.CLI, app.Ext.CLI)},
-		{"mcp", "send", forwarding(useCore, app.MCP, app.Ext.MCP)},
-		{"cron", "@daily", forwarding(useCore, app.Cron, app.Ext.Cron)},
+		{"http", "POST /path", func(a string) *App {
+			return forwarding(useCore, app.HTTP, app.Ext.HTTP)(a, HTTPOption{opt})
+		}},
+		{"cli", "send", func(a string) *App { return forwarding(useCore, app.CLI, app.Ext.CLI)(a, CLIOption{opt}) }},
+		{"mcp", "send", func(a string) *App { return forwarding(useCore, app.MCP, app.Ext.MCP)(a, MCPOption{opt}) }},
+		{"cron", "@daily", func(a string) *App {
+			return forwarding(useCore, app.Cron, app.Ext.Cron)(a, CronOption{opt})
+		}},
 		{"ws", "event.send", forwarding(useCore, app.WS, app.Ext.WS)},
 		{"grpc", "events.Service/Send", forwarding(useCore, app.GRPC, app.Ext.GRPC)},
 	} {
 		chain := tc.register(tc.address)
 		if len(chain.n.address) != 1 || chain.n.address[tc.channel] != tc.address {
 			t.Errorf("%s forwarded to %v", tc.channel, chain.n.address)
+		}
+		if tc.channel != "ws" && tc.channel != "grpc" && chain.n.meta[optionKey{}] != "set" {
+			t.Errorf("%s option not forwarded: meta %v", tc.channel, chain.n.meta)
 		}
 	}
 }
