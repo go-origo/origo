@@ -523,3 +523,42 @@ func TestResolverInterfacePointerAndDecorateSpecializations(t *testing.T) {
 type testIfaceImpl struct{ id int }
 
 func (*testIfaceImpl) marker() {}
+
+func TestNamedScalarResolvers(t *testing.T) {
+	type user string
+	type level int8
+	type id uint64
+	type active bool
+	type input struct {
+		User   user   `ext:"user"`
+		Level  level  `ext:"level"`
+		ID     id     `ext:"id"`
+		Active active `ext:"active"`
+	}
+	want := input{"Ada", -128, 1<<64 - 1, true}
+	app := New(App{})
+	app.Resolver("user", func(context.Context, NoInput) (user, NoErrors) { return want.User, nil })
+	app.Resolver("level", func(context.Context, NoInput) (level, NoErrors) { return want.Level, nil })
+	app.Decorate("id", want.ID)
+	app.Decorate("active", want.Active)
+	cmd := app.Command(func(_ context.Context, in input) (input, NoErrors) { return in, nil })
+	requireBuild(t, app)
+	if got, err := cmd.Call(t.Context(), input{}); err != nil || got != want {
+		t.Fatalf("got %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestDecorateScalarAsInterface(t *testing.T) {
+	type input struct {
+		Value any `ext:"value"`
+	}
+	app := New(App{})
+	app.Decorate[any]("value", "Ada")
+	cmd := app.Command(func(_ context.Context, in input) (string, NoErrors) {
+		return in.Value.(string), nil
+	})
+	requireBuild(t, app)
+	if got, err := cmd.Call(t.Context(), input{}); err != nil || got != "Ada" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
