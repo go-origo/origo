@@ -14,12 +14,24 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// Broker delivers raw encoded event payloads between publishers and client
-// transport subscribers (such as ws). Implementations may be in-process
-// (NewMemoryBroker) or remote (Redis, NATS, PostgreSQL LISTEN), optionally
-// wrapped with Fanout to share one remote subscription per process.
+// Broker delivers encoded events to subscribers on the exact topic named by
+// the publisher. Implementations must support concurrent use. Ordering, retries
+// and durability depend on the implementation.
 type Broker interface {
+	// Publish borrows data until it returns. A broker that retains data must
+	// copy it. A nil error means the broker accepted the event, even if there
+	// were no subscribers.
 	Publish(ctx context.Context, topic string, data []byte) error
+
+	// Subscribe registers a non-nil callback. Setup should stop promptly when
+	// ctx is canceled. On success the caller must call unsubscribe, even if
+	// ctx is later canceled. On failure the broker must release any resources
+	// acquired during setup.
+	//
+	// Calls to deliver may overlap and may begin before Subscribe returns.
+	// Treat the payload as read-only and copy it to keep it beyond the call.
+	// Unsubscribe must be safe to call concurrently and repeatedly. Deliveries
+	// already in progress may finish after unsubscribe returns.
 	Subscribe(ctx context.Context, topic string, deliver func([]byte)) (unsubscribe func(), err error)
 }
 
@@ -494,7 +506,8 @@ func findEmbeddedPayloadField(inT, payloadT reflect.Type) ([]int, bool) {
 }
 
 // MemoryBroker is an in-process Broker using a copy-on-write subscriber table.
-// Publish takes no lock, and a deliver callback that unsubscribes cannot deadlock.
+// Publish calls subscribers synchronously in registration order without holding
+// a lock. A callback can unsubscribe itself. Concurrent publishes can overlap.
 type MemoryBroker struct {
 	mu    sync.Mutex
 	table atomic.Pointer[map[string][]*memSub]
@@ -528,7 +541,8 @@ func (b *MemoryBroker) Publish(ctx context.Context, topic string, data []byte) e
 	return nil
 }
 
-// Subscribe registers deliver for topic and returns an idempotent unsubscribe function.
+// Subscribe checks ctx on entry. The subscription lasts until the caller
+// invokes the returned unsubscribe function.
 func (b *MemoryBroker) Subscribe(ctx context.Context, topic string, deliver func([]byte)) (func(), error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -593,7 +607,8 @@ type fanoutTopic struct {
 }
 
 // Fanout wraps a remote Broker so that multiple local subscribers to the same
-// topic share one remote subscription, fanned out in-process via MemoryBroker.
+// topic share one remote subscription per wrapper. Publish delegates to remote.
+// A nil remote selects a standalone [MemoryBroker].
 // Each caller can cancel its wait during setup. The remote context is canceled
 // when the last waiter leaves or the last active subscriber unsubscribes.
 // After Subscribe succeeds, callers must use the returned function to unsubscribe.
