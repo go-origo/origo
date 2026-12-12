@@ -33,6 +33,7 @@ All standard developer tasks are defined in [`Justfile`](Justfile). Format, anal
 | Command | Purpose |
 | --- | --- |
 | `just test` | Run `go test -shuffle=on ./...` in each module |
+| `just test-workspace` | Test `grpc/` and `examples/` against the local modules in a temporary Go workspace |
 | `just test-race` | Run `go test -race -shuffle=on -count=1 ./...` |
 | `just test-cover` | Run race-enabled tests with atomic coverage and print per-function summary |
 | `just bench` | Run all benchmarks with `-benchmem` |
@@ -45,7 +46,7 @@ All standard developer tasks are defined in [`Justfile`](Justfile). Format, anal
 | `just openapi-codegen-check` | Dump `examples/todoapp` OpenAPI spec and verify `openapi-typescript` + `tsc --noEmit` compatibility |
 | `just check` | Fast local gate: `fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands` |
 | `just build` | Verify `go build ./...` in the root, `grpc/`, and `examples/` modules |
-| `just ci` | Full local CI parity: `fmt-check`, `staticcheck`, `lint`, `vet`, `vuln`, `check-commands`, `test-cover` (the one race-enabled test run), `build`, non-optimized `TestErrorIdentity` |
+| `just ci` | Full local CI parity: `fmt-check`, `staticcheck`, `lint`, `vet`, `vuln`, `check-commands`, `test-cover` (the one race-enabled test run), `test-workspace`, `build`, non-optimized `TestErrorIdentity` |
 | `just release-check` | Validate `.golangci.yml` (`golangci-lint config verify`) and `.goreleaser.yml` (`goreleaser check`) |
 
 ## Coding Conventions
@@ -87,11 +88,11 @@ go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 1. **Zero external runtime dependencies**: `go.mod` must remain stdlib-only. Never pull in third-party validation, routing, CLI, OpenAPI, or MCP libraries.
 2. **Build-time reflection, hot-path execution**: Inspect struct tags, build `inputPlan`, compile validation rules (`compileFieldValidation`), precompute `FieldSet`, pre-build `web` OpenAPI bytes and `mcp` `tools/list` JSON once during `Build()`. Avoid repeated tag parsing, regex compilation, or schema building per request.
 3. **Shared JSON marshaling/unmarshaling**: Always use `channel.MarshalJSON`, `channel.MarshalJSONWrite`, `channel.MarshalJSONEncode`, and `channel.UnmarshalJSON` (backed by `channel.JSONOptions()`) so `time.Duration` consistently encodes/decodes as Go duration strings across core and every channel (HTTP, CLI, MCP, WebSocket, cron).
-4. **Minimize hot-path allocations**: Reuse pooled buffers (`sync.Pool` in `web`), inline fixed-size arrays (`slots [4]resolverSlot`, `stepActive [8]atomic.Bool` in `call`), single-index fast path (`fieldAt`), and lazy map initialization (`active *map[validationVisit]bool` in `core/validate.go`).
+4. **Minimize hot-path allocations**: Keep per-invocation state (resolver results, middleware steps, validation visits) isolated to its own call, pooled or inline where possible, and allocated lazily. Any change to that storage needs `just test-race` and a `just bench` comparison showing no new allocations.
 
 ## Testing Requirements
 
-- **Unit & integration tests**: Keep table-driven tests beside each package (`*_test.go`) and cross-transport parity tests in `core/transport_integration_test.go` and `grpc/parity_test.go`. Run `just test` to include both nested modules.
+- **Unit & integration tests**: Keep table-driven tests beside each package (`*_test.go`) and cross-transport parity tests in `core/transport_integration_test.go` and `grpc/parity_test.go`. Run `just test` to include both nested modules against their published framework versions, and `just test-workspace` to run them against this checkout.
 - **Race safety**: Run `just test-race` before committing; concurrent execution tests (including concurrent `Call`, resolver caching, and HTTP/MCP sessions) must be race-free.
 - **Error identity**: Run `go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...`.
 - **Fuzzing & benchmarks**: Run `just fuzz` when modifying parsers, tag checkers, validators, HTTP/CLI/MCP decoders, or JSON handling; run `just bench` to check allocation regressions on hot paths.
@@ -99,6 +100,6 @@ go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 ## Collaboration Rules
 
 - **Respect package boundaries**: Never introduce circular imports or transport leakage into the `core` package or domain command packages.
-- **No undocumented architectural drift**: Major design trade-offs belong in [`docs/ARCHITECTURE_DECISIONS.md`](docs/ARCHITECTURE_DECISIONS.md) and open questions in [`ROADMAP.md`](ROADMAP.md).
+- **No undocumented architectural drift**: Document major design trade-offs in the relevant package documentation and open questions in [`ROADMAP.md`](ROADMAP.md).
 - **Clean working tree**: Never leave temporary build binaries, untracked `coverage.out` files, or unformatted Go files in commits.
 - **JS/TS tooling (`bun` only)**: Always use `bun` and `bunx` for OpenAPI TypeScript codegen, any JS/TS scripts, and the separate `website/` repository (`github.com/go-origo/website`, ignored by `.gitignore` when checked out locally inside `origo`). Never run `node`, `npm`, or `npx`, and never commit `package-lock.json`.
