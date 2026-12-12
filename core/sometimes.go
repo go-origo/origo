@@ -4,6 +4,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"reflect"
+	"strings"
 )
 
 // Sometimes holds an input field the client may leave out, so a command can tell an
@@ -59,11 +60,14 @@ func (s *Sometimes[T]) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	return json.UnmarshalDecode(dec, &s.Value)
 }
 
-func (Sometimes[T]) sometimesElem() reflect.Type { return reflect.TypeFor[T]() }
+func (Sometimes[T]) sometimesMarker() {}
 
-type sometimesType interface{ sometimesElem() reflect.Type }
+type sometimesType interface{ sometimesMarker() }
 
-var sometimesT = reflect.TypeFor[sometimesType]()
+var (
+	sometimesT   = reflect.TypeFor[sometimesType]()
+	sometimesPkg = reflect.TypeFor[Sometimes[int]]().PkgPath()
+)
 
 // Fields of Sometimes, by index, for reflection.
 const (
@@ -71,12 +75,27 @@ const (
 	sometimesPresent = 1
 )
 
-// sometimesElem returns T for a Sometimes[T], or false for any other type.
-func sometimesElem(t reflect.Type) (reflect.Type, bool) {
-	if t == nil || t.Kind() != reflect.Struct || !t.Implements(sometimesT) {
+// SometimesElem returns T when t is exactly a core.Sometimes[T]. A struct that only
+// embeds one gets its methods by promotion, so the name and package are checked too.
+// Channels and tests use it to see through the wrapper.
+func SometimesElem(t reflect.Type) (reflect.Type, bool) {
+	if t == nil || t.Kind() != reflect.Struct || t.PkgPath() != sometimesPkg ||
+		!strings.HasPrefix(t.Name(), "Sometimes[") || !t.Implements(sometimesT) {
 		return nil, false
 	}
-	return reflect.Zero(t).Interface().(sometimesType).sometimesElem(), true
+	return t.Field(sometimesValue).Type, true
+}
+
+func sometimesElem(t reflect.Type) (reflect.Type, bool) { return SometimesElem(t) }
+
+// embedsSometimes reports whether t, or the pointer it holds, is a core.Sometimes.
+// Embedding one would promote its JSON methods and silently drop presence.
+func embedsSometimes(t reflect.Type) bool {
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	_, ok := sometimesElem(t)
+	return ok
 }
 
 // ValueType returns the type the client writes: T for a Sometimes[T], else the field's

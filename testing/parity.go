@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -361,7 +362,11 @@ func runHTTPParity(ctx context.Context, t testing.TB, c *Client, info *core.Info
 			if !ok || isOmittedZero(rv) {
 				continue
 			}
-			bodyObj[f.Name] = rv.Interface()
+			b, err := presenceJSON(rv)
+			if err != nil {
+				t.Fatalf("origotest.Parity: cannot JSON-encode HTTP body field %q: %v", f.Name, err)
+			}
+			bodyObj[f.Name] = b
 		default:
 			t.Fatalf("origotest.Parity: unsupported HTTP source %q for field %q", from, f.Name)
 		}
@@ -465,7 +470,7 @@ func appendCLIFlag(t testing.TB, args []string, name string, rv reflect.Value, t
 		}
 		return args
 	}
-	b, err := channel.MarshalJSON(rv.Interface())
+	b, err := presenceJSON(rv)
 	if err != nil {
 		t.Fatalf("origotest.Parity: cannot JSON-encode CLI flag --%s: %v", name, err)
 	}
@@ -486,7 +491,11 @@ func runMCPParity(ctx context.Context, t testing.TB, c *Client, info *core.Info,
 		if !ok || isOmittedZero(rv) {
 			continue
 		}
-		argsMap[f.Name] = rv.Interface()
+		b, err := presenceJSON(rv)
+		if err != nil {
+			t.Fatalf("origotest.Parity: cannot JSON-encode MCP argument %q: %v", f.Name, err)
+		}
+		argsMap[f.Name] = b
 	}
 	for _, o := range view.Outside {
 		if o.Channel != "mcp" {
@@ -587,14 +596,20 @@ func formatTextValues(v reflect.Value) ([]string, error) {
 
 // sometimesValue unwraps a core.Sometimes into its Value and whether it is present.
 func sometimesValue(v reflect.Value) (value reflect.Value, present, ok bool) {
-	t := v.Type()
-	if t.Kind() != reflect.Struct || t.PkgPath() != sometimesPkg || !strings.HasPrefix(t.Name(), "Sometimes[") {
+	if _, ok := core.SometimesElem(v.Type()); !ok {
 		return reflect.Value{}, false, false
 	}
 	return v.FieldByName("Value"), v.FieldByName("Present").Bool(), true
 }
 
-var sometimesPkg = reflect.TypeFor[core.Sometimes[int]]().PkgPath()
+// presenceJSON encodes v for a JSON body or argument. Zero struct fields are left
+// out, so an absent core.Sometimes nested in a struct stays absent instead of
+// arriving as null (which counts as sent). For every other field, leaving out a
+// zero value decodes to the same zero value.
+func presenceJSON(v reflect.Value) (jsontext.Value, error) {
+	b, err := channel.MarshalJSON(v.Interface(), json.OmitZeroStructFields(true))
+	return jsontext.Value(b), err
+}
 
 func asTextMarshaler(v reflect.Value) (encoding.TextMarshaler, bool) {
 	if v.Type().Implements(textMarshalerT) {

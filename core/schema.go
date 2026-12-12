@@ -57,7 +57,17 @@ func (s *Schemas) Field(f Field) *Schema {
 }
 
 func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
+	// A Sometimes[*T] accepts an explicit null, so clients must be able to send one.
+	nullable := f.Sometimes() && f.ValueType().Kind() == reflect.Pointer
 	f.Type = f.ValueType()
+	o := s.fieldValue(f, pathTypes)
+	if nullable {
+		return &Schema{OneOf: []*Schema{o, {Type: "null"}}}
+	}
+	return o
+}
+
+func (s *Schemas) fieldValue(f Field, pathTypes []reflect.Type) *Schema {
 	o := *s.describe(f.Type, pathTypes)
 	base := indirectType(f.Type)
 	for _, r := range f.rules {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -297,5 +298,110 @@ func TestSometimesBuildErrors(t *testing.T) {
 				t.Fatalf("Build = %v, want a Sometimes error", err)
 			}
 		})
+	}
+}
+
+type embeddedTitle struct {
+	core.Sometimes[string]
+}
+
+type embeddedTitlePtr struct {
+	*core.Sometimes[string]
+}
+
+func TestSometimesEmbeddedIsRejected(t *testing.T) {
+	for name, register := range map[string]func(*core.App){
+		"top-level value": func(a *core.App) {
+			a.HTTP("POST /x").Command(func(context.Context, struct {
+				core.Sometimes[string]
+				ID int `json:"id"`
+			}) (struct{}, core.NoErrors) {
+				return struct{}{}, nil
+			})
+		},
+		"nested value": func(a *core.App) {
+			a.HTTP("POST /x").Command(func(context.Context, struct {
+				Title embeddedTitle `json:"title"`
+			}) (struct{}, core.NoErrors) {
+				return struct{}{}, nil
+			})
+		},
+		"nested pointer": func(a *core.App) {
+			a.HTTP("POST /x").Command(func(context.Context, struct {
+				Title embeddedTitlePtr `json:"title"`
+			}) (struct{}, core.NoErrors) {
+				return struct{}{}, nil
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := boot.New(core.App{}, web.New(web.Config{}))
+			register(app)
+			if err := app.Build(); err == nil || !strings.Contains(err.Error(), "can't be embedded") {
+				t.Fatalf("Build = %v, want an embedding error", err)
+			}
+		})
+	}
+}
+
+func TestSometimesMapKeyIsRejected(t *testing.T) {
+	app := boot.New(core.App{}, web.New(web.Config{}))
+	app.HTTP("POST /x").Command(func(context.Context, struct {
+		A map[core.Sometimes[string]]int `json:"a"`
+	}) (struct{}, core.NoErrors) {
+		return struct{}{}, nil
+	})
+	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "Sometimes") {
+		t.Fatalf("Build = %v, want a Sometimes error", err)
+	}
+}
+
+func TestSometimesElemIsExact(t *testing.T) {
+	for _, tc := range []struct {
+		typ  any
+		want bool
+	}{
+		{core.Sometimes[string]{}, true},
+		{core.Sometimes[*int]{}, true},
+		{embeddedTitle{}, false},
+		{embeddedTitlePtr{}, false},
+		{struct{ Value, Present int }{}, false},
+	} {
+		if _, got := core.SometimesElem(reflect.TypeOf(tc.typ)); got != tc.want {
+			t.Errorf("SometimesElem(%T) = %v, want %v", tc.typ, got, tc.want)
+		}
+	}
+}
+
+func TestSometimesNullableSchema(t *testing.T) {
+	e := newEditApp(t)
+	spec, err := web.Spec(e.app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths map[string]map[string]struct {
+			RequestBody struct {
+				Content map[string]struct {
+					Schema struct {
+						Properties map[string]struct {
+							Type  string           `json:"type"`
+							OneOf []map[string]any `json:"oneOf"`
+						} `json:"properties"`
+					} `json:"schema"`
+				} `json:"content"`
+			} `json:"requestBody"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(spec, &doc); err != nil {
+		t.Fatal(err)
+	}
+	props := doc.Paths["/todos/{id}"]["patch"].RequestBody.Content["application/json"].Schema.Properties
+	note := props["note"]
+	if len(note.OneOf) != 2 || note.OneOf[0]["type"] != "string" || note.OneOf[1]["type"] != "null" {
+		t.Fatalf("note (Sometimes[*string]) schema = %+v, want oneOf string|null", note)
+	}
+	if title := props["title"]; title.Type != "string" || title.OneOf != nil {
+		t.Fatalf("title (Sometimes[string]) schema = %+v, want plain string", title)
 	}
 }

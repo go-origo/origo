@@ -89,6 +89,9 @@ func (in *inputType) read(top, t reflect.Type, at []int) {
 			continue
 		}
 		switch {
+		case sf.Anonymous && embedsSometimes(sf.Type):
+			in.fail("%v.%s: core.Sometimes can't be embedded: use a named field", top, sf.Name)
+			continue
 		case sf.Anonymous && sf.Type.Kind() == reflect.Pointer:
 			in.fail("%v.%s: embedded pointer fields are not supported", top, sf.Name)
 			continue
@@ -148,7 +151,7 @@ func (s *shared) nested(top, t reflect.Type, seen map[reflect.Type]bool) error {
 	}
 	switch t.Kind() {
 	case reflect.Map:
-		if err := noSometimesIn(t, t.Elem()); err != nil {
+		if err := errors.Join(noSometimesIn(t, t.Key()), noSometimesIn(t, t.Elem())); err != nil {
 			return err
 		}
 		return errors.Join(s.nested(top, t.Key(), seen), s.nested(top, t.Elem(), seen))
@@ -163,6 +166,11 @@ func (s *shared) nested(top, t reflect.Type, seen map[reflect.Type]bool) error {
 	}
 	if elem, ok := sometimesElem(t); ok {
 		return s.nested(top, elem, seen)
+	}
+	for f := range t.Fields() {
+		if f.Anonymous && embedsSometimes(f.Type) {
+			return fmt.Errorf("%v.%s: core.Sometimes can't be embedded: use a named field", t, f.Name)
+		}
 	}
 	custom := reads(t)
 	var customSeen map[reflect.Type]bool
