@@ -1,10 +1,14 @@
 package mcp_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/boot"
@@ -21,7 +25,7 @@ type streamItem struct {
 
 type streamGone struct{ core.NotFound[streamGone] }
 
-func streamServer(t *testing.T, cfg mcp.Config) *core.App {
+func streamServer(t testing.TB, cfg mcp.Config) *core.App {
 	t.Helper()
 	srv := mcp.New(cfg)
 	app := boot.New(core.App{}, srv)
@@ -124,5 +128,52 @@ func TestStreamToolOutputSchema(t *testing.T) {
 	items := s.Properties["items"]
 	if s.Type != "object" || len(s.Required) != 1 || s.Required[0] != "items" || items.Type != "array" || !strings.Contains(string(items.Items), `streamItem`) || !strings.Contains(string(s.Defs), `"i"`) {
 		t.Fatalf("outputSchema = %+v", s)
+	}
+}
+
+func BenchmarkStreamTool(b *testing.B) {
+	h, err := mcp.Handler(streamServer(b, mcp.Config{}))
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, n := range []int{10, 1000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			body := callReq("count", fmt.Sprintf(`{"n":%d}`, n))
+			b.ReportAllocs()
+			for b.Loop() {
+				if w := post(h, body); w.Body.Len() < n || !bytes.Contains(w.Body.Bytes(), []byte(`"structuredContent"`)) {
+					b.Fatalf("unexpected response %s", w.Body)
+				}
+			}
+		})
+	}
+}
+
+func TestStreamToolEncoding(t *testing.T) {
+	type item struct {
+		Delay time.Duration `json:"delay"`
+		Value float64       `json:"value"`
+	}
+	app := boot.New(core.App{}, mcp.New(mcp.Config{}))
+	app.MCP("values").Stream(func(_ context.Context, in streamIn, s *core.Stream[item]) core.NoErrors {
+		if err := s.Send(item{Delay: time.Minute}); err != nil {
+			return err
+		}
+		if in.N > 1 {
+			return s.Send(item{Value: math.NaN()})
+		}
+		return nil
+	})
+	h, err := mcp.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ok := post(h, callReq("values", `{"n":1}`)).Body.Bytes()
+	if got := callTool(t, ok); got.IsError || got.Content[0].Text != `{"items":[{"delay":"1m0s","value":0}]}` {
+		t.Fatalf("duration result: %s", ok)
+	}
+	bad := post(h, callReq("values", `{"n":2}`)).Body.Bytes()
+	if got := callTool(t, bad); !got.IsError || got.Content[0].Text != core.Internal.Message || bytes.Contains(bad, []byte("structuredContent")) {
+		t.Fatalf("partial stream result: %s", bad)
 	}
 }

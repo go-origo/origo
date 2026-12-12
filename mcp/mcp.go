@@ -402,19 +402,24 @@ var errTooManyItems = errors.New("mcp: too many stream items")
 // callStream collects the items of a stream command into {"items": [...]}. Going past
 // MaxStreamItems stops the command and fails the call rather than truncating the list.
 func (s *Server) callStream(ctx context.Context, t *tool, req channel.Request) toolResult {
-	items := []jsontext.Value{}
+	var items bytes.Buffer
+	items.WriteString(`{"items":[`)
+	noDuration := t.cmd.Output().NoDuration
+	count := 0
 	var sendErr error
 	err := t.cmd.RunStream(channel.Key{}, ctx, "mcp", req, func(item any) error {
-		if len(items) >= s.cfg.MaxStreamItems {
+		if count >= s.cfg.MaxStreamItems {
 			sendErr = errTooManyItems
 			return sendErr
 		}
-		b, err := channel.MarshalJSON(item)
-		if err != nil {
+		if count > 0 {
+			items.WriteByte(',')
+		}
+		if err := channel.WriteResultJSON(&items, item, noDuration); err != nil {
 			sendErr = err
 			return err
 		}
-		items = append(items, b)
+		count++
 		return nil
 	})
 	switch {
@@ -425,13 +430,8 @@ func (s *Server) callStream(ctx context.Context, t *tool, req channel.Request) t
 	case sendErr != nil:
 		return text(core.Internal.Message, true)
 	}
-	b, err := channel.MarshalJSON(struct {
-		Items []jsontext.Value `json:"items"`
-	}{items})
-	if err != nil {
-		return text(core.Internal.Message, true)
-	}
-	res := text(string(b), false)
-	res.StructuredContent = jsontext.Value(b)
+	items.WriteString("]}")
+	res := text(items.String(), false)
+	res.StructuredContent = items.Bytes()
 	return res
 }

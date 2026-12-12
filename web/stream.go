@@ -40,12 +40,7 @@ func (e *endpoint) serveStream(w http.ResponseWriter, r *http.Request, req chann
 		return rc.Flush()
 	}
 	var buf bytes.Buffer
-	event := func(name string, data []byte) error {
-		buf.Reset()
-		buf.WriteString("event: ")
-		buf.WriteString(name)
-		buf.WriteString("\ndata: ")
-		buf.Write(data)
+	flushEvent := func() error {
 		buf.WriteString("\n\n")
 		if _, err := w.Write(buf.Bytes()); err != nil {
 			return err
@@ -54,8 +49,9 @@ func (e *endpoint) serveStream(w http.ResponseWriter, r *http.Request, req chann
 	}
 	// RunStream never calls send after it returns, and Stream serializes the calls.
 	err := e.cmd.RunStream(channel.Key{}, r.Context(), "http", req, func(item any) error { //nolint:contextcheck // send has no ctx parameter: it logs with the request context
-		data, err := channel.MarshalJSON(e.out.Of(item))
-		if err != nil {
+		buf.Reset()
+		buf.WriteString("event: item\ndata: ")
+		if err := channel.WriteResultJSON(&buf, item, e.out.NoDuration); err != nil {
 			slog.ErrorContext(r.Context(), "a stream item can't be JSON", "command", e.cmd.String(), "error", err)
 			return core.Internal
 		}
@@ -64,7 +60,7 @@ func (e *endpoint) serveStream(w http.ResponseWriter, r *http.Request, req chann
 				return err
 			}
 		}
-		return event("item", data)
+		return flushEvent()
 	})
 	if err != nil && !committed {
 		e.writeErrorWithHeaders(w, err, sink.snapshot())
@@ -73,12 +69,15 @@ func (e *endpoint) serveStream(w http.ResponseWriter, r *http.Request, req chann
 	if !committed && commit() != nil {
 		return
 	}
+	buf.Reset()
 	if err != nil {
 		problem := getBuffer()
 		defer putBuffer(problem)
 		_, _ = e.problem(problem, err)
-		_ = event("error", bytes.TrimRight(problem.Bytes(), "\n"))
-		return
+		buf.WriteString("event: error\ndata: ")
+		buf.Write(bytes.TrimRight(problem.Bytes(), "\n"))
+	} else {
+		buf.WriteString("event: done\ndata: null")
 	}
-	_ = event("done", []byte("null"))
+	_ = flushEvent()
 }

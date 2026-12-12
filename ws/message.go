@@ -48,25 +48,23 @@ func (s *Server) request(r *http.Request, m *method, req request) channel.Reques
 	if bytes.Equal(in, []byte("null")) {
 		in = nil
 	}
-	var (
-		read     func(string) (channel.Raw, bool, error)
-		readErr  error
-		readOnce bool
-	)
+	var body struct {
+		read func(string) (channel.Raw, bool, error)
+		err  error
+	}
 	return channel.Request{
 		Read: func(field string) (channel.Raw, bool, error) {
-			if !readOnce {
-				readOnce = true
-				read, readErr = core.ReadJSONSet(channel.Key{}, in, m.fieldSet)
+			if body.read == nil && body.err == nil {
+				body.read, body.err = core.ReadJSONSet(channel.Key{}, in, m.fieldSet)
 			}
-			if readErr != nil {
-				return channel.Raw{}, false, readErr
+			if body.err != nil {
+				return channel.Raw{}, false, body.err
 			}
-			return read(field)
+			return body.read(field)
 		},
 		CheckEmpty: func() error {
-			if readOnce {
-				return readErr
+			if body.read != nil || body.err != nil {
+				return body.err
 			}
 			_, err := core.ReadJSONSet(channel.Key{}, in, nil)
 			return err
@@ -108,14 +106,18 @@ func (s *Server) call(ctx context.Context, r *http.Request, m *method, req reque
 func (s *Server) stream(ctx context.Context, r *http.Request, m *method, req request, write func([]byte) bool) []byte {
 	var badItem bool
 	info := m.cmd.Output()
+	// Send is serialized and write consumes the frame before returning.
+	frame := bytes.NewBuffer(replyPrefix(req.ID, "item", 64))
+	prefix := frame.Len()
 	err := m.cmd.RunStream(channel.Key{}, ctx, "ws", s.request(r, m, req), func(item any) error {
-		b, err := channel.MarshalJSON(info.Of(item))
-		if err != nil {
+		frame.Truncate(prefix)
+		if err := channel.WriteResultJSON(frame, item, info.NoDuration); err != nil {
 			slog.ErrorContext(ctx, "a stream item can't be JSON", "command", m.cmd.String(), "error", err)
 			badItem = true
 			return core.Internal
 		}
-		if !write(reply(req.ID, "item", b)) {
+		frame.WriteByte('}')
+		if !write(frame.Bytes()) {
 			return net.ErrClosed
 		}
 		return nil
@@ -150,16 +152,21 @@ func callKey(id jsontext.Value) string {
 	return string(bytes.TrimSpace(id))
 }
 
-func reply(id jsontext.Value, key string, value []byte) []byte {
+func replyPrefix(id jsontext.Value, key string, size int) []byte {
 	if len(id) == 0 {
 		id = jsontext.Value("null")
 	}
-	b := make([]byte, 0, len(id)+len(key)+len(value)+12)
+	b := make([]byte, 0, len(id)+len(key)+size+12)
 	b = append(b, `{"id":`...)
 	b = append(b, id...)
 	b = append(b, `,"`...)
 	b = append(b, key...)
 	b = append(b, `":`...)
+	return b
+}
+
+func reply(id jsontext.Value, key string, value []byte) []byte {
+	b := replyPrefix(id, key, len(value))
 	b = append(b, value...)
 	return append(b, '}')
 }
