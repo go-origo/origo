@@ -28,7 +28,11 @@ func renderFile(file protoreflect.FileDescriptor) []byte {
 		fmt.Fprintf(&out, "\nservice %s {\n", s.Name())
 		for j := 0; j < s.Methods().Len(); j++ {
 			m := s.Methods().Get(j)
-			fmt.Fprintf(&out, "  rpc %s (.%s) returns (.%s);\n", m.Name(), m.Input().FullName(), m.Output().FullName())
+			stream := ""
+			if m.IsStreamingServer() {
+				stream = "stream "
+			}
+			fmt.Fprintf(&out, "  rpc %s (.%s) returns (%s.%s);\n", m.Name(), m.Input().FullName(), stream, m.Output().FullName())
 		}
 		out.WriteString("}\n")
 	}

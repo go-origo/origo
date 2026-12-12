@@ -46,6 +46,7 @@ func (s *Server) ServeListener(ctx context.Context, listener net.Listener) error
 			return
 		case <-ctx.Done():
 		}
+		s.stop()
 		if s.health != nil {
 			s.health.Shutdown()
 		}
