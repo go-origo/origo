@@ -1,0 +1,65 @@
+package origo_test
+
+import (
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const module = "github.com/go-origo/origo"
+
+// allowedImports mirrors the dependency rules in AGENTS.md. Every package must
+// be listed, so a new package needs an explicit decision about its boundary.
+var allowedImports = map[string][]string{
+	"":                 {"cli", "core", "cron", "internal/boot", "internal/channel", "mcp", "web", "ws"},
+	"bench/runner":     {},
+	"bench/stress":     {"core", "internal/boot", "internal/channel", "mcp", "web"},
+	"cli":              {"core", "internal/channel", "internal/term"},
+	"cmd/origo-check":  {},
+	"core":             {"internal/channel", "openapi"},
+	"cron":             {"core", "internal/channel"},
+	"internal/boot":    {"core", "internal/channel"},
+	"internal/channel": {},
+	"internal/term":    {},
+	"mcp":              {"core", "internal/channel"},
+	"openapi":          {},
+	"testing":          {"", "cli", "core", "internal/channel", "mcp", "web"},
+	"web":              {"core", "internal/channel", "internal/term", "openapi"},
+	"web/middleware":   {},
+	"ws":               {"core", "internal/channel"},
+}
+
+// TestPackageBoundaries fails when a package imports a module package outside
+// its allowlist or any non-stdlib package. Test-only imports are not checked.
+func TestPackageBoundaries(t *testing.T) {
+	out, err := exec.Command("go", "list", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	rel := func(p string) (string, bool) {
+		if p == module {
+			return "", true
+		}
+		r, ok := strings.CutPrefix(p, module+"/")
+		return r, ok
+	}
+	for line := range strings.Lines(string(out)) {
+		fields := strings.Fields(line)
+		pkg, _ := rel(fields[0])
+		allowed, known := allowedImports[pkg]
+		if !known {
+			t.Errorf("%s: package missing from allowedImports in architecture_test.go", fields[0])
+			continue
+		}
+		for _, imp := range fields[1:] {
+			if r, ok := rel(imp); ok {
+				if !slices.Contains(allowed, r) {
+					t.Errorf("%s imports %s, which AGENTS.md does not allow", fields[0], imp)
+				}
+			} else if first, _, _ := strings.Cut(imp, "/"); strings.Contains(first, ".") {
+				t.Errorf("%s imports non-stdlib %s; the root module must stay dependency-free", fields[0], imp)
+			}
+		}
+	}
+}
