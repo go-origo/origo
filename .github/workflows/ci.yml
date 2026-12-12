@@ -16,6 +16,8 @@ jobs:
   verify:
     name: Format, Staticcheck, Lint, Test & Build
     runs-on: ubuntu-latest
+    env:
+      GOWORK: "off"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -81,6 +83,9 @@ jobs:
           govulncheck ./...
           go vet ./...
           go test -race -shuffle=on -count=1 ./...
+
+      - name: Test gRPC and examples against local modules
+        run: bash .github/scripts/test-workspace.sh
 
       - name: Verify golangci-lint config
         run: golangci-lint config verify
