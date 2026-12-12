@@ -20,7 +20,7 @@ func (c *Info) public(ctx context.Context, ch string, v *View, err error, onRawE
 	defer func() {
 		if p := recover(); p != nil {
 			if onRawError == nil {
-				slog.ErrorContext(ctx, "panic translating command error", "command", c.String(), slog.Group("panic", "value", p, "stack", string(debug.Stack())))
+				logError(ctx, "panic translating command error", "command", c.String(), slog.Group("panic", "value", p, "stack", string(debug.Stack())))
 			}
 			result = Internal
 		}
@@ -40,7 +40,7 @@ func (c *Info) public(ctx context.Context, ch string, v *View, err error, onRawE
 	case *invocationPanic:
 		if x != nil {
 			if onRawError == nil {
-				slog.ErrorContext(ctx, "command panicked", "command", c.String(), "channel", ch,
+				logError(ctx, "command panicked", "command", c.String(), "channel", ch,
 					slog.Group("panic", "value", x.value, "stack", x.stack))
 			}
 			return Internal
@@ -56,7 +56,7 @@ func (c *Info) public(ctx context.Context, ch string, v *View, err error, onRawE
 		}
 		if p, ok := errors.AsType[*invocationPanic](err); ok && p != nil {
 			if onRawError == nil {
-				slog.ErrorContext(ctx, "command panicked", "command", c.String(), "channel", ch,
+				logError(ctx, "command panicked", "command", c.String(), "channel", ch,
 					slog.Group("panic", "value", p.value, "stack", p.stack))
 			}
 			return Internal
@@ -66,7 +66,7 @@ func (c *Info) public(ctx context.Context, ch string, v *View, err error, onRawE
 		}
 	}
 	if onRawError == nil {
-		slog.ErrorContext(ctx, "command failed", "command", c.String(), "channel", ch, "error", err)
+		logError(ctx, "command failed", "command", c.String(), "channel", ch, "error", err)
 	}
 	return Internal
 }
@@ -76,7 +76,7 @@ func (c *Info) publicBuiltin(ctx context.Context, ch string, bad *Error, err err
 		return bad
 	}
 	if onRawError == nil {
-		slog.ErrorContext(ctx, "nested command failed", "command", c.String(), "channel", ch,
+		logError(ctx, "nested command failed", "command", c.String(), "channel", ch,
 			"origin", bad.origin.String(), "error", err)
 	}
 	return Internal
@@ -87,7 +87,7 @@ func (c *Info) publicFailure(ctx context.Context, ch string, v *View, f Failure,
 	if t.Kind() == reflect.Pointer {
 		if reflect.ValueOf(f).IsNil() {
 			if onRawError == nil {
-				slog.ErrorContext(ctx, "command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
+				logError(ctx, "command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
 			}
 			return Internal
 		}
@@ -108,7 +108,7 @@ func (c *Info) publicFailure(ctx context.Context, ch string, v *View, f Failure,
 		return &e
 	}
 	if onRawError == nil {
-		slog.ErrorContext(ctx, "command failed", "command", c.String(), "channel", ch,
+		logError(ctx, "command failed", "command", c.String(), "channel", ch,
 			"error", fmt.Errorf("%v isn't declared by the command, middleware or resolvers: %w", t, origErr))
 	}
 	return Internal
@@ -202,4 +202,13 @@ func writeErrorBodyValue(enc *jsontext.Encoder, t reflect.Type, fv reflect.Value
 		}
 	}
 	return channel.MarshalJSONEncode(enc, fv.Interface())
+}
+
+// logError tags the entry with the request ID when there is one, so a client's
+// generic internal error can be matched to the logged cause.
+func logError(ctx context.Context, msg string, args ...any) {
+	if id := channel.RequestID(ctx); id != "" {
+		args = append(args, "request_id", id)
+	}
+	slog.ErrorContext(ctx, msg, args...)
 }

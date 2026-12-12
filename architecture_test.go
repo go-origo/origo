@@ -26,7 +26,7 @@ var allowedImports = map[string][]string{
 	"openapi":          {},
 	"testing":          {"", "cli", "core", "internal/channel", "mcp", "web"},
 	"web":              {"core", "internal/channel", "internal/term", "openapi"},
-	"web/middleware":   {},
+	"web/middleware":   {"internal/channel"},
 	"ws":               {"core", "internal/channel"},
 }
 
