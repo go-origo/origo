@@ -245,6 +245,33 @@ func isASCIILetter(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// Common ASCII dot-atoms round-trip through mail.ParseAddress unchanged.
+// Leave all other syntax, including quoted names and UTF-8, to net/mail.
+func isEmail(s string) bool {
+	local, domain, ok := strings.Cut(s, "@")
+	if ok && simpleDotAtom(local) && simpleDotAtom(domain) {
+		return true
+	}
+	address, err := mail.ParseAddress(s)
+	return err == nil && address.Address == s
+}
+
+func simpleDotAtom(s string) bool {
+	needAtom := true
+	for i := range len(s) {
+		c := s[i]
+		switch {
+		case isASCIILetter(c), '0' <= c && c <= '9', c == '-', c == '_', c == '+':
+			needAtom = false
+		case c == '.' && !needAtom:
+			needAtom = true
+		default:
+			return false
+		}
+	}
+	return !needAtom
+}
+
 func isAlpha(s string) bool {
 	if s == "" {
 		return false
@@ -386,8 +413,7 @@ func (r *compiledRule) matches(v reflect.Value) bool {
 	case opOneOf:
 		return slices.Contains(r.options, s)
 	case opEmail:
-		address, err := mail.ParseAddress(s)
-		return err == nil && address.Address == s
+		return isEmail(s)
 	case opURL:
 		u, err := url.Parse(s)
 		return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != ""

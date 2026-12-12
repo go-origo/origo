@@ -1,6 +1,7 @@
 package core
 
 import (
+	"net/mail"
 	"reflect"
 	"testing"
 	"time"
@@ -180,6 +181,25 @@ func FuzzStringRuneLenBounds(f *testing.F) {
 			if got != want {
 				t.Fatalf("op=%d len=%d runes=%d limit=%d s=%q: got %t, want %t", op, len(s), count, limit, s, got, want)
 			}
+		}
+	})
+}
+
+func FuzzEmailMatchesNetMail(f *testing.F) {
+	for _, s := range []string{
+		"ada@example.org", "A.B+tag@sub-domain.example", "a_b@localhost",
+		".a@b", "a.@b", "a@.b", "a@b.", "a..b@c", "a@b..c", "a@b@c", "@", "",
+		"Reader <a@b>", `"quoted name"@example.org`, "a@[127.0.0.1]", "π@例.org",
+		"a@example.org\r\nBcc: other@example.org", "a@\xff", "a\x00@b",
+	} {
+		f.Add(s)
+	}
+	rule := compiledRule{op: opEmail}
+	f.Fuzz(func(t *testing.T, s string) {
+		addr, err := mail.ParseAddress(s)
+		want := err == nil && addr.Address == s
+		if got := rule.matches(reflect.ValueOf(s)); got != want {
+			t.Fatalf("email %q: got %t, want %t", s, got, want)
 		}
 	})
 }
