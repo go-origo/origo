@@ -294,6 +294,21 @@ func singleAsText(single singleSetter) textSetter {
 }
 
 func compileTextSetters(t reflect.Type, path []reflect.Type) (textSetter, singleSetter) {
+	if elem, ok := sometimesElem(t); ok {
+		elemText, elemSingle := compileTextSetters(elem, append(path, t))
+		if elemText == nil || elemSingle == nil {
+			return nil, nil
+		}
+		text := func(v reflect.Value, text []string) error {
+			v.Field(sometimesPresent).SetBool(true)
+			return elemText(v.Field(sometimesValue), text)
+		}
+		single := func(v reflect.Value, s string) error {
+			v.Field(sometimesPresent).SetBool(true)
+			return elemSingle(v.Field(sometimesValue), s)
+		}
+		return text, single
+	}
 	switch {
 	case slices.Contains(path, t):
 		return nil, nil
@@ -389,6 +404,9 @@ func compileTextSetters(t reflect.Type, path []reflect.Type) (textSetter, single
 }
 
 func describe(t reflect.Type) string {
+	if elem, ok := sometimesElem(t); ok {
+		t = elem
+	}
 	t = indirectType(t)
 	switch k := t.Kind(); {
 	case t == durationT:

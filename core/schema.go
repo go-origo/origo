@@ -57,6 +57,7 @@ func (s *Schemas) Field(f Field) *Schema {
 }
 
 func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
+	f.Type = f.ValueType()
 	o := *s.describe(f.Type, pathTypes)
 	base := indirectType(f.Type)
 	for _, r := range f.rules {
@@ -242,6 +243,9 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	if known, exists := s.s.types[t]; exists {
 		return cloneSchema(known.schema)
 	}
+	if elem, ok := sometimesElem(t); ok {
+		return s.describe(elem, append(pathTypes, t))
+	}
 	ptr := reflect.PointerTo(t)
 	switch k := t.Kind(); {
 	case t == durationT:
@@ -306,10 +310,11 @@ func (s *Schemas) object(t reflect.Type, pathTypes []reflect.Type) *Schema {
 				name = f.Name
 			}
 			rules := readRules(f.Tag)
-			o.Properties[name] = s.field(Field{Name: name, Type: f.Type, rules: rules}, pathTypes)
+			field := Field{Name: name, Type: f.Type, rules: rules}
+			o.Properties[name] = s.field(field, pathTypes)
 			opts := strings.Split(options, ",")
-			required[name] = slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) ||
-				!slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero")
+			required[name] = !field.Sometimes() && (slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) ||
+				!slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero"))
 		}
 	}
 	walk(t)
