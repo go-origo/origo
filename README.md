@@ -38,6 +38,7 @@ Origo takes its name from the Latin *origo*, meaning "origin" or "source". A com
 - **50 built-in validation rules.** Recursive struct, slice, array, and pointer checks with custom `Rule[T]`, `InTransform`, and cross-field `Validate` hooks.
 - **Typed error categories.** Declare expected failures with `core.Err`..`core.Err8`; Origo maps them to HTTP status codes, RFC 9457 `application/problem+json`, gRPC status codes, and `core.ExitCode`.
 - **Composable extensions.** Embed `core.Core[App]` and `core.Ext[S]` to add chainable branch methods, cross-channel or per-channel middleware, `Before` hooks, `Decorate` singletons, and `Lazy[T]` resources.
+- **Stream commands.** `Stream` binds `func(ctx, in, *core.Stream[T]) core.Result[L]` to gRPC server streaming, WebSocket item frames, HTTP Server-Sent Events, CLI NDJSON, aggregated MCP results, and a typed `iter.Seq2` from `Call`.
 - **Built-in static analyzer.** [`origo-check`](cmd/origo-check) catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results.
 
 ## Installation
@@ -182,7 +183,7 @@ flowchart LR
 | [CLI](https://go-origo.github.io/website/docs/how-to/cli) | Flags, positional arguments, themed help, typo suggestions, confirmation prompts, and a `commands [--json]` listing of every channel binding |
 | [MCP](https://go-origo.github.io/website/docs/how-to/mcp) | Protocol version `2025-03-26` over stdio and Streamable HTTP |
 | [WebSocket](https://go-origo.github.io/website/docs/how-to/websocket) | Multiplexed JSON calls over RFC 6455 |
-| [gRPC](https://go-origo.github.io/website/docs/how-to/grpc) | Unary RPCs via the separate `github.com/go-origo/origo/grpc` module |
+| [gRPC](https://go-origo.github.io/website/docs/how-to/grpc) | Unary and server-streaming RPCs via the separate `github.com/go-origo/origo/grpc` module |
 | [Cron](https://go-origo.github.io/website/docs/how-to/cron) | Five-field schedules and shortcuts such as `@every` and `@daily` |
 
 ## Deploying Origo

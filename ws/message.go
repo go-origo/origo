@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 
 	"github.com/go-origo/origo/core"
@@ -23,6 +24,8 @@ var (
 	errUnknownMethod = core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_method", "unknown method")
 	errBusy          = core.ChannelError(channel.Key{}, core.CategoryLimited, "busy", "too many in-flight calls")
 	errShuttingDown  = core.ChannelError(channel.Key{}, core.CategoryUnavailable, "shutting_down", "the server is shutting down")
+	errDuplicateID   = core.ChannelError(channel.Key{}, core.CategoryInvalid, "duplicate_id", "a call with this id is still running")
+	errBadCancel     = core.ChannelError(channel.Key{}, core.CategoryInvalid, "bad_request", `$cancel takes {"id": string or number}`)
 )
 
 // parseRequest decodes a call. On error, the returned request still carries a valid ID when it had one.
@@ -40,7 +43,7 @@ func parseRequest(msg []byte) (request, error) {
 	return req, nil
 }
 
-func (s *Server) call(ctx context.Context, r *http.Request, m *method, req request) []byte {
+func (s *Server) request(r *http.Request, m *method, req request) channel.Request {
 	in := bytes.TrimSpace(req.Input)
 	if bytes.Equal(in, []byte("null")) {
 		in = nil
@@ -50,7 +53,7 @@ func (s *Server) call(ctx context.Context, r *http.Request, m *method, req reque
 		readErr  error
 		readOnce bool
 	)
-	out, err := m.cmd.Run(channel.Key{}, ctx, "ws", channel.Request{
+	return channel.Request{
 		Read: func(field string) (channel.Raw, bool, error) {
 			if !readOnce {
 				readOnce = true
@@ -80,7 +83,11 @@ func (s *Server) call(ctx context.Context, r *http.Request, m *method, req reque
 			}
 			return v, len(v) > 0
 		},
-	})
+	}
+}
+
+func (s *Server) call(ctx context.Context, r *http.Request, m *method, req request) []byte {
+	out, err := m.cmd.Run(channel.Key{}, ctx, "ws", s.request(r, m, req))
 	if err != nil {
 		return encodeError(req.ID, err)
 	}
@@ -94,6 +101,53 @@ func (s *Server) call(ctx context.Context, r *http.Request, m *method, req reque
 		result = b
 	}
 	return reply(req.ID, "output", result)
+}
+
+// stream writes each item as {"id","item"} and returns the final reply. write reports a
+// dead connection, so Send fails and the command stops.
+func (s *Server) stream(ctx context.Context, r *http.Request, m *method, req request, write func([]byte) bool) []byte {
+	var badItem bool
+	info := m.cmd.Output()
+	err := m.cmd.RunStream(channel.Key{}, ctx, "ws", s.request(r, m, req), func(item any) error {
+		b, err := channel.MarshalJSON(info.Of(item))
+		if err != nil {
+			slog.ErrorContext(ctx, "a stream item can't be JSON", "command", m.cmd.String(), "error", err)
+			badItem = true
+			return core.Internal
+		}
+		if !write(reply(req.ID, "item", b)) {
+			return net.ErrClosed
+		}
+		return nil
+	})
+	if err != nil {
+		return encodeError(req.ID, err)
+	}
+	if badItem {
+		return encodeError(req.ID, core.Internal)
+	}
+	return reply(req.ID, "output", []byte("null"))
+}
+
+// cancelInput is the input of $cancel.
+type cancelInput struct {
+	ID jsontext.Value `json:"id"`
+}
+
+func parseCancel(input jsontext.Value) (string, error) {
+	var in cancelInput
+	if len(bytes.TrimSpace(input)) == 0 || channel.UnmarshalJSONStrict(input, &in) != nil {
+		return "", errBadCancel
+	}
+	if k := in.ID.Kind(); k != '"' && k != '0' {
+		return "", errBadCancel
+	}
+	return callKey(in.ID), nil
+}
+
+// callKey identifies an in-flight call by its id as sent, so "1" and 1 are different calls.
+func callKey(id jsontext.Value) string {
+	return string(bytes.TrimSpace(id))
 }
 
 func reply(id jsontext.Value, key string, value []byte) []byte {

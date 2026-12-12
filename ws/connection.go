@@ -20,6 +20,7 @@ func (s *Server) serve(r *http.Request, c *conn) {
 		active   int
 		draining bool
 		idle     = make(chan struct{})
+		calls    = map[string]inflight{} // calls with an id, for $cancel
 	)
 	go func() {
 		select {
@@ -27,6 +28,12 @@ func (s *Server) serve(r *http.Request, c *conn) {
 		case <-s.drain:
 			mu.Lock()
 			draining = true
+			// Streams usually never end on their own: stop them so the drain can finish.
+			for _, call := range calls {
+				if call.stream {
+					call.cancel()
+				}
+			}
 			if active == 0 {
 				close(idle)
 			}
@@ -86,6 +93,24 @@ loop:
 			}
 			continue
 		}
+		if req.Method == cancelMethod {
+			key, err := parseCancel(req.Input)
+			if err == nil {
+				mu.Lock()
+				if call, ok := calls[key]; ok {
+					call.cancel()
+				}
+				mu.Unlock()
+			}
+			payload := reply(req.ID, "output", []byte("null"))
+			if err != nil {
+				payload = encodeError(req.ID, err)
+			}
+			if !writeMessage(op, payload) {
+				break
+			}
+			continue
+		}
 		m := s.methods[req.Method]
 		if m == nil {
 			if !writeMessage(op, encodeError(req.ID, errUnknownMethod)) {
@@ -101,6 +126,14 @@ loop:
 			}
 			continue
 		}
+		key := callKey(req.ID)
+		if _, dup := calls[key]; dup && key != "" && key != "null" {
+			mu.Unlock()
+			if !writeMessage(op, encodeError(req.ID, errDuplicateID)) {
+				break
+			}
+			continue
+		}
 		select {
 		case sem <- struct{}{}:
 		default:
@@ -111,9 +144,26 @@ loop:
 			continue
 		}
 		active++
+		callCtx, cancelCall := context.WithCancel(ctx)
+		if key != "" && key != "null" {
+			calls[key] = inflight{cancel: cancelCall, stream: m.cmd.Stream}
+		}
 		mu.Unlock()
 		wg.Go(func() {
-			writeMessage(op, s.call(ctx, r, m, req))
+			defer cancelCall()
+			var final []byte
+			if m.cmd.Stream {
+				final = s.stream(callCtx, r, m, req, func(b []byte) bool { return writeMessage(op, b) })
+			} else {
+				final = s.call(callCtx, r, m, req)
+			}
+			// Forget the id before the final reply, so the client can reuse it as soon as it reads it.
+			mu.Lock()
+			if key != "" && key != "null" {
+				delete(calls, key)
+			}
+			mu.Unlock()
+			writeMessage(op, final)
 			mu.Lock()
 			<-sem
 			active--
@@ -137,6 +187,11 @@ loop:
 	case isTimeout(readErr):
 		_ = c.close(closeGoingAway, "idle timeout")
 	}
+}
+
+type inflight struct {
+	cancel context.CancelFunc
+	stream bool
 }
 
 func isTimeout(err error) bool {

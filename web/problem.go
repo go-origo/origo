@@ -50,6 +50,23 @@ func (e *endpoint) writeError(w http.ResponseWriter, err error) {
 }
 
 func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs []channel.ResponseHeader) {
+	buf := getBuffer()
+	defer putBuffer(buf)
+	status, pub := e.problem(buf, err)
+	applyResponseHeaders(w, hdrs)
+	if pub != nil {
+		for _, f := range pub.Headers() {
+			writeHeader(w, f.Name, pub.Value(f), f.Tag.Get("default"))
+		}
+	}
+	w.Header()["Content-Type"] = contentTypeProblem
+	w.Header()["X-Content-Type-Options"] = nosniffHeader
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}
+
+// problem encodes err as problem+json into buf and returns its status and public error.
+func (e *endpoint) problem(buf *bytes.Buffer, err error) (int, *core.Error) {
 	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
 	var pub *core.Error
 	switch x := err.(type) {
@@ -80,8 +97,6 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 			status = statusOf(pub)
 		}
 	}
-	buf := getBuffer()
-	defer putBuffer(buf)
 	if err := encodeProblem(buf, status, code, detail, pub, true); err != nil {
 		buf.Reset()
 		if err := encodeProblem(buf, status, code, detail, pub, false); err != nil {
@@ -91,16 +106,7 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 			status, pub = http.StatusInternalServerError, nil
 		}
 	}
-	applyResponseHeaders(w, hdrs)
-	if pub != nil {
-		for _, f := range pub.Headers() {
-			writeHeader(w, f.Name, pub.Value(f), f.Tag.Get("default"))
-		}
-	}
-	w.Header()["Content-Type"] = contentTypeProblem
-	w.Header()["X-Content-Type-Options"] = nosniffHeader
-	w.WriteHeader(status)
-	_, _ = w.Write(buf.Bytes())
+	return status, pub
 }
 
 var (

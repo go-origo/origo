@@ -221,6 +221,10 @@ func (e *endpoint) serveMatched(w http.ResponseWriter, r *http.Request, fastPara
 		q.hasFastParams = q.paramCount > 0
 		req = q.channelRequestNoSink()
 	}
+	if e.cmd.Stream {
+		e.serveStream(w, r, req)
+		return
+	}
 	out, hdrs, err := e.cmd.RunWithHeaders(channel.Key{}, r.Context(), "http", req)
 	if err == nil {
 		err = e.reply(w, out, hdrs)

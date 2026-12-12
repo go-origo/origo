@@ -41,9 +41,11 @@ func (v View) UsesExt(name string, t reflect.Type) bool {
 
 // Info describes a registered command.
 type Info struct {
-	At         string
-	Doc        Doc
-	In, Out    reflect.Type
+	At      string
+	Doc     Doc
+	In, Out reflect.Type
+	// Stream is true for a stream command, whose Out is the type of each item.
+	Stream     bool
 	viewArr    [7]*View
 	extraViews map[string]*View
 	n          *node

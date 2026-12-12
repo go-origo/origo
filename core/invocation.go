@@ -202,7 +202,7 @@ func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel
 
 // Run invokes a command through one of its channels and translates its error.
 func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Request) (any, error) {
-	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil {
+	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil || c.Stream {
 		return nil, Internal
 	}
 	v, ok := c.viewPtr(ch)
@@ -221,7 +221,7 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 // RunWithHeaders invokes a command through ch, capturing SetResponseHeader/AddResponseHeader
 // calls inside runCtx without an extra sink allocation or fast-path mutex.
 func (c *Info) RunWithHeaders(_ channel.Key, ctx context.Context, ch string, req channel.Request) (any, []channel.ResponseHeader, error) {
-	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil {
+	if c == nil || !c.s.done.Load() || c.s.buildErr != nil || c.rawHTTP != nil || c.Stream {
 		return nil, nil, Internal
 	}
 	v, ok := c.viewPtr(ch)
