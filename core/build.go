@@ -104,17 +104,9 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 	return b.s.channelNames[name] != nil
 }
 
-// AttachBroker connects a transport broker (such as ws.Config.Broker) to the
-// app's Events dispatcher during Build.
-func (b *Built) AttachBroker(_ channel.Key, broker Broker) error {
-	if broker == nil {
-		return nil
-	}
-	if b.s.events.broker != nil && b.s.events.broker != broker {
-		return errors.New("origo: multiple channels attached different brokers")
-	}
-	b.s.events.broker = broker
-	return nil
+// Broker returns the application broker for client transports.
+func (b *Built) Broker(_ channel.Key) Broker {
+	return b.s.events.broker
 }
 
 // Build validates the app and attaches its channels once. Build hooks and

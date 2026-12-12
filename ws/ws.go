@@ -55,7 +55,6 @@ type Config struct {
 	WriteTimeout     time.Duration // default 10s; NoTimeout disables it, other negatives are rejected
 	Subprotocols     []string      // accepted Sec-WebSocket-Protocol values, most preferred first
 	Compression      bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
-	Broker           core.Broker   // pub/sub broker; required when any topic is subscribed
 	MaxPending       int           // outbound push queue size per connection; default 64, negative is rejected
 	MaxSubscriptions int           // concurrent subscriptions per connection; default 32, negative is rejected
 }
@@ -72,6 +71,7 @@ const (
 type Server struct {
 	attached   atomic.Bool
 	cfg        Config
+	broker     core.Broker
 	methods    map[string]*method
 	list       []byte // the $methods output, encoded once in Attach
 	topics     map[string]*topicSub

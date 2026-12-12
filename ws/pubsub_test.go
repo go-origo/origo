@@ -98,9 +98,12 @@ func TestBuildFailsWithoutBrokerAndRejectsNegativeLimits(t *testing.T) {
 
 func newPubSubServer(t *testing.T, hub core.Broker, cfg Config) (*httptest.Server, *Server, *core.Events) {
 	t.Helper()
-	cfg.Broker = hub
+	events, err := core.NewEvents(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
 	ch := New(cfg)
-	app := boot.New(core.App{}, ch)
+	app := boot.NewWithEvents(core.App{}, events, ch)
 	app.Decorate("events", app.Events())
 	app.Resolver("auth", func(_ context.Context, in struct {
 		Token string `ws:"header=X-Token"`
@@ -414,8 +417,16 @@ func TestPubSubDisableMethodsAndKeyedUnsubscribeValidation(t *testing.T) {
 
 func TestPubSubBackendListenerAndClientPushPrivateByDefault(t *testing.T) {
 	hub := core.NewMemoryBroker()
-	wsSrv := New(Config{Broker: hub})
-	app := boot.New(core.App{}, wsSrv)
+	events, err := core.NewEvents(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unsub, err := hub.Subscribe(t.Context(), privateEvent.Name(), func([]byte) { t.Error("private event reached broker") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsub()
+	app := boot.NewWithEvents(core.App{}, events, New(Config{}))
 	app.Decorate("events", app.Events())
 
 	var gotCreated, gotPrivate atomic.Int32

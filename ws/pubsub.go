@@ -60,13 +60,9 @@ var (
 )
 
 func (s *Server) attachTopics(b *core.Built) error {
-	if s.cfg.Broker != nil {
-		if err := b.AttachBroker(channel.Key{}, s.cfg.Broker); err != nil {
-			return err
-		}
-	}
-	if len(b.Subscriptions) > 0 && s.cfg.Broker == nil {
-		return errors.New("ws: Config.Broker is required when events are subscribed")
+	s.broker = b.Broker(channel.Key{})
+	if len(b.Subscriptions) > 0 && s.broker == nil {
+		return errors.New("ws: origo.Config.Broker is required when events are subscribed")
 	}
 	var errs []error
 	infos := []topicInfo{}
@@ -246,7 +242,7 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 	if ts.sub.Keyed {
 		brokerTopic = ts.sub.Event + "/" + key
 	}
-	unsub, subErr := s.cfg.Broker.Subscribe(ctx, brokerTopic, func(data []byte) {
+	unsub, subErr := s.broker.Subscribe(ctx, brokerTopic, func(data []byte) {
 		cs.enqueue(op, encodePush(p.Topic, key, data))
 	})
 	if subErr != nil {

@@ -30,7 +30,7 @@ type EventSpec interface {
 }
 
 // Event is a typed domain event with payload T. Dispatch runs registered
-// in-process On listeners and, when a Broker is attached, broadcasts the
+// in-process On listeners and, for events enabled for broadcast, sends the
 // JSON-encoded payload to subscribed clients.
 type Event[T any] string
 
@@ -41,8 +41,8 @@ func (e Event[T]) eventMeta() (string, bool, reflect.Type) {
 	return string(e), false, reflect.TypeFor[T]()
 }
 
-// Dispatch invokes every in-process On listener for e and publishes payload to
-// the attached Broker (if any).
+// Dispatch invokes every in-process On listener for e and broadcasts only
+// if enabled. See Events for error handling.
 func (e Event[T]) Dispatch(ctx context.Context, events *Events, payload T) error {
 	if events == nil {
 		return errors.New("origo: event dispatcher is nil")
@@ -51,12 +51,12 @@ func (e Event[T]) Dispatch(ctx context.Context, events *Events, payload T) error
 	if !validEventName(name) {
 		return fmt.Errorf("origo: invalid event name %q", name)
 	}
-	return events.dispatch(ctx, name, "", payload)
+	return events.dispatch(ctx, name, "", reflect.TypeFor[T](), payload)
 }
 
 // KeyedEvent is a typed domain event scoped by a string key (for example a
 // record or room ID). Dispatch runs registered in-process On listeners and,
-// when a Broker is attached, publishes to "<name>/<key>".
+// when enabled for broadcast, publishes to "<name>/<key>".
 type KeyedEvent[T any] string
 
 // Name returns the base event name.
@@ -67,7 +67,7 @@ func (e KeyedEvent[T]) eventMeta() (string, bool, reflect.Type) {
 }
 
 // Dispatch invokes every in-process On listener for e and publishes payload to
-// the attached Broker under "<name>/<key>" (if a Broker is attached).
+// the attached Broker under "<name>/<key>" if enabled. See Events for error handling.
 func (e KeyedEvent[T]) Dispatch(ctx context.Context, events *Events, key string, payload T) error {
 	if events == nil {
 		return errors.New("origo: event dispatcher is nil")
@@ -79,7 +79,7 @@ func (e KeyedEvent[T]) Dispatch(ctx context.Context, events *Events, key string,
 	if key == "" {
 		return fmt.Errorf("origo: keyed event %q requires a non-empty key", name)
 	}
-	return events.dispatch(ctx, name, key, payload)
+	return events.dispatch(ctx, name, key, reflect.TypeFor[T](), payload)
 }
 
 func validEventName(name string) bool {
@@ -89,13 +89,21 @@ func validEventName(name string) bool {
 	return !strings.ContainsAny(name, "/ \t\r\n")
 }
 
-// Events dispatches domain events to in-process On listeners and to any Broker
-// attached by client channels (such as ws.Config.Broker). Obtain the app's
-// instance with app.Events(), or construct a standalone one with NewEvents.
+type eventDefinition struct {
+	payload   reflect.Type
+	keyed     bool
+	broadcast bool
+	at        string
+}
+
+// Events runs listeners in registration order, then publishes enabled events.
+// Listener failures do not skip later listeners or prevent publication. Dispatch
+// joins listener, encoding and broker errors. Retrying may repeat side effects.
 type Events struct {
-	s         *shared
-	listeners map[string][]func(context.Context, any) error
-	broker    Broker
+	s           *shared
+	definitions map[string]eventDefinition
+	listeners   map[string][]func(context.Context, any) error
+	broker      Broker
 }
 
 type pendingListener struct {
@@ -104,13 +112,44 @@ type pendingListener struct {
 	bind   func(ev EventSpec) (func(context.Context, any) error, error)
 }
 
-// NewEvents returns a standalone Events dispatcher backed only by broker (no
-// in-process On listeners). Pass nil for a no-op dispatcher in tests.
-func NewEvents(broker Broker) *Events {
-	return &Events{broker: broker}
+// NewEvents creates a standalone dispatcher. Only the listed events may
+// leave the process. Use app.Events() for an application's own dispatcher.
+func NewEvents(broker Broker, broadcast ...EventSpec) (*Events, error) {
+	if broker != nil && isNil(broker) {
+		return nil, errors.New("invalid Broker: typed nil")
+	}
+	if len(broadcast) != 0 && broker == nil {
+		return nil, errors.New("cannot enable Broadcast without a Broker")
+	}
+	e := &Events{broker: broker}
+	for i, ev := range broadcast {
+		if isNil(ev) {
+			return nil, fmt.Errorf("invalid Broadcast[%d]: nil event", i)
+		}
+		name, keyed, payload := ev.eventMeta()
+		if !validEventName(name) {
+			return nil, fmt.Errorf("invalid event name %q in Broadcast[%d]", name, i)
+		}
+		if err := e.register(name, keyed, payload, true, fmt.Sprintf("Broadcast[%d]", i)); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
 }
 
-func (e *Events) dispatch(ctx context.Context, name, key string, payload any) error {
+func (e *Events) register(name string, keyed bool, payload reflect.Type, broadcast bool, at string) error {
+	if e.definitions == nil {
+		e.definitions = make(map[string]eventDefinition)
+	}
+	prev, ok := e.definitions[name]
+	if ok && (prev.keyed != keyed || prev.payload != payload) {
+		return fmt.Errorf("%s: event %q conflicts with declaration at %s", at, name, prev.at)
+	}
+	e.definitions[name] = eventDefinition{payload: payload, keyed: keyed, broadcast: broadcast || prev.broadcast, at: at}
+	return nil
+}
+
+func (e *Events) dispatch(ctx context.Context, name, key string, payloadType reflect.Type, payload any) error {
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -123,6 +162,13 @@ func (e *Events) dispatch(ctx context.Context, name, key string, payload any) er
 		}
 	}
 
+	def, ok := e.definitions[name]
+	if !ok {
+		return nil
+	}
+	if def.payload != payloadType || def.keyed != (key != "") {
+		return fmt.Errorf("origo: event %q conflicts with declaration at %s", name, def.at)
+	}
 	var errs []error
 	for _, run := range e.listeners[name] {
 		if err := run(ctx, payload); err != nil {
@@ -130,7 +176,7 @@ func (e *Events) dispatch(ctx context.Context, name, key string, payload any) er
 		}
 	}
 
-	if e.broker != nil {
+	if def.broadcast && e.broker != nil {
 		data, err := channel.MarshalJSON(payload)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("origo: encode event %q: %w", name, err))
@@ -149,7 +195,7 @@ func (e *Events) dispatch(ctx context.Context, name, key string, payload any) er
 }
 
 // Events returns the app's Events dispatcher, wired during Build to every On
-// listener and to any channel Broker (such as ws.Config.Broker).
+// listener and to the application broker.
 func (e *Ext[S]) Events() *Events {
 	if e == nil || e.n == nil {
 		return nil
@@ -161,7 +207,7 @@ func (e *Ext[S]) Events() *Events {
 // listener whenever the event is dispatched.
 func (e *Ext[S]) On(event EventSpec) *S {
 	x := e.open()
-	if event == nil {
+	if isNil(event) {
 		x.n.fail("the event is nil")
 		return x.self
 	}
@@ -192,8 +238,7 @@ type Subscription struct {
 }
 
 // Subscribe closes the chain with a WebSocket client subscription to event
-// authorized by f. Events are private to backend On listeners unless exposed
-// here.
+// authorized by f. Only declared subscriptions accept WebSocket clients.
 //
 // For an unkeyed Event[T], f must return (core.NoOutput, Result[L]).
 // For a KeyedEvent[T], f must return (string, Result[L]); the returned non-empty
@@ -212,7 +257,7 @@ func (e *Ext[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context
 		n.fail("Subscribe cannot be combined with On")
 		return
 	}
-	if event == nil {
+	if isNil(event) {
 		n.fail("the event is nil")
 		return
 	}
@@ -333,28 +378,11 @@ func makeSubscriptionRunners[I, O any, L failures](
 }
 
 func (s *shared) validateEvents() error {
-	type registeredEvent struct {
-		keyed   bool
-		payload reflect.Type
-		at      string
-	}
-	seen := make(map[string]registeredEvent)
 	var errs []error
-
-	checkMeta := func(name string, keyed bool, payload reflect.Type, at string) bool {
-		if prev, ok := seen[name]; ok {
-			if prev.keyed != keyed || prev.payload != payload {
-				errs = append(errs, fmt.Errorf("%s: event %q conflicts with declaration at %s", at, name, prev.at))
-				return false
-			}
-			return true
-		}
-		seen[name] = registeredEvent{keyed: keyed, payload: payload, at: at}
-		return true
-	}
-
 	for _, sub := range s.subs {
-		checkMeta(sub.Event, sub.Keyed, sub.Payload, sub.Authorizer.At)
+		if err := s.events.register(sub.Event, sub.Keyed, sub.Payload, true, sub.Authorizer.At); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
 	if len(s.listeners) > 0 && s.events.listeners == nil {
@@ -370,7 +398,8 @@ func (s *shared) validateEvents() error {
 			}
 			perCmd[name] = true
 			pl.info.eventNames = append(pl.info.eventNames, name)
-			if !checkMeta(name, keyed, payload, pl.info.At) {
+			if err := s.events.register(name, keyed, payload, false, pl.info.At); err != nil {
+				errs = append(errs, err)
 				continue
 			}
 			run, err := pl.bind(ev)

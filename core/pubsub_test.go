@@ -26,7 +26,10 @@ var (
 
 func TestEventAndKeyedEventDispatchToBroker(t *testing.T) {
 	hub := NewMemoryBroker()
-	events := NewEvents(hub)
+	events, err := NewEvents(hub, testCreated, testUpdated)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var gotCreated, gotUpdated []byte
 	unsub1, err := hub.Subscribe(t.Context(), "todo.created", func(b []byte) { gotCreated = append([]byte(nil), b...) })
 	if err != nil {
@@ -61,8 +64,11 @@ func TestEventAndKeyedEventDispatchToBroker(t *testing.T) {
 	if err := Event[int]("bad/event").Dispatch(t.Context(), events, 1); err == nil {
 		t.Error("expected error for slash in event name")
 	}
-	// NewEvents(nil) is a valid no-op dispatcher for tests.
-	if err := testCreated.Dispatch(t.Context(), NewEvents(nil), pubEvent{ID: 2}); err != nil {
+	silent, err := NewEvents(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := testCreated.Dispatch(t.Context(), silent, pubEvent{ID: 2}); err != nil {
 		t.Errorf("no-op Events returned %v", err)
 	}
 }
@@ -169,10 +175,9 @@ func TestOnListenersDirectEmbeddedExtOnlyAndMiddleware(t *testing.T) {
 
 func TestOnListenerErrorJoinsAndStillBroadcasts(t *testing.T) {
 	hub := NewMemoryBroker()
-	ch := &subCaptureChannel{
-		broker: hub,
-	}
-	app := New(App{}, ch)
+	app := New(App{}, &subCaptureChannel{})
+	app.Events().broker = hub
+	app.WS("todo.created").Subscribe(testCreated, func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	sentinel := errors.New("mailer down")
 	var secondRan bool
 
@@ -438,17 +443,11 @@ func TestSubscribeAndOnBuildValidation(t *testing.T) {
 }
 
 type subCaptureChannel struct {
-	broker   Broker
 	onAttach func(*Built)
 }
 
 func (*subCaptureChannel) Name() string { return "ws" }
-func (c *subCaptureChannel) Attach(k channel.Key, b *Built) error {
-	if c.broker != nil {
-		if err := b.AttachBroker(k, c.broker); err != nil {
-			return err
-		}
-	}
+func (c *subCaptureChannel) Attach(_ channel.Key, b *Built) error {
 	if c.onAttach != nil {
 		c.onAttach(b)
 	}
@@ -593,5 +592,36 @@ func TestErrorIdentitySubscribe(t *testing.T) {
 				t.Fatalf("got %T(%v), want %T(%v)", got, got, tc.err, tc.err)
 			}
 		})
+	}
+}
+
+type failingPublisher struct {
+	*MemoryBroker
+	err error
+}
+
+func (b failingPublisher) Publish(context.Context, string, []byte) error { return b.err }
+
+func TestDispatchJoinsListenerAndBrokerErrors(t *testing.T) {
+	publishErr := errors.New("publish failed")
+	listenerErr := errors.New("listener failed")
+	app := New(App{}, &subCaptureChannel{})
+	app.Events().broker = failingPublisher{NewMemoryBroker(), publishErr}
+	app.WS("created").Subscribe(testCreated, func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	app.On(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) { return NoOutput{}, listenerErr })
+	requireBuild(t, app)
+	err := testCreated.Dispatch(t.Context(), app.Events(), pubEvent{})
+	if !errors.Is(err, listenerErr) || !errors.Is(err, publishErr) {
+		t.Fatalf("missing dispatch error: %v", err)
+	}
+}
+
+func TestStandalonePrivateEventSkipsEncoding(t *testing.T) {
+	events, err := NewEvents(NewMemoryBroker())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Event[chan int]("internal").Dispatch(t.Context(), events, make(chan int)); err != nil {
+		t.Fatalf("private payload was encoded: %v", err)
 	}
 }
