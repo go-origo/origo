@@ -397,6 +397,50 @@ func main() {
 				"wrap.go:18: returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first",
 			},
 		},
+		{
+			name: "reentrant Build calls inside build hooks",
+			files: map[string]string{
+				"hooks/hooks.go": `package hooks
+
+import (
+	"errors"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/openapi"
+	"github.com/go-origo/origo/web"
+)
+
+func Setup(app *core.App) {
+	app.OnBuild(func(info *core.Info) error {
+		if len(app.Commands()) == 0 {
+			return errors.New("no commands")
+		}
+		return nil
+	})
+	app.OnOpenAPI(func(*openapi.Document) {
+		_, _ = web.Spec(app)
+	})
+	app.OnBuild(func(info *core.Info) error {
+		_ = app.Build()
+		return nil
+	})
+	app.OnBuild(func(info *core.Info) error {
+		if info.String() == "" {
+			return errors.New("missing doc")
+		}
+		return nil
+	})
+	_ = app.Build()
+	_ = app.Commands()
+}
+`,
+			},
+			want: []string{
+				"hooks/hooks.go:13: calls Build, Commands, or web.Spec inside an OnBuild/OnOpenAPI hook, which deadlocks: use the hook's argument instead",
+				"hooks/hooks.go:19: calls Build, Commands, or web.Spec inside an OnBuild/OnOpenAPI hook, which deadlocks: use the hook's argument instead",
+				"hooks/hooks.go:22: calls Build, Commands, or web.Spec inside an OnBuild/OnOpenAPI hook, which deadlocks: use the hook's argument instead",
+			},
+		},
 	}
 
 	for _, tc := range tests {
