@@ -536,6 +536,10 @@ func (b *MemoryBroker) Subscribe(ctx context.Context, topic string, deliver func
 	if deliver == nil {
 		return nil, errors.New("origo: deliver callback is nil")
 	}
+	return b.subscribe(topic, deliver), nil
+}
+
+func (b *MemoryBroker) subscribe(topic string, deliver func([]byte)) func() {
 	sub := &memSub{deliver: deliver}
 	sub.active.Store(true)
 
@@ -563,7 +567,7 @@ func (b *MemoryBroker) Subscribe(ctx context.Context, topic string, deliver func
 			}
 			b.mu.Unlock()
 		})
-	}, nil
+	}
 }
 
 func cloneSubMap(cur *map[string][]*memSub) map[string][]*memSub {
@@ -575,12 +579,13 @@ func cloneSubMap(cur *map[string][]*memSub) map[string][]*memSub {
 
 type fanoutBroker struct {
 	remote Broker
-	local  *MemoryBroker
 	mu     sync.Mutex
 	topics map[string]*fanoutTopic
 }
 
 type fanoutTopic struct {
+	local       MemoryBroker
+	cancel      context.CancelFunc
 	refs        int
 	ready       chan struct{}
 	err         error
@@ -589,15 +594,15 @@ type fanoutTopic struct {
 
 // Fanout wraps a remote Broker so that multiple local subscribers to the same
 // topic share one remote subscription, fanned out in-process via MemoryBroker.
-// The first local subscriber subscribes remotely and the last unsubscribe cancels
-// the remote subscription.
+// Each caller can cancel its wait during setup. The remote context is canceled
+// when the last waiter leaves or the last active subscriber unsubscribes.
+// After Subscribe succeeds, callers must use the returned function to unsubscribe.
 func Fanout(remote Broker) Broker {
 	if remote == nil {
 		return NewMemoryBroker()
 	}
 	return &fanoutBroker{
 		remote: remote,
-		local:  NewMemoryBroker(),
 		topics: make(map[string]*fanoutTopic),
 	}
 }
@@ -607,93 +612,68 @@ func (f *fanoutBroker) Publish(ctx context.Context, topic string, data []byte) e
 }
 
 func (f *fanoutBroker) Subscribe(ctx context.Context, topic string, deliver func([]byte)) (func(), error) {
-	if ctx != nil && ctx.Err() != nil {
-		return nil, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	if deliver == nil {
 		return nil, errors.New("origo: deliver callback is nil")
 	}
 
-	// Register the local subscriber first so messages delivered immediately during
-	// remote.Subscribe are never missed.
-	localUnsub, err := f.local.Subscribe(context.WithoutCancel(ctx), topic, deliver)
-	if err != nil {
-		return nil, err
-	}
-
 	f.mu.Lock()
 	ft := f.topics[topic]
-	if ft == nil {
-		ft = &fanoutTopic{refs: 1, ready: make(chan struct{})}
+	first := ft == nil
+	if first {
+		ft = &fanoutTopic{ready: make(chan struct{})}
 		f.topics[topic] = ft
-		f.mu.Unlock()
-
-		// Decouple the shared remote subscription from the first caller's cancel
-		// so its disconnect does not kill other local subscribers on this topic.
-		subCtx, subCancel := context.WithCancel(context.WithoutCancel(ctx))
-		rawRemoteUnsub, subErr := f.remote.Subscribe(subCtx, topic, func(data []byte) {
-			_ = f.local.Publish(subCtx, topic, data)
-		})
-		var remoteUnsub func()
-		if subErr != nil {
-			subCancel()
-		} else {
-			remoteUnsub = func() {
-				subCancel()
-				if rawRemoteUnsub != nil {
-					rawRemoteUnsub()
-				}
-			}
-		}
-
-		var cancelNow func()
-		f.mu.Lock()
-		ft.err = subErr
-		if subErr != nil {
-			delete(f.topics, topic)
-		} else if ft.refs == 0 {
-			// All waiters already canceled while remote.Subscribe was in flight.
-			if f.topics[topic] == ft {
-				delete(f.topics, topic)
-			}
-			cancelNow = remoteUnsub
-		} else {
-			ft.remoteUnsub = remoteUnsub
-		}
-		close(ft.ready)
-		f.mu.Unlock()
-
-		if cancelNow != nil {
-			cancelNow()
-		}
-		if subErr != nil {
-			localUnsub()
-			return nil, subErr
-		}
-		return f.makeUnsub(topic, ft, localUnsub), nil
 	}
-
 	ft.refs++
 	f.mu.Unlock()
 
-	if ctx != nil {
-		select {
-		case <-ft.ready:
-		case <-ctx.Done():
-			localUnsub()
-			f.releaseRef(topic, ft)
-			return nil, ctx.Err()
-		}
-	} else {
-		<-ft.ready
+	// Install the first callback before the remote can deliver during setup.
+	localUnsub := ft.local.subscribe(topic, deliver)
+	if first {
+		setup, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		ft.cancel = cancel
+		go f.connect(setup, topic, ft)
 	}
-
-	if ft.err != nil {
+	select {
+	case <-ft.ready:
+	case <-ctx.Done():
+	}
+	err := ctx.Err()
+	if err == nil {
+		err = ft.err
+	}
+	if err != nil {
 		localUnsub()
 		f.releaseRef(topic, ft)
-		return nil, ft.err
+		return nil, err
 	}
 	return f.makeUnsub(topic, ft, localUnsub), nil
+}
+
+func (f *fanoutBroker) connect(ctx context.Context, topic string, ft *fanoutTopic) {
+	unsub, err := f.remote.Subscribe(ctx, topic, func(data []byte) {
+		_ = ft.local.Publish(ctx, topic, data)
+	})
+	f.mu.Lock()
+	ft.err = err
+	// A retry can already own this name when an abandoned setup completes.
+	if f.topics[topic] == ft {
+		if err != nil {
+			delete(f.topics, topic)
+		} else {
+			ft.remoteUnsub = unsub
+			unsub = nil
+		}
+	}
+	close(ft.ready)
+	f.mu.Unlock()
+	if err != nil {
+		ft.cancel()
+	} else if unsub != nil {
+		unsub()
+	}
 }
 
 func (f *fanoutBroker) makeUnsub(topic string, ft *fanoutTopic, localUnsub func()) func() {
@@ -707,15 +687,17 @@ func (f *fanoutBroker) makeUnsub(topic string, ft *fanoutTopic, localUnsub func(
 }
 
 func (f *fanoutBroker) releaseRef(topic string, ft *fanoutTopic) {
-	var remoteUnsub func()
 	f.mu.Lock()
 	ft.refs--
-	if ft.refs <= 0 && f.topics[topic] == ft {
-		delete(f.topics, topic)
-		remoteUnsub = ft.remoteUnsub
+	if ft.refs != 0 || f.topics[topic] != ft {
+		f.mu.Unlock()
+		return
 	}
+	delete(f.topics, topic)
+	unsub := ft.remoteUnsub
 	f.mu.Unlock()
-	if remoteUnsub != nil {
-		remoteUnsub()
+	ft.cancel()
+	if unsub != nil {
+		unsub()
 	}
 }

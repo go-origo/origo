@@ -9,3 +9,9 @@ A local listener never implies permission to publish. A WS subscription enables 
 Listeners run synchronously in registration order. A failure in one listener does not prevent other independent listeners or an enabled broadcast from running. Dispatch joins the errors. A failed dispatch can therefore have successful side effects, and retrying the whole operation can duplicate them.
 
 The memory broker is process-local. [Issue #44](https://github.com/go-origo/origo/issues/44) tracks distributed delivery and separates live notifications from durable jobs and transaction handling.
+
+## Fanout subscription lifetime
+
+Each caller can cancel its wait for remote setup independently. The last waiter to leave cancels the shared context. After setup succeeds, each caller owns its unsubscribe function. The last unsubscribe cancels the shared context and releases the remote subscription.
+
+Each setup attempt owns its local subscribers. A retry can start while an abandoned remote call is still returning. Late deliveries and cleanup stay with the original attempt. Remote brokers must honor cancellation to release their setup goroutine promptly.
