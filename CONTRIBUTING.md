@@ -28,14 +28,15 @@ Common [`Justfile`](Justfile) recipes:
 - `just fmt-check`: check formatting without modifying files
 - `just staticcheck`: run `staticcheck ./...` using `staticcheck.conf`
 - `just lint`: run `golangci-lint run ./...`
-- `just test`: run `go test ./...`
+- `just test`: test each module separately. Use `GOWORK=off just test` to ignore an existing workspace and check the published dependencies.
+- `just test-workspace`: test gRPC and the examples against this checkout in a temporary Go workspace. The script removes the workspace on exit and leaves the module files unchanged.
 - `just test-race`: run `go test -race -count=1 ./...`
 - `just test-cover`: run race-enabled coverage report (`coverage.out`)
 - `just bench`: run benchmarks with allocation reporting (`-benchmem`)
 - `just fuzz`: run short (`3s`) fuzz sweeps across all discovered `Fuzz*` targets (`just fuzz 15s` to extend)
 - `just build`: compile all packages, `grpc/`, and the `examples/` module without errors
 - `just check`: fast local check (`fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands`)
-- `just ci`: full local CI suite (`check` gates without the plain `test` run, then `test-cover` as the single race-enabled run, `build`, and non-optimized `TestErrorIdentity`)
+- `just ci`: full local CI suite (`check` gates without the plain `test` run, then `test-cover` as the single race-enabled run, `test-workspace`, `build`, and non-optimized `TestErrorIdentity`)
 - `just release-check`: check `.golangci.yml` and `.goreleaser.yml`
 
 ## Coding Conventions
@@ -91,4 +92,4 @@ Before opening a pull request, verify:
 1. Push the root tag `vX.Y.Z` and wait for the release workflow to finish. Check that the root version resolves through the public Go module proxy with `GOPROXY=https://proxy.golang.org go mod download github.com/go-origo/origo@vX.Y.Z`.
 2. In `grpc/go.mod`, remove the local `replace github.com/go-origo/origo => ..` and set the root requirement to the published version. Run `go -C grpc mod tidy` and `just test`, then commit the module changes.
 3. Push the gRPC tag `grpc/vX.Y.Z` from that commit. The workflow checks that `grpc/go.mod` points directly to a stable root tag available from the public Go module proxy and has no replacements. Once the workflow passes, verify the release from a separate Go module with `go get github.com/go-origo/origo/grpc@vX.Y.Z`.
-4. Bump the examples to the new release: `go -C examples get github.com/go-origo/origo@vX.Y.Z github.com/go-origo/origo/grpc@vX.Y.Z && go -C examples mod tidy`, then `just test`. The `examples/` module has no `replace` directives, so it only sees framework changes once they are published.
+4. Bump the examples to the new release: `go -C examples get github.com/go-origo/origo@vX.Y.Z github.com/go-origo/origo/grpc@vX.Y.Z && go -C examples mod tidy`, then `just test`. The `examples/` module has no `replace` directives, so standalone tests use published framework versions. Run `just test-workspace` to check unpublished changes.
