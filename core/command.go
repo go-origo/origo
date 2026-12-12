@@ -211,5 +211,14 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return runAnyWith(rc, src, v, info.execAny)
 	}
 	n.cmds = append(n.cmds, info)
+	if evs := n.allEvents(); len(evs) > 0 {
+		n.listeners = append(n.listeners, &pendingListener{
+			events: evs,
+			info:   info,
+			bind: func(ev EventSpec) (func(context.Context, any) error, error) {
+				return bindEventListener(cmd, ev)
+			},
+		})
+	}
 	return cmd
 }

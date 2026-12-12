@@ -202,7 +202,7 @@ func bh(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) { 
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)      { return core.NoOutput{}, nil }
 func AuthSub(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)  { return core.NoOutput{}, nil }
 
-var subTopic = core.Topic[int]("todo.created")
+var subEvent = core.Event[core.NoInput]("todo.created")
 
 func setup() {
 	app := new(MyApp)
@@ -211,7 +211,8 @@ func setup() {
 	v1 := app.HTTP("/v1").Branch()
 	v1.HTTP("GET /ok").CLI("ok").MCP("ok").Cron("@every 1m").Before(bh).Timeout(time.Second).Doc(core.Doc{Summary: "ok"}).Command(cmd)
 	app.HTTP("GET /raw").Handler(http.NotFoundHandler())
-	app.WS("todo.created").Subscribe(subTopic, AuthSub)
+	app.WS("todo.created").Subscribe(subEvent, AuthSub)
+	app.On(subEvent).Command(cmd)
 	app.Chain(func(chain *core.App) {
 		chain.With(mw).WithHTTP(mw)
 	}).Command(cmd)
@@ -231,6 +232,7 @@ func setup() {
 	app.WithCron(mw)
 	app.Before(bh)
 	app.Timeout(time.Second)
+	app.On(subEvent)
 	app.HTTP("GET /ext").Custom()
 	app.Chain(func(chain *core.App) {
 		chain.With(mw)
@@ -239,9 +241,8 @@ func setup() {
 `,
 			},
 			want: []string{
-				"app.go:44: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:45: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:48: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:46: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:49: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:50: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:51: unclosed origo chain (missing .Command, .Branch, or .Handler)",
@@ -249,6 +250,8 @@ func setup() {
 				"app.go:53: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:54: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 				"app.go:55: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:56: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:57: unclosed origo chain (missing .Command, .Branch, or .Handler)",
 			},
 		},
 		{

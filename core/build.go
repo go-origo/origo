@@ -104,6 +104,19 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 	return b.s.channelNames[name] != nil
 }
 
+// AttachBroker connects a transport broker (such as ws.Config.Broker) to the
+// app's Events dispatcher during Build.
+func (b *Built) AttachBroker(_ channel.Key, broker Broker) error {
+	if broker == nil {
+		return nil
+	}
+	if b.s.events.broker != nil && b.s.events.broker != broker {
+		return errors.New("origo: multiple channels attached different brokers")
+	}
+	b.s.events.broker = broker
+	return nil
+}
+
 // Build validates the app and attaches its channels once. Build hooks and
 // channel attachment must use the metadata supplied to them during Build.
 // Calling Build, Commands, or web.Spec on the same app from an OnBuild hook
@@ -247,6 +260,9 @@ func (s *shared) validateBuild() error {
 			}
 		}
 	}
+	if err := s.validateEvents(); err != nil {
+		errs = append(errs, err)
+	}
 	return errors.Join(errs...)
 }
 
@@ -310,5 +326,6 @@ func (s *shared) build() error {
 	s.onBuild = nil
 	s.branches = nil
 	s.nodes = nil
+	s.listeners = nil
 	return nil
 }

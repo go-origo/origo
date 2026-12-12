@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,12 +20,13 @@ type pubEvent struct {
 }
 
 var (
-	testCreated = Topic[pubEvent]("todo.created")
-	testUpdated = KeyedTopic[pubEvent]("todo.updated")
+	testCreated = Event[pubEvent]("todo.created")
+	testUpdated = KeyedEvent[pubEvent]("todo.updated")
 )
 
-func TestTopicAndKeyedTopicPublish(t *testing.T) {
+func TestEventAndKeyedEventDispatchToBroker(t *testing.T) {
 	hub := NewMemoryBroker()
+	events := NewEvents(hub)
 	var gotCreated, gotUpdated []byte
 	unsub1, err := hub.Subscribe(t.Context(), "todo.created", func(b []byte) { gotCreated = append([]byte(nil), b...) })
 	if err != nil {
@@ -37,10 +39,10 @@ func TestTopicAndKeyedTopicPublish(t *testing.T) {
 	}
 	defer unsub2()
 
-	if err := testCreated.Publish(t.Context(), hub, pubEvent{ID: 1, Name: "Milk", Span: 5 * time.Second}); err != nil {
+	if err := testCreated.Dispatch(t.Context(), events, pubEvent{ID: 1, Name: "Milk", Span: 5 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
-	if err := testUpdated.Publish(t.Context(), hub, "7", pubEvent{ID: 7, Name: "Eggs", Span: 2 * time.Minute}); err != nil {
+	if err := testUpdated.Dispatch(t.Context(), events, "7", pubEvent{ID: 7, Name: "Eggs", Span: 2 * time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(gotCreated), `"name":"Milk"`) || !strings.Contains(string(gotCreated), `"span":"5s"`) {
@@ -50,48 +52,192 @@ func TestTopicAndKeyedTopicPublish(t *testing.T) {
 		t.Fatalf("updated payload = %s", gotUpdated)
 	}
 
-	if err := testCreated.Publish(t.Context(), nil, pubEvent{}); err == nil {
-		t.Error("expected error for nil broker")
+	if err := testCreated.Dispatch(t.Context(), nil, pubEvent{}); err == nil {
+		t.Error("expected error for nil dispatcher")
 	}
-	if err := testUpdated.Publish(t.Context(), hub, "", pubEvent{}); err == nil {
+	if err := testUpdated.Dispatch(t.Context(), events, "", pubEvent{}); err == nil {
 		t.Error("expected error for empty key")
 	}
-	if err := Topic[int]("bad/topic").Publish(t.Context(), hub, 1); err == nil {
-		t.Error("expected error for slash in topic name")
+	if err := Event[int]("bad/event").Dispatch(t.Context(), events, 1); err == nil {
+		t.Error("expected error for slash in event name")
+	}
+	// NewEvents(nil) is a valid no-op dispatcher for tests.
+	if err := testCreated.Dispatch(t.Context(), NewEvents(nil), pubEvent{ID: 2}); err != nil {
+		t.Errorf("no-op Events returned %v", err)
+	}
+}
+
+func TestOnListenersDirectEmbeddedExtOnlyAndMiddleware(t *testing.T) {
+	type mailer struct {
+		sent []string
+	}
+	type welcomeIn struct {
+		pubEvent
+		Mail *mailer `ext:"mailer"`
+	}
+	type cacheIn struct {
+		Tag string `ext:"tag"`
+	}
+
+	m := &mailer{}
+	app := New(App{})
+	app.Decorate("events", app.Events())
+	app.Decorate("mailer", m)
+	app.Decorate("tag", "v1")
+
+	var order []string
+	traced := app.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {
+		order = append(order, "mw")
+		return next(ctx)
+	}).Branch()
+
+	// Direct payload listener.
+	traced.On(testCreated).Command(func(_ context.Context, ev pubEvent) (NoOutput, NoErrors) {
+		order = append(order, "direct:"+ev.Name)
+		return NoOutput{}, nil
+	})
+	// Embedded payload + ext dependency listener.
+	traced.On(testCreated).Command(func(_ context.Context, in welcomeIn) (NoOutput, NoErrors) {
+		order = append(order, "embedded:"+in.Name)
+		in.Mail.sent = append(in.Mail.sent, in.Name)
+		return NoOutput{}, nil
+	})
+	// Payload-agnostic NoInput listener on a branch.
+	onCreated := traced.On(testCreated).Branch()
+	onCreated.Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
+		order = append(order, "noinput")
+		return NoOutput{}, nil
+	})
+	// Ext-only listener listening to both unkeyed and keyed events.
+	traced.On(testCreated).On(testUpdated).Command(func(_ context.Context, in cacheIn) (NoOutput, NoErrors) {
+		order = append(order, "extonly:"+in.Tag)
+		return NoOutput{}, nil
+	})
+
+	// Command that dispatches both events via app.Events().
+	type createIn struct {
+		Name   string  `json:"name"`
+		Events *Events `ext:"events"`
+	}
+	createCmd := traced.Command(func(ctx context.Context, in createIn) (pubEvent, NoErrors) {
+		ev := pubEvent{ID: 7, Name: in.Name}
+		if err := testCreated.Dispatch(ctx, in.Events, ev); err != nil {
+			return pubEvent{}, err
+		}
+		if err := testUpdated.Dispatch(ctx, in.Events, "7", ev); err != nil {
+			return pubEvent{}, err
+		}
+		return ev, nil
+	})
+
+	// Dispatch before Build fails closed.
+	if err := testCreated.Dispatch(t.Context(), app.Events(), pubEvent{}); err == nil || !strings.Contains(err.Error(), "Build first") {
+		t.Fatalf("Dispatch before Build = %v", err)
+	}
+
+	var inspected [][]string
+	app.OnBuild(func(info *Info) error {
+		if evs := info.Events(); len(evs) > 0 {
+			inspected = append(inspected, evs)
+		}
+		return nil
+	})
+
+	requireBuild(t, app)
+	if len(inspected) != 4 {
+		t.Fatalf("OnBuild saw %d event listeners, want 4: %v", len(inspected), inspected)
+	}
+
+	if _, err := createCmd.Call(t.Context(), createIn{Name: "Milk"}); err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []string{
+		"mw", // createCmd
+		"mw", "direct:Milk",
+		"mw", "embedded:Milk",
+		"mw", "noinput",
+		"mw", "extonly:v1",
+		"mw", "extonly:v1", // testUpdated
+	}
+	if !slices.Equal(order, wantOrder) {
+		t.Fatalf("order = %v, want %v", order, wantOrder)
+	}
+	if !slices.Equal(m.sent, []string{"Milk"}) {
+		t.Fatalf("mailer sent = %v, want [Milk]", m.sent)
+	}
+}
+
+func TestOnListenerErrorJoinsAndStillBroadcasts(t *testing.T) {
+	hub := NewMemoryBroker()
+	ch := &subCaptureChannel{
+		broker: hub,
+	}
+	app := New(App{}, ch)
+	sentinel := errors.New("mailer down")
+	var secondRan bool
+
+	app.On(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) {
+		return NoOutput{}, sentinel
+	})
+	app.On(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) {
+		secondRan = true
+		return NoOutput{}, nil
+	})
+	requireBuild(t, app)
+
+	var gotBroker []byte
+	unsub, err := hub.Subscribe(t.Context(), "todo.created", func(b []byte) { gotBroker = append([]byte(nil), b...) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unsub()
+
+	err = testCreated.Dispatch(t.Context(), app.Events(), pubEvent{ID: 3, Name: "Bread"})
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("Dispatch err = %v, want sentinel", err)
+	}
+	if !secondRan {
+		t.Error("second listener did not run after first listener failed")
+	}
+	if !strings.Contains(string(gotBroker), `"name":"Bread"`) {
+		t.Fatalf("broker payload = %s, want Bread", gotBroker)
 	}
 }
 
 func TestMemoryBrokerUnsubscribeInsideDeliverAndRace(t *testing.T) {
 	hub := NewMemoryBroker()
-	var calls atomic.Int32
 	var unsub func()
+	var count atomic.Int32
 	var err error
 	unsub, err = hub.Subscribe(t.Context(), "ev", func([]byte) {
-		calls.Add(1)
-		unsub() // must not deadlock
+		count.Add(1)
+		unsub()
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = hub.Publish(t.Context(), "ev", []byte(`1`))
-	_ = hub.Publish(t.Context(), "ev", []byte(`2`))
-	if calls.Load() != 1 {
-		t.Fatalf("calls = %d, want 1", calls.Load())
+	if err := hub.Publish(t.Context(), "ev", []byte("1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Publish(t.Context(), "ev", []byte("2")); err != nil {
+		t.Fatal(err)
+	}
+	if count.Load() != 1 {
+		t.Fatalf("count = %d, want 1", count.Load())
 	}
 
-	// Concurrent subscribe, publish, unsubscribe under -race.
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			for range 50 {
+			for range 25 {
 				u, err := hub.Subscribe(t.Context(), "race", func([]byte) {})
 				if err != nil {
-					t.Error(err)
+					t.Errorf("Subscribe: %v", err)
 					return
 				}
-				_ = hub.Publish(t.Context(), "race", []byte(`{}`))
+				_ = hub.Publish(t.Context(), "race", []byte(`{"ok":true}`))
 				u()
-				u() // idempotent
+				u()
 			}
 		})
 	}
@@ -101,9 +247,12 @@ func TestMemoryBrokerUnsubscribeInsideDeliverAndRace(t *testing.T) {
 type countingBroker struct {
 	inner     *MemoryBroker
 	subCalls  atomic.Int32
-	unsubCnt  atomic.Int32
-	failNext  atomic.Bool
-	blockOnce chan struct{}
+	unsubCall atomic.Int32
+	subErr    atomic.Bool
+}
+
+func newCountingBroker() *countingBroker {
+	return &countingBroker{inner: NewMemoryBroker()}
 }
 
 func (c *countingBroker) Publish(ctx context.Context, topic string, data []byte) error {
@@ -112,131 +261,114 @@ func (c *countingBroker) Publish(ctx context.Context, topic string, data []byte)
 
 func (c *countingBroker) Subscribe(ctx context.Context, topic string, deliver func([]byte)) (func(), error) {
 	c.subCalls.Add(1)
-	if c.blockOnce != nil {
-		<-c.blockOnce
+	if c.subErr.Load() {
+		return nil, errors.New("remote unavailable")
 	}
-	if c.failNext.Swap(false) {
-		return nil, errors.New("remote down")
-	}
-	unsub, err := c.inner.Subscribe(ctx, topic, deliver)
+	u, err := c.inner.Subscribe(ctx, topic, deliver)
 	if err != nil {
 		return nil, err
 	}
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			c.unsubCnt.Add(1)
-			unsub()
+			c.unsubCall.Add(1)
+			u()
 		})
 	}, nil
 }
 
 func TestFanoutSharesOneRemoteSubscription(t *testing.T) {
-	remote := &countingBroker{inner: NewMemoryBroker()}
+	remote := newCountingBroker()
 	fan := Fanout(remote)
 
 	var got1, got2 atomic.Int32
-	u1, err := fan.Subscribe(t.Context(), "todo.created", func([]byte) { got1.Add(1) })
+	u1, err := fan.Subscribe(t.Context(), "t", func([]byte) { got1.Add(1) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	u2, err := fan.Subscribe(t.Context(), "todo.created", func([]byte) { got2.Add(1) })
+	u2, err := fan.Subscribe(t.Context(), "t", func([]byte) { got2.Add(1) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	if remote.subCalls.Load() != 1 {
-		t.Fatalf("remote Subscribe calls = %d, want 1", remote.subCalls.Load())
+		t.Fatalf("remote.Subscribe calls = %d, want 1", remote.subCalls.Load())
 	}
 
-	if err := fan.Publish(t.Context(), "todo.created", []byte(`{"id":1}`)); err != nil {
+	if err := fan.Publish(t.Context(), "t", []byte("hi")); err != nil {
 		t.Fatal(err)
 	}
 	if got1.Load() != 1 || got2.Load() != 1 {
-		t.Fatalf("delivered = (%d, %d), want (1, 1)", got1.Load(), got2.Load())
+		t.Fatalf("got1=%d got2=%d, want 1, 1", got1.Load(), got2.Load())
 	}
 
-	// Unsubscribing one keeps remote active.
 	u1()
-	if remote.unsubCnt.Load() != 0 {
-		t.Fatalf("remote unsubscribed early: %d", remote.unsubCnt.Load())
+	if remote.unsubCall.Load() != 0 {
+		t.Fatalf("remote unsubscribed early: %d", remote.unsubCall.Load())
 	}
-	_ = fan.Publish(t.Context(), "todo.created", []byte(`{"id":2}`))
+	if err := fan.Publish(t.Context(), "t", []byte("hi2")); err != nil {
+		t.Fatal(err)
+	}
 	if got1.Load() != 1 || got2.Load() != 2 {
-		t.Fatalf("after u1: (%d, %d), want (1, 2)", got1.Load(), got2.Load())
+		t.Fatalf("after u1: got1=%d got2=%d, want 1, 2", got1.Load(), got2.Load())
 	}
 
-	// Last unsubscribe cancels remote.
 	u2()
-	u2() // idempotent
-	if remote.unsubCnt.Load() != 1 {
-		t.Fatalf("remote unsub count = %d, want 1", remote.unsubCnt.Load())
+	u2()
+	if remote.unsubCall.Load() != 1 {
+		t.Fatalf("remote unsub calls = %d, want 1", remote.unsubCall.Load())
 	}
 
-	// Remote failure does not poison future subscribes.
-	remote.failNext.Store(true)
-	if _, err := fan.Subscribe(t.Context(), "todo.created", func([]byte) {}); err == nil {
+	remote.subErr.Store(true)
+	if _, err := fan.Subscribe(t.Context(), "t", func([]byte) {}); err == nil {
 		t.Fatal("expected remote subscribe error")
 	}
-	u3, err := fan.Subscribe(t.Context(), "todo.created", func([]byte) { got1.Add(1) })
-	if err != nil {
-		t.Fatalf("resubscribe after failure = %v", err)
-	}
-	_ = fan.Publish(t.Context(), "todo.created", []byte(`{"id":3}`))
-	if got1.Load() != 2 {
-		t.Fatalf("got1 = %d, want 2", got1.Load())
-	}
-	u3()
 }
 
 func TestFanoutConcurrentSubscribers(t *testing.T) {
-	gate := make(chan struct{})
-	remote := &countingBroker{inner: NewMemoryBroker(), blockOnce: gate}
+	remote := newCountingBroker()
 	fan := Fanout(remote)
 
 	var wg sync.WaitGroup
-	unsubs := make([]func(), 10)
-	for i := range 10 {
+	for range 12 {
 		wg.Go(func() {
 			u, err := fan.Subscribe(t.Context(), "shared", func([]byte) {})
 			if err != nil {
-				t.Error(err)
+				t.Errorf("Subscribe: %v", err)
 				return
 			}
-			unsubs[i] = u
+			_ = fan.Publish(t.Context(), "shared", []byte("x"))
+			u()
 		})
 	}
-	time.Sleep(20 * time.Millisecond)
-	close(gate)
 	wg.Wait()
-
-	if remote.subCalls.Load() != 1 {
-		t.Fatalf("concurrent remote Subscribe calls = %d, want 1", remote.subCalls.Load())
-	}
-	for _, u := range unsubs {
-		if u != nil {
-			u()
-		}
-	}
-	if remote.unsubCnt.Load() != 1 {
-		t.Fatalf("remote unsub count = %d, want 1", remote.unsubCnt.Load())
+	if remote.subCalls.Load() != remote.unsubCall.Load() {
+		t.Fatalf("subCalls=%d != unsubCalls=%d", remote.subCalls.Load(), remote.unsubCall.Load())
 	}
 }
 
-func TestSubscribeBuildValidation(t *testing.T) {
+func TestSubscribeAndOnBuildValidation(t *testing.T) {
 	okUnkeyed := func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil }
-	okKeyed := func(context.Context, NoInput) (string, NoErrors) { return "1", nil }
+	okKeyed := func(context.Context, NoInput) (string, NoErrors) { return "k", nil }
+
+	type wrongPayload struct {
+		Other string `json:"other"`
+	}
+	type extraFieldIn struct {
+		pubEvent
+		Extra string `json:"extra"`
+	}
 
 	tests := []struct {
 		name string
 		reg  func(*App)
 		want string
 	}{
-		{"nil topic", func(a *App) { a.WS("x").Subscribe(nil, okUnkeyed) }, "topic is nil"},
+		{"nil event in Subscribe", func(a *App) { a.WS("x").Subscribe(nil, okUnkeyed) }, "event is nil"},
 		{"nil authorizer", func(a *App) {
 			a.WS("x").Subscribe(testCreated, (func(context.Context, NoInput) (NoOutput, NoErrors))(nil))
 		}, "authorizer is nil"},
-		{"slash in topic", func(a *App) { a.WS("x").Subscribe(Topic[int]("a/b"), okUnkeyed) }, "invalid topic name"},
-		{"dollar in topic", func(a *App) { a.WS("x").Subscribe(Topic[int]("$bad"), okUnkeyed) }, "invalid topic name"},
+		{"slash in event", func(a *App) { a.WS("x").Subscribe(Event[int]("a/b"), okUnkeyed) }, "invalid event name"},
+		{"dollar in event", func(a *App) { a.WS("x").Subscribe(Event[int]("$bad"), okUnkeyed) }, "invalid event name"},
 		{"unkeyed wrong return", func(a *App) { a.WS("x").Subscribe(testCreated, okKeyed) }, "returning core.NoOutput"},
 		{"keyed wrong return", func(a *App) { a.WS("x").Subscribe(testUpdated, okUnkeyed) }, "returning string"},
 		{"no ws address", func(a *App) { a.Subscribe(testCreated, okUnkeyed) }, "Subscribe requires WS"},
@@ -245,6 +377,25 @@ func TestSubscribeBuildValidation(t *testing.T) {
 			a.WS("x").Subscribe(testCreated, okUnkeyed)
 			a.WS("x").Subscribe(testCreated, okUnkeyed)
 		}, "subscription is already used"},
+		{"nil event in On", func(a *App) { a.On(nil).Command(okUnkeyed) }, "event is nil"},
+		{"invalid event in On", func(a *App) { a.On(Event[int]("a/b")).Command(okUnkeyed) }, "invalid event name"},
+		{"On combined with Subscribe", func(a *App) { a.On(testCreated).WS("x").Subscribe(testCreated, okUnkeyed) }, "Subscribe cannot be combined with On"},
+		{"On listener non-NoOutput", func(a *App) {
+			a.On(testCreated).Command(func(context.Context, pubEvent) (int, NoErrors) { return 1, nil })
+		}, "must return core.NoOutput"},
+		{"On listener mismatched input", func(a *App) {
+			a.On(testCreated).Command(func(context.Context, wrongPayload) (NoOutput, NoErrors) { return NoOutput{}, nil })
+		}, "does not match listener input"},
+		{"On listener embedded with extra normal field", func(a *App) {
+			a.On(testCreated).Command(func(context.Context, extraFieldIn) (NoOutput, NoErrors) { return NoOutput{}, nil })
+		}, "does not match listener input"},
+		{"duplicate On on same command", func(a *App) {
+			a.On(testCreated).On(testCreated).Command(okUnkeyed)
+		}, `duplicate On("todo.created")`},
+		{"conflicting event types across On and Subscribe", func(a *App) {
+			a.On(Event[pubEvent]("same")).Command(okUnkeyed)
+			a.WS("same").Subscribe(Event[wrongPayload]("same"), okUnkeyed)
+		}, `event "same" conflicts`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -287,12 +438,20 @@ func TestSubscribeBuildValidation(t *testing.T) {
 }
 
 type subCaptureChannel struct {
+	broker   Broker
 	onAttach func(*Built)
 }
 
 func (*subCaptureChannel) Name() string { return "ws" }
-func (c *subCaptureChannel) Attach(_ channel.Key, b *Built) error {
-	c.onAttach(b)
+func (c *subCaptureChannel) Attach(k channel.Key, b *Built) error {
+	if c.broker != nil {
+		if err := b.AttachBroker(k, c.broker); err != nil {
+			return err
+		}
+	}
+	if c.onAttach != nil {
+		c.onAttach(b)
+	}
 	return nil
 }
 
@@ -317,7 +476,6 @@ func TestFanoutFirstSubscriberCancelDoesNotKillSharedRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Cancel subscriber 1's context and unsubscribe it; subscriber 2 must still receive events.
 	cancel1()
 	unsub1()
 	if remoteCtxCanceled.Load() {

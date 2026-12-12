@@ -14,129 +14,227 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// Broker delivers encoded topic payloads to subscribers.
-// Topic.Publish and KeyedTopic.Publish marshal the payload once and pass the
-// resulting JSON bytes to Publish. deliver must not block.
+// Broker delivers raw encoded event payloads between publishers and client
+// transport subscribers (such as ws). Implementations may be in-process
+// (NewMemoryBroker) or remote (Redis, NATS, PostgreSQL LISTEN), optionally
+// wrapped with Fanout to share one remote subscription per process.
 type Broker interface {
 	Publish(ctx context.Context, topic string, data []byte) error
 	Subscribe(ctx context.Context, topic string, deliver func([]byte)) (unsubscribe func(), err error)
 }
 
-// TopicSpec identifies a typed topic (Topic[T] or KeyedTopic[T]) passed to Subscribe.
-type TopicSpec interface {
-	Name() string
-	topicMeta() (name string, keyed bool, payload reflect.Type)
+// EventSpec describes a declared Event[T] or KeyedEvent[T]. Only core defines
+// implementations.
+type EventSpec interface {
+	eventMeta() (name string, keyed bool, payload reflect.Type)
 }
 
-// Topic is an unkeyed typed pub/sub topic. Declare topics in domain packages
-// that import only core:
-//
-//	var TodoCreated = core.Topic[Todo]("todo.created")
-type Topic[T any] string
+// Event is a typed domain event with payload T. Dispatch runs registered
+// in-process On listeners and, when a Broker is attached, broadcasts the
+// JSON-encoded payload to subscribed clients.
+type Event[T any] string
 
-// Name returns the topic's broker name.
-func (t Topic[T]) Name() string { return string(t) }
+// Name returns the event name.
+func (e Event[T]) Name() string { return string(e) }
 
-func (t Topic[T]) topicMeta() (string, bool, reflect.Type) {
-	return string(t), false, reflect.TypeFor[T]()
+func (e Event[T]) eventMeta() (string, bool, reflect.Type) {
+	return string(e), false, reflect.TypeFor[T]()
 }
 
-// Publish encodes payload once using origo's JSON codec and publishes it to b.
-func (t Topic[T]) Publish(ctx context.Context, b Broker, payload T) error {
-	if b == nil {
-		return errors.New("origo: broker is nil")
+// Dispatch invokes every in-process On listener for e and publishes payload to
+// the attached Broker (if any).
+func (e Event[T]) Dispatch(ctx context.Context, events *Events, payload T) error {
+	if events == nil {
+		return errors.New("origo: event dispatcher is nil")
 	}
-	name := string(t)
-	if !validTopicName(name) {
-		return fmt.Errorf("origo: invalid topic name %q", name)
+	name := string(e)
+	if !validEventName(name) {
+		return fmt.Errorf("origo: invalid event name %q", name)
 	}
-	data, err := channel.MarshalJSON(payload)
-	if err != nil {
-		return fmt.Errorf("origo: marshal topic %q: %w", name, err)
-	}
-	return b.Publish(ctx, name, data)
+	return events.dispatch(ctx, name, "", payload)
 }
 
-// KeyedTopic is a typed pub/sub topic partitioned by key (one stream per key).
-// On the broker, messages publish to "<name>/<key>".
-//
-//	var TodoUpdated = core.KeyedTopic[Todo]("todo.updated")
-type KeyedTopic[T any] string
+// KeyedEvent is a typed domain event scoped by a string key (for example a
+// record or room ID). Dispatch runs registered in-process On listeners and,
+// when a Broker is attached, publishes to "<name>/<key>".
+type KeyedEvent[T any] string
 
-// Name returns the topic's base broker name (without key).
-func (t KeyedTopic[T]) Name() string { return string(t) }
+// Name returns the base event name.
+func (e KeyedEvent[T]) Name() string { return string(e) }
 
-func (t KeyedTopic[T]) topicMeta() (string, bool, reflect.Type) {
-	return string(t), true, reflect.TypeFor[T]()
+func (e KeyedEvent[T]) eventMeta() (string, bool, reflect.Type) {
+	return string(e), true, reflect.TypeFor[T]()
 }
 
-// Publish encodes payload once using origo's JSON codec and publishes it to b
-// under "<name>/<key>".
-func (t KeyedTopic[T]) Publish(ctx context.Context, b Broker, key string, payload T) error {
-	if b == nil {
-		return errors.New("origo: broker is nil")
+// Dispatch invokes every in-process On listener for e and publishes payload to
+// the attached Broker under "<name>/<key>" (if a Broker is attached).
+func (e KeyedEvent[T]) Dispatch(ctx context.Context, events *Events, key string, payload T) error {
+	if events == nil {
+		return errors.New("origo: event dispatcher is nil")
 	}
-	name := string(t)
-	if !validTopicName(name) {
-		return fmt.Errorf("origo: invalid topic name %q", name)
+	name := string(e)
+	if !validEventName(name) {
+		return fmt.Errorf("origo: invalid event name %q", name)
 	}
 	if key == "" {
-		return fmt.Errorf("origo: topic %q key must not be empty", name)
+		return fmt.Errorf("origo: keyed event %q requires a non-empty key", name)
 	}
-	data, err := channel.MarshalJSON(payload)
-	if err != nil {
-		return fmt.Errorf("origo: marshal topic %q: %w", name, err)
-	}
-	return b.Publish(ctx, name+"/"+key, data)
+	return events.dispatch(ctx, name, key, payload)
 }
 
-func validTopicName(name string) bool {
-	return name != "" && !strings.Contains(name, "/") && !strings.HasPrefix(name, "$") && !strings.ContainsAny(name, " \t\r\n")
+func validEventName(name string) bool {
+	if name == "" || strings.HasPrefix(name, "$") {
+		return false
+	}
+	return !strings.ContainsAny(name, "/ \t\r\n")
 }
 
-// Subscription describes a topic exposed for subscription on a channel, along
-// with its compiled authorizer command.
+// Events dispatches domain events to in-process On listeners and to any Broker
+// attached by client channels (such as ws.Config.Broker). Obtain the app's
+// instance with app.Events(), or construct a standalone one with NewEvents.
+type Events struct {
+	s         *shared
+	listeners map[string][]func(context.Context, any) error
+	broker    Broker
+}
+
+type pendingListener struct {
+	events []EventSpec
+	info   *Info
+	bind   func(ev EventSpec) (func(context.Context, any) error, error)
+}
+
+// NewEvents returns a standalone Events dispatcher backed only by broker (no
+// in-process On listeners). Pass nil for a no-op dispatcher in tests.
+func NewEvents(broker Broker) *Events {
+	return &Events{broker: broker}
+}
+
+func (e *Events) dispatch(ctx context.Context, name, key string, payload any) error {
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if e.s != nil {
+		if !e.s.done.Load() {
+			return errors.New("origo: Dispatch needs Build first")
+		}
+		if err := e.s.buildErr; err != nil {
+			return err
+		}
+	}
+
+	var errs []error
+	for _, run := range e.listeners[name] {
+		if err := run(ctx, payload); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if e.broker != nil {
+		data, err := channel.MarshalJSON(payload)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("origo: encode event %q: %w", name, err))
+		} else {
+			topic := name
+			if key != "" {
+				topic = name + "/" + key
+			}
+			if err := e.broker.Publish(ctx, topic, data); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+// Events returns the app's Events dispatcher, wired during Build to every On
+// listener and to any channel Broker (such as ws.Config.Broker).
+func (e *Ext[S]) Events() *Events {
+	if e == nil || e.n == nil {
+		return nil
+	}
+	return e.n.shared.events
+}
+
+// On attaches the chain to a domain event so its Command runs as an in-process
+// listener whenever the event is dispatched.
+func (e *Ext[S]) On(event EventSpec) *S {
+	x := e.open()
+	if event == nil {
+		x.n.fail("the event is nil")
+		return x.self
+	}
+	name, _, _ := event.eventMeta()
+	if !validEventName(name) {
+		x.n.fail("invalid event name %q: must be non-empty, contain no '/' or whitespace, and not start with '$'", name)
+		return x.self
+	}
+	x.n.events = append(x.n.events, event)
+	return x.self
+}
+
+func (n *node) allEvents() []EventSpec {
+	var out []EventSpec
+	for _, a := range n.above() {
+		out = append(out, a.events...)
+	}
+	return out
+}
+
+// Subscription describes a client-facing event subscription registered via
+// Ext.Subscribe. Channels inspect Built.Subscriptions during Attach.
 type Subscription struct {
-	Topic      string       // broker topic name (Topic.Name())
-	Keyed      bool         // true for KeyedTopic[T], false for Topic[T]
-	Payload    reflect.Type // payload type T
-	Authorizer *Info        // compiled command that authorizes subscriptions
+	Event      string
+	Keyed      bool
+	Payload    reflect.Type
+	Authorizer *Info
 }
 
-// Subscribe closes the chain with a topic subscription authorized by f.
-// Unkeyed topics (Topic[T]) require O to be NoOutput; keyed topics
-// (KeyedTopic[T]) require O to be string, returning the authorized key.
-func (e *Ext[S]) Subscribe[I, O any, L failures](topic TopicSpec, f func(context.Context, I) (O, Result[L])) {
+// Subscribe closes the chain with a WebSocket client subscription to event
+// authorized by f. Events are private to backend On listeners unless exposed
+// here.
+//
+// For an unkeyed Event[T], f must return (core.NoOutput, Result[L]).
+// For a KeyedEvent[T], f must return (string, Result[L]); the returned non-empty
+// key selects the subscription scope "<event>/<key>".
+//
+// Subscribe runs f through the full origo pipeline (resolvers, middleware,
+// validation, handshake headers/cookies, and OnBuild hooks).
+func (e *Ext[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context.Context, I) (O, Result[L])) {
 	var l L
 	n := e.open().n
 	if n.closed {
 		return
 	}
 	n.closed = true
-
-	if topic == nil {
-		n.fail("the topic is nil")
+	if len(n.allEvents()) > 0 {
+		n.fail("Subscribe cannot be combined with On")
+		return
+	}
+	if event == nil {
+		n.fail("the event is nil")
 		return
 	}
 	if f == nil {
 		n.fail("the subscribe authorizer is nil")
 		return
 	}
-	topicName, keyed, payloadT := topic.topicMeta()
-	if !validTopicName(topicName) {
-		n.fail("invalid topic name %q: must be non-empty, contain no '/' or whitespace, and not start with '$'", topicName)
+	eventName, keyed, payloadT := event.eventMeta()
+	if !validEventName(eventName) {
+		n.fail("invalid event name %q: must be non-empty, contain no '/' or whitespace, and not start with '$'", eventName)
 		return
 	}
 
 	outT := reflect.TypeFor[O]()
 	if keyed {
 		if outT != reflect.TypeFor[string]() {
-			n.fail("keyed topic %q requires an authorizer returning string, got %v", topicName, outT)
+			n.fail("keyed event %q requires an authorizer returning string, got %v", eventName, outT)
 			return
 		}
 	} else {
 		if outT != reflect.TypeFor[NoOutput]() {
-			n.fail("unkeyed topic %q requires an authorizer returning core.NoOutput, got %v", topicName, outT)
+			n.fail("unkeyed event %q requires an authorizer returning core.NoOutput, got %v", eventName, outT)
 			return
 		}
 	}
@@ -164,7 +262,7 @@ func (e *Ext[S]) Subscribe[I, O any, L failures](topic TopicSpec, f func(context
 	info.execAny, info.execAnyPtr, info.runAny = makeSubscriptionRunners(info, f)
 
 	sub := &Subscription{
-		Topic:      topicName,
+		Event:      eventName,
 		Keyed:      keyed,
 		Payload:    payloadT,
 		Authorizer: info,
@@ -232,6 +330,138 @@ func makeSubscriptionRunners[I, O any, L failures](
 		return runAnyWith(rc, src, v, execAny)
 	}
 	return execAny, execAnyPtr, runAny
+}
+
+func (s *shared) validateEvents() error {
+	type registeredEvent struct {
+		keyed   bool
+		payload reflect.Type
+		at      string
+	}
+	seen := make(map[string]registeredEvent)
+	var errs []error
+
+	checkMeta := func(name string, keyed bool, payload reflect.Type, at string) bool {
+		if prev, ok := seen[name]; ok {
+			if prev.keyed != keyed || prev.payload != payload {
+				errs = append(errs, fmt.Errorf("%s: event %q conflicts with declaration at %s", at, name, prev.at))
+				return false
+			}
+			return true
+		}
+		seen[name] = registeredEvent{keyed: keyed, payload: payload, at: at}
+		return true
+	}
+
+	for _, sub := range s.subs {
+		checkMeta(sub.Event, sub.Keyed, sub.Payload, sub.Authorizer.At)
+	}
+
+	if len(s.listeners) > 0 && s.events.listeners == nil {
+		s.events.listeners = make(map[string][]func(context.Context, any) error)
+	}
+	for _, pl := range s.listeners {
+		perCmd := make(map[string]bool, len(pl.events))
+		for _, ev := range pl.events {
+			name, keyed, payload := ev.eventMeta()
+			if perCmd[name] {
+				errs = append(errs, fmt.Errorf("%s: duplicate On(%q) on the same command", pl.info.At, name))
+				continue
+			}
+			perCmd[name] = true
+			pl.info.eventNames = append(pl.info.eventNames, name)
+			if !checkMeta(name, keyed, payload, pl.info.At) {
+				continue
+			}
+			run, err := pl.bind(ev)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("%s: %w", pl.info.At, err))
+				continue
+			}
+			s.events.listeners[name] = append(s.events.listeners[name], run)
+		}
+	}
+
+	return errors.Join(errs...)
+}
+
+func bindEventListener[I, O any](cmd *Command[I, O], ev EventSpec) (func(context.Context, any) error, error) {
+	name, _, payloadT := ev.eventMeta()
+	if outT := reflect.TypeFor[O](); outT != reflect.TypeFor[NoOutput]() {
+		return nil, fmt.Errorf("event listener for %q must return core.NoOutput, got %v", name, outT)
+	}
+
+	inT := reflect.TypeFor[I]()
+	if inT == payloadT {
+		return func(ctx context.Context, payload any) error {
+			_, err := cmd.Call(ctx, payload.(I))
+			return err
+		}, nil
+	}
+
+	if inT == noInputT || (cmd.info.input != nil && cmd.info.input.onlyExt) {
+		return func(ctx context.Context, _ any) error {
+			var in I
+			_, err := cmd.Call(ctx, in)
+			return err
+		}, nil
+	}
+
+	if inT.Kind() == reflect.Struct {
+		embedIdx, ok := findEmbeddedPayloadField(inT, payloadT)
+		if ok {
+			return func(ctx context.Context, payload any) error {
+				var in I
+				dst := reflect.ValueOf(&in).Elem().FieldByIndex(embedIdx)
+				src := reflect.ValueOf(payload)
+				if dst.CanSet() {
+					dst.Set(src)
+				} else {
+					for i := range payloadT.NumField() {
+						if f := dst.Field(i); f.CanSet() {
+							f.Set(src.Field(i))
+						}
+					}
+				}
+				_, err := cmd.Call(ctx, in)
+				return err
+			}, nil
+		}
+	}
+
+	return nil, fmt.Errorf("event %q carries %v, which does not match listener input %v", name, payloadT, inT)
+}
+
+// findEmbeddedPayloadField looks for an anonymous embedded field of type
+// payloadT inside struct inT and ensures every other input field is an ext
+// dependency (so Dispatch supplies all non-ext data).
+func findEmbeddedPayloadField(inT, payloadT reflect.Type) ([]int, bool) {
+	var embedIdx []int
+	for i := range inT.NumField() {
+		sf := inT.Field(i)
+		if sf.Anonymous && sf.Type == payloadT {
+			if embedIdx != nil {
+				return nil, false
+			}
+			embedIdx = sf.Index
+		}
+	}
+	if embedIdx == nil {
+		return nil, false
+	}
+	it := inputInfo(inT)
+	if it.err != nil {
+		return nil, false
+	}
+	for _, f := range it.fields {
+		if f.isExt {
+			continue
+		}
+		if len(f.index) == 0 || f.index[0] != embedIdx[0] {
+			return nil, false
+		}
+	}
+	return embedIdx, true
 }
 
 // MemoryBroker is an in-process Broker using a copy-on-write subscriber table.
@@ -454,7 +684,6 @@ func (f *fanoutBroker) releaseRef(topic string, ft *fanoutTopic) {
 	if ft.refs <= 0 && f.topics[topic] == ft {
 		delete(f.topics, topic)
 		remoteUnsub = ft.remoteUnsub
-		ft.remoteUnsub = nil
 	}
 	f.mu.Unlock()
 	if remoteUnsub != nil {
