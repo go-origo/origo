@@ -33,6 +33,7 @@ import (
 	"cmp"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
@@ -65,6 +66,36 @@ type Config struct {
 	// The channels above are configured only through their own field: passing one here,
 	// such as web.New, makes the app fail to build.
 	Channels []core.Channel
+}
+
+// clone returns a shallow copy of Config with each non-nil channel config copied,
+// so environment overrides and Configure never mutate the caller's structs.
+func (c Config) clone() Config {
+	out := c
+	if c.HTTP != nil {
+		v := *c.HTTP
+		out.HTTP = &v
+	}
+	if c.CLI != nil {
+		v := *c.CLI
+		out.CLI = &v
+	}
+	if c.MCP != nil {
+		v := *c.MCP
+		out.MCP = &v
+	}
+	if c.WS != nil {
+		v := *c.WS
+		out.WS = &v
+	}
+	if c.Cron != nil {
+		v := *c.Cron
+		out.Cron = &v
+	}
+	if c.Channels != nil {
+		out.Channels = slices.Clone(c.Channels)
+	}
+	return out
 }
 
 // channels builds the configured channels in a fixed order: HTTP, CLI, MCP, WS, Cron,
@@ -123,25 +154,40 @@ func (m misplaced) Attach(channel.Key, *core.Built) error {
 	return fmt.Errorf("origo: the %s channel is configured with Config.%s, not Config.Channels", name, fieldOf[name])
 }
 
-// Options describes a whole application: its extensions, its configuration and its
-// commands.
+// Options describes a whole application: its extensions, its configuration, its
+// environment overrides and its commands.
 type Options[S any] struct {
 	// App is the application value with its extensions configured. Its zero value is
 	// fine when the extensions need no configuration. S must be a struct that embeds
 	// core.Core[S] by value.
 	App    S
 	Config Config
+	// Env supplies environment variables that override enabled channel settings in
+	// Config and are passed to Configure. When nil, New and Run read the process
+	// environment and a .env file in the working directory (process variables win).
+	// Pass NewEnv(nil) in tests to ignore the process environment and .env.
+	Env *Env
+	// EnvPrefix prepends a prefix (such as "TODOAPP_") to every built-in environment
+	// variable name applied to Config.
+	EnvPrefix string
+	// Configure adjusts Config after built-in environment overrides are applied,
+	// receiving the same *Env. Errors recorded on env fail New and Run.
+	Configure func(cfg *Config, env *Env)
 	// Routes registers the commands. It may be nil.
 	Routes func(*S)
 }
 
-// New creates the application from o, registers its commands and builds it without
-// running it. Wiring errors are returned from Build.
+// New creates the application from o, applies environment overrides, registers
+// its commands and builds it without running it. Environment, configuration, and
+// wiring errors are returned directly.
 func New[S any, P interface {
 	*S
 	Build() error
 }](o Options[S]) (*S, error) {
-	a := build(o)
+	a, err := build(o)
+	if err != nil {
+		return nil, err
+	}
 	if err := P(a).Build(); err != nil {
 		return nil, err
 	}
@@ -168,15 +214,29 @@ func Run[S any, P interface {
 	}
 }
 
-// build creates the app and registers its routes. For a non-struct S it panics, as
-// any use of the nil app would.
-func build[S any](o Options[S]) *S {
-	a := boot.New(o.App, o.Config.channels()...)
+// build resolves environment overrides, creates the app and registers its routes.
+// For a non-struct S it panics, as any use of the nil app would.
+func build[S any](o Options[S]) (*S, error) {
+	var env *Env
+	if o.Env != nil {
+		env = o.Env.clone()
+	} else {
+		env = ReadEnv("")
+	}
+	cfg := o.Config.clone()
+	applyEnv(&cfg, env.WithPrefix(o.EnvPrefix))
+	if o.Configure != nil {
+		o.Configure(&cfg, env)
+	}
+	if err := env.Err(); err != nil {
+		return nil, err
+	}
+	a := boot.New(o.App, cfg.channels()...)
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
 	}
 	if o.Routes != nil {
 		o.Routes(a)
 	}
-	return a
+	return a, nil
 }
