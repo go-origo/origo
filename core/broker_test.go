@@ -120,3 +120,33 @@ func checkBrokerUnsubscribe(t *testing.T, b core.Broker) {
 		t.Errorf("deliveries = %d, want only the two in-flight calls", got)
 	}
 }
+
+// TestMemoryBrokerSubscribeWhileTopicEmpties races subscribers against the
+// last unsubscribe of the same topic. A subscription that lands on a topic
+// being removed would never see a publish.
+func TestMemoryBrokerSubscribeWhileTopicEmpties(t *testing.T) {
+	broker := core.NewMemoryBroker()
+	ctx := context.Background()
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 2000 {
+				var got atomic.Int32
+				unsub, err := broker.Subscribe(ctx, "shared", func([]byte) { got.Add(1) })
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				if err := broker.Publish(ctx, "shared", nil); err != nil {
+					t.Error(err)
+				}
+				unsub()
+				if got.Load() == 0 {
+					t.Error("subscription missed a publish made after Subscribe returned")
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
