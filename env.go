@@ -1,10 +1,8 @@
 package origo
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -14,8 +12,6 @@ import (
 
 	"github.com/go-origo/origo/web"
 )
-
-const maxDotEnvBytes = 1 << 20 // 1 MiB
 
 // Env reads environment variables from the process environment, a .env file, or
 // an explicit map. Parse failures and missing required variables are collected
@@ -37,9 +33,12 @@ func NewEnv(vars map[string]string) *Env {
 	}
 }
 
-// ReadEnv loads .env from dir (default "." when dir is empty) and overlays the
-// process environment so process variables always win. A missing .env file is
-// ignored; read or syntax errors are recorded and returned by Err.
+// ReadEnv loads .env from dir (default "." when dir is empty) using the
+// godotenv file format (comments, optional export prefix, '=' or ':'
+// separators, single/double quotes including multiline values, and $VAR /
+// ${VAR} expansion outside single quotes) and overlays the process environment
+// so process variables always win. A missing .env file is ignored; read or
+// syntax errors are recorded and returned by Err.
 func ReadEnv(dir string) *Env {
 	if dir == "" {
 		dir = "."
@@ -47,9 +46,9 @@ func ReadEnv(dir string) *Env {
 	return readEnvFile(filepath.Join(dir, ".env"), true)
 }
 
-// ReadEnvFile loads a specific .env file and overlays the process environment
-// so process variables always win. Unlike ReadEnv, a missing file records an
-// error returned by Err.
+// ReadEnvFile loads a specific .env file using the godotenv file format and
+// overlays the process environment so process variables always win. Unlike
+// ReadEnv, a missing file records an error returned by Err.
 func ReadEnvFile(path string) *Env {
 	return readEnvFile(path, false)
 }
@@ -417,169 +416,4 @@ func envOptionalTimeout(e *Env, name string, fallback time.Duration) time.Durati
 		return fallback
 	}
 	return d
-}
-
-func loadDotEnv(path string, allowMissing bool) (map[string]string, error) {
-	f, err := os.Open(path) //nolint:gosec // path is an explicit application .env file
-	if err != nil {
-		if allowMissing && errors.Is(err, os.ErrNotExist) {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("origo: read %s: %w", path, err)
-	}
-	defer func() { _ = f.Close() }()
-
-	data, err := io.ReadAll(io.LimitReader(f, maxDotEnvBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("origo: read %s: %w", path, err)
-	}
-	if len(data) > maxDotEnvBytes {
-		return nil, fmt.Errorf("origo: %s exceeds %d bytes", path, maxDotEnvBytes)
-	}
-	return parseDotEnv(path, data)
-}
-
-func parseDotEnv(source string, data []byte) (map[string]string, error) {
-	if bytes.IndexByte(data, 0) >= 0 {
-		return nil, fmt.Errorf("origo: %s: contains NUL byte", source)
-	}
-	text := strings.TrimPrefix(string(data), "\uFEFF")
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-
-	out := make(map[string]string)
-	var errs []error
-	lineNo := 0
-	for raw := range strings.SplitSeq(text, "\n") {
-		lineNo++
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if rest, ok := stripExportPrefix(line); ok {
-			line = rest
-		}
-		key, valRaw, ok := strings.Cut(line, "=")
-		if !ok {
-			errs = append(errs, fmt.Errorf("origo: %s:%d: missing '='", source, lineNo))
-			continue
-		}
-		key = strings.TrimSpace(key)
-		if !isValidEnvKey(key) {
-			errs = append(errs, fmt.Errorf("origo: %s:%d: invalid variable name %q", source, lineNo, key))
-			continue
-		}
-		val, err := parseDotEnvValue(valRaw)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("origo: %s:%d: %w", source, lineNo, err))
-			continue
-		}
-		out[key] = val
-	}
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
-	}
-	return out, nil
-}
-
-func stripExportPrefix(line string) (string, bool) {
-	if !strings.HasPrefix(line, "export") || len(line) <= len("export") {
-		return line, false
-	}
-	next := line[len("export")]
-	if next != ' ' && next != '\t' {
-		return line, false
-	}
-	return strings.TrimSpace(line[len("export"):]), true
-}
-
-func isValidEnvKey(k string) bool {
-	if k == "" {
-		return false
-	}
-	for i := range len(k) {
-		c := k[i]
-		letter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
-		digit := c >= '0' && c <= '9'
-		if i == 0 && !letter {
-			return false
-		}
-		if !letter && !digit {
-			return false
-		}
-	}
-	return true
-}
-
-func parseDotEnvValue(raw string) (string, error) {
-	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "", nil
-	}
-	switch s[0] {
-	case '\'':
-		return parseSingleQuoted(s[1:])
-	case '"':
-		return parseDoubleQuoted(s[1:])
-	default:
-		return parseUnquoted(s), nil
-	}
-}
-
-func parseSingleQuoted(s string) (string, error) {
-	end := strings.IndexByte(s, '\'')
-	if end < 0 {
-		return "", errors.New("unterminated single quote")
-	}
-	rest := strings.TrimSpace(s[end+1:])
-	if rest != "" && !strings.HasPrefix(rest, "#") {
-		return "", fmt.Errorf("unexpected trailing text %q after closing quote", rest)
-	}
-	return s[:end], nil
-}
-
-func parseDoubleQuoted(s string) (string, error) {
-	var b strings.Builder
-	b.Grow(len(s))
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '"':
-			rest := strings.TrimSpace(s[i+1:])
-			if rest != "" && !strings.HasPrefix(rest, "#") {
-				return "", fmt.Errorf("unexpected trailing text %q after closing quote", rest)
-			}
-			return b.String(), nil
-		case '\\':
-			i++
-			if i >= len(s) {
-				return "", errors.New("unterminated escape sequence in double quote")
-			}
-			switch s[i] {
-			case 'n':
-				b.WriteByte('\n')
-			case 'r':
-				b.WriteByte('\r')
-			case 't':
-				b.WriteByte('\t')
-			case '"', '\\', '$':
-				b.WriteByte(s[i])
-			default:
-				b.WriteByte('\\')
-				b.WriteByte(s[i])
-			}
-		default:
-			b.WriteByte(s[i])
-		}
-	}
-	return "", errors.New("unterminated double quote")
-}
-
-func parseUnquoted(s string) string {
-	// Strip an inline "# comment" only when preceded by whitespace so values like "#38bdf8" stay intact.
-	for i := 1; i < len(s); i++ {
-		if s[i] == '#' && (s[i-1] == ' ' || s[i-1] == '\t') {
-			return strings.TrimRight(s[:i], " \t")
-		}
-	}
-	return s
 }

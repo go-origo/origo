@@ -20,65 +20,6 @@ import (
 	"github.com/go-origo/origo/ws"
 )
 
-func TestParseDotEnv(t *testing.T) {
-	raw := "\uFEFF" +
-		"# full line comment\n" +
-		"   \n" +
-		"APP_NAME=Todos\r\n" +
-		"export HTTP_ADDR=0.0.0.0:9090 # trailing comment\n" +
-		"COLOR=#38bdf8\n" +
-		"EMPTY=\n" +
-		"SINGLE='literal \\n # not comment'\n" +
-		"DOUBLE=\"line1\\nline2\\t\\\"quoted\\\"\\\\\\$1\" # comment\n" +
-		"DUP=first\n" +
-		"DUP=second\n"
-
-	got, err := parseDotEnv(".env", []byte(raw))
-	if err != nil {
-		t.Fatalf("parseDotEnv = %v", err)
-	}
-	want := map[string]string{
-		"APP_NAME":  "Todos",
-		"HTTP_ADDR": "0.0.0.0:9090",
-		"COLOR":     "#38bdf8",
-		"EMPTY":     "",
-		"SINGLE":    `literal \n # not comment`,
-		"DOUBLE":    "line1\nline2\t\"quoted\"\\$1",
-		"DUP":       "second",
-	}
-	for k, w := range want {
-		if got[k] != w {
-			t.Errorf("%s = %q, want %q", k, got[k], w)
-		}
-	}
-}
-
-func TestParseDotEnvErrors(t *testing.T) {
-	tests := []struct {
-		name string
-		data []byte
-		want string
-	}{
-		{"nul byte", []byte("A=1\x00"), "NUL byte"},
-		{"missing equals", []byte("JUST_A_KEY\n"), ".env:1: missing '='"},
-		{"empty key", []byte("=value\n"), `.env:1: invalid variable name ""`},
-		{"digit key", []byte("1BAD=value\n"), `.env:1: invalid variable name "1BAD"`},
-		{"dash key", []byte("HTTP-ADDR=1\n"), `.env:1: invalid variable name "HTTP-ADDR"`},
-		{"unterminated single", []byte("A='hello\n"), ".env:1: unterminated single quote"},
-		{"unterminated double", []byte("A=\"hello\n"), ".env:1: unterminated double quote"},
-		{"unterminated escape", []byte("A=\"hello\\"), ".env:1: unterminated escape"},
-		{"trailing after single", []byte("A='ok' junk\n"), "unexpected trailing text"},
-		{"trailing after double", []byte("A=\"ok\" junk\n"), "unexpected trailing text"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := parseDotEnv(".env", tc.data); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("parseDotEnv = %v, want substring %q", err, tc.want)
-			}
-		})
-	}
-}
-
 func TestReadEnvAndPrecedence(t *testing.T) {
 	dir := t.TempDir()
 	content := "APP_NAME=from-dotenv\nHTTP_ADDR=127.0.0.1:7000\nONLY_DOT=yes\n"
@@ -530,22 +471,4 @@ func TestNewReadsDotEnvFromWorkingDir(t *testing.T) {
 	if !bytes.Contains(spec, []byte(`"title":"FromDotEnvFile"`)) {
 		t.Fatalf("spec = %s, want FromDotEnvFile", spec)
 	}
-}
-
-func FuzzParseDotEnv(f *testing.F) {
-	f.Add([]byte("APP_NAME=todos\nHTTP_ADDR=:8080\n"))
-	f.Add([]byte("# comment\nexport FOO='bar # baz'\nBAR=\"a\\nb\"\n"))
-	f.Add([]byte("BAD LINE\n=no_key\nA=\"unterminated"))
-	f.Add([]byte("\uFEFFKEY=val # inline\r\n"))
-	f.Fuzz(func(t *testing.T, data []byte) {
-		got, err := parseDotEnv(".env", data)
-		if err != nil {
-			return
-		}
-		for k := range got {
-			if !isValidEnvKey(k) {
-				t.Fatalf("accepted invalid key %q", k)
-			}
-		}
-	})
 }
