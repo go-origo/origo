@@ -96,6 +96,7 @@ go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 - **Race safety**: Run `just test-race` before committing; concurrent execution tests (including concurrent `Call`, resolver caching, and HTTP/MCP sessions) must be race-free.
 - **Error identity**: Run `go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...`.
 - **Fuzzing & benchmarks**: Run `just fuzz` when modifying parsers, tag checkers, validators, HTTP/CLI/MCP decoders, or JSON handling; run `just bench` to check allocation regressions on hot paths.
+- **Package boundaries**: [`architecture_test.go`](architecture_test.go) enforces the Dependency Rules column above. Update its allowlist together with the table.
 
 ## Collaboration Rules
 
