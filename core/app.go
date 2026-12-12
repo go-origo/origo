@@ -318,7 +318,8 @@ func (s *shared) isInsideFrame(fn string) bool {
 		strings.HasPrefix(fn, modPath+"/openapi.") ||
 		strings.HasPrefix(fn, modPath+"/cron.") ||
 		strings.HasPrefix(fn, modPath+"/ws.") ||
-		strings.HasPrefix(fn, modPath+"/grpc.") {
+		strings.HasPrefix(fn, modPath+"/grpc.") ||
+		strings.HasPrefix(fn, modPath+"/testing.") {
 		return true
 	}
 	return slices.ContainsFunc(s.skip, func(p string) bool { return strings.HasPrefix(fn, p) })
