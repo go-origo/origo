@@ -220,7 +220,7 @@ func formatSingleHelp(cmd *command, color bool, th resolvedTheme) string {
 		nameW, typeW, reqW := 0, 0, 0
 		for i, f := range cmd.flags {
 			name := "--" + f.name
-			typ := describeFlagType(f.Type)
+			typ := describeFlagType(f.ValueType())
 			req := "optional"
 			if f.Required {
 				req = "required"

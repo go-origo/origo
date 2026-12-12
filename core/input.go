@@ -89,6 +89,9 @@ func (in *inputType) read(top, t reflect.Type, at []int) {
 			continue
 		}
 		switch {
+		case sf.Anonymous && embedsSometimes(sf.Type):
+			in.fail("%v.%s: core.Sometimes can't be embedded: use a named field", top, sf.Name)
+			continue
 		case sf.Anonymous && sf.Type.Kind() == reflect.Pointer:
 			in.fail("%v.%s: embedded pointer fields are not supported", top, sf.Name)
 			continue
@@ -123,8 +126,15 @@ func (in *inputType) read(top, t reflect.Type, at []int) {
 			in.fail("%v.%s (%v) can't come from a header, a cookie or a flag: use a simple type", top, sf.Name, sf.Type)
 			continue
 		}
+		if sf.Type.Kind() == reflect.Pointer {
+			if _, ok := sometimesElem(sf.Type.Elem()); ok {
+				in.fail("%v.%s: use core.Sometimes[*T], not a pointer to core.Sometimes", top, sf.Name)
+				continue
+			}
+		}
 		f.rules = readRules(sf.Tag)
-		f.Required = slices.ContainsFunc(f.rules, func(r rule) bool { return r.name == "required" })
+		// A Sometimes field may be left out, so required only means "not empty, if sent".
+		f.Required = !f.Sometimes() && slices.ContainsFunc(f.rules, func(r rule) bool { return r.name == "required" })
 		in.fields = append(in.fields, f)
 	}
 }
@@ -141,12 +151,26 @@ func (s *shared) nested(top, t reflect.Type, seen map[reflect.Type]bool) error {
 	}
 	switch t.Kind() {
 	case reflect.Map:
+		if err := errors.Join(noSometimesIn(t, t.Key()), noSometimesIn(t, t.Elem())); err != nil {
+			return err
+		}
 		return errors.Join(s.nested(top, t.Key(), seen), s.nested(top, t.Elem(), seen))
 	case reflect.Pointer, reflect.Slice, reflect.Array:
+		if err := noSometimesIn(t, t.Elem()); err != nil {
+			return err
+		}
 		return s.nested(top, t.Elem(), seen)
 	case reflect.Struct:
 	default:
 		return nil
+	}
+	if elem, ok := sometimesElem(t); ok {
+		return s.nested(top, elem, seen)
+	}
+	for f := range t.Fields() {
+		if f.Anonymous && embedsSometimes(f.Type) {
+			return fmt.Errorf("%v.%s: core.Sometimes can't be embedded: use a named field", t, f.Name)
+		}
 	}
 	custom := reads(t)
 	var customSeen map[reflect.Type]bool
@@ -179,6 +203,15 @@ func (s *shared) nested(top, t reflect.Type, seen map[reflect.Type]bool) error {
 		if err := s.nested(top, f.Type, seen); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// noSometimesIn rejects a Sometimes inside a pointer, slice, array or map: presence only
+// means something for a field of a struct.
+func noSometimesIn(container, elem reflect.Type) error {
+	if _, ok := sometimesElem(elem); ok {
+		return fmt.Errorf("%v: core.Sometimes works only as a struct field", container)
 	}
 	return nil
 }
@@ -244,6 +277,9 @@ func textual(t reflect.Type) bool {
 func textType(t reflect.Type, path []reflect.Type, element bool) bool {
 	if slices.Contains(path, t) {
 		return false
+	}
+	if elem, ok := sometimesElem(t); ok {
+		return textType(elem, append(path, t), element)
 	}
 	if reflect.PointerTo(t).Implements(textUnmarshalerT) {
 		return true
