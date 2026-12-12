@@ -13,6 +13,8 @@ import (
 	"net/textproto"
 	"slices"
 	"time"
+
+	"github.com/go-origo/origo/internal/channel"
 )
 
 const (
@@ -33,8 +35,6 @@ func writeProblem(w http.ResponseWriter, r *http.Request, status int, body []byt
 		_, _ = w.Write(body)
 	}
 }
-
-type requestIDKey struct{}
 
 // RequestIDOption configures RequestID middleware.
 type RequestIDOption func(*requestIDConfig)
@@ -91,15 +91,13 @@ func isValidRequestID(s string) bool {
 
 // GetRequestID returns the request ID stored in ctx by RequestID, or "".
 func GetRequestID(ctx context.Context) string {
-	if ctx == nil {
-		return ""
-	}
-	id, _ := ctx.Value(requestIDKey{}).(string)
-	return id
+	return channel.RequestID(ctx)
 }
 
 // RequestID returns middleware that attaches a request ID to each request's context
 // and sets it on the response header (default "X-Request-Id").
+// origo's internal error logs include the same ID as request_id, so a client's
+// generic 500 can be traced to its cause.
 //
 // By default it generates a fresh ID using crypto/rand.Text for every request.
 // Use WithIncomingRequestIDHeader to opt into reusing a validated incoming header.
@@ -128,7 +126,7 @@ func RequestID(opts ...RequestIDOption) func(http.Handler) http.Handler {
 				}
 			}
 			w.Header().Set(cfg.header, id)
-			r2 := r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
+			r2 := r.WithContext(channel.WithRequestID(r.Context(), id))
 			next.ServeHTTP(w, r2)
 			// Propagate matched route pattern back to outer middlewares (such as Logger).
 			if r2.Pattern != "" {
