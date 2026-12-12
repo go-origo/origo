@@ -4,9 +4,9 @@ go 1.27
 
 require (
 	github.com/go-origo/origo v0.1.1-0.20261212122307-1489d8cf37b2
-	google.golang.org/genproto/googleapis/rpc v0.0.0-20260706201446-f0a921348800
-	google.golang.org/grpc v1.84.0
-	google.golang.org/protobuf v1.36.11
+	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1
+	google.golang.org/grpc v1.85.1
+	google.golang.org/protobuf v1.36.12
 )
 
 require (
