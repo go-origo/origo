@@ -14,6 +14,11 @@ test:
     cd grpc && go test -shuffle=on ./...
     cd examples && go test -shuffle=on ./...
 
+[doc("Test gRPC and examples against the local modules in a temporary Go workspace.")]
+[group("Testing")]
+test-workspace:
+    bash .github/scripts/test-workspace.sh
+
 [doc("Run the full test suite with the Go race detector enabled.")]
 [group("Testing")]
 test-race:
@@ -273,7 +278,7 @@ build:
 # test-cover already runs every test with -race, so ci doesn't also run test and test-race.
 [doc("Run the full CI verification pipeline locally.")]
 [group("Build")]
-ci: fmt-check staticcheck lint vet vuln check-commands test-cover build
+ci: fmt-check staticcheck lint vet vuln check-commands test-cover test-workspace build
     go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
     go -C grpc test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
     go -C examples test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...

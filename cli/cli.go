@@ -115,7 +115,7 @@ type flag struct {
 }
 
 func newFlag(f core.Field, name string, outside bool) flag {
-	t := f.Type
+	t := f.ValueType()
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
