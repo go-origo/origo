@@ -87,10 +87,12 @@ func MarshalJSONWrite(w io.Writer, v any, opts ...json.Options) error {
 	return json.MarshalWrite(w, v, withJSONOpts(opts)...)
 }
 
-// MarshalJSONWritePlain encodes v to w using encoding/json/v2 without custom duration marshalers.
-// Callers may use it only when v's static type graph cannot contain time.Duration.
-func MarshalJSONWritePlain(w io.Writer, v any) error {
-	return json.MarshalWrite(w, v)
+// WriteResultJSON uses the plain encoder only when the output plan rules out durations.
+func WriteResultJSON(w io.Writer, v any, noDuration bool) error {
+	if noDuration {
+		return json.MarshalWrite(w, v)
+	}
+	return MarshalJSONWrite(w, v)
 }
 
 // MarshalJSONEncode encodes v to enc using encoding/json/v2 with shared framework JSONOptions.

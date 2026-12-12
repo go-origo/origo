@@ -3,7 +3,10 @@ package web_test
 import (
 	"bufio"
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +31,7 @@ type streamItem struct {
 	I int `json:"i"`
 }
 
-func streamApp(t *testing.T, stopped chan<- error) http.Handler {
+func streamApp(t testing.TB, stopped chan<- error) http.Handler {
 	t.Helper()
 	app := boot.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /count").Stream(func(ctx context.Context, in streamIn, s *core.Stream[streamItem]) core.Err[streamMissing] {
@@ -139,5 +142,62 @@ func TestStreamOpenAPI(t *testing.T) {
 	}
 	if _, ok := op.Responses["404"].Content["application/problem+json"]; !ok {
 		t.Fatalf("404 content %v", op.Responses["404"].Content)
+	}
+}
+
+type streamWriter struct {
+	discardWriter
+	events int
+}
+
+func (w *streamWriter) Flush() { w.events++ }
+
+func BenchmarkStreamSSE(b *testing.B) {
+	h := streamApp(b, nil)
+	for _, n := range []int{10, 1000, 100000} {
+		b.Run(fmt.Sprint(n), func(b *testing.B) {
+			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/count?n=%d", n), nil)
+			w := &streamWriter{}
+			w.header = make(http.Header)
+			b.ReportAllocs()
+			for b.Loop() {
+				w.reset()
+				w.events = 0
+				h.ServeHTTP(w, req)
+				if w.events != n+2 {
+					b.Fatalf("got %d flushes, want %d", w.events, n+2)
+				}
+			}
+		})
+	}
+}
+
+func TestStreamEncodingFailure(t *testing.T) {
+	type item struct {
+		Delay time.Duration `json:"delay"`
+		Value float64       `json:"value"`
+	}
+	app := boot.New(core.App{}, web.New(web.Config{}))
+	app.HTTP("GET /values").Stream(func(_ context.Context, in streamIn, s *core.Stream[item]) core.NoErrors {
+		if in.N > 0 {
+			if err := s.Send(item{Delay: time.Second}); err != nil {
+				return err
+			}
+		}
+		return s.Send(item{Delay: 99 * time.Second, Value: math.NaN()})
+	})
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := doReq(h, "GET", "/values", "")
+	if first.Code != http.StatusInternalServerError || first.Header().Get("Content-Type") != "application/problem+json" {
+		t.Fatalf("first item: %d %v %s", first.Code, first.Header(), first.Body)
+	}
+	late := doReq(h, "GET", "/values?n=1", "")
+	want := "event: item\ndata: " + `{"delay":"1s","value":0}` + "\n\nevent: error\ndata: "
+	problem, ok := strings.CutPrefix(late.Body.String(), want)
+	if !ok || !jsontext.Value(problem).IsValid() || !strings.HasSuffix(problem, "\n\n") {
+		t.Fatalf("partial item or invalid error event: %q", late.Body)
 	}
 }

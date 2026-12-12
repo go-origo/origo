@@ -1,9 +1,11 @@
 package ws
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,5 +187,69 @@ func TestStreamMethodsList(t *testing.T) {
 	}
 	if tickInfo["stream"] != true || tickInfo["outputSchema"].(map[string]any)["$ref"] != "#/$defs/tick" {
 		t.Fatalf("tick = %v", tickInfo)
+	}
+}
+
+func BenchmarkStreamDispatch(b *testing.B) {
+	s := New(Config{})
+	app := boot.New(core.App{}, s)
+	app.WS("tick").Stream(tickStream)
+	if err := app.Build(); err != nil {
+		b.Fatal(err)
+	}
+	r := handshakeRequest()
+	req, err := parseRequest([]byte(`{"id":1,"method":"tick","input":{"n":1000}}`))
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		count := 0
+		s.stream(b.Context(), r, s.methods["tick"], req, func([]byte) bool {
+			count++
+			return true
+		})
+		if count != 1000 {
+			b.Fatalf("got %d items", count)
+		}
+	}
+}
+
+func TestStreamFrameReuse(t *testing.T) {
+	type item struct {
+		Text  string        `json:"text"`
+		Delay time.Duration `json:"delay"`
+	}
+	items := []item{{strings.Repeat("a\n", 4096), time.Minute}, {"x", time.Second}}
+	s := New(Config{})
+	app := boot.New(core.App{}, s)
+	app.WS("values").Stream(func(_ context.Context, _ core.NoInput, stream *core.Stream[item]) core.NoErrors {
+		for _, v := range items {
+			if err := stream.Send(v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{`{"method":"values"}`, `{"method":"values","id":"a\"b"}`} {
+		req, err := parseRequest([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		final := s.stream(t.Context(), handshakeRequest(), s.methods["values"], req, func(frame []byte) bool {
+			data, err := channel.MarshalJSON(items[n])
+			if err != nil || !bytes.Equal(frame, reply(req.ID, "item", data)) {
+				t.Fatalf("frame %d: %s, %v", n, frame, err)
+			}
+			n++
+			return true
+		})
+		if n != len(items) || !bytes.Equal(final, reply(req.ID, "output", []byte("null"))) {
+			t.Fatalf("got %d items and %s", n, final)
+		}
 	}
 }
