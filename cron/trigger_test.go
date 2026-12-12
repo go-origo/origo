@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
 	"github.com/go-origo/origo/cron"
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
@@ -21,7 +23,7 @@ func TestTriggerEdgeCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := core.New(core.App{}, web.New(web.Config{}), cron.New(cron.Config{Location: ny}))
+	app := boot.New(core.App{}, web.New(web.Config{}), cron.New(cron.Config{Location: ny}))
 	httpOnly := app.HTTP("GET /ping").Command(emptyCmd)
 	var firstCount, secondCount int
 	first := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -52,7 +54,7 @@ func TestTriggerEdgeCases(t *testing.T) {
 		t.Fatalf("counts = (%d, %d), want (1, 1)", firstCount, secondCount)
 	}
 
-	noCronApp := core.New(core.App{}, web.New(web.Config{}))
+	noCronApp := boot.New(core.App{}, web.New(web.Config{}))
 	c := noCronApp.HTTP("GET /only").Command(emptyCmd)
 	if err := cron.Trigger(t.Context(), noCronApp, c.Info()); err == nil {
 		t.Fatal("expected error when app has no cron channel")
@@ -72,7 +74,7 @@ func TestTriggerWhileTickRunning(t *testing.T) {
 	defer cancel()
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	app := core.New(core.App{}, cron.New(cron.Config{}))
+	app := boot.New(core.App{}, cron.New(cron.Config{}))
 	cmd := app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		once.Do(func() { close(started) })
 		<-release
@@ -94,7 +96,7 @@ func TestTriggerWhileTickRunning(t *testing.T) {
 
 func TestTriggerOverlapAllowsConcurrentRuns(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	app := core.New(core.App{}, cron.New(cron.Config{Overlap: true}))
+	app := boot.New(core.App{}, cron.New(cron.Config{Overlap: true}))
 	cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		started <- struct{}{}
 		<-release

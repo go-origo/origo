@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/openapi"
 )
 
@@ -141,7 +143,7 @@ func TestOpenAPIPaths(t *testing.T) {
 		})
 	}
 	srv := New(Config{OpenAPIPath: "/ping"})
-	app := core.New(API{}, srv)
+	app := boot.New(API{}, srv)
 	app.HTTP("GET /ping").Command(ok)
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "already used") {
 		t.Errorf("Build() = %v, want a clash with /ping", err)
@@ -214,7 +216,7 @@ func TestLazyOpenAPIWhenDisabled(t *testing.T) {
 		{"OpenAPIPathDash duplicate", Config{OpenAPIPath: "-"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(API{}, New(tc.cfg))
+			app := boot.New(API{}, New(tc.cfg))
 			app.HTTP("GET /files/{x}").Command(func(_ context.Context, in pathX) (string, core.NoErrors) { return in.X, nil })
 			app.HTTP("GET /files/{x...}").Command(func(_ context.Context, in pathX) (string, core.NoErrors) { return in.X, nil })
 			err := app.Build()

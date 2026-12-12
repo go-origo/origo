@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func TestFragmentsAndPing(t *testing.T) {
@@ -124,7 +126,7 @@ func TestHandshakeRejections(t *testing.T) {
 func saturatedServer(t *testing.T, slots int) (*Server, *client, chan struct{}, <-chan struct{}) {
 	t.Helper()
 	ch := New(Config{MaxInFlight: slots})
-	app := core.New(core.App{}, ch)
+	app := boot.New(core.App{}, ch)
 	entered := make(chan struct{}, slots)
 	canceled := make(chan struct{}, slots)
 	release := make(chan struct{})
@@ -286,7 +288,7 @@ func TestInvalidServerConfig(t *testing.T) {
 		"invalid subprotocol": New(Config{Subprotocols: []string{"two words"}}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if err := core.New(core.App{}, srv).Build(); err == nil {
+			if err := boot.New(core.App{}, srv).Build(); err == nil {
 				t.Fatal("Build accepted an invalid server")
 			}
 		})

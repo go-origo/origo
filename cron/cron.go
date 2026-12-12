@@ -46,7 +46,7 @@ var (
 	Overlap = OverlapKey{}
 )
 
-// App is any application created by core.New.
+// App is any application created by origo.New or origo.Run.
 type App interface {
 	Channel(channel.Key, string) (core.Channel, error)
 }

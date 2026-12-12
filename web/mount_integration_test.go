@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 )
 
@@ -50,7 +52,7 @@ func TestMountRejections(t *testing.T) {
 		{"no slash", &mockMount{"mcp", h}, "must start with /"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(API{}, New(Config{}), tc.mount)
+			app := boot.New(API{}, New(Config{}), tc.mount)
 			app.HTTP("GET /ping").Command(ok)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("Build() = %v, want %q", err, tc.want)
@@ -58,7 +60,7 @@ func TestMountRejections(t *testing.T) {
 		})
 	}
 	srv := New(Config{})
-	app := core.New(API{}, srv)
+	app := boot.New(API{}, srv)
 	app.HTTP("GET /ping").Command(ok)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
@@ -92,7 +94,7 @@ func TestIdleTimeoutAndPings(t *testing.T) {
 
 func TestShutdownClosesWithGoingAway(t *testing.T) {
 	ch := New(Config{})
-	app := core.New(core.App{}, ch)
+	app := boot.New(core.App{}, ch)
 	app.WS("noop").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	h, err := Handler(app)
 	if err != nil {
@@ -109,7 +111,7 @@ func TestShutdownClosesWithGoingAway(t *testing.T) {
 }
 
 func TestMountedOnWeb(t *testing.T) {
-	app := core.New(core.App{}, web.New(web.Config{}), New(Config{}))
+	app := boot.New(core.App{}, web.New(web.Config{}), New(Config{}))
 	app.WS("ping").Command(func(context.Context, core.NoInput) (struct {
 		OK bool `json:"ok"`
 	}, core.NoErrors) {
@@ -141,7 +143,7 @@ func TestMiddlewareRejectsHandshake(t *testing.T) {
 			next.ServeHTTP(w, r)
 		})
 	}
-	app := core.New(core.App{}, web.New(web.Config{Middleware: []func(http.Handler) http.Handler{requireSession}}), New(Config{}))
+	app := boot.New(core.App{}, web.New(web.Config{Middleware: []func(http.Handler) http.Handler{requireSession}}), New(Config{}))
 	app.WS("ping").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})
@@ -178,7 +180,7 @@ func serveWeb(t *testing.T, cfg web.Config, register func(*core.App)) (addr stri
 	ready := make(chan string, 1)
 	cfg.Addr, cfg.DisableStartupMessage = "127.0.0.1:0", true
 	cfg.OnReady = func(a string) { ready <- a }
-	app := core.New(core.App{}, web.New(cfg), New(Config{}))
+	app := boot.New(core.App{}, web.New(cfg), New(Config{}))
 	register(app)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

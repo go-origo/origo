@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 type echoIn struct {
@@ -40,7 +42,7 @@ type gone struct {
 func newTestServer(t *testing.T, cfg Config) *httptest.Server {
 	t.Helper()
 	ch := New(cfg)
-	app := core.New(core.App{}, ch)
+	app := boot.New(core.App{}, ch)
 	app.WS("echo").Command(func(_ context.Context, in echoIn) (echoOut, core.NoErrors) {
 		return echoOut(in), nil
 	})
@@ -242,7 +244,7 @@ func TestCalls(t *testing.T) {
 }
 
 func TestAttachDuplicateMethod(t *testing.T) {
-	app := core.New(core.App{}, New(Config{}))
+	app := boot.New(core.App{}, New(Config{}))
 	noop := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 	app.WS("a").Branch().WS("b").Command(noop)
 	app.WS("a.b").Command(noop)
@@ -310,10 +312,10 @@ func TestStrictRequestInput(t *testing.T) {
 
 func TestAttachTwice(t *testing.T) {
 	ch := New(Config{})
-	if err := core.New(core.App{}, ch).Build(); err != nil {
+	if err := boot.New(core.App{}, ch).Build(); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.New(core.App{}, ch).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
+	if err := boot.New(core.App{}, ch).Build(); err == nil || !strings.Contains(err.Error(), "already attached") {
 		t.Fatalf("second Build = %v", err)
 	}
 }
@@ -324,7 +326,7 @@ type needLogin struct {
 type authUser string
 
 func TestHeaderResolverBeforeUnusedInput(t *testing.T) {
-	app := core.New(core.App{}, New(Config{}))
+	app := boot.New(core.App{}, New(Config{}))
 	app.Resolver("auth", func(_ context.Context, in struct {
 		Token string `ws:"header=Authorization"`
 	}) (authUser, core.Err[needLogin]) {

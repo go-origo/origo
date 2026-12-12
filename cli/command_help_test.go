@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/mcp"
 )
 
@@ -113,7 +114,7 @@ func TestUnknownCommandHelp(t *testing.T) {
 
 func TestHelpIncludesMCPAndPrefixSuggestsSubcommands(t *testing.T) {
 	buf := &bytes.Buffer{}
-	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}), mcp.New(mcp.Config{}))
+	app := boot.New(core.App{}, cli.New(cli.Config{Out: buf}), mcp.New(mcp.Config{}))
 	app.CLI("todo create").Doc(core.Doc{
 		Summary:     "Create a todo",
 		Description: "Creates and stores a new todo item.",
@@ -161,7 +162,7 @@ func TestCompactHelpSuggestionsAndStyledFormatting(t *testing.T) {
 		Golf    string `json:"golf"`
 	}
 	buf := &bytes.Buffer{}
-	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}), mcp.New(mcp.Config{}))
+	app := boot.New(core.App{}, cli.New(cli.Config{Out: buf}), mcp.New(mcp.Config{}))
 	app.CLI("todo create").Doc(core.Doc{Summary: "Create a todo"}).
 		Command(func(_ context.Context, in createIn) (createOut, core.NoErrors) {
 			return createOut(in), nil
@@ -236,7 +237,7 @@ type sliceKindsIn struct {
 
 func TestPlainSingleHelpSections(t *testing.T) {
 	buf := &bytes.Buffer{}
-	app := core.New(core.App{}, cli.New(cli.Config{Out: buf, In: strings.NewReader("")}))
+	app := boot.New(core.App{}, cli.New(cli.Config{Out: buf, In: strings.NewReader("")}))
 	app.CLI("db reset").Doc(core.Doc{Summary: "Reset database", Description: "Drops every table."}).
 		Set(cli.Confirm, "Reset?").
 		Command(func(context.Context, createIn) (core.NoOutput, core.NoErrors) {

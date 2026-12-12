@@ -8,7 +8,7 @@ Status of **`origo` v0.x**.
 
 Ordered by implementation effort, quickest first.
 
-- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity. Ecosystem module fakes build on it.
+- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity. Ecosystem module fakes build on it. It builds the app from the same `origo.Options` (`origotest.New(t, bootstrap.Options())`) and overrides only what a test needs, such as CLI streams.
 - **Presence-aware input (`core.Opt[T]`)**: Distinguishes an absent field from a zero value (for PATCH-style updates), emitted as a non-required schema property. Touches decoding on every channel.
 - **Streaming commands**: A `core.Stream[T]` command shape for gRPC server streaming, WebSocket server push, and MCP SSE response streams.
 
@@ -60,5 +60,5 @@ Start after `origotest`, so every module's fake targets it from day one. `hash` 
 
 ## Open Architectural Questions
 
-1. **Typed channels on `App` vs `core.New(...)`**: Today channels pass into `core.New(app, channels...)`. Revisit only if Go's type system or production usage makes compile-time channel gating worth the extra boilerplate and loss of runtime channel flexibility.
+1. **Compile-time channel gating**: Apps are created through `origo.New` or `origo.Run`, and channels are configured through `origo.Config`. Binding a command to a channel the config leaves out fails at `Build()`, not at compile time. Revisit only if Go's type system makes compile-time gating worth the extra boilerplate.
 2. **Upstream Go 1.27 `Result[L]` issue tracking**: Submit the standalone reproducer in [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md) upstream and verify across subsequent Go toolchain releases before removing the `out, err := ...` guard.

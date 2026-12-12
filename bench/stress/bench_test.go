@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/web"
 )
 
@@ -17,7 +19,7 @@ func BenchmarkBuildN(b *testing.B) {
 			}
 			for b.Loop() {
 				b.StopTimer()
-				app := core.New(core.App{}, web.New(web.Config{}))
+				app := boot.New(core.App{}, web.New(web.Config{}))
 				for _, pattern := range patterns {
 					app.HTTP(pattern).Command(ping)
 				}

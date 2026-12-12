@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/term"
 )
@@ -38,7 +40,7 @@ func TestStartupBannerRenderAndServe(t *testing.T) {
 		StartupOutput: &out,
 		OnReady:       func(addr string) { ready <- addr },
 	})
-	app := core.New(core.App{}, srv)
+	app := boot.New(core.App{}, srv)
 	app.HTTP("GET /ping").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "pong", nil })
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -86,7 +88,7 @@ func TestDisableStartupMessage(t *testing.T) {
 		StartupOutput:         &out,
 		OnReady:               func(addr string) { ready <- addr },
 	})
-	app := core.New(core.App{}, srv)
+	app := boot.New(core.App{}, srv)
 	app.HTTP("GET /ok").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	if err := app.Build(); err != nil {
 		t.Fatal(err)

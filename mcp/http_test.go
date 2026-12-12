@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 )
@@ -175,7 +177,7 @@ func TestMountHTTP(t *testing.T) {
 }
 
 func TestHandlerErrors(t *testing.T) {
-	app := core.New(core.App{})
+	app := boot.New(core.App{})
 	if _, err := mcp.Handler(app); err == nil {
 		t.Fatal("Handler without the mcp channel must fail")
 	}
@@ -217,7 +219,7 @@ func TestContentType(t *testing.T) {
 }
 
 func TestZeroValueServerRejected(t *testing.T) {
-	if err := core.New(core.App{}, &mcp.Server{}).Build(); err == nil {
+	if err := boot.New(core.App{}, &mcp.Server{}).Build(); err == nil {
 		t.Fatal("Build accepted a zero-value MCP server")
 	}
 }

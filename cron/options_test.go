@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/boot"
 )
 
 type optionsApp struct {
@@ -19,7 +20,7 @@ func TestCronOptionsMethods(t *testing.T) {
 		t.Skip(err)
 	}
 	s := New(Config{})
-	app := core.New(optionsApp{}, s)
+	app := boot.New(optionsApp{}, s)
 	cmd := app.Cron("@daily").CronLocation(tokyo).Overlap(true).Command(noopJob)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
@@ -31,7 +32,7 @@ func TestCronOptionsMethods(t *testing.T) {
 }
 
 func TestCronOptionsValidatedAtBuild(t *testing.T) {
-	app := core.New(optionsApp{}, New(Config{}))
+	app := boot.New(optionsApp{}, New(Config{}))
 	app.Cron("@daily").CronLocation(nil).Command(noopJob)
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "options_test.go") || !strings.Contains(err.Error(), "cron.Location is a nil") {
 		t.Fatalf("err = %v", err)

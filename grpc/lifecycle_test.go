@@ -15,6 +15,8 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func TestShutdown(t *testing.T) {
@@ -31,7 +33,7 @@ func TestShutdown(t *testing.T) {
 			entered := make(chan context.Context, 1)
 			release := make(chan struct{})
 			s := New(Config{ShutdownTimeout: timeout})
-			app := core.New(testApp{}, s)
+			app := boot.New(testApp{}, s)
 			app.GRPC("test.Service/Work").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				entered <- ctx
 				select {

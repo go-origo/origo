@@ -162,21 +162,21 @@ func TestInvalidCommandFormsDoNotCompile(t *testing.T) {
 	}{
 		{"plain-error", `
 func bad(ctx context.Context, in core.NoInput) (string, error) { return "", nil }
-func reject() { core.New(core.App{}).Command(bad) }
+func reject() { new(core.App).Command(bad) }
 `, "Result"},
 		{"wrong-call-input", `
 type WrongInput struct{ Other string }
-func reject() { core.New(core.App{}).Command(ok).Call(context.Background(), WrongInput{}) }
+func reject() { new(core.App).Command(ok).Call(context.Background(), WrongInput{}) }
 `, "as core.NoInput value"},
 		{"missing-auth-extension", `
-func reject() { core.New(core.App{}).WithAuth() }
+func reject() { new(core.App).WithAuth() }
 `, "WithAuth undefined"},
 		{"mismatched-extension", `
 type Other struct{ core.Core[Other] }
 type Auth[S any] struct{ core.Ext[S] }
 func (a *Auth[S]) WithAuth() *S { return a.Set("auth", true) }
 type App struct{ core.Core[App]; Auth[Other] }
-var _ *App = core.New(App{}).WithAuth()
+var _ *App = new(App).WithAuth()
 `, "as *App value"},
 		{"external-channel", `
 type externalChannel struct{}
@@ -185,11 +185,14 @@ func (externalChannel) Attach(channel.Key, *core.Built) error { return nil }
 var _ core.Channel = externalChannel{}
 `, "use of internal package"},
 		{"with-after-command", `
-func reject() { core.New(core.App{}).Command(ok).With(nil) }
+func reject() { new(core.App).Command(ok).With(nil) }
 `, "With undefined"},
 		{"http-after-command", `
-func reject() { core.New(core.App{}).Command(ok).HTTP("GET /") }
+func reject() { new(core.App).Command(ok).HTTP("GET /") }
 `, "HTTP undefined"},
+		{"no-public-constructor", `
+func reject() { core.New(core.App{}) }
+`, "undefined: core.New"},
 		{"ambiguous-failure", `
 type Ambiguous struct {
 	core.Invalid[Ambiguous]

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 )
@@ -60,7 +61,7 @@ type (
 func newApp(t *testing.T) (*core.App, *bytes.Buffer) {
 	t.Helper()
 	buf := &bytes.Buffer{}
-	app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
+	app := boot.New(core.App{}, cli.New(cli.Config{Out: buf}))
 	app.CLI("todo create").Doc(core.Doc{Summary: "Create a todo"}).
 		Command(func(_ context.Context, in createIn) (createOut, core.NoErrors) {
 			return createOut(in), nil
@@ -300,7 +301,7 @@ func TestAttachErrors(t *testing.T) {
 		}, "--DUP"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
+			app := boot.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
 			tc.reg(app)
 			err := app.Build()
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -311,7 +312,7 @@ func TestAttachErrors(t *testing.T) {
 }
 
 func TestCommandWithoutCLISkipped(t *testing.T) {
-	app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), stubChannel{})
+	app := boot.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), stubChannel{})
 	app.MCP("only_mcp").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})
@@ -328,7 +329,7 @@ func TestName(t *testing.T) {
 
 func TestMCPCommandReservedOnlyWhenMCPAttached(t *testing.T) {
 	t.Run("rejected with mcp channel", func(t *testing.T) {
-		app := core.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), mcp.New(mcp.Config{}))
+		app := boot.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}), mcp.New(mcp.Config{}))
 		app.CLI("mcp status").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
@@ -340,7 +341,7 @@ func TestMCPCommandReservedOnlyWhenMCPAttached(t *testing.T) {
 
 	t.Run("allowed without mcp channel", func(t *testing.T) {
 		buf := &bytes.Buffer{}
-		app := core.New(core.App{}, cli.New(cli.Config{Out: buf}))
+		app := boot.New(core.App{}, cli.New(cli.Config{Out: buf}))
 		app.CLI("mcp status").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 			return "ok", nil
 		})

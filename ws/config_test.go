@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func TestConfigValidation(t *testing.T) {
@@ -35,7 +37,7 @@ func TestConfigValidation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New(tc.cfg)
-			err := core.New(core.App{}, s).Build()
+			err := boot.New(core.App{}, s).Build()
 			if len(tc.errs) > 0 {
 				if err == nil {
 					t.Fatal("Build passed with invalid config")

@@ -156,7 +156,7 @@ func (s *shared) validateBuild() error {
 		}
 		for _, m := range n.middlewares {
 			if m.channel != "" && s.channelNames[m.channel] == nil {
-				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", m.at, strings.ToUpper(m.channel)))
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: enable it in origo.Config", m.at, strings.ToUpper(m.channel)))
 			}
 			var err error
 			m.input, err = s.compileInput(m.in, false)
@@ -215,7 +215,7 @@ func (s *shared) validateBuild() error {
 				}
 			}
 			if s.channelNames[ch] == nil {
-				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: pass it to New", c.At, strings.ToUpper(ch)))
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: enable it in origo.Config", c.At, strings.ToUpper(ch)))
 			}
 		}
 	}

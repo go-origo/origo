@@ -13,12 +13,15 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
 	"github.com/go-origo/origo/examples/todoapp/app"
 	"github.com/go-origo/origo/examples/todoapp/auth"
+	"github.com/go-origo/origo/examples/todoapp/config"
 	"github.com/go-origo/origo/examples/todoapp/ops"
+	"github.com/go-origo/origo/examples/todoapp/routes"
 	"github.com/go-origo/origo/examples/todoapp/todos"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
@@ -26,8 +29,9 @@ import (
 )
 
 func TestHTTP(t *testing.T) {
-	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	x := newTestApp(t, func(a *app.App) {
+		routes.Register(a, &todos.Service{})
+	})
 	w := x.response("POST", "/v1/todos", "ada", `{"title":"  Milk "}`)
 	has(t, fmt.Sprint(w.Code, w.Header(), w.Body), "201", "Location:[/v1/todos/1]", `{"id":1,"title":"Milk","by":"ada"}`)
 	has(t, x.http("POST", "/v1/todos", "ada", `{"title":"Milk"}`), "409", `"code":"title_taken"`, `"detail":"\"Milk\" is taken"`, `"name":"Milk"`)
@@ -79,8 +83,10 @@ func TestHTTP(t *testing.T) {
 }
 
 func TestForgedUser(t *testing.T) {
-	x := newTestApp(t)
-	queue := routes(x.App, &todos.Service{})
+	var queue routes.Queue
+	x := newTestApp(t, func(a *app.App) {
+		queue = routes.Register(a, &todos.Service{})
+	})
 	forged := `"user":{"name":"root","role":"admin"},"User":{"name":"root","role":"admin"},"Token":"root","token":"root","authorization":"root"`
 
 	for _, body := range []string{``, `{bad`, `{"title":"x"}`, `{"title":"x",` + forged + `}`} {
@@ -118,15 +124,18 @@ func TestForgedUser(t *testing.T) {
 	has(t, x.tool("admin_delete_all", "ada", `{`+forged+`}`), "wrong role")
 
 	var out bytes.Buffer
-	stdio := app.New(
-		auth.Config{FindUser: findUser},
-		web.New(web.Config{}),
-		cli.New(cli.Config{Out: io.Discard}),
-		mcp.New(mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out}),
-		cron.New(cron.Config{}),
-		ws.New(ws.Config{}),
-	)
-	routes(stdio, &todos.Service{})
+	stdio, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
+		HTTP: &web.Config{},
+		CLI:  &cli.Config{Out: io.Discard},
+		MCP:  &mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out},
+		Cron: &cron.Config{},
+		WS:   &ws.Config{},
+	}, func(a *app.App) {
+		routes.Register(a, &todos.Service{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := stdio.Exec(context.Background(), "mcp"); err != nil {
 		t.Fatal(err)
 	}
@@ -159,18 +168,19 @@ func TestResolverRunsOnce(t *testing.T) {
 		User  auth.User         `ext:"auth"`
 		Maybe auth.OptionalUser `ext:"auth"`
 	}
-	x := newTestApp(t)
-	x.HTTP("GET /both").WithAuth().WithRole("admin").Command(func(_ context.Context, in both) (string, core.NoErrors) {
-		u, _ := in.Maybe.User()
-		return in.User.Name + " " + u.Name, nil
+	x := newTestApp(t, func(a *app.App) {
+		a.HTTP("GET /both").WithAuth().WithRole("admin").Command(func(_ context.Context, in both) (string, core.NoErrors) {
+			u, _ := in.Maybe.User()
+			return in.User.Name + " " + u.Name, nil
+		})
+		a.HTTP("GET /retry").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+			if next(ctx) == nil {
+				t.Error("the first try should fail")
+			}
+			return next(ctx)
+		}).Command(auth.Me)
+		a.Public().HTTP("GET /public").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil })
 	})
-	x.HTTP("GET /retry").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
-		if next(ctx) == nil {
-			t.Error("the first try should fail")
-		}
-		return next(ctx)
-	}).Command(auth.Me)
-	x.Public().HTTP("GET /public").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil })
 	for _, c := range []struct {
 		path, token, want string
 		found             int64
@@ -189,8 +199,9 @@ func TestResolverRunsOnce(t *testing.T) {
 }
 
 func TestManyUsers(t *testing.T) {
-	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	x := newTestApp(t, func(a *app.App) {
+		routes.Register(a, &todos.Service{})
+	})
 	h, err := web.Handler(x)
 	if err != nil {
 		t.Fatal(err)
@@ -209,20 +220,21 @@ func TestManyUsers(t *testing.T) {
 }
 
 func TestErrors(t *testing.T) {
-	x := newTestApp(t)
-	pub := x.Public().Branch()
-	pub.HTTP("GET /undeclared").CLI("undeclared").MCP("undeclared").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
-		return "hidden", todos.TodoNotFound{}
-	})
-	pub.HTTP("GET /public").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
-		return "", &core.Error{Category: core.CategoryNotFound, Code: "mine", Message: "secret"}
-	})
 	seen := ""
-	pub.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
-		err := next(ctx)
-		seen = fmt.Sprint(err)
-		return err
-	}).HTTP("GET /panic").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { panic("secret") })
+	x := newTestApp(t, func(a *app.App) {
+		pub := a.Public().Branch()
+		pub.HTTP("GET /undeclared").CLI("undeclared").MCP("undeclared").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
+			return "hidden", todos.TodoNotFound{}
+		})
+		pub.HTTP("GET /public").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
+			return "", &core.Error{Category: core.CategoryNotFound, Code: "mine", Message: "secret"}
+		})
+		pub.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+			err := next(ctx)
+			seen = fmt.Sprint(err)
+			return err
+		}).HTTP("GET /panic").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { panic("secret") })
+	})
 	for _, path := range []string{"/undeclared", "/public", "/panic"} {
 		got := x.http("GET", path, "", "")
 		has(t, got, "500", `"code":"internal"`)
@@ -242,16 +254,16 @@ func TestErrors(t *testing.T) {
 }
 
 func TestErrorIdentity(t *testing.T) {
-	x := newTestApp(t)
-	pub := x.Public().Branch()
-	pass := func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors { return next(ctx) }
-	failCmd := pub.With(pass).With(pass).HTTP("GET /x").Command(func(context.Context, core.NoInput) (int, core.NoErrors) { return 1, errLost })
-	typed := pub.With(pass).HTTP("GET /y").Command(func(context.Context, core.NoInput) (int, core.Err[ops.TooManyCalls]) {
-		return 1, ops.TooManyCalls{Max: 3}
+	var failCmd *core.Command[core.NoInput, int]
+	var typed *core.Command[core.NoInput, int]
+	newTestApp(t, func(a *app.App) {
+		pub := a.Public().Branch()
+		pass := func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors { return next(ctx) }
+		failCmd = pub.With(pass).With(pass).HTTP("GET /x").Command(func(context.Context, core.NoInput) (int, core.NoErrors) { return 1, errLost })
+		typed = pub.With(pass).HTTP("GET /y").Command(func(context.Context, core.NoInput) (int, core.Err[ops.TooManyCalls]) {
+			return 1, ops.TooManyCalls{Max: 3}
+		})
 	})
-	if err := x.Build(); err != nil {
-		t.Fatal(err)
-	}
 	if out, err := failCmd.Call(context.Background(), core.NoInput{}); err != errLost || !errors.Is(err, errLost) || out != 0 {
 		t.Error(out, err)
 	}
@@ -262,18 +274,19 @@ func TestErrorIdentity(t *testing.T) {
 }
 
 func TestErrorIdentityWithoutMiddleware(t *testing.T) {
-	x := newTestApp(t)
-	pub := x.Public().Branch()
-	plain := pub.HTTP("GET /a").Command(func(context.Context, core.NoInput) (int, core.NoErrors) { return 1, errLost })
-	one := pub.HTTP("GET /b").Command(func(context.Context, core.NoInput) (int, core.Err[todos.TodoNotFound]) {
-		return 1, todos.TodoNotFound{}
+	var plain *core.Command[core.NoInput, int]
+	var one *core.Command[core.NoInput, int]
+	var data *core.Command[core.NoInput, int]
+	x := newTestApp(t, func(a *app.App) {
+		pub := a.Public().Branch()
+		plain = pub.HTTP("GET /a").Command(func(context.Context, core.NoInput) (int, core.NoErrors) { return 1, errLost })
+		one = pub.HTTP("GET /b").Command(func(context.Context, core.NoInput) (int, core.Err[todos.TodoNotFound]) {
+			return 1, todos.TodoNotFound{}
+		})
+		data = pub.HTTP("GET /c").Command(func(context.Context, core.NoInput) (int, core.Err2[todos.TodoNotFound, ops.TooManyCalls]) {
+			return 1, ops.TooManyCalls{Max: 3}
+		})
 	})
-	data := pub.HTTP("GET /c").Command(func(context.Context, core.NoInput) (int, core.Err2[todos.TodoNotFound, ops.TooManyCalls]) {
-		return 1, ops.TooManyCalls{Max: 3}
-	})
-	if err := x.Build(); err != nil {
-		t.Fatal(err)
-	}
 	ctx := context.Background()
 	if _, err := plain.Call(ctx, core.NoInput{}); err != errLost || !errors.Is(err, errLost) {
 		t.Error("plain:", err)
@@ -293,8 +306,9 @@ func TestErrorIdentityWithoutMiddleware(t *testing.T) {
 }
 
 func TestOpenAPI(t *testing.T) {
-	x := newTestApp(t)
-	routes(x.App, &todos.Service{})
+	x := newTestApp(t, func(a *app.App) {
+		routes.Register(a, &todos.Service{})
+	})
 	b, err := web.Spec(x)
 	if err != nil {
 		t.Fatal(err)

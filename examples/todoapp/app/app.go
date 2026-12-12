@@ -15,8 +15,3 @@ type App struct {
 	ops.Ops[App]
 	money.Support[App]
 }
-
-// New constructs an App with extension configurations and transport channels.
-func New(authConfig auth.Config, channels ...core.Channel) *App {
-	return core.New(App{Auth: auth.New[App](authConfig)}, channels...)
-}

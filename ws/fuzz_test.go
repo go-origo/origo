@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func handshakeRequest() *http.Request {
@@ -49,7 +51,7 @@ func FuzzHandshake(f *testing.F) {
 func dispatchTestServer(t testing.TB) *Server {
 	t.Helper()
 	s := New(Config{})
-	app := core.New(core.App{}, s)
+	app := boot.New(core.App{}, s)
 	app.WS("echo").Command(func(_ context.Context, in echoIn) (echoOut, core.NoErrors) {
 		return echoOut(in), nil
 	})

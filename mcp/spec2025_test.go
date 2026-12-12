@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 	"github.com/go-origo/origo/mcp"
 )
 
@@ -198,7 +200,7 @@ func TestStructuredToolOutput(t *testing.T) {
 	type toolInvalid struct{ core.Invalid[toolInvalid] }
 
 	srv := mcp.New(mcp.Config{})
-	app := core.New(core.App{}, srv)
+	app := boot.New(core.App{}, srv)
 	app.MCP("echo_obj").Command(echo)
 	app.MCP("tree_obj").Command(func(_ context.Context, in anonInput) (*recursiveOut, core.Err[toolInvalid]) {
 		if in.Fail {

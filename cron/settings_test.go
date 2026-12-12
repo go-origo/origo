@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func noopJob(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -24,7 +25,7 @@ func TestJobLocation(t *testing.T) {
 		t.Skip(err)
 	}
 	s := New(Config{})
-	app := core.New(core.App{}, s)
+	app := boot.New(core.App{}, s)
 	utc := app.Cron("0 9 * * *").Command(noopJob)
 	roman := app.Cron("0 9 * * *").Set(Location, rome).Command(noopJob)
 	asia := app.Set(Location, rome).Branch()
@@ -59,7 +60,7 @@ func TestJobOverlap(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			started, release := make(chan struct{}), make(chan struct{})
-			app := core.New(core.App{}, New(Config{Overlap: tc.global}))
+			app := boot.New(core.App{}, New(Config{Overlap: tc.global}))
 			chain := app.Cron("@hourly")
 			if tc.set != nil {
 				chain = chain.Set(Overlap, tc.set)
@@ -104,7 +105,7 @@ func TestJobSettingsRejectedAtBuild(t *testing.T) {
 		"overlap int":     func(a *core.App) *core.App { return a.Set(Overlap, 1) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			app := core.New(core.App{}, New(Config{}))
+			app := boot.New(core.App{}, New(Config{}))
 			set(app).Cron("@hourly").Command(noopJob)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), "cron.") {
 				t.Fatalf("err = %v", err)

@@ -1,4 +1,5 @@
-package main
+// Package ui serves the playground page of the todoapp.
+package ui
 
 import (
 	_ "embed"
@@ -8,7 +9,8 @@ import (
 //go:embed index.html
 var uiHTML []byte
 
-func uiMiddleware(next http.Handler) http.Handler {
+// Middleware serves the playground page at / and passes other requests on.
+func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

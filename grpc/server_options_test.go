@@ -23,6 +23,8 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/go-origo/origo/core"
+
+	"github.com/go-origo/origo/internal/boot"
 )
 
 func TestTLSAndGzip(t *testing.T) {
@@ -52,7 +54,7 @@ func TestTLSAndGzip(t *testing.T) {
 		TLS:           &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}},
 		ServerOptions: []grpc.ServerOption{grpc.Creds(insecure.NewCredentials())},
 	})
-	app := core.New(testApp{}, s)
+	app := boot.New(testApp{}, s)
 	app.GRPC("test.Service/Echo").Command(func(_ context.Context, in struct {
 		Value string `json:"value"`
 	}) (string, core.NoErrors) {
@@ -96,7 +98,7 @@ func (c responseCompression) HandleRPC(_ context.Context, event stats.RPCStats) 
 }
 
 func TestHealthRejectsConflictingService(t *testing.T) {
-	app := core.New(testApp{}, New(Config{Health: true}))
+	app := boot.New(testApp{}, New(Config{Health: true}))
 	cmd := app.GRPC("grpc.health.v1.Health/Custom").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})
@@ -112,7 +114,7 @@ func TestHealth(t *testing.T) {
 	serverCtx, shutdown := context.WithCancel(ctx)
 	defer shutdown()
 	s := New(Config{Health: true})
-	app := core.New(testApp{}, s)
+	app := boot.New(testApp{}, s)
 	registerResponse[core.NoOutput](app, "test.Status/Ping")
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
@@ -172,7 +174,7 @@ func TestServerConfigValidation(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := New(tc.cfg)
-			err := core.New(testApp{}, s).Build()
+			err := boot.New(testApp{}, s).Build()
 			if tc.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.err) {
 					t.Fatalf("Build() = %v, want %q", err, tc.err)
@@ -187,7 +189,7 @@ func TestServerConfigValidation(t *testing.T) {
 			}
 		})
 	}
-	err := core.New(testApp{}, New(Config{MaxRecvMsgSize: -1, ShutdownTimeout: -1})).Build()
+	err := boot.New(testApp{}, New(Config{MaxRecvMsgSize: -1, ShutdownTimeout: -1})).Build()
 	if err == nil || !strings.Contains(err.Error(), "MaxRecvMsgSize") || !strings.Contains(err.Error(), "ShutdownTimeout") {
 		t.Errorf("Build() = %v, want both field errors joined", err)
 	}
@@ -198,7 +200,7 @@ func TestServerConfigValidation(t *testing.T) {
 	if s.cfg.MaxConcurrentStreams != 250 {
 		t.Errorf("default maximum streams = %d", s.cfg.MaxConcurrentStreams)
 	}
-	if err := core.New(testApp{}, s).Build(); err != nil {
+	if err := boot.New(testApp{}, s).Build(); err != nil {
 		t.Fatalf("Build used the caller's mutated config: %v", err)
 	}
 }
@@ -208,7 +210,7 @@ func TestMaxConcurrentStreamsOverride(t *testing.T) {
 		MaxConcurrentStreams: 1,
 		ServerOptions:        []grpc.ServerOption{grpc.MaxConcurrentStreams(2)},
 	})
-	app := core.New(testApp{}, s)
+	app := boot.New(testApp{}, s)
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	app.GRPC("test.Service/Work").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {

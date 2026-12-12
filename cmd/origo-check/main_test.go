@@ -106,7 +106,7 @@ import (
 )
 
 func main() {
-	app := core.New(core.App{})
+	app := new(core.App)
 	svc := &cmds.Service{}
 	app.HTTP("GET /fn").Command(cmds.RegisteredFunc)
 	app.HTTP("GET /method").Command(svc.RegisteredMethod)
@@ -202,7 +202,7 @@ func bh(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) { 
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)      { return core.NoOutput{}, nil }
 
 func setup() {
-	app := core.New(MyApp{})
+	app := new(MyApp)
 
 	// Valid chains
 	v1 := app.HTTP("/v1").Branch()
@@ -291,7 +291,7 @@ func FirstUnregistered(_ context.Context, _ core.NoInput) (core.NoOutput, core.N
 }
 
 func setupRoutes() {
-	app := core.New(core.App{})
+	app := new(core.App)
 	repo := &Repo[string]{}
 	app.HTTP("GET /fetch").Command(repo.Fetch)
 	app.HTTP("POST /gen").Command(GenericCmd[string])
@@ -320,7 +320,7 @@ import (
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 
 func setup() {
-	app := core.New(core.App{})
+	app := new(core.App)
 	v1 := app.HTTP("/v1").Branch()
 	v1.HTTP("GET /a").Command(cmd)
 	app.HTTP("/v2").Branch()
@@ -437,7 +437,7 @@ func Ping(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 }
 
 func main() {
-	app := core.New(core.App{})
+	app := new(core.App)
 	app.HTTP("GET /ping").Command(Ping)
 }
 `,
@@ -464,7 +464,7 @@ func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 }
 
 func main() {
-	app := core.New(core.App{})
+	app := new(core.App)
 	app.HTTP("GET /unclosed")
 }
 `,
@@ -522,7 +522,7 @@ func Answer(context.Context, core.NoInput) (int, core.NoErrors) { return int(C.a
 func Orphan(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 
 func main() {
-	core.New(core.App{}).CLI("answer").Command(Answer)
+	new(core.App).CLI("answer").Command(Answer)
 }
 `,
 	})
