@@ -29,16 +29,14 @@ func (e Event[T]) eventMeta() (string, bool, reflect.Type) {
 }
 
 // Dispatch invokes every in-process On listener for e and broadcasts only
-// if enabled. See Events for error handling.
-func (e Event[T]) Dispatch(ctx context.Context, events *Events, payload T) error {
-	if events == nil {
-		return errors.New("origo: event dispatcher is nil")
-	}
+// if enabled. Pass the command context or a context from WithEvents.
+// See Events for error handling.
+func (e Event[T]) Dispatch(ctx context.Context, payload T) error {
 	name := string(e)
 	if !validEventName(name) {
 		return fmt.Errorf("origo: invalid event name %q", name)
 	}
-	return events.dispatch(ctx, name, "", reflect.TypeFor[T](), payload)
+	return dispatch(ctx, name, "", reflect.TypeFor[T](), payload)
 }
 
 // KeyedEvent is a typed domain event scoped by a string key (for example a
@@ -54,11 +52,9 @@ func (e KeyedEvent[T]) eventMeta() (string, bool, reflect.Type) {
 }
 
 // Dispatch invokes every in-process On listener for e and publishes payload to
-// the attached Broker under "<name>/<key>" if enabled. See Events for error handling.
-func (e KeyedEvent[T]) Dispatch(ctx context.Context, events *Events, key string, payload T) error {
-	if events == nil {
-		return errors.New("origo: event dispatcher is nil")
-	}
+// the broker under "<name>/<key>" if enabled. Pass the command context or
+// a context from WithEvents. See Events for error handling.
+func (e KeyedEvent[T]) Dispatch(ctx context.Context, key string, payload T) error {
 	name := string(e)
 	if !validEventName(name) {
 		return fmt.Errorf("origo: invalid event name %q", name)
@@ -66,7 +62,7 @@ func (e KeyedEvent[T]) Dispatch(ctx context.Context, events *Events, key string,
 	if key == "" {
 		return fmt.Errorf("origo: keyed event %q requires a non-empty key", name)
 	}
-	return events.dispatch(ctx, name, key, reflect.TypeFor[T](), payload)
+	return dispatch(ctx, name, key, reflect.TypeFor[T](), payload)
 }
 
 func validEventName(name string) bool {
@@ -100,7 +96,7 @@ type pendingListener struct {
 }
 
 // NewEvents creates a standalone dispatcher. Only the listed events may
-// leave the process. Use app.Events() for an application's own dispatcher.
+// leave the process. Bind it with WithEvents before calling Dispatch.
 func NewEvents(broker Broker, broadcast ...EventSpec) (*Events, error) {
 	if broker != nil && isNil(broker) {
 		return nil, errors.New("invalid Broker: typed nil")
@@ -136,8 +132,25 @@ func (e *Events) register(name string, keyed bool, payload reflect.Type, broadca
 	return nil
 }
 
-func (e *Events) dispatch(ctx context.Context, name, key string, payloadType reflect.Type, payload any) error {
-	if ctx != nil && ctx.Err() != nil {
+type eventsKey struct{}
+
+// WithEvents binds a dispatcher for tests and workers outside the command pipeline.
+// Commands and listeners always use their own application's dispatcher.
+func WithEvents(ctx context.Context, events *Events) context.Context {
+	return context.WithValue(ctx, eventsKey{}, events)
+}
+
+func dispatch(ctx context.Context, name, key string, payloadType reflect.Type, payload any) error {
+	var e *Events
+	if cmd := Current(ctx).Command; cmd != nil {
+		e = cmd.s.events
+	} else if ctx != nil {
+		e, _ = ctx.Value(eventsKey{}).(*Events)
+	}
+	if e == nil {
+		return errors.New("origo: Dispatch requires a command context or core.WithEvents")
+	}
+	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	if e.s != nil {

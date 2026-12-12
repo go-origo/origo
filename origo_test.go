@@ -438,18 +438,19 @@ func TestWorkerBroadcast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := core.WithEvents(t.Context(), app.Events())
 	for _, event := range []core.Event[greetIn]{private, "unknown", created} {
-		if err := event.Dispatch(t.Context(), app.Events(), greetIn{}); err != nil {
+		if err := event.Dispatch(ctx, greetIn{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := updated.Dispatch(t.Context(), app.Events(), "7", greetIn{}); err != nil {
+	if err := updated.Dispatch(ctx, "7", greetIn{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := core.Event[string]("created").Dispatch(t.Context(), app.Events(), "unexpected"); err == nil {
+	if err := core.Event[string]("created").Dispatch(ctx, "unexpected"); err == nil {
 		t.Fatal("accepted a different payload under a public event name")
 	}
-	if err := core.KeyedEvent[greetIn]("created").Dispatch(t.Context(), app.Events(), "7", greetIn{}); err == nil {
+	if err := core.KeyedEvent[greetIn]("created").Dispatch(ctx, "7", greetIn{}); err == nil {
 		t.Fatal("accepted a keyed variant of an unkeyed event")
 	}
 	if local != 2 || !slices.Equal(topics, []string{"created", "updated/7"}) {
@@ -500,7 +501,7 @@ func TestBroadcastWithWS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := event.Dispatch(t.Context(), app.Events(), greetIn{}); err != nil {
+	if err := event.Dispatch(core.WithEvents(t.Context(), app.Events()), greetIn{}); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 1 || cfg.Broadcast[0] == event {

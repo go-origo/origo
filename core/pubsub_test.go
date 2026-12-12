@@ -30,6 +30,7 @@ func TestEventAndKeyedEventDispatchToBroker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := WithEvents(t.Context(), events)
 	var gotCreated, gotUpdated []byte
 	unsub1, err := hub.Subscribe(t.Context(), "todo.created", func(b []byte) { gotCreated = append([]byte(nil), b...) })
 	if err != nil {
@@ -42,10 +43,10 @@ func TestEventAndKeyedEventDispatchToBroker(t *testing.T) {
 	}
 	defer unsub2()
 
-	if err := testCreated.Dispatch(t.Context(), events, pubEvent{ID: 1, Name: "Milk", Span: 5 * time.Second}); err != nil {
+	if err := testCreated.Dispatch(ctx, pubEvent{ID: 1, Name: "Milk", Span: 5 * time.Second}); err != nil {
 		t.Fatal(err)
 	}
-	if err := testUpdated.Dispatch(t.Context(), events, "7", pubEvent{ID: 7, Name: "Eggs", Span: 2 * time.Minute}); err != nil {
+	if err := testUpdated.Dispatch(ctx, "7", pubEvent{ID: 7, Name: "Eggs", Span: 2 * time.Minute}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(gotCreated), `"name":"Milk"`) || !strings.Contains(string(gotCreated), `"span":"5s"`) {
@@ -55,20 +56,20 @@ func TestEventAndKeyedEventDispatchToBroker(t *testing.T) {
 		t.Fatalf("updated payload = %s", gotUpdated)
 	}
 
-	if err := testCreated.Dispatch(t.Context(), nil, pubEvent{}); err == nil {
-		t.Error("expected error for nil dispatcher")
+	if err := testCreated.Dispatch(t.Context(), pubEvent{}); err == nil {
+		t.Error("expected error for missing dispatcher")
 	}
-	if err := testUpdated.Dispatch(t.Context(), events, "", pubEvent{}); err == nil {
+	if err := testUpdated.Dispatch(ctx, "", pubEvent{}); err == nil {
 		t.Error("expected error for empty key")
 	}
-	if err := Event[int]("bad/event").Dispatch(t.Context(), events, 1); err == nil {
+	if err := Event[int]("bad/event").Dispatch(ctx, 1); err == nil {
 		t.Error("expected error for slash in event name")
 	}
 	silent, err := NewEvents(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := testCreated.Dispatch(t.Context(), silent, pubEvent{ID: 2}); err != nil {
+	if err := testCreated.Dispatch(WithEvents(t.Context(), silent), pubEvent{ID: 2}); err != nil {
 		t.Errorf("no-op Events returned %v", err)
 	}
 }
@@ -87,7 +88,6 @@ func TestOnListenersDirectEmbeddedExtOnlyAndMiddleware(t *testing.T) {
 
 	m := &mailer{}
 	app := New(App{})
-	app.Decorate("events", app.Events())
 	app.Decorate("mailer", m)
 	app.Decorate("tag", "v1")
 
@@ -120,24 +120,22 @@ func TestOnListenersDirectEmbeddedExtOnlyAndMiddleware(t *testing.T) {
 		return NoOutput{}, nil
 	})
 
-	// Command that dispatches both events via app.Events().
 	type createIn struct {
-		Name   string  `json:"name"`
-		Events *Events `ext:"events"`
+		Name string `json:"name"`
 	}
 	createCmd := traced.Command(func(ctx context.Context, in createIn) (pubEvent, NoErrors) {
 		ev := pubEvent{ID: 7, Name: in.Name}
-		if err := testCreated.Dispatch(ctx, in.Events, ev); err != nil {
+		if err := testCreated.Dispatch(ctx, ev); err != nil {
 			return pubEvent{}, err
 		}
-		if err := testUpdated.Dispatch(ctx, in.Events, "7", ev); err != nil {
+		if err := testUpdated.Dispatch(ctx, "7", ev); err != nil {
 			return pubEvent{}, err
 		}
 		return ev, nil
 	})
 
 	// Dispatch before Build fails closed.
-	if err := testCreated.Dispatch(t.Context(), app.Events(), pubEvent{}); err == nil || !strings.Contains(err.Error(), "Build first") {
+	if err := testCreated.Dispatch(WithEvents(t.Context(), app.Events()), pubEvent{}); err == nil || !strings.Contains(err.Error(), "Build first") {
 		t.Fatalf("Dispatch before Build = %v", err)
 	}
 
@@ -197,7 +195,7 @@ func TestOnListenerErrorJoinsAndStillBroadcasts(t *testing.T) {
 	}
 	defer unsub()
 
-	err = testCreated.Dispatch(t.Context(), app.Events(), pubEvent{ID: 3, Name: "Bread"})
+	err = testCreated.Dispatch(WithEvents(t.Context(), app.Events()), pubEvent{ID: 3, Name: "Bread"})
 	if !errors.Is(err, sentinel) {
 		t.Fatalf("Dispatch err = %v, want sentinel", err)
 	}
@@ -610,7 +608,7 @@ func TestDispatchJoinsListenerAndBrokerErrors(t *testing.T) {
 	app.WS("created").Subscribe(testCreated, func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	app.On(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) { return NoOutput{}, listenerErr })
 	requireBuild(t, app)
-	err := testCreated.Dispatch(t.Context(), app.Events(), pubEvent{})
+	err := testCreated.Dispatch(WithEvents(t.Context(), app.Events()), pubEvent{})
 	if !errors.Is(err, listenerErr) || !errors.Is(err, publishErr) {
 		t.Fatalf("missing dispatch error: %v", err)
 	}
@@ -621,7 +619,49 @@ func TestStandalonePrivateEventSkipsEncoding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Event[chan int]("internal").Dispatch(t.Context(), events, make(chan int)); err != nil {
+	if err := Event[chan int]("internal").Dispatch(WithEvents(t.Context(), events), make(chan int)); err != nil {
 		t.Fatalf("private payload was encoded: %v", err)
+	}
+}
+
+func TestDispatchUsesInnermostApp(t *testing.T) {
+	outer, inner := New(App{}), New(App{})
+	var got []string
+	outer.On(testCreated).Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
+		got = append(got, "outer")
+		return NoOutput{}, nil
+	})
+	inner.On(testCreated).Command(func(ctx context.Context, in pubEvent) (NoOutput, NoErrors) {
+		got = append(got, "inner")
+		return NoOutput{}, testUpdated.Dispatch(ctx, "7", in)
+	})
+	inner.On(testUpdated).Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
+		got = append(got, "nested")
+		return NoOutput{}, nil
+	})
+	send := inner.Command(func(ctx context.Context, _ NoInput) (NoOutput, NoErrors) {
+		child, cancel := context.WithCancel(ctx)
+		defer cancel()
+		return NoOutput{}, testCreated.Dispatch(child, pubEvent{})
+	})
+	run := outer.Command(func(ctx context.Context, _ NoInput) (NoOutput, NoErrors) {
+		if _, err := send.Call(ctx, NoInput{}); err != nil {
+			return NoOutput{}, err
+		}
+		return NoOutput{}, testCreated.Dispatch(ctx, pubEvent{})
+	})
+	requireBuild(t, inner)
+	requireBuild(t, outer)
+	ctx := WithEvents(t.Context(), inner.Events())
+	if _, err := run.Call(ctx, NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"inner", "nested", "outer"}) {
+		t.Fatalf("dispatch order = %v", got)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := testCreated.Dispatch(cancelled, pubEvent{}); !errors.Is(err, context.Canceled) || len(got) != 3 {
+		t.Fatalf("cancelled dispatch = %v, listeners = %v", err, got)
 	}
 }

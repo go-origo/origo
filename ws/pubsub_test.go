@@ -96,7 +96,7 @@ func TestBuildFailsWithoutBrokerAndRejectsNegativeLimits(t *testing.T) {
 	})
 }
 
-func newPubSubServer(t *testing.T, hub core.Broker, cfg Config) (*httptest.Server, *Server, *core.Events) {
+func newPubSubServer(t *testing.T, hub core.Broker, cfg Config) (*httptest.Server, *Server, context.Context) {
 	t.Helper()
 	events, err := core.NewEvents(hub)
 	if err != nil {
@@ -104,7 +104,6 @@ func newPubSubServer(t *testing.T, hub core.Broker, cfg Config) (*httptest.Serve
 	}
 	ch := New(cfg)
 	app := boot.NewWithEvents(core.App{}, events, ch)
-	app.Decorate("events", app.Events())
 	app.Resolver("auth", func(_ context.Context, in struct {
 		Token string `ws:"header=X-Token"`
 	}) (string, core.Err[notAllowed]) {
@@ -114,12 +113,11 @@ func newPubSubServer(t *testing.T, hub core.Broker, cfg Config) (*httptest.Serve
 		return in.Token, nil
 	})
 	app.WS("todo.create").Command(func(ctx context.Context, in struct {
-		Title  string       `json:"title" validate:"required"`
-		Events *core.Events `ext:"events"`
+		Title string `json:"title" validate:"required"`
 	}) (pubTodo, core.NoErrors) {
 		td := pubTodo{ID: 7, Title: in.Title}
-		_ = todoCreatedEvent.Dispatch(ctx, in.Events, td)
-		_ = todoUpdatedEvent.Dispatch(ctx, in.Events, strconv.Itoa(td.ID), td)
+		_ = todoCreatedEvent.Dispatch(ctx, td)
+		_ = todoUpdatedEvent.Dispatch(ctx, strconv.Itoa(td.ID), td)
 		return td, nil
 	})
 	app.WS("todo.created").Doc(core.Doc{Summary: "New todos"}).Subscribe(todoCreatedEvent,
@@ -147,12 +145,12 @@ func newPubSubServer(t *testing.T, hub core.Broker, cfg Config) (*httptest.Serve
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	return srv, ch, app.Events()
+	return srv, ch, core.WithEvents(t.Context(), app.Events())
 }
 
 func TestPubSubUnkeyedKeyedTopicsAndUnsubscribe(t *testing.T) {
 	hub := newTrackedBroker()
-	srv, _, events := newPubSubServer(t, hub, Config{})
+	srv, _, ctx := newPubSubServer(t, hub, Config{})
 
 	c := dial(t, srv, http.Header{"X-Token": {"ada"}})
 
@@ -192,16 +190,15 @@ func TestPubSubUnkeyedKeyedTopicsAndUnsubscribe(t *testing.T) {
 	}
 
 	// Dispatch to a different key (8) -> must not be delivered.
-	if err := todoUpdatedEvent.Dispatch(t.Context(), events, "8", pubTodo{ID: 8, Title: "Other"}); err != nil {
+	if err := todoUpdatedEvent.Dispatch(ctx, "8", pubTodo{ID: 8, Title: "Other"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := todoCreatedEvent.Dispatch(t.Context(), events, pubTodo{ID: 7, Title: "Milk"}); err != nil {
-		t.Fatal(err)
+	publisher := dial(t, srv, nil)
+	publisher.send(t, true, opText, []byte(`{"id":4,"method":"todo.create","input":{"title":"Milk"}}`))
+	_, reply := publisher.read(t)
+	if !strings.Contains(string(reply), `"output"`) {
+		t.Fatalf("todo.create = %s", reply)
 	}
-	if err := todoUpdatedEvent.Dispatch(t.Context(), events, "7", pubTodo{ID: 7, Title: "Milk"}); err != nil {
-		t.Fatal(err)
-	}
-
 	_, push1 := c.read(t)
 	_, push2 := c.read(t)
 	if string(push1) != `{"topic":"todo.created","data":{"id":7,"title":"Milk"}}` {
@@ -221,8 +218,8 @@ func TestPubSubUnkeyedKeyedTopicsAndUnsubscribe(t *testing.T) {
 		t.Fatalf("active subs = %d, want 1", hub.active.Load())
 	}
 
-	_ = todoUpdatedEvent.Dispatch(t.Context(), events, "7", pubTodo{ID: 7, Title: "AfterUnsub"})
-	_ = todoCreatedEvent.Dispatch(t.Context(), events, pubTodo{ID: 9, Title: "StillSubscribed"})
+	_ = todoUpdatedEvent.Dispatch(ctx, "7", pubTodo{ID: 7, Title: "AfterUnsub"})
+	_ = todoCreatedEvent.Dispatch(ctx, pubTodo{ID: 9, Title: "StillSubscribed"})
 	_, push3 := c.read(t)
 	if string(push3) != `{"topic":"todo.created","data":{"id":9,"title":"StillSubscribed"}}` {
 		t.Fatalf("push3 = %s, want only todo.created", push3)
@@ -293,7 +290,7 @@ func TestPubSubAuthValidationLimitsAndBrokerErrors(t *testing.T) {
 func TestPubSubSlowConsumerClosesWith1013(t *testing.T) {
 	hub := newTrackedBroker()
 	hub.unsubDone = make(chan struct{}, 1)
-	srv, _, events := newPubSubServer(t, hub, Config{MaxPending: 2, IdleTimeout: NoTimeout})
+	srv, _, ctx := newPubSubServer(t, hub, Config{MaxPending: 2, IdleTimeout: NoTimeout})
 
 	c := dial(t, srv, http.Header{"X-Token": {"ada"}})
 	c.send(t, true, opText, []byte(`{"id":1,"method":"$subscribe","input":{"topic":"todo.created"}}`))
@@ -306,7 +303,7 @@ func TestPubSubSlowConsumerClosesWith1013(t *testing.T) {
 	big := pubTodo{ID: 1, Title: strings.Repeat("x", 32*1024)}
 	for i := range 200 {
 		big.ID = i
-		_ = todoCreatedEvent.Dispatch(t.Context(), events, big)
+		_ = todoCreatedEvent.Dispatch(ctx, big)
 	}
 
 	// Drain until the server sends the 1013 close frame.
@@ -376,7 +373,7 @@ func TestPubSubCleanupOnDisconnectAndDrain(t *testing.T) {
 
 func TestPubSubMultiClientRace(t *testing.T) {
 	hub := core.NewMemoryBroker()
-	srv, _, events := newPubSubServer(t, hub, Config{MaxPending: 128})
+	srv, _, ctx := newPubSubServer(t, hub, Config{MaxPending: 128})
 
 	var wg sync.WaitGroup
 	for i := range 6 {
@@ -385,7 +382,7 @@ func TestPubSubMultiClientRace(t *testing.T) {
 			c.send(t, true, opText, []byte(`{"id":1,"method":"$subscribe","input":{"topic":"todo.created"}}`))
 			_, _ = c.read(t)
 			for j := range 5 {
-				_ = todoCreatedEvent.Dispatch(t.Context(), events, pubTodo{ID: i*10 + j, Title: "race"})
+				_ = todoCreatedEvent.Dispatch(ctx, pubTodo{ID: i*10 + j, Title: "race"})
 			}
 			for range 5 {
 				_, _ = c.read(t)
@@ -427,7 +424,6 @@ func TestPubSubBackendListenerAndClientPushPrivateByDefault(t *testing.T) {
 	}
 	defer unsub()
 	app := boot.NewWithEvents(core.App{}, events, New(Config{}))
-	app.Decorate("events", app.Events())
 
 	var gotCreated, gotPrivate atomic.Int32
 	app.On(todoCreatedEvent).Command(func(_ context.Context, td pubTodo) (core.NoOutput, core.NoErrors) {
@@ -442,13 +438,12 @@ func TestPubSubBackendListenerAndClientPushPrivateByDefault(t *testing.T) {
 	})
 
 	type createIn struct {
-		Events *core.Events `ext:"events"`
-		Title  string       `json:"title" validate:"required"`
+		Title string `json:"title" validate:"required"`
 	}
 	createCmd := app.Command(func(ctx context.Context, in createIn) (pubTodo, core.NoErrors) {
 		todo := pubTodo{ID: 42, Title: in.Title}
-		_ = todoCreatedEvent.Dispatch(ctx, in.Events, todo)
-		_ = privateEvent.Dispatch(ctx, in.Events, todo)
+		_ = todoCreatedEvent.Dispatch(ctx, todo)
+		_ = privateEvent.Dispatch(ctx, todo)
 		return todo, nil
 	})
 	// Only todoCreatedEvent is exposed on WS; privateEvent stays backend-only.
