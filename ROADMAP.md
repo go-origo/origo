@@ -8,9 +8,7 @@ Status of **`origo` v0.x**.
 
 Ordered by implementation effort, quickest first.
 
-- **Command listing**: A built-in `<app> commands [--json]` listing every command and its per-channel bindings from `core.Built`.
-- **Per-command body limit**: Override `web.Config.MaxBodyBytes` for a single command. Decide first how a chain carries transport-specific settings without `core` importing `web`.
-- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity. Ecosystem module fakes build on it. Since `origo.Run` is the only public way to create an app, it builds the app from the same `origo.Options` (`origotest.New(t, bootstrap.Options())`) and overrides only what a test needs, such as CLI streams.
+- **Testing package (`origotest`)**: A client that runs the same command through `Call`, HTTP (`httptest`), CLI, and MCP with concise assertions (status, JSON path, `ErrorIs[T]`, category) so apps can verify cross-channel parity. Ecosystem module fakes build on it. It builds the app from the same `origo.Options` (`origotest.New(t, bootstrap.Options())`) and overrides only what a test needs, such as CLI streams.
 - **Presence-aware input (`core.Opt[T]`)**: Distinguishes an absent field from a zero value (for PATCH-style updates), emitted as a non-required schema property. Touches decoding on every channel.
 - **Streaming commands**: A `core.Stream[T]` command shape for gRPC server streaming, WebSocket server push, and MCP SSE response streams.
 

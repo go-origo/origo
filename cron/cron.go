@@ -28,7 +28,25 @@ type Config struct {
 	OnError func(cmd *core.Info, err error)
 }
 
-// App is any application created by origo.Run.
+type (
+	// LocationKey is the type of Location.
+	LocationKey struct{}
+	// OverlapKey is the type of Overlap.
+	OverlapKey struct{}
+)
+
+var (
+	// Location overrides Config.Location for a job or a branch of jobs:
+	// Set(cron.Location, rome). The value is a non-nil *time.Location.
+	// It changes calendar schedules (5-field, @daily, ...), not @every intervals.
+	Location = LocationKey{}
+
+	// Overlap overrides Config.Overlap for a job or a branch of jobs:
+	// Set(cron.Overlap, true). It also governs Trigger's ErrJobRunning.
+	Overlap = OverlapKey{}
+)
+
+// App is any application created by origo.New or origo.Run.
 type App interface {
 	Channel(channel.Key, string) (core.Channel, error)
 }
@@ -44,6 +62,7 @@ type Scheduler struct {
 type job struct {
 	cmd     *core.Info
 	sched   *Schedule
+	overlap bool
 	running atomic.Int32
 }
 
@@ -72,7 +91,6 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		jobs   []*job
 		byInfo = make(map[*core.Info]*job, len(b.Commands))
 	)
-	now := time.Now().In(loc)
 	for _, cmd := range b.Commands {
 		spec := cmd.Address("cron")
 		if spec == "" {
@@ -80,6 +98,11 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		}
 
 		var failed bool
+		jobLoc, overlap, err := jobSettings(cmd, loc, s.cfg.Overlap)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
+			continue
+		}
 		sched, err := ParseSchedule(spec)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: invalid cron schedule %q: %w", cmd.At, spec, err))
@@ -88,8 +111,8 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 			errs = append(errs, fmt.Errorf("%s: cron interval must be at least 1ms", cmd.At))
 			failed = true
 		} else {
-			sched.loc = loc
-			if sched.Next(now).IsZero() {
+			sched.loc = jobLoc
+			if sched.Next(time.Now().In(jobLoc)).IsZero() {
 				errs = append(errs, fmt.Errorf("%s: cron schedule %q never triggers", cmd.At, spec))
 				failed = true
 			}
@@ -101,7 +124,7 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		if failed {
 			continue
 		}
-		j := &job{cmd: cmd, sched: sched}
+		j := &job{cmd: cmd, sched: sched, overlap: overlap}
 		jobs = append(jobs, j)
 		byInfo[cmd] = j
 	}
@@ -112,6 +135,27 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 	s.byInfo = byInfo
 	s.attached = true
 	return nil
+}
+
+func jobSettings(cmd *core.Info, loc *time.Location, overlap bool) (*time.Location, bool, error) {
+	l, ok, err := channel.Setting[*time.Location](cmd, Location, "cron.Location")
+	if err != nil {
+		return nil, false, err
+	}
+	if ok {
+		if l == nil {
+			return nil, false, errors.New("cron.Location is a nil *time.Location")
+		}
+		loc = l
+	}
+	o, ok, err := channel.Setting[bool](cmd, Overlap, "cron.Overlap")
+	if err != nil {
+		return nil, false, err
+	}
+	if ok {
+		overlap = o
+	}
+	return loc, overlap, nil
 }
 
 // Serve runs all scheduled jobs until ctx is canceled and waits for active jobs to finish.
@@ -133,9 +177,9 @@ func (s *Scheduler) Serve(_ channel.Key, ctx context.Context) error {
 	return nil
 }
 
-func (s *Scheduler) acquire(j *job) bool {
+func (j *job) acquire() bool {
 	limit := int32(1)
-	if s.cfg.Overlap {
+	if j.overlap {
 		limit = 16
 	}
 	for running := j.running.Load(); running < limit; running = j.running.Load() {
@@ -166,7 +210,7 @@ func (s *Scheduler) runLoop(ctx context.Context, wg *sync.WaitGroup, j *job) {
 		if ctx.Err() != nil {
 			return
 		}
-		if s.acquire(j) {
+		if j.acquire() {
 			wg.Go(func() {
 				defer j.running.Add(-1)
 				_ = s.runJob(ctx, j)
@@ -208,7 +252,7 @@ func Trigger(ctx context.Context, app App, info *core.Info) error {
 	if j == nil {
 		return fmt.Errorf("cron: command %s is not registered on the cron channel", info)
 	}
-	if !s.acquire(j) {
+	if !j.acquire() {
 		return ErrJobRunning
 	}
 	defer j.running.Add(-1)
