@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -30,12 +29,21 @@ type Broker interface {
 	Subscribe(ctx context.Context, topic string, deliver func([]byte)) (unsubscribe func(), err error)
 }
 
-// MemoryBroker is an in-process Broker using a copy-on-write subscriber table.
-// Publish calls subscribers synchronously in registration order without holding
-// a lock. A callback can unsubscribe itself. Concurrent publishes can overlap.
+// MemoryBroker is an in-process Broker. Each topic keeps its own copy-on-write
+// subscriber list, so subscribing costs O(subscribers of that topic), not
+// O(all topics). Publish calls subscribers synchronously in registration order
+// without holding a lock. A callback can unsubscribe itself. Concurrent
+// publishes can overlap.
 type MemoryBroker struct {
-	mu    sync.Mutex
-	table atomic.Pointer[map[string][]*memSub]
+	topics sync.Map // string -> *memTopic
+}
+
+type memTopic struct {
+	mu   sync.Mutex
+	subs atomic.Pointer[[]*memSub]
+	// dead is set under mu once the topic is removed from the map, so a
+	// subscriber that loaded it concurrently retries with a fresh one.
+	dead bool
 }
 
 type memSub struct {
@@ -53,12 +61,15 @@ func (b *MemoryBroker) Publish(ctx context.Context, topic string, data []byte) e
 	if ctx != nil && ctx.Err() != nil {
 		return ctx.Err()
 	}
-	m := b.table.Load()
-	if m == nil {
+	t, ok := b.topics.Load(topic)
+	if !ok {
 		return nil
 	}
-	subs := (*m)[topic]
-	for _, sub := range subs {
+	subs := t.(*memTopic).subs.Load()
+	if subs == nil {
+		return nil
+	}
+	for _, sub := range *subs {
 		if sub.active.Load() {
 			sub.deliver(data)
 		}
@@ -82,38 +93,46 @@ func (b *MemoryBroker) subscribe(topic string, deliver func([]byte)) func() {
 	sub := &memSub{deliver: deliver}
 	sub.active.Store(true)
 
-	b.mu.Lock()
-	next := cloneSubMap(b.table.Load())
-	next[topic] = append(slices.Clone(next[topic]), sub)
-	b.table.Store(&next)
-	b.mu.Unlock()
+	var t *memTopic
+	for {
+		v, _ := b.topics.LoadOrStore(topic, &memTopic{})
+		t = v.(*memTopic)
+		t.mu.Lock()
+		if !t.dead {
+			break
+		}
+		t.mu.Unlock()
+	}
+	var next []*memSub
+	if cur := t.subs.Load(); cur != nil {
+		next = append(slices.Clone(*cur), sub)
+	} else {
+		next = []*memSub{sub}
+	}
+	t.subs.Store(&next)
+	t.mu.Unlock()
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			sub.active.Store(false)
-			b.mu.Lock()
-			cur := cloneSubMap(b.table.Load())
-			list := cur[topic]
-			if idx := slices.Index(list, sub); idx >= 0 {
-				updated := slices.Delete(slices.Clone(list), idx, idx+1)
-				if len(updated) == 0 {
-					delete(cur, topic)
-				} else {
-					cur[topic] = updated
-				}
-				b.table.Store(&cur)
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			cur := *t.subs.Load()
+			idx := slices.Index(cur, sub)
+			if idx < 0 {
+				return
 			}
-			b.mu.Unlock()
+			if len(cur) == 1 {
+				t.dead = true
+				b.topics.CompareAndDelete(topic, t)
+				t.subs.Store(nil)
+				return
+			}
+			updated := slices.Delete(slices.Clone(cur), idx, idx+1)
+			t.subs.Store(&updated)
 		})
 	}
-}
-
-func cloneSubMap(cur *map[string][]*memSub) map[string][]*memSub {
-	if cur == nil || len(*cur) == 0 {
-		return make(map[string][]*memSub)
-	}
-	return maps.Clone(*cur)
 }
 
 type fanoutBroker struct {
