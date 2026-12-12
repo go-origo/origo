@@ -15,6 +15,7 @@ type fieldValidation struct {
 	singleIdx int
 	rules     []compiledRule
 	nested    *valueValidation
+	sometimes bool // a core.Sometimes: validate Value only when Present
 }
 
 type valueValidation struct {
@@ -26,6 +27,10 @@ type valueValidation struct {
 
 func (s *shared) compileFieldValidation(t reflect.Type, f Field, seen map[reflect.Type]*valueValidation) (fieldValidation, error) {
 	v := fieldValidation{name: f.Name, index: f.index, singleIdx: f.singleIdx}
+	if elem, ok := sometimesElem(f.Type); ok {
+		v.sometimes = true
+		f.Type = elem
+	}
 	for _, r := range f.rules {
 		c, err := compileRuleWithParent(t, f, r, s.rules)
 		if err != nil {
@@ -229,6 +234,12 @@ func (f *fieldValidation) check(v reflect.Value, path []pathSeg, depth int, stat
 	}
 	parent := v
 	v = fieldAt(v, f.singleIdx, f.index)
+	if f.sometimes {
+		if !v.Field(sometimesPresent).Bool() {
+			return
+		}
+		v = v.Field(sometimesValue)
+	}
 	isPtr := v.Kind() == reflect.Pointer
 	for i := range f.rules {
 		r := &f.rules[i]

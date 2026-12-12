@@ -8,7 +8,6 @@ Status of **`origo` v0.x**.
 
 Ordered by implementation effort, quickest first.
 
-- **Presence-aware input (`core.Opt[T]`)**: Distinguishes an absent field from a zero value (for PATCH-style updates), emitted as a non-required schema property. Touches decoding on every channel.
 - **Streaming commands**: A `core.Stream[T]` command shape for gRPC server streaming, WebSocket server push, and MCP SSE response streams.
 
 ### Needs design
