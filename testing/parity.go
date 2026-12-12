@@ -537,6 +537,12 @@ func formatTextValues(v reflect.Value) ([]string, error) {
 		}
 		v = v.Elem()
 	}
+	if value, present, ok := sometimesValue(v); ok {
+		if !present {
+			return nil, nil
+		}
+		return formatTextValues(value)
+	}
 	if v.Type() == durationT {
 		return []string{v.Interface().(time.Duration).String()}, nil
 	}
@@ -578,6 +584,17 @@ func formatTextValues(v reflect.Value) ([]string, error) {
 		return nil, fmt.Errorf("type %v cannot be encoded as text", v.Type())
 	}
 }
+
+// sometimesValue unwraps a core.Sometimes into its Value and whether it is present.
+func sometimesValue(v reflect.Value) (value reflect.Value, present, ok bool) {
+	t := v.Type()
+	if t.Kind() != reflect.Struct || t.PkgPath() != sometimesPkg || !strings.HasPrefix(t.Name(), "Sometimes[") {
+		return reflect.Value{}, false, false
+	}
+	return v.FieldByName("Value"), v.FieldByName("Present").Bool(), true
+}
+
+var sometimesPkg = reflect.TypeFor[core.Sometimes[int]]().PkgPath()
 
 func asTextMarshaler(v reflect.Value) (encoding.TextMarshaler, bool) {
 	if v.Type().Implements(textMarshalerT) {
