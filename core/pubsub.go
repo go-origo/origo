@@ -182,7 +182,7 @@ func makeSubscriptionRunners[I, O any, L failures](
 ) {
 	var execute func(context.Context, source, *call) (O, error)
 	if reflect.TypeFor[I]() == noInputT {
-		execute = func(ctx context.Context, src source, c *call) (O, error) {
+		execute = func(ctx context.Context, src source, _ *call) (O, error) {
 			var in I
 			var zero O
 			if check := src.req.CheckEmpty; check != nil {
