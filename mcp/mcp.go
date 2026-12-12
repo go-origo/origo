@@ -75,11 +75,11 @@ type Server struct {
 	attached      atomic.Bool
 	cfg           Config
 	tools         map[string]*tool
-	list          jsontext.Value
+	list          cachedList
 	resources     map[string]Resource
-	resourcesList jsontext.Value
+	resourcesList cachedList
 	prompts       map[string]Prompt
-	promptsList   jsontext.Value
+	promptsList   cachedList
 
 	mu          sync.Mutex
 	sessions    map[string]*list.Element

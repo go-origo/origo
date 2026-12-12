@@ -11,7 +11,15 @@ import (
 )
 
 func BenchmarkScheduleNext(b *testing.B) {
-	sched, err := cron.ParseSchedule("15 8 * * MON-FRI")
+	benchmarkScheduleNext(b, "15 8 * * MON-FRI")
+}
+
+func BenchmarkScheduleNextEveryMinute(b *testing.B) {
+	benchmarkScheduleNext(b, "* * * * *")
+}
+
+func benchmarkScheduleNext(b *testing.B, spec string) {
+	sched, err := cron.ParseSchedule(spec)
 	if err != nil {
 		b.Fatal(err)
 	}
