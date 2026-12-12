@@ -83,6 +83,7 @@ type shared struct {
 	resolverList []*resolver
 	rules        map[string]map[reflect.Type]customRule
 	types        map[reflect.Type]registeredType
+	categories   map[Category]CategorySpec // custom categories by name, so each has one spec
 	onBuild      []func(*Info) error
 	openapi      []func(*openapi.Document)
 	skip         []string // extension method prefixes excluded from caller()

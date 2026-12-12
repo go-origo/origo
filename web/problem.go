@@ -32,7 +32,10 @@ func statusOf(e *core.Error) int {
 			return n
 		}
 	}
-	if n, ok := statuses[e.Category]; ok {
+	if spec, ok := e.CustomCategory(); ok && spec.HTTP != 0 {
+		return spec.HTTP
+	}
+	if n, ok := statuses[e.Base()]; ok {
 		return n
 	}
 	return http.StatusInternalServerError

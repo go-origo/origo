@@ -220,6 +220,13 @@ type limited struct{ core.Limited[limited] }
 type unavailable struct{ core.Unavailable[unavailable] }
 type timeout struct{ core.Timeout[timeout] }
 
+// noCredit is in a custom category, so gRPC maps its Base.
+type noCredit struct{ core.Custom[noCredit] }
+
+func (noCredit) Category() core.CategorySpec {
+	return core.CategorySpec{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402}
+}
+
 func failWith[F core.Failure](failure F) func(context.Context, core.NoInput) (core.NoOutput, core.Err[F]) {
 	return func(context.Context, core.NoInput) (core.NoOutput, core.Err[F]) {
 		return core.NoOutput{}, failure
@@ -238,6 +245,7 @@ func TestErrorCodes(t *testing.T) {
 	api.GRPC("Limited").Command(failWith(limited{}))
 	api.GRPC("Unavailable").Command(failWith(unavailable{}))
 	api.GRPC("Timeout").Command(failWith(timeout{}))
+	api.GRPC("Custom").Command(failWith(noCredit{}))
 	api.GRPC("Internal").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, errors.New("secret")
 	})
@@ -251,6 +259,7 @@ func TestErrorCodes(t *testing.T) {
 		"Limited":         codes.ResourceExhausted,
 		"Unavailable":     codes.Unavailable,
 		"Timeout":         codes.DeadlineExceeded,
+		"Custom":          codes.PermissionDenied,
 		"Internal":        codes.Internal,
 	} {
 		t.Run(name, func(t *testing.T) {
