@@ -15,3 +15,9 @@ The memory broker is process-local. [Issue #44](https://github.com/go-origo/orig
 Each caller can cancel its wait for remote setup independently. The last waiter to leave cancels the shared context. After setup succeeds, each caller owns its unsubscribe function. The last unsubscribe cancels the shared context and releases the remote subscription.
 
 Each setup attempt owns its local subscribers. A retry can start while an abandoned remote call is still returning. Late deliveries and cleanup stay with the original attempt. Remote brokers must honor cancellation to release their setup goroutine promptly.
+
+## Concurrent WebSocket subscriptions
+
+Each request runs its authorizer. On one connection, requests for the same public topic and authorized key share a single broker registration and receive its result with their own request IDs. Pending registrations count toward `MaxSubscriptions`. A broker can deliver before it returns, so a push can precede the acknowledgement.
+
+An unsubscribe that removes a pending registration cancels its context and frees the slot immediately. The pending requests receive `subscription_canceled` (category `conflict`) when setup returns. A late successful registration is released without replacing a newer subscription. Frames already queued can still arrive.

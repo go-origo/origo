@@ -54,6 +54,7 @@ type outFrame struct {
 var (
 	errUnknownTopic         = core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_topic", "unknown topic")
 	errTooManySubscriptions = core.ChannelError(channel.Key{}, core.CategoryLimited, "too_many_subscriptions", "too many subscriptions")
+	errSubscriptionCanceled = core.ChannelError(channel.Key{}, core.CategoryConflict, "subscription_canceled", "subscription canceled")
 	errBrokerUnavailable    = core.ChannelError(channel.Key{}, core.CategoryUnavailable, "broker_unavailable", "subscription unavailable")
 	errBadSubscribe         = core.ChannelError(channel.Key{}, core.CategoryInvalid, "bad_request", `subscribe input is {"topic": string, "input": object}`)
 	errBadUnsubscribe       = core.ChannelError(channel.Key{}, core.CategoryInvalid, "bad_request", `unsubscribe input is {"topic": string, "key": string}`)
@@ -120,10 +121,24 @@ func (s *Server) attachTopics(b *core.Built) error {
 	return errors.Join(errs...)
 }
 
+type connSub struct {
+	ready  chan struct{}
+	err    error
+	cancel context.CancelFunc
+	unsub  func()
+}
+
+func (sub *connSub) stop() {
+	sub.cancel()
+	if sub.unsub != nil {
+		sub.unsub()
+	}
+}
+
 type connSubs struct {
 	mu           sync.Mutex
 	closed       bool
-	subs         map[subKey]func()
+	subs         map[subKey]*connSub
 	outbound     chan outFrame
 	slowConsumer atomic.Bool
 	cancel       context.CancelFunc
@@ -132,7 +147,7 @@ type connSubs struct {
 
 func newConnSubs(maxPending int, cancel context.CancelFunc, stopConn func()) *connSubs {
 	return &connSubs{
-		subs:     make(map[subKey]func()),
+		subs:     make(map[subKey]*connSub),
 		outbound: make(chan outFrame, maxPending),
 		cancel:   cancel,
 		stopConn: stopConn,
@@ -159,8 +174,8 @@ func (cs *connSubs) closeAll() {
 	all := cs.subs
 	cs.subs = nil
 	cs.mu.Unlock()
-	for _, unsub := range all {
-		unsub()
+	for _, sub := range all {
+		sub.stop()
 	}
 }
 
@@ -223,52 +238,73 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 	}
 
 	sk := subKey{topic: p.Topic, key: key}
+	brokerTopic := ts.sub.Event
+	if ts.sub.Keyed {
+		brokerTopic += "/" + key
+	}
+	if err := cs.subscribe(ctx, sk, s.cfg.MaxSubscriptions, s.broker, brokerTopic, op); err != nil {
+		return encodeError(req.ID, err)
+	}
+	return reply(req.ID, "output", encodeSubAck(p.Topic, key))
+}
+
+func (cs *connSubs) subscribe(ctx context.Context, sk subKey, limit int, broker core.Broker, topic string, op byte) error {
 	cs.mu.Lock()
 	if cs.closed {
 		cs.mu.Unlock()
-		return encodeError(req.ID, errShuttingDown)
+		return errShuttingDown
 	}
-	if _, exists := cs.subs[sk]; exists {
+	if sub := cs.subs[sk]; sub != nil {
 		cs.mu.Unlock()
-		return reply(req.ID, "output", encodeSubAck(p.Topic, key))
+		select {
+		case <-sub.ready:
+			return sub.err
+		case <-ctx.Done():
+			return errShuttingDown
+		}
 	}
-	if len(cs.subs) >= s.cfg.MaxSubscriptions {
+	if len(cs.subs) >= limit {
 		cs.mu.Unlock()
-		return encodeError(req.ID, errTooManySubscriptions)
+		return errTooManySubscriptions
 	}
+	// Reserve the slot before Subscribe can deliver or another request can join.
+	subCtx, cancel := context.WithCancel(ctx)
+	sub := &connSub{ready: make(chan struct{}), cancel: cancel}
+	cs.subs[sk] = sub
 	cs.mu.Unlock()
 
-	brokerTopic := ts.sub.Event
-	if ts.sub.Keyed {
-		brokerTopic = ts.sub.Event + "/" + key
-	}
-	unsub, subErr := s.broker.Subscribe(ctx, brokerTopic, func(data []byte) {
-		cs.enqueue(op, encodePush(p.Topic, key, data))
+	unsub, err := broker.Subscribe(subCtx, topic, func(data []byte) {
+		if subCtx.Err() == nil {
+			cs.enqueue(op, encodePush(sk.topic, sk.key, data))
+		}
 	})
-	if subErr != nil {
-		slog.ErrorContext(ctx, "broker subscribe failed", "topic", brokerTopic, "error", subErr)
-		return encodeError(req.ID, errBrokerUnavailable)
-	}
 
 	cs.mu.Lock()
 	switch {
 	case cs.closed:
-		cs.mu.Unlock()
-		unsub()
-		return encodeError(req.ID, errShuttingDown)
-	case cs.subs[sk] != nil:
-		cs.mu.Unlock()
-		unsub()
-		return reply(req.ID, "output", encodeSubAck(p.Topic, key))
-	case len(cs.subs) >= s.cfg.MaxSubscriptions:
-		cs.mu.Unlock()
-		unsub()
-		return encodeError(req.ID, errTooManySubscriptions)
+		sub.err = errShuttingDown
+	case cs.subs[sk] != sub:
+		// Unsubscribe may already have freed the slot for a new attempt.
+		sub.err = errSubscriptionCanceled
+	case err != nil:
+		delete(cs.subs, sk)
+		sub.err = errBrokerUnavailable
 	default:
-		cs.subs[sk] = unsub
-		cs.mu.Unlock()
-		return reply(req.ID, "output", encodeSubAck(p.Topic, key))
+		sub.unsub = unsub
 	}
+	close(sub.ready)
+	cs.mu.Unlock()
+
+	if sub.err != nil {
+		cancel()
+		if err == nil && unsub != nil {
+			unsub()
+		}
+		if errors.Is(sub.err, errBrokerUnavailable) {
+			slog.ErrorContext(ctx, "broker subscribe failed", "topic", topic, "error", err)
+		}
+	}
+	return sub.err
 }
 
 func (s *Server) handleUnsubscribe(req request, cs *connSubs) []byte {
@@ -289,11 +325,11 @@ func (s *Server) handleUnsubscribe(req request, cs *connSubs) []byte {
 	}
 	sk := subKey{topic: p.Topic, key: p.Key}
 	cs.mu.Lock()
-	unsub := cs.subs[sk]
+	sub := cs.subs[sk]
 	delete(cs.subs, sk)
 	cs.mu.Unlock()
-	if unsub != nil {
-		unsub()
+	if sub != nil {
+		sub.stop()
 	}
 	return reply(req.ID, "output", encodeSubAck(p.Topic, p.Key))
 }
