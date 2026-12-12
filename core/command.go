@@ -124,75 +124,63 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		}
 		return out, nil
 	}
-	var execute func(context.Context, source, *call) (O, error)
-	if reflect.TypeFor[I]() == noInputT {
-		execute = func(ctx context.Context, src source, c *call) (O, error) {
-			var in I
-			var zero O
-			if check := src.req.CheckEmpty; check != nil {
-				if err := check(); err != nil {
-					return zero, err
-				}
-			}
-			if src.req.Confirm != nil {
-				if err := confirm(ctx, src.req.Confirm, nil, c); err != nil {
-					return zero, err
-				}
-			}
-			if src.channel == "" && ctx.Value(givenKey{}) != nil {
-				ctx = context.WithValue(ctx, givenKey{}, nil)
-			}
-			// The local assignment preserves the interface identity on Go 1.27.4.
-			out, failed := f(ctx, in)
-			return out, failed
-		}
-	} else {
-		execute = func(ctx context.Context, src source, c *call) (O, error) {
-			var in I
-			var zero O
-			if info.input != nil && !info.input.isEmpty {
-				if info.input.poolSafe {
-					p, slot := getInputSlot[I](&info.inPool)
-					err := fillInputValue(ctx, src, c, slot.ptr, slot.rv, info.input)
-					if err == nil {
-						in = slot.val
-					}
-					var zeroIn I
-					slot.val = zeroIn
-					p.Put(slot)
-					if err != nil {
-						return zero, err
-					}
-				} else {
-					var slowIn I
-					if err := fillInput(ctx, src, c, &slowIn, info.input); err != nil {
-						return zero, err
-					}
-					in = slowIn
-				}
-			}
-			if check := src.req.CheckEmpty; check != nil && !info.input.channel(src.channel).hasNormal {
-				if err := check(); err != nil {
-					return zero, err
-				}
-			}
-			if src.req.Confirm != nil {
-				confirmIn := in
-				if err := confirm(ctx, src.req.Confirm, &confirmIn, c); err != nil {
-					return zero, err
-				}
-			}
-			if src.channel == "" && ctx.Value(givenKey{}) != nil {
-				ctx = context.WithValue(ctx, givenKey{}, nil)
-			}
-			// The local assignment preserves the interface identity on Go 1.27.4.
-			out, failed := f(ctx, in)
-			return out, failed
-		}
-	}
+	execute := compileExecute(info, f)
 	cmd.run = func(ctx context.Context, src source, v *View) (O, error) {
 		return runTyped(ctx, info, &cmd.callPool, src, v, execute)
 	}
+	setAnyRunners(info, execute)
+	n.cmds = append(n.cmds, info)
+	if evs := n.allEvents(); len(evs) > 0 {
+		n.listeners = append(n.listeners, &pendingListener{
+			events: evs,
+			info:   info,
+			bind: func(ev EventSpec) (func(context.Context, any) error, error) {
+				return bindEventListener(cmd, ev)
+			},
+		})
+	}
+	return cmd
+}
+
+// compileExecute binds input and invokes f. Commands and subscriptions share it
+// so input handling, CLI confirmation and error identity stay identical.
+func compileExecute[I, O any, L failures](info *Info, f func(context.Context, I) (O, Result[L])) func(context.Context, source, *call) (O, error) {
+	noInput := reflect.TypeFor[I]() == noInputT
+	return func(ctx context.Context, src source, c *call) (O, error) {
+		var in I
+		var zero O
+		plan := info.input
+		if !noInput {
+			var err error
+			if in, err = fillPooledInput[I](ctx, src, c, plan, &info.inPool); err != nil {
+				return zero, err
+			}
+		}
+		if check := src.req.CheckEmpty; check != nil && (noInput || plan == nil || !plan.channel(src.channel).hasNormal) {
+			if err := check(); err != nil {
+				return zero, err
+			}
+		}
+		if src.req.Confirm != nil {
+			var confirmIn any
+			if !noInput {
+				inCopy := in
+				confirmIn = &inCopy
+			}
+			if err := confirm(ctx, src.req.Confirm, confirmIn, c); err != nil {
+				return zero, err
+			}
+		}
+		if src.channel == "" && ctx.Value(givenKey{}) != nil {
+			ctx = context.WithValue(ctx, givenKey{}, nil)
+		}
+		// The local assignment preserves the interface identity on Go 1.27.4.
+		out, failed := f(ctx, in)
+		return out, failed
+	}
+}
+
+func setAnyRunners[O any](info *Info, execute func(context.Context, source, *call) (O, error)) {
 	info.execAny = func(ctx context.Context, src source, c *call) (any, error) {
 		out, err := execute(ctx, src, c)
 		if err != nil {
@@ -210,15 +198,4 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 	info.runAny = func(rc *runCtx, src source, v *View) (any, error) {
 		return runAnyWith(rc, src, v, info.execAny)
 	}
-	n.cmds = append(n.cmds, info)
-	if evs := n.allEvents(); len(evs) > 0 {
-		n.listeners = append(n.listeners, &pendingListener{
-			events: evs,
-			info:   info,
-			bind: func(ev EventSpec) (func(context.Context, any) error, error) {
-				return bindEventListener(cmd, ev)
-			},
-		})
-	}
-	return cmd
 }
