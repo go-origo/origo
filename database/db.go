@@ -1,0 +1,447 @@
+// Package db is origo's database module: one connection pool per app over
+// database/sql, raw SQL, an immutable table query builder with composable
+// predicates, and transactions carried in the context so nested commands and
+// Call join them.
+//
+// Importing the package registers the "database" module in every origo app.
+// An app that configures nothing keeps it dormant: its database calls return
+// ErrNotConfigured. To use it, add a driver and a URL:
+//
+//	Configure: func(cfg *origo.Config, env *origo.Env) {
+//		c := origo.Section[db.Config](cfg)
+//		c.Drivers = []db.Driver{postgres.Driver}
+//	},
+//
+// with DATABASE_URL (after Options.EnvPrefix) set in the environment. The pool
+// opens connections lazily and is closed by Core.Close or when origo.Run returns.
+//
+// Every operation takes the context of a command (or of a function a command
+// calls), which selects the app and, inside Transaction, the transaction:
+//
+//	err := db.Table("posts").Select("id", "title").
+//		Where(db.Eq("published", true), db.GT("votes", 100)).
+//		OrderBy("id").Get(ctx, &rows)
+//
+// Values are always bound as parameters. Table, column and alias names are
+// checked against [A-Za-z_][A-Za-z0-9_]* (one optional qualifier) and quoted;
+// anything else fails with ErrInvalidIdentifier before any SQL runs. Raw SQL
+// passed to Exec, Select and SelectOne is trusted developer text: never build it
+// from request data, pass values as arguments. Map external sort or filter keys
+// to column names through an allowlist before building a query.
+package db
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/database/internal/plan"
+	"github.com/go-origo/origo/internal/commit"
+)
+
+// Dialect identifies the SQL a driver speaks. Only Postgres exists so far.
+type Dialect uint8
+
+// Postgres is PostgreSQL's dialect: $n placeholders and double-quoted identifiers.
+const Postgres Dialect = 1
+
+// Driver connects the module to a database. Driver packages, such as
+// origo/database/postgres, export one; applications list it in Config.Drivers.
+type Driver struct {
+	// Name appears in diagnostics.
+	Name string
+	// Schemes are the URL schemes the driver accepts, such as "postgres".
+	Schemes []string
+	// Dialect selects the SQL the module emits.
+	Dialect Dialect
+	// Connect returns a connector for url. Its error must not quote url.
+	Connect func(url string) (driver.Connector, error)
+	// SQLState returns the SQLSTATE code of a driver error, or "".
+	SQLState func(err error) string
+}
+
+// Model is a model registration for Config.Models; model.Of returns one.
+type Model = plan.Model
+
+// Config configures the database module of one app. Its environment variables,
+// relative to the module prefix DATABASE_ (after Options.EnvPrefix), are URL,
+// MAX_CONNECTIONS, MAX_IDLE_CONNECTIONS, MAX_LIFETIME and MAX_IDLE_TIME.
+type Config struct {
+	// URL selects the database and, by its scheme, the driver. Empty keeps the
+	// module dormant unless Drivers is set, which fails.
+	URL string
+	// Drivers are the drivers the URL may use.
+	Drivers []Driver
+	// MaxConnections bounds open connections. Default 10.
+	MaxConnections int
+	// MaxIdleConnections bounds idle connections, between 0 and MaxConnections. Default 2.
+	MaxIdleConnections int
+	// MaxLifetime closes connections older than this; 0 keeps them. Default 30m.
+	MaxLifetime time.Duration
+	// MaxIdleTime closes connections idle for longer; 0 keeps them. Default 0.
+	MaxIdleTime time.Duration
+	// Models are checked when the app starts, without connecting. Other
+	// models are checked on first use with the same rules.
+	Models []Model
+	// AfterCommitError receives the errors of AfterCommit callbacks and of
+	// event deliveries, which run after the commit succeeded. Nil logs them
+	// with log/slog.
+	AfterCommitError func(ctx context.Context, err error)
+	// MaxPageSize caps the page size Paginate and the other pagination
+	// functions accept, at most and by default 1000.
+	MaxPageSize int
+	// Now is the clock of model timestamps, read once per write. Nil uses
+	// time.Now; tests set a fixed clock.
+	Now func() time.Time
+
+	emptyURL bool
+}
+
+var module = origo.Register(origo.Module[Config, *state]{
+	Name: "database",
+	Default: Config{
+		MaxConnections:     10,
+		MaxIdleConnections: 2,
+		MaxLifetime:        30 * time.Minute,
+	},
+	Env: func(c *Config, env *origo.Env) {
+		if v, ok := env.Lookup("URL"); ok {
+			c.URL, c.emptyURL = v, v == ""
+		}
+		c.MaxConnections = env.Int("MAX_CONNECTIONS", c.MaxConnections)
+		c.MaxIdleConnections = env.Int("MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
+		c.MaxLifetime = env.Duration("MAX_LIFETIME", c.MaxLifetime)
+		c.MaxIdleTime = env.Duration("MAX_IDLE_TIME", c.MaxIdleTime)
+	},
+	Start: start,
+	Stop: func(_ context.Context, st *state) error {
+		if st.pool == nil {
+			return nil
+		}
+		st.closed.Store(true)
+		// ponytail: sql.DB.Close takes no context; it waits for in-use
+		// connections to be returned, so Close after work has drained.
+		return st.pool.Close()
+	},
+})
+
+// state is the module state of one app.
+type state struct {
+	pool   *sql.DB // nil when dormant
+	conn   driver.Connector
+	driver Driver
+	// maxPage caps the page size of pagination.
+	maxPage int
+	now     func() time.Time
+	report  func(context.Context, error)
+	closed  atomic.Bool
+	// target names the database without credentials or options.
+	target string
+}
+
+// redact returns scheme://host/path of rawURL, without user, password,
+// query or fragment, which can all carry secrets.
+func redact(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		scheme, _, _ := strings.Cut(rawURL, "://")
+		return scheme + "://(unparsable)"
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}
+
+func start(cfg Config) (*state, error) {
+	var errs []error
+	for i, m := range cfg.Models {
+		if m.Type() == nil {
+			errs = append(errs, fmt.Errorf("entry %d of Models: use model.Of", i))
+			continue
+		}
+		if _, err := plan.DescribeModel(m.Type()); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	switch {
+	case cfg.MaxConnections < 1:
+		errs = append(errs, errors.New("MaxConnections must be at least 1"))
+	case cfg.MaxIdleConnections < 0 || cfg.MaxIdleConnections > cfg.MaxConnections:
+		errs = append(errs, errors.New("MaxIdleConnections must be between 0 and MaxConnections"))
+	}
+	if cfg.MaxLifetime < 0 || cfg.MaxIdleTime < 0 {
+		errs = append(errs, errors.New("MaxLifetime and MaxIdleTime cannot be negative"))
+	}
+	switch {
+	case cfg.MaxPageSize == 0:
+		cfg.MaxPageSize = MaxPageSize
+	case cfg.MaxPageSize < 1 || cfg.MaxPageSize > MaxPageSize:
+		errs = append(errs, fmt.Errorf("MaxPageSize must be between 1 and %d", MaxPageSize))
+	}
+	st := &state{report: cfg.AfterCommitError, maxPage: cfg.MaxPageSize, now: cfg.Now}
+	if st.now == nil {
+		st.now = time.Now
+	}
+	var drv *Driver
+	switch {
+	case cfg.emptyURL && cfg.URL == "":
+		errs = append(errs, errors.New("the URL variable is set but empty"))
+	case cfg.URL == "" && len(cfg.Drivers) > 0:
+		errs = append(errs, errors.New("a driver is configured without a URL"))
+	case cfg.URL != "":
+		var err error
+		if drv, err = pick(cfg.URL, cfg.Drivers); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, errors.Join(errs...)
+	}
+	if drv == nil {
+		return st, nil
+	}
+	conn, err := drv.Connect(cfg.URL)
+	if err != nil {
+		// The driver error can quote the URL, so it is dropped.
+		return nil, fmt.Errorf("invalid URL for driver %s", drv.Name)
+	}
+	st.driver, st.conn, st.target = *drv, conn, redact(cfg.URL)
+	st.pool = sql.OpenDB(conn)
+	st.pool.SetMaxOpenConns(cfg.MaxConnections)
+	st.pool.SetMaxIdleConns(cfg.MaxIdleConnections)
+	st.pool.SetConnMaxLifetime(cfg.MaxLifetime)
+	st.pool.SetConnMaxIdleTime(cfg.MaxIdleTime)
+	return st, nil
+}
+
+// pick returns the one driver accepting the scheme of url.
+func pick(rawURL string, drivers []Driver) (*Driver, error) {
+	scheme, _, ok := strings.Cut(rawURL, "://")
+	if !ok || scheme == "" || len(scheme) > 32 || strings.Trim(scheme, "abcdefghijklmnopqrstuvwxyz0123456789+.-") != "" {
+		return nil, errors.New("the URL has no valid scheme")
+	}
+	var found *Driver
+	for i := range drivers {
+		d := &drivers[i]
+		for _, s := range d.Schemes {
+			if s != scheme {
+				continue
+			}
+			if found != nil && found != d {
+				return nil, fmt.Errorf("drivers %s and %s both accept URL scheme %q", found.Name, d.Name, scheme)
+			}
+			found = d
+		}
+	}
+	switch {
+	case found == nil:
+		return nil, fmt.Errorf("no driver in Drivers accepts URL scheme %q", scheme)
+	case found.Connect == nil:
+		return nil, fmt.Errorf("driver %s has no Connect", found.Name)
+	case found.Dialect != Postgres:
+		return nil, fmt.Errorf("driver %s: %w: dialect", found.Name, ErrUnsupported)
+	}
+	return found, nil
+}
+
+// resolve returns the app state of ctx and its active transaction frame.
+func resolve(ctx context.Context) (*state, *frame, error) {
+	if ctx == nil {
+		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "nil context")
+	}
+	st, err := module.From(ctx)
+	if err != nil {
+		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "ctx is not from a command of an origo app")
+	}
+	if st.pool == nil {
+		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "set Config.Drivers and DATABASE_URL")
+	}
+	if st.closed.Load() {
+		return nil, nil, plan.Fail(ErrClosed, "", "", "")
+	}
+	f, _ := commit.From(ctx).(*frame)
+	if f != nil && f.st != st {
+		return nil, nil, plan.Fail(ErrTransactionEnded, "", "", "the transaction belongs to another app")
+	}
+	if b, _ := ctx.Value(poolKey{}).(*boundPool); b != nil {
+		if b.st != st {
+			return nil, nil, plan.Fail(ErrTransactionEnded, "", "", "the pool belongs to another app")
+		}
+		if b.ended.Load() {
+			return nil, nil, plan.Fail(ErrTransactionEnded, "", "", "the migration that received the context has returned")
+		}
+	}
+	return st, f, nil
+}
+
+// poolKey binds a pool the caller owns, such as a migration's, to a context.
+type poolKey struct{}
+
+type boundPool struct {
+	st    *state
+	pool  *sql.DB
+	ended atomic.Bool
+}
+
+// Defer implements commit.Binding for a borrowed pool: there is no commit to
+// wait for, and running the work now would dispatch early. A ctx of another
+// app fails as in frame.Defer.
+func (b *boundPool) Defer(ctx context.Context, _ func(context.Context) error) error {
+	if st, err := module.From(ctx); err != nil || st != b.st {
+		return plan.Fail(ErrTransactionEnded, "", "", "the pool belongs to another app")
+	}
+	if b.ended.Load() {
+		return plan.Fail(ErrTransactionEnded, "", "", "the migration that received the context has returned")
+	}
+	return errBorrowed()
+}
+
+// poolFor returns the pool statements of ctx use outside a transaction.
+func (st *state) poolFor(ctx context.Context) *sql.DB {
+	if b, _ := ctx.Value(poolKey{}).(*boundPool); b != nil {
+		return b.pool
+	}
+	return st.pool
+}
+
+func init() {
+	plan.Now = func(ctx context.Context) time.Time {
+		if st, err := module.From(ctx); err == nil {
+			return st.now()
+		}
+		return time.Now()
+	}
+	plan.Acquire = acquire
+	plan.OpenPool = openPool
+	plan.BindTx = bindTx
+	plan.BindDB = bindDB
+	plan.Target = func(ctx context.Context) (string, error) {
+		st, _, err := resolve(ctx)
+		if err != nil {
+			return "", err
+		}
+		return st.target, nil
+	}
+}
+
+func openPool(ctx context.Context, maxConns int) (*sql.DB, error) {
+	st, _, err := resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p := sql.OpenDB(st.conn)
+	p.SetMaxOpenConns(maxConns)
+	p.SetMaxIdleConns(maxConns)
+	return p, nil
+}
+
+func bindDB(ctx context.Context, pool *sql.DB) (context.Context, func(), error) {
+	st, _, err := resolve(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	b := &boundPool{st: st, pool: pool}
+	return context.WithValue(commit.With(ctx, b), poolKey{}, b), func() { b.ended.Store(true) }, nil
+}
+
+func bindTx(ctx context.Context, tx *sql.Tx) (context.Context, func() error, error) {
+	st, f, err := resolve(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if f != nil {
+		return nil, nil, plan.Fail(ErrInvalidQuery, "transaction", "", "the context already has a transaction")
+	}
+	r := &root{tx: tx, borrowed: true}
+	f = &frame{st: st, root: r}
+	end := func() error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		f.ended, r.ended = true, true
+		if r.rollbackOnly {
+			return plan.Fail(ErrTransactionEnded, "transaction", "", "the transaction was aborted and must roll back")
+		}
+		return nil
+	}
+	return commit.With(ctx, f), end, nil
+}
+
+func noop() {}
+
+func acquire(ctx context.Context) (plan.Session, error) {
+	st, f, err := resolve(ctx)
+	if err != nil {
+		return plan.Session{}, err
+	}
+	if f == nil {
+		return plan.Session{Ex: st.poolFor(ctx), Fail: st.fail, Release: noop}, nil
+	}
+	if err := f.enter(); err != nil {
+		return plan.Session{}, err
+	}
+	return plan.Session{Ex: f.root.tx, InTx: true, Fail: f.fail, Release: f.leave}, nil
+}
+
+// SQLSTATE classes the module acts on.
+const (
+	stateSerialization = "40001"
+	stateDeadlock      = "40P01"
+	stateUnique        = "23505"
+	stateExclusion     = "23P01"
+)
+
+func (st *state) sqlState(err error) string {
+	if st.driver.SQLState == nil {
+		return ""
+	}
+	return st.driver.SQLState(err)
+}
+
+// fail maps a driver error. Cancellation stays matchable with errors.Is.
+func (st *state) fail(ctx context.Context, err error) error {
+	if cerr := ctx.Err(); cerr != nil {
+		return plan.Wrap(nil, "operation canceled", "", errors.Join(cerr, err))
+	}
+	if st.closed.Load() && errors.Is(err, sql.ErrConnDone) {
+		return plan.Wrap(ErrClosed, "", "", err)
+	}
+	code := st.sqlState(err)
+	var k error
+	switch code {
+	case stateUnique, stateExclusion:
+		k = ErrConflict
+	}
+	return plan.Wrap(k, "the statement failed", code, err)
+}
+
+func (st *state) reportError(ctx context.Context, err error) {
+	if st.report != nil {
+		st.report(ctx, err)
+		return
+	}
+	slog.ErrorContext(ctx, "db: after-commit work failed", "error", err)
+}
+
+// Ping checks that the app's database answers, waiting at most 5 seconds when
+// ctx has no deadline. Use it for readiness checks.
+func Ping(ctx context.Context) error {
+	st, _, err := resolve(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	if err := st.poolFor(ctx).PingContext(ctx); err != nil {
+		return st.fail(ctx, err)
+	}
+	return nil
+}

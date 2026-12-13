@@ -33,6 +33,7 @@ type App interface {
 	Exec(ctx context.Context, args ...string) error
 	Commands() []*core.Info
 	Channel(channel.Key, string) (core.Channel, error)
+	CloseApp(channel.Key, context.Context) error
 }
 
 // Option adjusts origo.Config before New builds the test application.
@@ -209,6 +210,11 @@ func New[S any, P interface {
 	if err != nil {
 		t.Fatalf("origotest.New: %v", err)
 	}
+	t.Cleanup(func() {
+		if err := P(app).CloseApp(channel.Key{}, context.Background()); err != nil {
+			t.Errorf("origotest: Close: %v", err)
+		}
+	})
 
 	c := &Client{
 		t:          t,

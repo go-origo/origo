@@ -1,10 +1,22 @@
 name: Release
 
+# Release order: nested modules require a published root, never a replace.
+#   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
+#   2. In grpc/, database/postgres/ and database/migrate/ run
+#      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
+#      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
+#   3. Tag grpc/vX.Y.Z, database/postgres/vX.Y.Z and database/migrate/vX.Y.Z
+#      on that commit. The verify job below rejects a nested tag whose go.mod
+#      requires an unpublished root or uses replace, and tests the module
+#      standalone (GOWORK=off) against the PostgreSQL service.
+
 on:
   push:
     tags:
       - "v*"
       - "grpc/v*"
+      - "database/postgres/v*"
+      - "database/migrate/v*"
 
 permissions:
   contents: read
@@ -13,6 +25,22 @@ jobs:
   verify:
     name: Test
     runs-on: ubuntu-latest
+    services:
+      # Disposable database for the database/postgres and database/migrate
+      # integration tests, which fail instead of skipping in CI without it.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: origo
+          POSTGRES_PASSWORD: origo
+          POSTGRES_DB: origo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U origo"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,22 +53,32 @@ jobs:
           go-version: "1.27.5"
           cache: true
 
-      - name: Require a published root module for gRPC releases
-        if: startsWith(github.ref, 'refs/tags/grpc/v')
-        working-directory: grpc
+      - name: Require a published root module for nested module releases
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: |
-          module=$(go mod edit -json)
+          tag=${GITHUB_REF#refs/tags/}
+          dir=${tag%/v*}
+          module=$(go -C "$dir" mod edit -json)
           root=$(jq -r '.Require[]? | select(.Path == "github.com/go-origo/origo" and .Indirect != true) | .Version' <<< "$module")
           if ! jq -e '(.Replace | length) == 0' <<< "$module" > /dev/null ||
              [[ ! "$root" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$root" == v0.0.0 ]]; then
-            echo "grpc/go.mod must directly require a stable github.com/go-origo/origo release without replace directives" >&2
+            echo "$dir/go.mod must directly require a stable github.com/go-origo/origo release without replace directives" >&2
             exit 1
           fi
-          GOWORK=off GOPROXY=https://proxy.golang.org go mod download "github.com/go-origo/origo@$root"
+          GOWORK=off GOPROXY=https://proxy.golang.org go -C "$dir" mod download "github.com/go-origo/origo@$root"
 
       - name: Run test suite
+        env:
+          GOWORK: "off"
+          ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
         run: |
-          for module in . grpc examples; do
+          tag=${GITHUB_REF#refs/tags/}
+          case "$tag" in
+            database/*) modules=("${tag%/v*}") ;;
+            *) modules=(. grpc examples) ;;
+          esac
+          for module in "${modules[@]}"; do
+            go -C "$module" vet ./...
             go -C "$module" test -race -count=1 ./...
             go -C "$module" test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
           done

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -152,6 +153,26 @@ func (c *Core[S]) Channel(_ channel.Key, name string) (Channel, error) {
 		return ch, nil
 	}
 	return nil, fmt.Errorf("origo: the app has no channel %q", name)
+}
+
+// Close stops the modules origo.New started for the app, such as database pools,
+// once, in reverse start order. Call it after every Exec, Call and request has
+// returned; later and concurrent calls return the first result. origo.Run closes
+// its app itself. An app with no modules to stop returns nil.
+func (c *Core[S]) Close(ctx context.Context) error {
+	return c.CloseApp(channel.Key{}, ctx)
+}
+
+// CloseApp is Close for first-party packages such as origotest, which must reach
+// it even when the app type declares its own Close.
+func (c *Core[S]) CloseApp(_ channel.Key, ctx context.Context) error {
+	if c == nil || c.n == nil {
+		return nil
+	}
+	if f, ok := c.n.values[channel.CloseKey{}].(func(context.Context) error); ok {
+		return f(ctx)
+	}
+	return nil
 }
 
 func (s *shared) validateBuild() error {

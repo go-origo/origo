@@ -35,11 +35,13 @@ package origo
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
@@ -200,15 +202,37 @@ func New[S any, P interface {
 	*S
 	Build() error
 }](o Options[S]) (*S, error) {
-	a, err := build(o)
-	if err != nil {
-		return nil, err
-	}
-	if err := P(a).Build(); err != nil {
-		return nil, err
-	}
-	return a, nil
+	a, _, err := create[S, P](o)
+	return a, err
 }
+
+// create is New that also returns the app's closer, for Run. When Build fails it
+// stops the modules before returning.
+func create[S any, P interface {
+	*S
+	Build() error
+}](o Options[S]) (*S, *closer, error) {
+	a, c, err := build(o)
+	if err != nil {
+		return nil, nil, err
+	}
+	// A panicking Build (an OnBuild hook) still stops the started modules.
+	done := false
+	defer func() {
+		if !done {
+			_ = c.unwind()
+		}
+	}()
+	err = P(a).Build()
+	done = true
+	if err != nil {
+		return nil, nil, errors.Join(err, c.unwind())
+	}
+	return a, c, nil
+}
+
+// closeTimeout bounds the module Stop calls Run makes after the app stops serving.
+const closeTimeout = 30 * time.Second
 
 // Run creates the application from o, registers its commands and runs it with the
 // program arguments: one command when there are arguments, otherwise every server
@@ -219,20 +243,26 @@ func Run[S any, P interface {
 	Build() error
 	Run() error
 }](o Options[S]) {
-	a, err := New[S, P](o)
+	a, c, err := create[S, P](o)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(core.ExitCode(err))
 	}
-	if err := P(a).Run(); err != nil {
+	err = P(a).Run()
+	// The serving context is canceled by now, so the modules stop under a fresh one.
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	err = errors.Join(err, c.close(ctx))
+	cancel()
+	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(core.ExitCode(err))
 	}
 }
 
-// build resolves environment overrides, creates the app and registers its routes.
-// For a non-struct S it panics, as any use of the nil app would.
-func build[S any](o Options[S]) (*S, error) {
+// build resolves environment overrides, starts the modules, creates the app and
+// registers its routes. For a non-struct S it panics, as any use of the nil app
+// would. When it fails or panics after the modules started, it stops them first.
+func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 	var env *Env
 	if o.Env != nil {
 		env = o.Env.clone()
@@ -246,16 +276,24 @@ func build[S any](o Options[S]) (*S, error) {
 		o.Configure(&cfg, env)
 	}
 	if err := errors.Join(env.Err(), errors.Join(cfg.errs...)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	events, err := core.NewEvents(cfg.Broker, cfg.Broadcast...)
 	if err != nil {
-		return nil, fmt.Errorf("origo.Config: %w", err)
+		return nil, nil, fmt.Errorf("origo.Config: %w", err)
 	}
-	values, err := startModules(&cfg)
+	values, c, err := startModules(&cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	// A panic below, from a non-struct S or from Routes, keeps its identity; the
+	// modules are stopped first and a Stop failure is dropped in its favor.
+	done := false
+	defer func() {
+		if !done {
+			_ = c.unwind()
+		}
+	}()
 	a := boot.NewWith(o.App, values, events, cfg.channels()...)
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
@@ -263,5 +301,6 @@ func build[S any](o Options[S]) (*S, error) {
 	if o.Routes != nil {
 		o.Routes(a)
 	}
-	return a, nil
+	done = true
+	return a, c, nil
 }

@@ -1,0 +1,672 @@
+// Package schema writes PostgreSQL DDL from typed table blueprints, for
+// migrations:
+//
+//	func createPosts(ctx context.Context) error {
+//		return schema.Create(ctx, "posts", func(t *schema.Blueprint) {
+//			t.ID()
+//			t.ForeignID("user_id").Constrained().CascadeOnDelete()
+//			t.String("title")
+//			t.Boolean("published").Default(false)
+//			t.Timestamps()
+//			t.Index("user_id", "created_at")
+//		})
+//	}
+//
+// A blueprint collects its definitions and is checked whole before any
+// statement runs; every name passes the identifier rules of package db and
+// is quoted. Columns are NOT NULL unless Nullable. Defaults are typed
+// literals (booleans, integers, floats, plain strings) or DefaultNow; any
+// other expression needs a reviewed raw db.Exec in the migration.
+//
+// The statements of one call run in one transaction, or in a savepoint of
+// the migration's. Nothing reads the catalog: there is no introspection and
+// no automatic sync.
+package schema
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/internal/plan"
+	"github.com/go-origo/origo/internal/dbmeta"
+)
+
+type colType uint8
+
+const (
+	tBigID colType = iota + 1 // bigint identity primary key
+	tBigInt
+	tInt
+	tString
+	tText
+	tBool
+	tTimestamp
+	tJSON
+	tFloat
+	tUUID
+	tBytes
+)
+
+// Action is a referential action of a foreign key.
+type action uint8
+
+const (
+	noAction action = iota
+	cascade
+	setNull
+	restrict
+)
+
+var actionSQL = [...]string{cascade: "CASCADE", setNull: "SET NULL", restrict: "RESTRICT"}
+
+// Column is a column definition; its methods modify it and return it.
+type Column struct {
+	t        *Blueprint
+	name     string
+	typ      colType
+	length   int
+	nullable bool
+	def      string // SQL literal, already encoded
+	hasDef   bool
+	unique   bool
+	refTable string
+	refCol   string
+	onDelete action
+	onUpdate action
+	errs     []error
+}
+
+func (c *Column) fail(format string, args ...any) *Column {
+	c.errs = append(c.errs, fmt.Errorf("column %s: "+format, append([]any{c.name}, args...)...))
+	return c
+}
+
+// Nullable allows NULL.
+func (c *Column) Nullable() *Column {
+	c.nullable = true
+	return c
+}
+
+// Unique adds a unique constraint on the column.
+func (c *Column) Unique() *Column {
+	c.unique = true
+	return c
+}
+
+// Default sets a literal default: a bool, an integer, a float or a string
+// without backslashes.
+func (c *Column) Default(v any) *Column {
+	if c.hasDef {
+		return c.fail("default set twice")
+	}
+	lit, err := literal(v)
+	if err != nil {
+		return c.fail("%v", err)
+	}
+	c.def, c.hasDef = lit, true
+	return c
+}
+
+// DefaultNow defaults a timestamp to the current time.
+func (c *Column) DefaultNow() *Column {
+	if c.typ != tTimestamp {
+		return c.fail("DefaultNow needs a timestamp")
+	}
+	if c.hasDef {
+		return c.fail("default set twice")
+	}
+	c.def, c.hasDef = "CURRENT_TIMESTAMP", true
+	return c
+}
+
+// literal encodes v as a PostgreSQL literal.
+func literal(v any) (string, error) {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			return "TRUE", nil
+		}
+		return "FALSE", nil
+	case int:
+		return strconv.Itoa(x), nil
+	case int8, int16, int32, int64:
+		return fmt.Sprint(x), nil
+	case uint8, uint16, uint32:
+		return fmt.Sprint(x), nil
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return "", errors.New("non-finite float default")
+		}
+		return strconv.FormatFloat(x, 'g', -1, 64), nil
+	case string:
+		// Without backslashes the literal reads the same under any
+		// standard_conforming_strings setting.
+		if !utf8.ValidString(x) || strings.ContainsAny(x, "\\\x00") {
+			return "", errors.New("string default with a backslash, NUL or invalid UTF-8")
+		}
+		return "'" + strings.ReplaceAll(x, "'", "''") + "'", nil
+	}
+	return "", fmt.Errorf("unsupported default type %T; use a reviewed db.Exec", v)
+}
+
+// References makes the column a foreign key to table(column).
+func (c *Column) References(table, column string) *Column {
+	if c.refTable != "" {
+		return c.fail("references set twice")
+	}
+	c.refTable, c.refCol = table, column
+	return c
+}
+
+// Constrained references the plural table of a name ending in _id:
+// user_id → users(id).
+func (c *Column) Constrained() *Column {
+	base, ok := strings.CutSuffix(c.name, "_id")
+	if !ok || base == "" {
+		return c.fail("Constrained needs a name ending in _id; use References")
+	}
+	return c.References(dbmeta.Plural(base), "id")
+}
+
+func (c *Column) setAction(dst *action, a action, what string) *Column {
+	if c.refTable == "" {
+		return c.fail("%s needs References or Constrained first", what)
+	}
+	if *dst != noAction {
+		return c.fail("%s set twice", what)
+	}
+	*dst = a
+	return c
+}
+
+// CascadeOnDelete deletes the row when the referenced row is deleted.
+func (c *Column) CascadeOnDelete() *Column { return c.setAction(&c.onDelete, cascade, "on delete") }
+
+// NullOnDelete sets the column to NULL when the referenced row is deleted;
+// the column must be Nullable.
+func (c *Column) NullOnDelete() *Column { return c.setAction(&c.onDelete, setNull, "on delete") }
+
+// RestrictOnDelete forbids deleting a referenced row.
+func (c *Column) RestrictOnDelete() *Column { return c.setAction(&c.onDelete, restrict, "on delete") }
+
+// CascadeOnUpdate updates the column when the referenced key changes.
+func (c *Column) CascadeOnUpdate() *Column { return c.setAction(&c.onUpdate, cascade, "on update") }
+
+type index struct {
+	name   string
+	cols   []string
+	unique bool
+}
+
+type alter struct {
+	kind     uint8 // dropColumn, renameColumn, dropIndex
+	from, to string
+}
+
+const (
+	dropColumn uint8 = iota + 1
+	renameColumn
+	dropIndex
+)
+
+// Blueprint collects the definitions of one table.
+type Blueprint struct {
+	table   string
+	cols    []*Column
+	indexes []index
+	alters  []alter
+	errs    []error
+}
+
+func (t *Blueprint) add(name string, typ colType) *Column {
+	c := &Column{t: t, name: name, typ: typ}
+	t.cols = append(t.cols, c)
+	return c
+}
+
+// ID adds "id" bigint GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY.
+func (t *Blueprint) ID() *Column { return t.add("id", tBigID) }
+
+// ForeignID adds a bigint column for a foreign key.
+func (t *Blueprint) ForeignID(name string) *Column { return t.add(name, tBigInt) }
+
+// BigInteger adds a bigint column.
+func (t *Blueprint) BigInteger(name string) *Column { return t.add(name, tBigInt) }
+
+// Integer adds an integer column.
+func (t *Blueprint) Integer(name string) *Column { return t.add(name, tInt) }
+
+// String adds a varchar column of length (default 255).
+func (t *Blueprint) String(name string, length ...int) *Column {
+	c := t.add(name, tString)
+	switch len(length) {
+	case 0:
+		c.length = 255
+	case 1:
+		c.length = length[0]
+		if c.length < 1 || c.length > 10485760 {
+			c.fail("invalid length")
+		}
+	default:
+		c.fail("one length at most")
+	}
+	return c
+}
+
+// Text adds a text column.
+func (t *Blueprint) Text(name string) *Column { return t.add(name, tText) }
+
+// Boolean adds a boolean column.
+func (t *Blueprint) Boolean(name string) *Column { return t.add(name, tBool) }
+
+// Float adds a double precision column.
+func (t *Blueprint) Float(name string) *Column { return t.add(name, tFloat) }
+
+// Timestamp adds a timestamptz column.
+func (t *Blueprint) Timestamp(name string) *Column { return t.add(name, tTimestamp) }
+
+// JSON adds a jsonb column, for db:",json" fields.
+func (t *Blueprint) JSON(name string) *Column { return t.add(name, tJSON) }
+
+// UUID adds a uuid column.
+func (t *Blueprint) UUID(name string) *Column { return t.add(name, tUUID) }
+
+// Binary adds a bytea column.
+func (t *Blueprint) Binary(name string) *Column { return t.add(name, tBytes) }
+
+// Timestamps adds created_at and updated_at, NOT NULL with a current-time
+// default, matching the model's CreatedAt and UpdatedAt.
+func (t *Blueprint) Timestamps() {
+	t.Timestamp("created_at").DefaultNow()
+	t.Timestamp("updated_at").DefaultNow()
+}
+
+// SoftDeletes adds a nullable deleted_at, for model.DeletedAt.
+func (t *Blueprint) SoftDeletes() { t.Timestamp("deleted_at").Nullable() }
+
+// Index adds an index on columns, named table_columns_index.
+func (t *Blueprint) Index(columns ...string) {
+	t.indexes = append(t.indexes, index{cols: columns})
+}
+
+// UniqueIndex adds a unique index on columns, named table_columns_unique.
+func (t *Blueprint) UniqueIndex(columns ...string) {
+	t.indexes = append(t.indexes, index{cols: columns, unique: true})
+}
+
+// DropColumn drops a column (Table only).
+func (t *Blueprint) DropColumn(name string) {
+	t.alters = append(t.alters, alter{kind: dropColumn, from: name})
+}
+
+// RenameColumn renames a column (Table only).
+func (t *Blueprint) RenameColumn(from, to string) {
+	t.alters = append(t.alters, alter{kind: renameColumn, from: from, to: to})
+}
+
+// DropIndex drops an index by name (Table only).
+func (t *Blueprint) DropIndex(name string) {
+	t.alters = append(t.alters, alter{kind: dropIndex, from: name})
+}
+
+func indexName(table string, idx index) string {
+	if idx.name != "" {
+		return idx.name
+	}
+	suffix := "_index"
+	if idx.unique {
+		suffix = "_unique"
+	}
+	return strings.ReplaceAll(table, ".", "_") + "_" + strings.Join(idx.cols, "_") + suffix
+}
+
+// sql writes the statements of the blueprint; create selects CREATE TABLE
+// over ALTER TABLE.
+func (t *Blueprint) sql(create bool) ([]string, error) {
+	errs := t.errs
+	ident := func(b *strings.Builder, name string) {
+		if err := plan.AppendIdent(b, name); err != nil {
+			errs = append(errs, fmt.Errorf("invalid identifier %s", plan.Quote(name)))
+		}
+	}
+	if !validTable(t.table) {
+		return nil, invalid("table", t.table, "invalid table name")
+	}
+	if create && len(t.cols) == 0 {
+		errs = append(errs, errors.New("a table needs a column"))
+	}
+	if create && len(t.alters) > 0 {
+		errs = append(errs, errors.New("drop and rename belong to schema.Table"))
+	}
+	seen := map[string]bool{}
+	pks := 0
+	for _, c := range t.cols {
+		errs = append(errs, c.errs...)
+		if !dbmeta.ValidIdent(c.name) {
+			errs = append(errs, fmt.Errorf("invalid column name %s", plan.Quote(c.name)))
+		}
+		if seen[c.name] {
+			errs = append(errs, fmt.Errorf("column %s defined twice", c.name))
+		}
+		seen[c.name] = true
+		if c.typ == tBigID {
+			pks++
+			if c.nullable || c.hasDef || c.refTable != "" {
+				errs = append(errs, fmt.Errorf("column %s: an identity key takes no Nullable, Default or References", c.name))
+			}
+		}
+		if c.onDelete == setNull && !c.nullable {
+			errs = append(errs, fmt.Errorf("column %s: NullOnDelete needs Nullable", c.name))
+		}
+		if c.refTable != "" && (!validTable(c.refTable) || !dbmeta.ValidIdent(c.refCol)) {
+			errs = append(errs, fmt.Errorf("column %s: invalid reference", c.name))
+		}
+		if !create && c.typ == tBigID {
+			errs = append(errs, fmt.Errorf("column %s: ID belongs to schema.Create", c.name))
+		}
+	}
+	if pks > 1 {
+		errs = append(errs, errors.New("more than one ID"))
+	}
+	names := map[string]bool{}
+	for _, idx := range t.indexes {
+		if len(idx.cols) == 0 {
+			errs = append(errs, errors.New("an index needs columns"))
+			continue
+		}
+		for _, c := range idx.cols {
+			if !dbmeta.ValidIdent(c) {
+				errs = append(errs, fmt.Errorf("invalid index column %s", plan.Quote(c)))
+			}
+		}
+		n := indexName(t.table, idx)
+		if !dbmeta.ValidIdent(n) {
+			errs = append(errs, fmt.Errorf("index name %s is invalid or longer than %d bytes", plan.Quote(n), dbmeta.MaxIdent))
+		}
+		if names[n] {
+			errs = append(errs, fmt.Errorf("index %s defined twice", n))
+		}
+		names[n] = true
+	}
+	for _, a := range t.alters {
+		idents := []string{a.from}
+		if a.kind == renameColumn {
+			idents = append(idents, a.to)
+		}
+		for _, n := range idents {
+			if !dbmeta.ValidIdent(n) {
+				errs = append(errs, fmt.Errorf("invalid name %s", plan.Quote(n)))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return nil, &db.Error{Kind: db.ErrInvalidQuery, Clause: "schema", Name: t.table, Detail: errors.Join(errs...).Error()}
+	}
+	var out []string
+	var b strings.Builder
+	colDef := func(c *Column) {
+		ident(&b, c.name)
+		b.WriteString(" ")
+		b.WriteString(typeSQL(c))
+		if c.typ == tBigID {
+			b.WriteString(" GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY")
+			return
+		}
+		if !c.nullable {
+			b.WriteString(" NOT NULL")
+		}
+		if c.hasDef {
+			b.WriteString(" DEFAULT ")
+			b.WriteString(c.def)
+		}
+		if c.unique {
+			b.WriteString(" UNIQUE")
+		}
+		if c.refTable != "" {
+			b.WriteString(" REFERENCES ")
+			ident(&b, c.refTable)
+			b.WriteString(" (")
+			ident(&b, c.refCol)
+			b.WriteString(")")
+			if c.onDelete != noAction {
+				b.WriteString(" ON DELETE ")
+				b.WriteString(actionSQL[c.onDelete])
+			}
+			if c.onUpdate != noAction {
+				b.WriteString(" ON UPDATE ")
+				b.WriteString(actionSQL[c.onUpdate])
+			}
+		}
+	}
+	if create {
+		b.WriteString("CREATE TABLE ")
+		ident(&b, t.table)
+		b.WriteString(" (")
+		for i, c := range t.cols {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			colDef(c)
+		}
+		b.WriteString(")")
+		out = append(out, b.String())
+	} else {
+		for _, c := range t.cols {
+			b.Reset()
+			b.WriteString("ALTER TABLE ")
+			ident(&b, t.table)
+			b.WriteString(" ADD COLUMN ")
+			colDef(c)
+			out = append(out, b.String())
+		}
+		for _, a := range t.alters {
+			b.Reset()
+			switch a.kind {
+			case dropColumn:
+				b.WriteString("ALTER TABLE ")
+				ident(&b, t.table)
+				b.WriteString(" DROP COLUMN ")
+				ident(&b, a.from)
+			case renameColumn:
+				b.WriteString("ALTER TABLE ")
+				ident(&b, t.table)
+				b.WriteString(" RENAME COLUMN ")
+				ident(&b, a.from)
+				b.WriteString(" TO ")
+				ident(&b, a.to)
+			case dropIndex:
+				b.WriteString("DROP INDEX ")
+				if schema, _, ok := strings.Cut(t.table, "."); ok {
+					ident(&b, schema+"."+a.from)
+				} else {
+					ident(&b, a.from)
+				}
+			}
+			out = append(out, b.String())
+		}
+	}
+	for _, idx := range t.indexes {
+		out = append(out, indexSQL(t.table, idx, false, ident))
+	}
+	if len(errs) > 0 {
+		return nil, &db.Error{Kind: db.ErrInvalidQuery, Clause: "schema", Name: t.table, Detail: errors.Join(errs...).Error()}
+	}
+	return out, nil
+}
+
+func indexSQL(table string, idx index, concurrently bool, ident func(*strings.Builder, string)) string {
+	var b strings.Builder
+	b.WriteString("CREATE ")
+	if idx.unique {
+		b.WriteString("UNIQUE ")
+	}
+	b.WriteString("INDEX ")
+	if concurrently {
+		b.WriteString("CONCURRENTLY ")
+	}
+	ident(&b, indexName(table, idx))
+	b.WriteString(" ON ")
+	ident(&b, table)
+	b.WriteString(" (")
+	for i, c := range idx.cols {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		ident(&b, c)
+	}
+	b.WriteString(")")
+	return b.String()
+}
+
+func typeSQL(c *Column) string {
+	switch c.typ {
+	case tBigID, tBigInt:
+		return "bigint"
+	case tInt:
+		return "integer"
+	case tString:
+		return "varchar(" + strconv.Itoa(c.length) + ")"
+	case tText:
+		return "text"
+	case tBool:
+		return "boolean"
+	case tTimestamp:
+		return "timestamptz"
+	case tJSON:
+		return "jsonb"
+	case tFloat:
+		return "double precision"
+	case tUUID:
+		return "uuid"
+	default:
+		return "bytea"
+	}
+}
+
+func validTable(s string) bool {
+	schema, table, ok := strings.Cut(s, ".")
+	if !ok {
+		return dbmeta.ValidIdent(s)
+	}
+	return dbmeta.ValidIdent(schema) && dbmeta.ValidIdent(table)
+}
+
+func invalid(clause, name, detail string) error {
+	return &db.Error{Kind: db.ErrInvalidQuery, Clause: clause, Name: name, Detail: detail}
+}
+
+// SQL returns the statements Create would run, for review and tests.
+func SQL(table string, define func(*Blueprint)) ([]string, error) {
+	return build(table, define, true)
+}
+
+// AlterSQL returns the statements Table would run.
+func AlterSQL(table string, define func(*Blueprint)) ([]string, error) {
+	return build(table, define, false)
+}
+
+func build(table string, define func(*Blueprint), create bool) ([]string, error) {
+	if define == nil {
+		return nil, invalid("schema", table, "nil definition")
+	}
+	t := &Blueprint{table: table}
+	define(t)
+	return t.sql(create)
+}
+
+// run executes stmts in one transaction, a savepoint inside one.
+func run(ctx context.Context, stmts []string) error {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		for _, s := range stmts {
+			if _, err := db.Exec(ctx, s); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Create creates table from the blueprint, with its indexes.
+func Create(ctx context.Context, table string, define func(*Blueprint)) error {
+	stmts, err := SQL(table, define)
+	if err != nil {
+		return err
+	}
+	return run(ctx, stmts)
+}
+
+// Table alters table: it adds the blueprint's columns and indexes and runs
+// its drops and renames, in declaration order per kind.
+func Table(ctx context.Context, table string, define func(*Blueprint)) error {
+	stmts, err := AlterSQL(table, define)
+	if err != nil {
+		return err
+	}
+	return run(ctx, stmts)
+}
+
+func one(ctx context.Context, verb, table, tail string) error {
+	if !validTable(table) {
+		return invalid("schema", table, "invalid table name")
+	}
+	var b strings.Builder
+	b.WriteString(verb)
+	_ = plan.AppendIdent(&b, table)
+	b.WriteString(tail)
+	_, err := db.Exec(ctx, b.String())
+	return err
+}
+
+// Drop drops table.
+func Drop(ctx context.Context, table string) error { return one(ctx, "DROP TABLE ", table, "") }
+
+// DropIfExists drops table when it exists.
+func DropIfExists(ctx context.Context, table string) error {
+	return one(ctx, "DROP TABLE IF EXISTS ", table, "")
+}
+
+// Rename renames table to name, an unqualified table name.
+func Rename(ctx context.Context, table, name string) error {
+	if !dbmeta.ValidIdent(name) {
+		return invalid("schema", name, "invalid table name")
+	}
+	var tail strings.Builder
+	tail.WriteString(" RENAME TO ")
+	_ = plan.AppendIdent(&tail, name)
+	return one(ctx, "ALTER TABLE ", table, tail.String())
+}
+
+// CreateIndexConcurrently builds an index without blocking writes. It
+// cannot run in a transaction: call it from a migration with
+// NoTransaction, and make the migration safe to rerun, since a failure
+// leaves an invalid index behind.
+func CreateIndexConcurrently(ctx context.Context, table string, unique bool, columns ...string) error {
+	t := &Blueprint{table: table, cols: nil}
+	t.indexes = []index{{cols: columns, unique: unique}}
+	// Validate through the alter path, which checks indexes and names.
+	if _, err := t.sql(false); err != nil {
+		return err
+	}
+	if inTx(ctx) {
+		return &db.Error{Kind: db.ErrUnsupported, Clause: "schema", Name: table, Detail: "CREATE INDEX CONCURRENTLY cannot run in a transaction; use a NoTransaction migration"}
+	}
+	stmt := indexSQL(table, t.indexes[0], true, func(b *strings.Builder, n string) { _ = plan.AppendIdent(b, n) })
+	_, err := db.Exec(ctx, stmt)
+	return err
+}
+
+// inTx reports whether ctx carries a transaction.
+func inTx(ctx context.Context) bool {
+	s, err := plan.Acquire(ctx)
+	if err != nil {
+		return false
+	}
+	defer s.Release()
+	return s.InTx
+}

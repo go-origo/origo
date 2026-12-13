@@ -188,7 +188,7 @@ func (customChannel) Attach(channel.Key, *core.Built) error { return nil }
 
 func TestBuildCallsRoutes(t *testing.T) {
 	called := false
-	a, err := build(Options[core.App]{
+	a, _, err := build(Options[core.App]{
 		Config: Config{HTTP: &web.Config{}},
 		Env:    NewEnv(nil),
 		Routes: func(app *core.App) {
@@ -208,7 +208,7 @@ func TestBuildCallsRoutes(t *testing.T) {
 }
 
 func TestBuildAllowsNilRoutes(t *testing.T) {
-	a, err := build(Options[core.App]{Env: NewEnv(nil)})
+	a, _, err := build(Options[core.App]{Env: NewEnv(nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestBuildRejectsNonStruct(t *testing.T) {
 			t.Fatalf("recover = %v", r)
 		}
 	}()
-	_, _ = build(Options[notStruct]{Env: NewEnv(nil)})
+	_, _, _ = build(Options[notStruct]{Env: NewEnv(nil)})
 }
 
 type notStruct int
@@ -278,7 +278,7 @@ type notFound struct{ core.NotFound[notFound] }
 func (notFound) Error() string { return "gone" }
 
 func newApp(cfg Config) *core.App {
-	a, err := build(Options[core.App]{Config: cfg, Env: NewEnv(nil)})
+	a, _, err := build(Options[core.App]{Config: cfg, Env: NewEnv(nil)})
 	if err != nil {
 		panic(err)
 	}

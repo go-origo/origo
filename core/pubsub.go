@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/commit"
 )
 
 // EventSpec describes a declared Event[T] or KeyedEvent[T]. Only core defines
@@ -169,6 +170,19 @@ func dispatch(ctx context.Context, name, key string, payloadType reflect.Type, p
 	if def.payload != payloadType || def.keyed != (key != "") {
 		return fmt.Errorf("origo: event %q conflicts with declaration at %s", name, def.at)
 	}
+	// Inside a database transaction delivery waits for the commit, so a rollback
+	// never reaches listeners or the broker. The payload is kept as is: the
+	// caller must not change what it points to until then.
+	if b := commit.From(ctx); b != nil {
+		return b.Defer(ctx, func(post context.Context) error {
+			return e.deliver(post, def, name, key, payload)
+		})
+	}
+	return e.deliver(ctx, def, name, key, payload)
+}
+
+// deliver runs the listeners of a validated event, then publishes it.
+func (e *Events) deliver(ctx context.Context, def eventDefinition, name, key string, payload any) error {
 	var errs []error
 	for _, run := range e.listeners[name] {
 		if err := run(ctx, payload); err != nil {
