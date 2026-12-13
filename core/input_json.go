@@ -42,6 +42,39 @@ func invalidJSONObject() error {
 	return ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input must be a valid JSON object")
 }
 
+// JSONRequest returns channel.Request Read and CheckEmpty callbacks for a JSON
+// object body. Data is decoded at most once, on first use; a JSON null counts
+// as no input.
+func JSONRequest(key channel.Key, data []byte, set *FieldSet) (read func(string) (channel.Raw, bool, error), checkEmpty func() error) {
+	data = bytes.TrimSpace(data)
+	if bytes.Equal(data, []byte("null")) {
+		data = nil
+	}
+	var (
+		get  func(string) (channel.Raw, bool, error)
+		err  error
+		done bool
+	)
+	read = func(field string) (channel.Raw, bool, error) {
+		if !done {
+			done = true
+			get, err = ReadJSONSet(key, data, set)
+		}
+		if err != nil {
+			return channel.Raw{}, false, err
+		}
+		return get(field)
+	}
+	checkEmpty = func() error {
+		if done {
+			return err
+		}
+		_, err := ReadJSONSet(key, data, nil)
+		return err
+	}
+	return read, checkEmpty
+}
+
 // ReadJSONSet reads a JSON object and checks its keys against a precompiled field set.
 func ReadJSONSet(_ channel.Key, data []byte, set *FieldSet) (func(field string) (channel.Raw, bool, error), error) {
 	data = bytes.TrimSpace(data)

@@ -20,6 +20,7 @@ func (s *Server) serve(r *http.Request, c *conn) {
 		active   int
 		draining bool
 		idle     = make(chan struct{})
+		calls    = map[string]inflight{} // calls with an id, for $cancel
 	)
 	go func() {
 		select {
@@ -27,6 +28,12 @@ func (s *Server) serve(r *http.Request, c *conn) {
 		case <-s.drain:
 			mu.Lock()
 			draining = true
+			// Streams usually never end on their own: stop them so the drain can finish.
+			for _, call := range calls {
+				if call.stream {
+					call.cancel()
+				}
+			}
 			if active == 0 {
 				close(idle)
 			}
@@ -57,6 +64,24 @@ func (s *Server) serve(r *http.Request, c *conn) {
 	}
 
 	var wg sync.WaitGroup
+	var subs *connSubs
+	if len(s.topics) > 0 {
+		subs = newConnSubs(s.cfg.MaxPending, cancel, c.stop)
+		wg.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case frame := <-subs.outbound:
+					if c.writeMessage(frame.op, frame.payload) != nil {
+						cancel()
+						c.stop()
+						return
+					}
+				}
+			}
+		})
+	}
 	sem := make(chan struct{}, s.cfg.MaxInFlight)
 	writeMessage := func(op byte, payload []byte) bool {
 		if c.writeMessage(op, payload) != nil {
@@ -86,17 +111,73 @@ loop:
 			}
 			continue
 		}
-		m := s.methods[req.Method]
-		if m == nil {
-			if !writeMessage(op, encodeError(req.ID, errUnknownMethod)) {
+		if req.Method == cancelMethod {
+			key, err := parseCancel(req.Input)
+			if err == nil {
+				mu.Lock()
+				if call, ok := calls[key]; ok {
+					call.cancel()
+				}
+				mu.Unlock()
+			}
+			payload := reply(req.ID, "output", []byte("null"))
+			if err != nil {
+				payload = encodeError(req.ID, err)
+			}
+			if !writeMessage(op, payload) {
 				break
 			}
 			continue
 		}
+		if req.Method == topicsMethod && !s.cfg.DisableMethods {
+			if !writeMessage(op, reply(req.ID, "output", s.topicsList)) {
+				break
+			}
+			continue
+		}
+		var (
+			m     *method
+			isSub bool
+			isUn  bool
+		)
+		switch req.Method {
+		case subscribeMethod:
+			if subs == nil {
+				if !writeMessage(op, encodeError(req.ID, errUnknownTopic)) {
+					break loop
+				}
+				continue
+			}
+			isSub = true
+		case unsubscribeMethod:
+			if subs == nil {
+				if !writeMessage(op, encodeError(req.ID, errUnknownTopic)) {
+					break loop
+				}
+				continue
+			}
+			isUn = true
+		default:
+			m = s.methods[req.Method]
+			if m == nil {
+				if !writeMessage(op, encodeError(req.ID, errUnknownMethod)) {
+					break loop
+				}
+				continue
+			}
+		}
 		mu.Lock()
-		if draining || s.draining() {
+		if (draining || s.draining()) && !isUn {
 			mu.Unlock()
 			if !writeMessage(op, encodeError(req.ID, errShuttingDown)) {
+				break
+			}
+			continue
+		}
+		key := callKey(req.ID)
+		if _, dup := calls[key]; dup && key != "" && key != "null" {
+			mu.Unlock()
+			if !writeMessage(op, encodeError(req.ID, errDuplicateID)) {
 				break
 			}
 			continue
@@ -111,9 +192,32 @@ loop:
 			continue
 		}
 		active++
+		callCtx, cancelCall := context.WithCancel(ctx)
+		if key != "" && key != "null" {
+			calls[key] = inflight{cancel: cancelCall, stream: m != nil && m.cmd.Stream}
+		}
 		mu.Unlock()
 		wg.Go(func() {
-			writeMessage(op, s.call(ctx, r, m, req))
+			defer cancelCall()
+			var final []byte
+			switch {
+			case isSub:
+				// The subscription outlives the call, so it is bound to the connection.
+				final = s.handleSubscribe(ctx, r, op, req, subs)
+			case isUn:
+				final = s.handleUnsubscribe(req, subs)
+			case m.cmd.Stream:
+				final = s.stream(callCtx, r, m, req, func(b []byte) bool { return writeMessage(op, b) })
+			default:
+				final = s.call(callCtx, r, m, req)
+			}
+			// Forget the id before the final reply, so the client can reuse it as soon as it reads it.
+			mu.Lock()
+			if key != "" && key != "null" {
+				delete(calls, key)
+			}
+			mu.Unlock()
+			writeMessage(op, final)
 			mu.Lock()
 			<-sem
 			active--
@@ -125,10 +229,15 @@ loop:
 	}
 	shutdown := r.Context().Err() != nil || s.draining()
 	cancel()
+	if subs != nil {
+		subs.closeAll()
+	}
 	wg.Wait()
 
 	var ce *closeError
 	switch {
+	case subs != nil && subs.slowConsumer.Load():
+		_ = c.close(closeTryAgainLater, "slow consumer")
 	case errors.Is(readErr, errPeerClosed):
 	case shutdown:
 		_ = c.close(closeGoingAway, "server shutting down")
@@ -137,6 +246,11 @@ loop:
 	case isTimeout(readErr):
 		_ = c.close(closeGoingAway, "idle timeout")
 	}
+}
+
+type inflight struct {
+	cancel context.CancelFunc
+	stream bool
 }
 
 func isTimeout(err error) bool {

@@ -74,11 +74,16 @@ type Ext[S any] struct {
 func (*Core[S]) Setup(*App) error { return nil }
 
 type shared struct {
+	// values is set once by newApp and only read afterwards, so it needs no lock.
+	values       map[any]any
 	channels     []Channel
 	channelNames map[string]Channel
 	nodes        []*node
 	branches     []*node
 	cmds         []*Info
+	subs         []*Subscription
+	listeners    []*pendingListener
+	events       *Events
 	resolvers    map[resolverKey]*resolver
 	resolverList []*resolver
 	rules        map[string]map[reflect.Type]customRule
@@ -93,6 +98,7 @@ type shared struct {
 	done         atomic.Bool
 	setupDepth   int
 	buildErr     error
+	stopping     atomic.Pointer[context.Context] // Exec's serving context, canceled when shutdown starts
 }
 
 type node struct {
@@ -101,6 +107,7 @@ type node struct {
 	at          string
 	middlewares []*middleware
 	address     map[string]string
+	events      []EventSpec
 	meta        map[any]any
 	doc         Doc
 	chain       bool
@@ -109,12 +116,13 @@ type node struct {
 }
 
 func init() {
-	channel.NewApp = func(self any, channels []any) bool {
+	channel.NewApp = func(self any, channels []any, values map[any]any, events any) bool {
 		chs := make([]Channel, len(channels))
 		for i, ch := range channels {
 			chs[i], _ = ch.(Channel)
 		}
-		return newApp(self, chs)
+		dispatcher, _ := events.(*Events)
+		return newApp(self, chs, values, dispatcher)
 	}
 }
 
@@ -130,13 +138,20 @@ func (*Core[S]) appTypes() (app, ext reflect.Type) {
 // newApp configures *S and its channels. S must be a struct that embeds Core[S] by
 // value; for any other S, newApp reports false. Applications reach it through
 // origo.New or origo.Run, which build the channels from one origo.Config.
-func newApp(self any, channels []Channel) bool {
-	n := &node{shared: &shared{
+func newApp(self any, channels []Channel, values map[any]any, events *Events) bool {
+	s := &shared{
+		values:       values,
 		channelNames: map[string]Channel{},
 		resolvers:    map[resolverKey]*resolver{},
 		rules:        map[string]map[reflect.Type]customRule{},
 		types:        map[reflect.Type]registeredType{},
-	}}
+	}
+	if events == nil {
+		events = &Events{}
+	}
+	s.events = events
+	events.s = s
+	n := &node{shared: s}
 	t := reflect.TypeOf(self).Elem()
 	if t.Kind() != reflect.Struct {
 		return false
@@ -352,7 +367,7 @@ func (e *Ext[S]) open() *Ext[S] {
 	return x
 }
 
-func (e *Ext[S]) connect(ch, address string) *S {
+func (e *Ext[S]) connect(ch, address string, opts []setting) *S {
 	x := e.open()
 	if x.n.closed {
 		return x.self
@@ -362,28 +377,50 @@ func (e *Ext[S]) connect(ch, address string) *S {
 		return x.self
 	}
 	x.n.address[ch] = address
+	for i, o := range opts {
+		if o.key == nil {
+			x.n.fail("%s option %d is empty: make it with the channel package", strings.ToUpper(ch), i)
+			continue
+		}
+		if x.n.meta == nil {
+			x.n.meta = map[any]any{}
+		}
+		x.n.meta[o.key] = o.value
+	}
 	return x.self
 }
 
 // HTTP is a method and a path, as in net/http: "POST /todos". Before Branch it is a prefix,
-// such as "/admin".
-func (e *Ext[S]) HTTP(pattern string) *S { return e.connect("http", pattern) }
+// such as "/admin". Options from package web, such as web.MaxBody, configure the route; before
+// Branch they apply to every command in the branch.
+func (e *Ext[S]) HTTP(pattern string, opts ...HTTPOption) *S {
+	return e.connect("http", pattern, settings(opts))
+}
 
-// CLI is a name such as "todo create". Before Branch it is a prefix.
-func (e *Ext[S]) CLI(name string) *S { return e.connect("cli", name) }
+// CLI is a name such as "todo create". Before Branch it is a prefix. Options from package cli,
+// such as cli.Confirm, configure the command; before Branch they apply to every command in it.
+func (e *Ext[S]) CLI(name string, opts ...CLIOption) *S {
+	return e.connect("cli", name, settings(opts))
+}
 
-// MCP is the name of a tool, such as "todo_create". Before Branch it is a prefix.
-func (e *Ext[S]) MCP(name string) *S { return e.connect("mcp", name) }
+// MCP is the name of a tool, such as "todo_create". Before Branch it is a prefix. Options from
+// package mcp, such as mcp.Annotations, configure the tool; before Branch they apply to every tool.
+func (e *Ext[S]) MCP(name string, opts ...MCPOption) *S {
+	return e.connect("mcp", name, settings(opts))
+}
 
-// Cron sets the schedule expression for a cron job, such as "@every 1m".
-func (e *Ext[S]) Cron(spec string) *S { return e.connect("cron", spec) }
+// Cron sets the schedule expression for a cron job, such as "@every 1m". Options from package
+// cron, such as cron.Overlap, configure the job.
+func (e *Ext[S]) Cron(spec string, opts ...CronOption) *S {
+	return e.connect("cron", spec, settings(opts))
+}
 
 // WS is a WebSocket method name, such as "todo.create". Before Branch it is a prefix joined with ".".
-func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name) }
+func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name, nil) }
 
 // GRPC is a full method, such as "todo.v1.Todos/Create". Before Branch it is the service, such as
 // "todo.v1.Todos", and commands in the branch name only the method: GRPC("Create").
-func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method) }
+func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method, nil) }
 
 // Doc describes the command.
 func (e *Ext[S]) Doc(d Doc) *S {
@@ -474,6 +511,9 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	n.closed = true
 	if isNil(h) {
 		n.fail("the handler is nil")
+	}
+	if len(n.allEvents()) > 0 {
+		n.fail("Handler cannot be combined with On")
 	}
 	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc"} {
 		if _, ok := n.address[ch]; ok {

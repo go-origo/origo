@@ -1,7 +1,9 @@
-// Package grpc exposes origo commands as unary gRPC methods.
+// Package grpc exposes origo commands as unary gRPC methods, and stream
+// commands as server-streaming methods.
 package grpc
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -29,7 +31,7 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// Config configures a unary gRPC server. Zero values select the defaults; invalid
+// Config configures a gRPC server. Zero values select the defaults; invalid
 // negative values make Build fail.
 type Config struct {
 	// AllowUnknownFields ignores unknown request fields, including nested messages.
@@ -52,6 +54,10 @@ type Server struct {
 	server   *grpc.Server
 	health   *health.Server
 	files    map[string][]byte
+	// stopping is canceled when shutdown starts, so open server streams end
+	// instead of holding GracefulStop until ShutdownTimeout.
+	stopping context.Context
+	stop     context.CancelFunc
 }
 
 // New creates a gRPC channel.
@@ -148,6 +154,7 @@ type method struct {
 	fields            map[string]*fieldPlan
 	unwrapOutput      bool
 	allowUnknown      bool
+	stopping          context.Context
 }
 
 type filePlan struct {
@@ -156,7 +163,7 @@ type filePlan struct {
 	messages map[string]*method
 }
 
-// Attach compiles protobuf descriptors and registers unary services during Build.
+// Attach compiles protobuf descriptors and registers unary and server-streaming services during Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("grpc: channel already attached")
@@ -224,6 +231,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		opts = append(opts, grpc.Creds(credentials.NewTLS(s.cfg.TLS)))
 	}
 	server := grpc.NewServer(opts...)
+	s.stopping, s.stop = context.WithCancel(context.Background())
 	if s.cfg.Health {
 		s.health = health.NewServer()
 		healthpb.RegisterHealthServer(server, s.health)
@@ -233,6 +241,11 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		for _, name := range slices.Sorted(maps.Keys(f.services)) {
 			desc := &grpc.ServiceDesc{ServiceName: name, HandlerType: (*any)(nil), Metadata: f.desc.GetName()}
 			for _, m := range f.services[name] {
+				m.stopping = s.stopping
+				if m.cmd.Stream {
+					desc.Streams = append(desc.Streams, grpc.StreamDesc{StreamName: m.name, Handler: m.handleStream, ServerStreams: true})
+					continue
+				}
 				desc.Methods = append(desc.Methods, grpc.MethodDesc{MethodName: m.name, Handler: m.handle})
 			}
 			server.RegisterService(desc, s)
@@ -314,6 +327,8 @@ func (f *filePlan) build(resolver descriptorResolver) (protoreflect.FileDescript
 				Name:       proto.String(m.name),
 				InputType:  proto.String("." + m.input.name),
 				OutputType: proto.String("." + m.output.name),
+				// A stream command answers with one response message per item.
+				ServerStreaming: proto.Bool(m.cmd.Stream),
 			})
 		}
 	}

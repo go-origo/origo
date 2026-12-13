@@ -8,14 +8,12 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	_ "google.golang.org/grpc/encoding/gzip" // Register gzip for incoming and outgoing messages.
-	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/dynamicpb"
 
@@ -65,87 +63,6 @@ func validMetadata(name, value string) bool {
 		}
 	}
 	return true
-}
-
-func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
-	if !m.allowUnknown && len(in.GetUnknown()) != 0 {
-		return nil, status.Error(codes.InvalidArgument, "unknown protobuf fields")
-	}
-	incoming, _ := metadata.FromIncomingContext(ctx)
-	var headersMu sync.Mutex
-	var outgoing metadata.MD
-	out, err := m.cmd.Run(channel.Key{}, ctx, "grpc", channel.Request{
-		Read: func(name string) (channel.Raw, bool, error) {
-			f, ok := m.fields[name]
-			if !ok {
-				return channel.Raw{}, false, nil
-			}
-			fd := f.fd
-			if !in.Has(fd) {
-				return channel.Raw{}, false, nil
-			}
-			value := reflect.New(f.value.typ).Elem()
-			if err := decodeValue(value, in.Get(fd), f.value, 0, m.allowUnknown); err != nil {
-				return channel.Raw{}, false, core.ValidationErrors(core.FieldError{Field: name, Message: err.Error()})
-			}
-			return channel.Raw{Value: value}, true, nil
-		},
-		Outside: func(kind, name string) ([]string, bool) {
-			if kind != "header" {
-				return nil, false
-			}
-			v := incoming.Get(name)
-			return v, len(v) != 0
-		},
-		ResponseHeader: func(name, value string, add bool) {
-			name = strings.ToLower(name)
-			if !validMetadata(name, value) {
-				slog.WarnContext(ctx, "ignoring invalid gRPC response metadata", "command", m.cmd.String(), "key", name)
-				return
-			}
-			headersMu.Lock()
-			defer headersMu.Unlock()
-			if outgoing == nil {
-				outgoing = metadata.MD{}
-			}
-			if add {
-				outgoing.Append(name, value)
-			} else {
-				outgoing.Set(name, value)
-			}
-		},
-	})
-	headersMu.Lock()
-	headers := outgoing
-	outgoing = nil
-	headersMu.Unlock()
-	if len(headers) > 0 {
-		if headerErr := grpc.SetHeader(ctx, headers); headerErr != nil {
-			slog.ErrorContext(ctx, "gRPC response headers failed", "command", m.cmd.String(), "error", headerErr)
-			if err == nil {
-				return nil, status.Error(codes.Internal, "internal error")
-			}
-		}
-	}
-	if err != nil {
-		return nil, rpcError(ctx, err)
-	}
-	reply := dynamicpb.NewMessage(m.response)
-	if len(m.output.fields) == 0 {
-		return reply, nil
-	}
-	value := reflect.ValueOf(m.cmd.Output().Of(out))
-	if m.unwrapOutput {
-		if value.IsNil() {
-			return reply, nil
-		}
-		value = value.Elem()
-	}
-	if err := encodeMessage(reply, m.output, value, 0); err != nil {
-		slog.ErrorContext(ctx, "gRPC response encoding failed", "command", m.cmd.String(), "error", err)
-		return nil, status.Error(codes.Internal, "internal error")
-	}
-	return reply, nil
 }
 
 var errorCodes = map[core.Category]codes.Code{

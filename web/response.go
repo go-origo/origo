@@ -135,13 +135,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 		if !raw && !setJSONContentType {
 			buf := getBuffer()
 			defer putBuffer(buf)
-			var err error
-			if info.NoDuration {
-				err = channel.MarshalJSONWritePlain(buf, result)
-			} else {
-				err = channel.MarshalJSONWrite(buf, result)
-			}
-			if err != nil { // before the status
+			if err := channel.WriteResultJSON(buf, result, info.NoDuration); err != nil { // before the status
 				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
 				return core.Internal
 			}

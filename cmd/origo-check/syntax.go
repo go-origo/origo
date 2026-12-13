@@ -8,11 +8,32 @@ import (
 	"strings"
 )
 
+// isCommandSignature matches a command, func(ctx, I) (O, core.Result[L]), or a
+// stream, func(ctx, I, *core.Stream[T]) core.Result[L].
 func isCommandSignature(sig *types.Signature) bool {
-	if sig.Variadic() || sig.Params().Len() != 2 || sig.Results().Len() != 2 {
+	if sig.Variadic() || sig.Params().Len() == 0 || !isContextType(sig.Params().At(0).Type()) {
 		return false
 	}
-	return isContextType(sig.Params().At(0).Type()) && isCoreResultType(sig.Results().At(1).Type())
+	switch {
+	case sig.Params().Len() == 2 && sig.Results().Len() == 2:
+		return isCoreResultType(sig.Results().At(1).Type())
+	case sig.Params().Len() == 3 && sig.Results().Len() == 1:
+		return isCoreStreamPtr(sig.Params().At(2).Type()) && isCoreResultType(sig.Results().At(0).Type())
+	}
+	return false
+}
+
+func isCoreStreamPtr(t types.Type) bool {
+	ptr, ok := types.Unalias(t).(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	if !ok {
+		return false
+	}
+	obj := named.Obj()
+	return obj.Pkg() != nil && obj.Pkg().Path() == corePkgPath && obj.Name() == "Stream"
 }
 
 func isContextType(t types.Type) bool {

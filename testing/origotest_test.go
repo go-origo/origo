@@ -164,7 +164,7 @@ func newTestOptions(store *todoStore, h *handles) origo.Options[core.App] {
 			h.create = v1.HTTP("POST /todos").CLI("create").MCP("todo_create").Command(store.Create)
 			h.get = v1.HTTP("GET /todos/{id}").CLI("get").MCP("todo_get").Command(store.Get)
 			h.list = v1.HTTP("GET /todos").CLI("list").MCP("todo_list").Command(store.List)
-			h.clear = v1.Set(cli.Confirm, "Delete all?").HTTP("DELETE /todos").CLI("clear").MCP("todo_clear").Command(store.Clear)
+			h.clear = v1.HTTP("DELETE /todos").CLI("clear", cli.Confirm("Delete all?")).MCP("todo_clear").Command(store.Clear)
 			app.HTTP("GET /cookie").Command(func(_ context.Context, in cookieInput) (string, core.NoErrors) {
 				return in.Session, nil
 			})

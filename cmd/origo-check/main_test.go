@@ -82,6 +82,14 @@ func (s *Service) RegisteredMethod(_ context.Context, _ In) (Out, core.Err[MyErr
 func (s *Service) OrphanMethod(_ context.Context, _ In) (Out, core.Err[MyErr]) {
 	return Out{}, nil
 }
+
+func RegisteredStream(_ context.Context, _ In, _ *core.Stream[Out]) core.NoErrors {
+	return nil
+}
+
+func OrphanStream(_ context.Context, _ In, _ *core.Stream[Out]) core.NoErrors {
+	return nil
+}
 `,
 				"cmds/cmds_test.go": `package cmds
 
@@ -110,12 +118,14 @@ func main() {
 	svc := &cmds.Service{}
 	app.HTTP("GET /fn").Command(cmds.RegisteredFunc)
 	app.HTTP("GET /method").Command(svc.RegisteredMethod)
+	app.WS("stream").Stream(cmds.RegisteredStream)
 }
 `,
 			},
 			want: []string{
 				"cmds/cmds.go:19: unregistered origo command OrphanFunc",
 				"cmds/cmds.go:27: unregistered origo command OrphanMethod",
+				"cmds/cmds.go:35: unregistered origo command OrphanStream",
 			},
 		},
 		{
@@ -200,6 +210,9 @@ type MyApp struct {
 func mw(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors { return next(ctx) }
 func bh(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) { return ctx, nil }
 func cmd(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)      { return core.NoOutput{}, nil }
+func AuthSub(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)  { return core.NoOutput{}, nil }
+
+var subEvent = core.Event[core.NoInput]("todo.created")
 
 func setup() {
 	app := new(MyApp)
@@ -208,6 +221,8 @@ func setup() {
 	v1 := app.HTTP("/v1").Branch()
 	v1.HTTP("GET /ok").CLI("ok").MCP("ok").Cron("@every 1m").Before(bh).Timeout(time.Second).Doc(core.Doc{Summary: "ok"}).Command(cmd)
 	app.HTTP("GET /raw").Handler(http.NotFoundHandler())
+	app.WS("todo.created").Subscribe(subEvent, AuthSub)
+	app.On(subEvent).Command(cmd)
 	app.Chain(func(chain *core.App) {
 		chain.With(mw).WithHTTP(mw)
 	}).Command(cmd)
@@ -227,6 +242,7 @@ func setup() {
 	app.WithCron(mw)
 	app.Before(bh)
 	app.Timeout(time.Second)
+	app.On(subEvent)
 	app.HTTP("GET /ext").Custom()
 	app.Chain(func(chain *core.App) {
 		chain.With(mw)
@@ -235,16 +251,17 @@ func setup() {
 `,
 			},
 			want: []string{
-				"app.go:40: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:41: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:44: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:45: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:46: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:47: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:48: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:49: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:50: unclosed origo chain (missing .Command, .Branch, or .Handler)",
-				"app.go:51: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:45: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:46: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:49: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:50: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:51: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:52: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:53: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:54: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:55: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:56: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:57: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
 			},
 		},
 		{
@@ -301,7 +318,7 @@ func setupRoutes() {
 			},
 			want: []string{
 				"a_routes.go:9: unregistered origo command FirstUnregistered",
-				"a_routes.go:18: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"a_routes.go:18: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
 				"z_cmds.go:16: unregistered origo command UnusedFetch",
 				"z_cmds.go:25: unregistered origo command UnusedSecond",
 			},
@@ -335,7 +352,7 @@ func setup() {
 			want: []string{
 				"app.go:15: discarded origo branch (assign the result of .Branch() or chain from it)",
 				"app.go:16: discarded origo branch (assign the result of .Branch() or chain from it)",
-				"app.go:20: unclosed origo chain (missing .Command, .Branch, or .Handler)",
+				"app.go:20: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
 			},
 		},
 		{
@@ -517,7 +534,7 @@ func main() {
 	if code := run(context.Background(), nil, dirtyDir, &dirtyErr); code != 1 {
 		t.Fatalf("dirty run exit code = %d, want 1 (stderr=%q)", code, dirtyErr.String())
 	}
-	want := "main.go:9: unregistered origo command Orphan\nmain.go:15: unclosed origo chain (missing .Command, .Branch, or .Handler)\n"
+	want := "main.go:9: unregistered origo command Orphan\nmain.go:15: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)\n"
 	if dirtyErr.String() != want {
 		t.Fatalf("dirty run stderr:\ngot:\n%s\nwant:\n%s", dirtyErr.String(), want)
 	}

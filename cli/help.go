@@ -12,6 +12,7 @@ import (
 
 const (
 	mcpHelpSummary      = "Run the MCP JSON-RPC 2.0 server over stdio"
+	streamHelpNote      = "Streams NDJSON, one item per line."
 	maxInlineUsageWidth = 56
 	maxSuggestions      = 3
 )
@@ -210,6 +211,9 @@ func formatSingleHelp(cmd *command, color bool, th resolvedTheme) string {
 	b.WriteString("\n  ")
 	b.WriteString(formatUsageLine(words, parts, color, th))
 	b.WriteByte('\n')
+	if cmd.Stream {
+		b.WriteString("\n" + term.Paint(color, th.muted, streamHelpNote) + "\n")
+	}
 
 	if len(cmd.flags) > 0 {
 		b.WriteByte('\n')

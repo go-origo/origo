@@ -32,11 +32,22 @@ type Config struct {
 	ColorScheme func(LightDarkFunc) ColorScheme
 }
 
-// ConfirmKey identifies the chain metadata key used with Set to require CLI confirmation.
-type ConfirmKey struct{}
+type confirmKey struct{}
 
-// Confirm attaches an interactive confirmation prompt to a CLI command via Set(cli.Confirm, "prompt").
-var Confirm = ConfirmKey{}
+// Confirm asks the user to confirm before the command runs, unless they pass
+// --yes or Config.Yes is set: CLI("delete-all", cli.Confirm("Delete all todos?")).
+// An input with a CLIConfirm method asks with a prompt built from the input instead.
+// Confirm("") turns off a prompt set on the branch.
+func Confirm(prompt string) core.CLIOption {
+	return core.NewCLIOption(channel.Key{}, confirmKey{}, prompt)
+}
+
+// NeedsConfirm reports whether the CLI asks to confirm before running the command,
+// so it accepts --yes.
+func NeedsConfirm(_ channel.Key, info *core.Info) bool {
+	prompt, _ := channel.Setting[string](info, confirmKey{})
+	return prompt != "" || info.In != nil && (info.In.Implements(cliConfirmerT) || reflect.PointerTo(info.In).Implements(cliConfirmerT))
+}
 
 type cliConfirmer interface {
 	CLIConfirm(context.Context) string
@@ -151,16 +162,11 @@ func (c *CommandLine) Attach(_ channel.Key, b *core.Built) error {
 		}
 		own := map[string]int{}
 		collectOwnFields(info.In, own)
-		staticPrompt, _, err := channel.Setting[string](info, Confirm, "cli.Confirm")
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", info.At, err))
-			continue
-		}
-		hasDynamicConfirmer := info.In != nil && (info.In.Implements(cliConfirmerT) || reflect.PointerTo(info.In).Implements(cliConfirmerT))
+		staticPrompt, _ := channel.Setting[string](info, confirmKey{})
 		cmd := &command{
 			Info:          info,
 			words:         words,
-			needsConfirm:  staticPrompt != "" || hasDynamicConfirmer,
+			needsConfirm:  NeedsConfirm(channel.Key{}, info),
 			confirmPrompt: staticPrompt,
 		}
 		var ownFlags, mwFlags []flag

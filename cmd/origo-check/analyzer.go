@@ -20,15 +20,17 @@ import (
 const corePkgPath = "github.com/go-origo/origo/core"
 
 var registrationMethods = map[string]bool{
-	"Command":  true,
-	"Resolver": true,
-	"With":     true,
-	"WithHTTP": true,
-	"WithCLI":  true,
-	"WithMCP":  true,
-	"WithCron": true,
-	"WithWS":   true,
-	"WithGRPC": true,
+	"Command":   true,
+	"Stream":    true,
+	"Subscribe": true,
+	"Resolver":  true,
+	"With":      true,
+	"WithHTTP":  true,
+	"WithCLI":   true,
+	"WithMCP":   true,
+	"WithCron":  true,
+	"WithWS":    true,
+	"WithGRPC":  true,
 }
 
 var chainBuilderMethods = map[string]bool{
@@ -38,6 +40,7 @@ var chainBuilderMethods = map[string]bool{
 	"Cron":     true,
 	"WS":       true,
 	"GRPC":     true,
+	"On":       true,
 	"Doc":      true,
 	"Set":      true,
 	"With":     true,
@@ -53,9 +56,11 @@ var chainBuilderMethods = map[string]bool{
 }
 
 var chainCloserMethods = map[string]bool{
-	"Command": true,
-	"Branch":  true,
-	"Handler": true,
+	"Command":   true,
+	"Stream":    true,
+	"Branch":    true,
+	"Handler":   true,
+	"Subscribe": true,
 }
 
 type diagnostic struct {
@@ -257,7 +262,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 				case isDiscardedBranch(cp.info, sel):
 					msg = "discarded origo branch (assign the result of .Branch() or chain from it)"
 				case isUnclosedChainCall(cp.info, sel) && !usesChainParam(cp.info, call, chainParams):
-					msg = "unclosed origo chain (missing .Command, .Branch, or .Handler)"
+					msg = "unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)"
 				default:
 					return true
 				}

@@ -26,6 +26,9 @@ func (c *Info) plan() error {
 	c.input, err = c.s.compileInput(c.In, true)
 	c.output = readOutputType(c.Out)
 	errs := []error{err, c.output.err}
+	if c.Stream && c.output.err == nil {
+		errs = append(errs, c.output.checkStreamItem())
+	}
 	count := 1
 	for _, ch := range channel.Names {
 		if _, exposed := c.n.address[ch]; exposed {

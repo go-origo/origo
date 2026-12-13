@@ -8,7 +8,7 @@ import (
 )
 
 // ToolAnnotations are the tool hints of MCP 2025-03-26, set on a command or a
-// branch with Set(mcp.Annotations, mcp.ToolAnnotations{...}). Clients must
+// branch with MCP("todo_delete", mcp.Annotations(mcp.ToolAnnotations{...})). Clients must
 // treat them as untrusted hints, never as a security boundary. A nil hint is
 // left out of tools/list, so the client applies the spec default noted on each
 // field: write DestructiveHint: new(false) to state that a tool is not destructive.
@@ -26,16 +26,18 @@ type ToolAnnotations struct {
 	OpenWorldHint *bool `json:"openWorldHint,omitzero"`
 }
 
-// AnnotationsKey is the type of Annotations.
-type AnnotationsKey struct{}
+type annotationsKey struct{}
 
-// Annotations is the chain metadata key for ToolAnnotations.
-var Annotations = AnnotationsKey{}
+// Annotations sets the tool hints of a command or a branch:
+// MCP("todo_delete", mcp.Annotations(mcp.ToolAnnotations{DestructiveHint: new(true)})).
+func Annotations(a ToolAnnotations) core.MCPOption {
+	return core.NewMCPOption(channel.Key{}, annotationsKey{}, a)
+}
 
 func readAnnotations(cmd *core.Info) (*ToolAnnotations, error) {
-	a, ok, err := channel.Setting[ToolAnnotations](cmd, Annotations, "mcp.Annotations")
-	if err != nil || !ok {
-		return nil, err
+	a, ok := channel.Setting[ToolAnnotations](cmd, annotationsKey{})
+	if !ok {
+		return nil, nil
 	}
 	if a == (ToolAnnotations{}) {
 		return nil, errors.New("mcp.Annotations sets no hint or title")
