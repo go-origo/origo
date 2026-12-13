@@ -74,6 +74,8 @@ type Ext[S any] struct {
 func (*Core[S]) Setup(*App) error { return nil }
 
 type shared struct {
+	// values is set once by newApp and only read afterwards, so it needs no lock.
+	values       map[any]any
 	channels     []Channel
 	channelNames map[string]Channel
 	nodes        []*node
@@ -113,13 +115,13 @@ type node struct {
 }
 
 func init() {
-	channel.NewApp = func(self any, channels []any, events any) bool {
+	channel.NewApp = func(self any, channels []any, values map[any]any, events any) bool {
 		chs := make([]Channel, len(channels))
 		for i, ch := range channels {
 			chs[i], _ = ch.(Channel)
 		}
 		dispatcher, _ := events.(*Events)
-		return newApp(self, chs, dispatcher)
+		return newApp(self, chs, values, dispatcher)
 	}
 }
 
@@ -135,8 +137,9 @@ func (*Core[S]) appTypes() (app, ext reflect.Type) {
 // newApp configures *S and its channels. S must be a struct that embeds Core[S] by
 // value; for any other S, newApp reports false. Applications reach it through
 // origo.New or origo.Run, which build the channels from one origo.Config.
-func newApp(self any, channels []Channel, events *Events) bool {
+func newApp(self any, channels []Channel, values map[any]any, events *Events) bool {
 	s := &shared{
+		values:       values,
 		channelNames: map[string]Channel{},
 		resolvers:    map[resolverKey]*resolver{},
 		rules:        map[string]map[reflect.Type]customRule{},

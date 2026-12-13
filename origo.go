@@ -27,12 +27,18 @@
 //			MCP:  &mcp.Config{Path: "/mcp"},
 //		}
 //	}
+//
+// Packages that need configuration, such as origo/hash, register a Module instead of
+// asking the app to build and wire an object: importing them is enough, .env and
+// Configure (through Section) adjust them, and commands reach them from ctx.
 package origo
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 
 	"github.com/go-origo/origo/cli"
@@ -70,12 +76,17 @@ type Config struct {
 	// The channels above are configured only through their own field: passing one here,
 	// such as web.New, makes the app fail to build.
 	Channels []core.Channel
+
+	// sections holds each registered Module's configuration, by type, for Section.
+	sections map[reflect.Type]any
+	errs     []error
 }
 
 // clone returns a shallow copy of Config with each non-nil channel config copied,
 // so environment overrides and Configure never mutate the caller's structs.
 func (c Config) clone() Config {
 	out := c
+	out.sections, out.errs = nil, nil
 	out.Broadcast = slices.Clone(c.Broadcast)
 	if c.HTTP != nil {
 		v := *c.HTTP
@@ -230,17 +241,22 @@ func build[S any](o Options[S]) (*S, error) {
 	}
 	cfg := o.Config.clone()
 	applyEnv(&cfg, env.WithPrefix(o.EnvPrefix))
+	readModules(&cfg, env.WithPrefix(o.EnvPrefix))
 	if o.Configure != nil {
 		o.Configure(&cfg, env)
 	}
-	if err := env.Err(); err != nil {
+	if err := errors.Join(env.Err(), errors.Join(cfg.errs...)); err != nil {
 		return nil, err
 	}
 	events, err := core.NewEvents(cfg.Broker, cfg.Broadcast...)
 	if err != nil {
 		return nil, fmt.Errorf("origo.Config: %w", err)
 	}
-	a := boot.NewWithEvents(o.App, events, cfg.channels()...)
+	values, err := startModules(&cfg)
+	if err != nil {
+		return nil, err
+	}
+	a := boot.NewWith(o.App, values, events, cfg.channels()...)
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
 	}

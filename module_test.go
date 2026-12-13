@@ -1,0 +1,161 @@
+package origo
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/web"
+)
+
+type counterConfig struct {
+	Start int
+	Step  int
+}
+
+type counter struct{ cfg counterConfig }
+
+// counterModule is registered for every app this package's tests build.
+var counterModule = Register(Module[counterConfig, *counter]{
+	Name:    "counter",
+	Default: counterConfig{Start: 1, Step: 1},
+	Env: func(c *counterConfig, env *Env) {
+		c.Start = env.Int("START", c.Start)
+		c.Step = env.Int("STEP", c.Step)
+	},
+	Start: func(c counterConfig) (*counter, error) {
+		if c.Step <= 0 {
+			return nil, errors.New("Step must be positive")
+		}
+		return &counter{c}, nil
+	},
+})
+
+func readCounter(ctx context.Context, _ core.NoInput) (counterConfig, core.NoErrors) {
+	c, err := counterModule.From(ctx)
+	if err != nil {
+		panic(err)
+	}
+	return c.cfg, nil
+}
+
+func newCounterApp(t *testing.T, o Options[core.App]) (*core.App, *core.Command[core.NoInput, counterConfig], error) {
+	t.Helper()
+	var cmd *core.Command[core.NoInput, counterConfig]
+	o.Config.CLI = &cli.Config{Out: io.Discard}
+	o.Config.HTTP = &web.Config{}
+	o.Routes = func(a *core.App) { cmd = a.HTTP("GET /count").CLI("count").Command(readCounter) }
+	a, err := New(o)
+	return a, cmd, err
+}
+
+func TestModuleFromOverHTTP(t *testing.T) {
+	a, _, err := newCounterApp(t, Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_START": "4"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/count", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Start":4`) {
+		t.Fatalf("GET /count = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestModuleConfiguredFromDefaultEnvAndConfigure(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		env       map[string]string
+		prefix    string
+		configure func(*Config, *Env)
+		want      counterConfig
+	}{
+		{"defaults", nil, "", nil, counterConfig{Start: 1, Step: 1}},
+		{"env", map[string]string{"COUNTER_START": "5"}, "", nil, counterConfig{Start: 5, Step: 1}},
+		{"env prefix", map[string]string{"APP_COUNTER_STEP": "3", "COUNTER_STEP": "9"}, "APP_", nil, counterConfig{Start: 1, Step: 3}},
+		{"configure wins", map[string]string{"COUNTER_START": "5"}, "", func(cfg *Config, _ *Env) {
+			Section[counterConfig](cfg).Start++
+		}, counterConfig{Start: 6, Step: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, cmd, err := newCounterApp(t, Options[core.App]{Env: NewEnv(tc.env), EnvPrefix: tc.prefix, Configure: tc.configure})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := cmd.Call(t.Context(), core.NoInput{})
+			if err != nil || got != tc.want {
+				t.Fatalf("Call = %+v, %v; want %+v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestModuleFailsAtStartup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		o    Options[core.App]
+		want string
+	}{
+		"bad env":    {Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_STEP": "two"})}, "COUNTER_STEP"},
+		"bad config": {Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_STEP": "0"})}, "origo: counter: Step must be positive"},
+		"unknown section": {Options[core.App]{Env: NewEnv(nil), Configure: func(cfg *Config, _ *Env) {
+			Section[struct{ X int }](cfg).X = 1
+		}}, "no module uses this configuration type"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, _, err := newCounterApp(t, tc.o); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("New = %v, want an error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestModuleStatePerApp(t *testing.T) {
+	_, five, err := newCounterApp(t, Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_START": "5"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, seven, err := newCounterApp(t, Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_START": "7"})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := five.Call(t.Context(), core.NoInput{})
+	b, _ := seven.Call(t.Context(), core.NoInput{})
+	if a.Start != 5 || b.Start != 7 {
+		t.Fatalf("starts = %d, %d; want 5, 7", a.Start, b.Start)
+	}
+}
+
+func TestModuleFromOutsideInvocation(t *testing.T) {
+	if _, err := counterModule.From(context.Background()); err == nil || !strings.Contains(err.Error(), "origo: counter:") {
+		t.Fatalf("From(Background) = %v, want an error", err)
+	}
+}
+
+func TestRegisterRejectsBadModules(t *testing.T) {
+	for name, register := range map[string]func(){
+		"bad name":    func() { Register(Module[struct{ A int }, int]{Name: "Bad-Name", Start: startZero[struct{ A int }]}) },
+		"no start":    func() { Register(Module[struct{ B int }, int]{Name: "nostart"}) },
+		"repeated":    func() { Register(Module[struct{ C int }, int]{Name: "counter", Start: startZero[struct{ C int }]}) },
+		"shared type": func() { Register(Module[counterConfig, int]{Name: "other", Start: startZero[counterConfig]}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Fatal("Register did not panic")
+				}
+			}()
+			register()
+		})
+	}
+}
+
+func startZero[C any](C) (int, error) { return 0, nil }
