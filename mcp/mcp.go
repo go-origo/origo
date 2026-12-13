@@ -4,6 +4,9 @@
 //
 // Both transports reject unknown methods and invalid requests with JSON-RPC errors. HTTP also
 // checks Host and Origin and keeps Mcp-Session-Id sessions.
+//
+// A stream command is a tool whose result collects every item as {"items":[...]}. More than
+// Config.MaxStreamItems items fail the call instead of truncating the list.
 package mcp
 
 import (
@@ -36,6 +39,7 @@ const (
 	maxBatchSize       = 64
 	defaultSessionTTL  = 30 * time.Minute
 	defaultMaxSessions = 1 << 16
+	defaultStreamItems = 1000
 )
 
 // Config configures the MCP channel.
@@ -63,6 +67,10 @@ type Config struct {
 	Resources []Resource
 	// Prompts lists MCP prompt templates exposed via prompts/list and prompts/get.
 	Prompts []Prompt
+	// MaxStreamItems caps the items a stream command collects into its tool result
+	// {"items": [...]} (default: 1000). A stream that sends more is stopped and the
+	// call fails instead of returning a truncated list. A negative value makes Build fail.
+	MaxStreamItems int
 }
 
 type session struct {
@@ -75,11 +83,11 @@ type Server struct {
 	attached      atomic.Bool
 	cfg           Config
 	tools         map[string]*tool
-	list          jsontext.Value
+	list          cachedList
 	resources     map[string]Resource
-	resourcesList jsontext.Value
+	resourcesList cachedList
 	prompts       map[string]Prompt
-	promptsList   jsontext.Value
+	promptsList   cachedList
 
 	mu          sync.Mutex
 	sessions    map[string]*list.Element
@@ -104,6 +112,9 @@ func New(cfg Config) *Server {
 	}
 	if cfg.SessionTTL == 0 {
 		cfg.SessionTTL = defaultSessionTTL
+	}
+	if cfg.MaxStreamItems == 0 {
+		cfg.MaxStreamItems = defaultStreamItems
 	}
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
@@ -168,6 +179,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if s.cfg.SessionTTL < 0 {
 		return errors.New("mcp: SessionTTL must be nonnegative")
 	}
+	if s.cfg.MaxStreamItems < 0 {
+		return errors.New("mcp: MaxStreamItems must be nonnegative")
+	}
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("mcp: channel already attached")
 	}
@@ -194,10 +208,16 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			t.schema.Defs = defs
 		}
 		typ := cmd.Output().Result
-		outputSchema := resolveObjectOutputSchema(b, typ)
-		t.structured = outputSchema != nil
-		if typ != nil && typ.Kind() == reflect.Pointer {
-			outputSchema = nil
+		var outputSchema *core.Schema
+		if cmd.Stream {
+			outputSchema = streamOutputSchema(b, typ)
+			t.structured = true
+		} else {
+			outputSchema = resolveObjectOutputSchema(b, typ)
+			t.structured = outputSchema != nil
+			if typ != nil && typ.Kind() == reflect.Pointer {
+				outputSchema = nil
+			}
 		}
 		annotations, err := readAnnotations(cmd)
 		if err != nil {
@@ -220,6 +240,17 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	s.list = encoded
 	return s.attachResourcesAndPrompts()
+}
+
+// streamOutputSchema describes the {"items": [...]} result a stream tool returns.
+func streamOutputSchema(b *core.Built, item reflect.Type) *core.Schema {
+	schemas := b.Schemas("#/$defs/")
+	items := &core.Schema{Type: "array", Items: schemas.Type(item)}
+	out := &core.Schema{Type: "object", Properties: map[string]*core.Schema{"items": items}, Required: []string{"items"}}
+	if defs := schemas.Named(); len(defs) > 0 {
+		out.Defs = defs
+	}
+	return out
 }
 
 func resolveObjectOutputSchema(b *core.Built, t reflect.Type) *core.Schema {
@@ -309,33 +340,10 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	if t == nil {
 		return toolResult{}, &rpcError{-32602, "unknown tool"}
 	}
-	args := bytes.TrimSpace(p.Arguments)
-	if bytes.Equal(args, []byte("null")) {
-		args = nil
-	}
-	var (
-		read     func(string) (channel.Raw, bool, error)
-		readErr  error
-		readOnce bool
-	)
-	out, err := t.cmd.Run(channel.Key{}, ctx, "mcp", channel.Request{
-		Read: func(field string) (channel.Raw, bool, error) {
-			if !readOnce {
-				readOnce = true
-				read, readErr = core.ReadJSONSet(channel.Key{}, args, t.fieldSet)
-			}
-			if readErr != nil {
-				return channel.Raw{}, false, readErr
-			}
-			return read(field)
-		},
-		CheckEmpty: func() error {
-			if readOnce {
-				return readErr
-			}
-			_, err := core.ReadJSONSet(channel.Key{}, args, nil)
-			return err
-		},
+	read, checkEmpty := core.JSONRequest(channel.Key{}, p.Arguments, t.fieldSet)
+	req := channel.Request{
+		Read:       read,
+		CheckEmpty: checkEmpty,
 		Outside: func(kind, name string) ([]string, bool) {
 			if kind != "header" || header == nil {
 				return nil, false
@@ -343,7 +351,11 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 			v := header(name)
 			return v, len(v) > 0
 		},
-	})
+	}
+	if t.cmd.Stream {
+		return s.callStream(ctx, t, req), nil
+	}
+	out, err := t.cmd.Run(channel.Key{}, ctx, "mcp", req)
 	if err != nil {
 		return text(err.Error(), true), nil
 	}
@@ -360,4 +372,43 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 		res.StructuredContent = jsontext.Value(b)
 	}
 	return res, nil
+}
+
+var errTooManyItems = errors.New("mcp: too many stream items")
+
+// callStream collects the items of a stream command into {"items": [...]}. Going past
+// MaxStreamItems stops the command and fails the call rather than truncating the list.
+func (s *Server) callStream(ctx context.Context, t *tool, req channel.Request) toolResult {
+	var items bytes.Buffer
+	items.WriteString(`{"items":[`)
+	noDuration := t.cmd.Output().NoDuration
+	count := 0
+	var sendErr error
+	err := t.cmd.RunStream(channel.Key{}, ctx, "mcp", req, func(item any) error {
+		if count >= s.cfg.MaxStreamItems {
+			sendErr = errTooManyItems
+			return sendErr
+		}
+		if count > 0 {
+			items.WriteByte(',')
+		}
+		if err := channel.WriteResultJSON(&items, item, noDuration); err != nil {
+			sendErr = err
+			return err
+		}
+		count++
+		return nil
+	})
+	switch {
+	case err != nil:
+		return text(err.Error(), true)
+	case errors.Is(sendErr, errTooManyItems):
+		return text(fmt.Sprintf("the stream sent more than %d items (MaxStreamItems)", s.cfg.MaxStreamItems), true)
+	case sendErr != nil:
+		return text(core.Internal.Message, true)
+	}
+	items.WriteString("]}")
+	res := text(items.String(), false)
+	res.StructuredContent = items.Bytes()
+	return res
 }

@@ -68,6 +68,10 @@ type Config struct {
 	MCP  *mcp.Config
 	WS   *ws.Config
 	Cron *cron.Config
+	// Broker carries events exposed by WS subscriptions or listed in Broadcast.
+	Broker core.Broker
+	// Broadcast allows publishing specific events without a local WS route, for example from a worker.
+	Broadcast []core.EventSpec
 	// Channels adds channels from other modules, such as grpc.New, after the ones above.
 	// The channels above are configured only through their own field: passing one here,
 	// such as web.New, makes the app fail to build.
@@ -83,6 +87,7 @@ type Config struct {
 func (c Config) clone() Config {
 	out := c
 	out.sections, out.errs = nil, nil
+	out.Broadcast = slices.Clone(c.Broadcast)
 	if c.HTTP != nil {
 		v := *c.HTTP
 		out.HTTP = &v
@@ -243,11 +248,15 @@ func build[S any](o Options[S]) (*S, error) {
 	if err := errors.Join(env.Err(), errors.Join(cfg.errs...)); err != nil {
 		return nil, err
 	}
+	events, err := core.NewEvents(cfg.Broker, cfg.Broadcast...)
+	if err != nil {
+		return nil, fmt.Errorf("origo.Config: %w", err)
+	}
 	values, err := startModules(&cfg)
 	if err != nil {
 		return nil, err
 	}
-	a := boot.NewWithValues(o.App, values, cfg.channels()...)
+	a := boot.NewWith(o.App, values, events, cfg.channels()...)
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
 	}

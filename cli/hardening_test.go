@@ -52,13 +52,12 @@ func TestAttachReportsEveryError(t *testing.T) {
 	app := boot.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
 	noop := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 	app.CLI("help me").Command(noop)
-	app.Set(cli.Confirm, 42).CLI("wipe").Command(noop)
 	app.CLI("clash").Command(func(context.Context, dup) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	err := app.Build()
 	if err == nil {
 		t.Fatal("Build() = nil")
 	}
-	for _, want := range []string{`"help" is reserved`, "cli.Confirm requires a string value", "the flag --help has two meanings"} {
+	for _, want := range []string{`"help" is reserved`, "the flag --help has two meanings"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Build() = %v, missing %q", err, want)
 		}

@@ -3,6 +3,7 @@ package cron
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"strconv"
 	"strings"
 	"time"
@@ -261,23 +262,34 @@ func (s *Schedule) Next(after time.Time) time.Time {
 			continue
 		}
 		hour, min, _ := t.Clock()
-		if s.hours&(1<<hour) == 0 {
-			cand := t.Add(time.Duration(60-min) * time.Minute)
-			_, offT := t.Zone()
-			_, offC := cand.Zone()
-			if offT == offC && cand.Hour() == (hour+1)%24 && cand.Minute() == 0 {
-				t = cand
-			} else {
-				t = t.Add(time.Minute)
-			}
-			continue
-		}
-		if s.minutes&(1<<min) != 0 {
+		step := s.minutesUntilMatch(hour, min)
+		if step == 0 {
 			return t
 		}
-		t = t.Add(time.Minute)
+		next := t.Add(time.Duration(step) * time.Minute)
+		// Wall-clock jumps are safe only within one UTC offset. Recheck the
+		// clock at the transition so repeated and skipped hours are observed.
+		if _, end := t.ZoneBounds(); end.After(t) && !end.After(next) {
+			next = end
+			if sec := next.Second(); sec != 0 {
+				next = next.Add(time.Duration(60-sec) * time.Second)
+			}
+		}
+		t = next
 	}
 	return time.Time{}
+}
+
+// minutesUntilMatch stops at midnight so Next can check the new date.
+func (s *Schedule) minutesUntilMatch(hour, min int) int {
+	if remaining := s.minutes >> min; s.hours&(1<<hour) != 0 && remaining != 0 {
+		return bits.TrailingZeros64(remaining)
+	}
+	later := s.hours >> (hour + 1)
+	if later == 0 {
+		return (24-hour)*60 - min
+	}
+	return (1+bits.TrailingZeros32(later))*60 - min + bits.TrailingZeros64(s.minutes)
 }
 
 func (s *Schedule) matchDay(day, weekday int) bool {

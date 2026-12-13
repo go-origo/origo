@@ -122,11 +122,34 @@ func validID(id jsontext.Value) bool {
 
 func isNotification(req request) bool { return len(bytes.TrimSpace(req.ID)) == 0 }
 
-func encode(id jsontext.Value, result jsontext.Value, e *rpcError) []byte {
+func responseID(id jsontext.Value) jsontext.Value {
 	if len(bytes.TrimSpace(id)) == 0 || !validID(id) {
-		id = jsontext.Value("null")
+		return jsontext.Value("null")
 	}
-	b, err := channel.MarshalJSON(response{Version: "2.0", ID: id, Result: result, Error: e})
+	return id
+}
+
+// cachedList holds immutable JSON produced by channel.MarshalJSON at build time.
+// Only the request ID needs encoding when serving a discovery response.
+type cachedList []byte
+
+func (list cachedList) reply(id jsontext.Value) []byte {
+	id = responseID(id)
+	const prefix = `{"jsonrpc":"2.0","id":`
+	const result = `,"result":`
+	b := make([]byte, 0, len(prefix)+len(id)+len(result)+len(list)+1)
+	b = append(b, prefix...)
+	b, err := jsontext.AppendFormat(b, id, channel.JSONOptions())
+	if err != nil {
+		return encode(nil, nil, &rpcError{-32603, "internal error"})
+	}
+	b = append(b, result...)
+	b = append(b, list...)
+	return append(b, '}')
+}
+
+func encode(id jsontext.Value, result jsontext.Value, e *rpcError) []byte {
+	b, err := channel.MarshalJSON(response{Version: "2.0", ID: responseID(id), Result: result, Error: e})
 	if err != nil { // only a bad result can fail: say so instead of staying silent
 		b, _ = channel.MarshalJSON(response{Version: "2.0", ID: jsontext.Value("null"), Error: &rpcError{-32603, "internal error"}})
 	}
@@ -169,9 +192,9 @@ func (s *Server) reply(ctx context.Context, req request, header func(string) []s
 		case "tools/list":
 			toolsList := s.list
 			if toolsList == nil {
-				toolsList = jsontext.Value(`{"tools":[]}`)
+				toolsList = cachedList(`{"tools":[]}`)
 			}
-			return encode(req.ID, toolsList, nil), false
+			return toolsList.reply(req.ID), false
 		case "tools/call":
 			res, rerr := s.call(ctx, req.Params, header)
 			if rerr != nil {
@@ -181,9 +204,9 @@ func (s *Server) reply(ctx context.Context, req request, header func(string) []s
 		case "resources/list":
 			resList := s.resourcesList
 			if resList == nil {
-				resList = jsontext.Value(`{"resources":[]}`)
+				resList = cachedList(`{"resources":[]}`)
 			}
-			return encode(req.ID, resList, nil), false
+			return resList.reply(req.ID), false
 		case "resources/read":
 			res, rerr := s.readResource(ctx, req.Params)
 			if rerr != nil {
@@ -193,9 +216,9 @@ func (s *Server) reply(ctx context.Context, req request, header func(string) []s
 		case "prompts/list":
 			prList := s.promptsList
 			if prList == nil {
-				prList = jsontext.Value(`{"prompts":[]}`)
+				prList = cachedList(`{"prompts":[]}`)
 			}
-			return encode(req.ID, prList, nil), false
+			return prList.reply(req.ID), false
 		case "prompts/get":
 			res, rerr := s.getPrompt(ctx, req.Params)
 			if rerr != nil {

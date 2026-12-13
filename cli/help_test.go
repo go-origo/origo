@@ -19,7 +19,7 @@ func TestStyledHelpAndSuggestionRendering(t *testing.T) {
 	}
 	c := New(Config{})
 	app := boot.New(core.App{}, c)
-	app.Set(Confirm, "Proceed?").CLI("todo reset").Doc(core.Doc{
+	app.CLI("todo reset", Confirm("Proceed?")).Doc(core.Doc{
 		Summary:     "Reset todos",
 		Description: "Clears all items when confirmed.",
 	}).Command(func(context.Context, opts) (core.NoOutput, core.NoErrors) {

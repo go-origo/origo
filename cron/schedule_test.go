@@ -248,6 +248,23 @@ func TestScheduleDST(t *testing.T) {
 		}
 	})
 
+	t.Run("historical offset change between minutes", func(t *testing.T) {
+		loc, err := time.LoadLocation("Africa/Monrovia")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sched, err := cron.ParseSchedule("45 0 * * *")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The clock jumped from 23:59:59 to 00:44:30.
+		after := time.Date(1972, 1, 6, 23, 30, 0, 0, loc)
+		want := time.Date(1972, 1, 7, 0, 45, 0, 0, loc)
+		if got := sched.Next(after); !got.Equal(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
 	t.Run("nil schedule is safe", func(t *testing.T) {
 		var nilSched *cron.Schedule
 		if !nilSched.Next(time.Now()).IsZero() || nilSched.String() != "" {
@@ -326,5 +343,43 @@ func TestNextStripsMonotonicClock(t *testing.T) {
 	next := sched.Next(time.Now())
 	if strings.Contains(next.String(), "m=") {
 		t.Fatalf("Next kept the monotonic reading: %s", next)
+	}
+}
+
+func TestNextMatchesMinuteScan(t *testing.T) {
+	for _, tc := range []struct {
+		zone  string
+		year  int
+		month time.Month
+		day   int
+	}{
+		{"America/New_York", 2026, time.March, 8},
+		{"America/New_York", 2026, time.November, 1},
+		{"Australia/Lord_Howe", 2026, time.April, 5},
+		{"Australia/Lord_Howe", 2026, time.October, 4},
+		{"Pacific/Apia", 2011, time.December, 29},
+	} {
+		loc, err := time.LoadLocation(tc.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sched, err := cron.ParseSchedule("5,45 1,2,8,23 * * *")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Date(tc.year, tc.month, tc.day, 0, 0, 0, 0, loc)
+		for after := start; after.Before(start.Add(48 * time.Hour)); after = after.Add(17 * time.Minute) {
+			want := after.Add(time.Minute)
+			for {
+				h, m, _ := want.Clock()
+				if (h == 1 || h == 2 || h == 8 || h == 23) && (m == 5 || m == 45) {
+					break
+				}
+				want = want.Add(time.Minute)
+			}
+			if got := sched.Next(after); !got.Equal(want) {
+				t.Fatalf("%s Next(%v) = %v, minute scan found %v", tc.zone, after, got, want)
+			}
+		}
 	}
 }

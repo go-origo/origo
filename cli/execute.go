@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"reflect"
 	"strings"
 
@@ -63,6 +64,9 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 			}
 			return c.askConfirm(ctx, prompt)
 		}
+	}
+	if cmd.Stream {
+		return true, cmd.RunStream(channel.Key{}, ctx, "cli", req, c.writeItem)
 	}
 	out, err := cmd.Run(channel.Key{}, ctx, "cli", req)
 	if err != nil {
@@ -142,6 +146,18 @@ func (c *CommandLine) writeOutput(cmd *command, out any) error {
 		b = text
 	}
 	_, err = fmt.Fprintln(c.out, string(b))
+	return err
+}
+
+// writeItem prints one stream item as a compact NDJSON line. CLIFormat is not used:
+// a line per item keeps the output parseable while the stream runs.
+func (c *CommandLine) writeItem(item any) error {
+	b, err := channel.MarshalJSON(item)
+	if err != nil {
+		slog.Error("a stream item can't be JSON", "error", err)
+		return core.Internal
+	}
+	_, err = c.out.Write(append(b, '\n'))
 	return err
 }
 

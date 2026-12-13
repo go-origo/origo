@@ -9,14 +9,35 @@
 //	← {"id": 1, "output": {"id": 7, "title": "Milk"}}
 //	← {"id": 2, "error": {"category": "invalid", "code": "invalid_input", "message": "...", "errors": [...]}}
 //
-// The reserved method "$methods" lists every method with its JSON Schemas.
+// A stream command sends any number of items, then its final reply:
+//
+//	→ {"id": 3, "method": "todo.watch", "input": {"list_id": 1}}
+//	← {"id": 3, "item": {"id": 7, "title": "Milk"}}
+//	← {"id": 3, "item": {"id": 8, "title": "Eggs"}}
+//	← {"id": 3, "output": null}
+//
+// A failure after some items ends the stream with {"id": 3, "error": {...}} instead. A stream
+// holds one MaxInFlight slot until it ends.
+//
+// The reserved method "$methods" lists every method with its JSON Schemas; a stream has
+// "stream": true and its outputSchema describes one item. The reserved method "$cancel"
+// cancels the context of a running call, stream or not, by the id it was sent with ("1" and
+// 1 are different ids):
+//
+//	→ {"id": 4, "method": "$cancel", "input": {"id": 3}}
+//	← {"id": 4, "output": null}
+//
+// $cancel replies null even when no call with that id is running, since the call may have
+// just finished; the canceled call still sends its own final reply. While a call with an id
+// is running, another call with the same id is refused with "duplicate_id".
 //
 // Inputs tagged ws:"header=..." or ws:"cookie=..." are read from the handshake request, so
 // browsers can authenticate with a cookie.
 //
 // When mounted on the web channel, shutdown drains: connections refuse new calls with
-// "shutting_down", let running ones finish, then close with 1001. Calls still running when
-// web's ShutdownTimeout expires see their context canceled.
+// "shutting_down", let running ones finish, then close with 1001. Streams see their context
+// canceled as soon as the drain starts; other calls still running when web's ShutdownTimeout
+// expires see theirs canceled.
 package ws
 
 import (
@@ -45,29 +66,40 @@ const NoTimeout time.Duration = -1
 // Path follows the rule shared by web, ws, and mcp: "" selects the default route and "-"
 // mounts no route.
 type Config struct {
-	AllowedHosts    []string      // exact HTTP Host values beyond loopback, including port when present
-	DisableMethods  bool          // disables the reserved $methods discovery call
-	Path            string        // route on the web server; default "/ws", "-" mounts nothing
-	AllowedOrigins  []string      // additional permitted HTTP origins
-	MaxMessageBytes int64         // default 1 MiB, across fragments; negative is rejected
-	MaxInFlight     int           // concurrent calls per connection; default 16, negative is rejected
-	IdleTimeout     time.Duration // closes a silent connection; default 60s, pings every half; NoTimeout disables both, other negatives are rejected
-	WriteTimeout    time.Duration // default 10s; NoTimeout disables it, other negatives are rejected
-	Subprotocols    []string      // accepted Sec-WebSocket-Protocol values, most preferred first
-	Compression     bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
+	AllowedHosts     []string      // exact HTTP Host values beyond loopback, including port when present
+	DisableMethods   bool          // disables the reserved $methods and $topics discovery calls
+	Path             string        // route on the web server; default "/ws", "-" mounts nothing
+	AllowedOrigins   []string      // additional permitted HTTP origins
+	MaxMessageBytes  int64         // default 1 MiB, across fragments; negative is rejected
+	MaxInFlight      int           // concurrent calls per connection; default 16, negative is rejected
+	IdleTimeout      time.Duration // closes a silent connection; default 60s, pings every half; NoTimeout disables both, other negatives are rejected
+	WriteTimeout     time.Duration // default 10s; NoTimeout disables it, other negatives are rejected
+	Subprotocols     []string      // accepted Sec-WebSocket-Protocol values, most preferred first
+	Compression      bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
+	MaxPending       int           // outbound push queue size per connection; default 64, negative is rejected
+	MaxSubscriptions int           // concurrent subscriptions per connection; default 32, negative is rejected
 }
 
-// methodsMethod lists the methods. Addresses can't contain '$', so it never shadows a command.
-const methodsMethod = "$methods"
+// Reserved methods. Addresses can't contain '$', so they never shadow a command.
+const (
+	methodsMethod     = "$methods"
+	cancelMethod      = "$cancel"
+	topicsMethod      = "$topics"
+	subscribeMethod   = "$subscribe"
+	unsubscribeMethod = "$unsubscribe"
+)
 
 // Server is the WebSocket channel. origo.New and origo.Run build it from origo.Config.WS.
 type Server struct {
-	attached  atomic.Bool
-	cfg       Config
-	methods   map[string]*method
-	list      []byte // the $methods output, encoded once in Attach
-	drain     chan struct{}
-	drainOnce sync.Once
+	attached   atomic.Bool
+	cfg        Config
+	broker     core.Broker
+	methods    map[string]*method
+	list       []byte // the $methods output, encoded once in Attach
+	topics     map[string]*topicSub
+	topicsList []byte // the $topics output, encoded once in Attach
+	drain      chan struct{}
+	drainOnce  sync.Once
 }
 
 type method struct {
@@ -92,6 +124,12 @@ func New(cfg Config) *Server {
 	if cfg.WriteTimeout == 0 {
 		cfg.WriteTimeout = 10 * time.Second
 	}
+	if cfg.MaxPending == 0 {
+		cfg.MaxPending = 64
+	}
+	if cfg.MaxSubscriptions == 0 {
+		cfg.MaxSubscriptions = 32
+	}
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	cfg.Subprotocols = slices.Clone(cfg.Subprotocols)
@@ -111,6 +149,12 @@ func (c *Config) validate() error {
 	}
 	if c.WriteTimeout < 0 && c.WriteTimeout != NoTimeout {
 		errs = append(errs, errors.New("ws: WriteTimeout must be nonnegative or ws.NoTimeout"))
+	}
+	if c.MaxPending < 0 {
+		errs = append(errs, errors.New("ws: MaxPending must be nonnegative"))
+	}
+	if c.MaxSubscriptions < 0 {
+		errs = append(errs, errors.New("ws: MaxSubscriptions must be nonnegative"))
 	}
 	return errors.Join(errs...)
 }
@@ -164,6 +208,7 @@ type methodInfo struct {
 	Description  string       `json:"description,omitzero"`
 	InputSchema  *core.Schema `json:"inputSchema"`
 	OutputSchema *core.Schema `json:"outputSchema,omitzero"`
+	Stream       bool         `json:"stream,omitzero"`
 }
 
 // Attach plans every method. The core calls it once, at the end of Build.
@@ -185,6 +230,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return errors.New("ws: channel already attached")
 	}
 	s.methods = map[string]*method{}
+	s.topics = map[string]*topicSub{}
 	infos := []methodInfo{}
 	var errs []error
 	for _, cmd := range b.Commands {
@@ -208,7 +254,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			continue
 		}
 		in := b.Schemas("#/$defs/")
-		info := methodInfo{Method: name, Summary: cmd.Doc.Summary, Description: cmd.Doc.Description, InputSchema: in.Object(fields)}
+		info := methodInfo{Method: name, Summary: cmd.Doc.Summary, Description: cmd.Doc.Description, InputSchema: in.Object(fields), Stream: cmd.Stream}
 		if defs := in.Named(); len(defs) > 0 {
 			info.InputSchema.Defs = defs
 		}
@@ -221,6 +267,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			info.OutputSchema = &schema
 		}
 		infos = append(infos, info)
+	}
+	if err := s.attachTopics(b); err != nil {
+		errs = append(errs, err)
 	}
 	if s.cfg.DisableMethods {
 		return errors.Join(errs...)

@@ -51,13 +51,13 @@ func listTools(t *testing.T, register func(*core.App)) map[string]json.RawMessag
 func TestToolAnnotations(t *testing.T) {
 	got := listTools(t, func(app *core.App) {
 		app.MCP("plain").Command(noopTool)
-		app.MCP("read").Set(mcp.Annotations, mcp.ToolAnnotations{Title: "Read things", ReadOnlyHint: new(true)}).Command(noopTool)
-		app.MCP("update").Set(mcp.Annotations, mcp.ToolAnnotations{
+		app.MCP("read", mcp.Annotations(mcp.ToolAnnotations{Title: "Read things", ReadOnlyHint: new(true)})).Command(noopTool)
+		app.MCP("update", mcp.Annotations(mcp.ToolAnnotations{
 			DestructiveHint: new(false), IdempotentHint: new(true), OpenWorldHint: new(false),
-		}).Command(noopTool)
-		admin := app.MCP("admin").Set(mcp.Annotations, mcp.ToolAnnotations{OpenWorldHint: new(false)}).Branch()
+		})).Command(noopTool)
+		admin := app.MCP("admin", mcp.Annotations(mcp.ToolAnnotations{OpenWorldHint: new(false)})).Branch()
 		admin.MCP("purge").Command(noopTool)
-		admin.MCP("stats").Set(mcp.Annotations, mcp.ToolAnnotations{ReadOnlyHint: new(true)}).Command(noopTool)
+		admin.MCP("stats", mcp.Annotations(mcp.ToolAnnotations{ReadOnlyHint: new(true)})).Command(noopTool)
 	})
 	for name, want := range map[string]string{
 		"plain":       ``,
@@ -78,15 +78,13 @@ func TestToolAnnotations(t *testing.T) {
 }
 
 func TestToolAnnotationsRejectedAtBuild(t *testing.T) {
-	for name, value := range map[string]any{
-		"wrong type":            map[string]bool{"readOnlyHint": true},
-		"pointer":               &mcp.ToolAnnotations{ReadOnlyHint: new(true)},
-		"empty":                 mcp.ToolAnnotations{},
-		"read-only destructive": mcp.ToolAnnotations{ReadOnlyHint: new(true), DestructiveHint: new(true)},
+	for name, value := range map[string]mcp.ToolAnnotations{
+		"empty":                 {},
+		"read-only destructive": {ReadOnlyHint: new(true), DestructiveHint: new(true)},
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := boot.New(core.App{}, mcp.New(mcp.Config{}))
-			app.MCP("x").Set(mcp.Annotations, value).Command(noopTool)
+			app.MCP("x", mcp.Annotations(value)).Command(noopTool)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), "mcp.Annotations") {
 				t.Fatalf("err = %v", err)
 			}
