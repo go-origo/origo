@@ -39,19 +39,7 @@ func decodeValue(dst reflect.Value, src protoreflect.Value, plan *valuePlan, dep
 	}
 	switch {
 	case plan.key != nil:
-		m := src.Map()
-		dst.Set(reflect.MakeMapWithSize(dst.Type(), m.Len()))
-		for k, v := range m.Range {
-			key := reflect.New(dst.Type().Key()).Elem()
-			elem := reflect.New(dst.Type().Elem()).Elem()
-			if err := decodeValue(key, k.Value(), plan.key, depth, allowUnknown); err != nil {
-				return err
-			}
-			if err := decodeValue(elem, v, plan.elem, depth, allowUnknown); err != nil {
-				return err
-			}
-			dst.SetMapIndex(key, elem)
-		}
+		return decodeMap(dst, src.Map(), plan, depth, allowUnknown)
 	case plan.elem != nil:
 		l := src.List()
 		dst.Set(reflect.MakeSlice(dst.Type(), l.Len(), l.Len()))
@@ -66,6 +54,23 @@ func decodeValue(dst reflect.Value, src protoreflect.Value, plan *valuePlan, dep
 	return nil
 }
 
+// Keep the range callback and its escaping error state off the scalar path.
+func decodeMap(dst reflect.Value, m protoreflect.Map, plan *valuePlan, depth int, allowUnknown bool) error {
+	dst.Set(reflect.MakeMapWithSize(dst.Type(), m.Len()))
+	for k, v := range m.Range {
+		key := reflect.New(dst.Type().Key()).Elem()
+		elem := reflect.New(dst.Type().Elem()).Elem()
+		if err := decodeValue(key, k.Value(), plan.key, depth, allowUnknown); err != nil {
+			return err
+		}
+		if err := decodeValue(elem, v, plan.elem, depth, allowUnknown); err != nil {
+			return err
+		}
+		dst.SetMapIndex(key, elem)
+	}
+	return nil
+}
+
 func decodeSingular(dst reflect.Value, src protoreflect.Value, plan *valuePlan, depth int, allowUnknown bool) error {
 	switch plan.kind {
 	case protoreflect.MessageKind:
@@ -76,19 +81,19 @@ func decodeSingular(dst reflect.Value, src protoreflect.Value, plan *valuePlan, 
 		if !allowUnknown && len(msg.GetUnknown()) != 0 {
 			return fmt.Errorf("unknown protobuf fields")
 		}
-		fields := msg.Descriptor().Fields()
-		seconds, nanos := msg.Get(fields.ByNumber(1)).Int(), int32(msg.Get(fields.ByNumber(2)).Int()) //nolint:gosec // G115: protobuf nanos field is int32
+		seconds, nanos := msg.Get(plan.seconds).Int(), int32(msg.Get(plan.nanos).Int()) //nolint:gosec // G115: protobuf nanos field is int32
+		// CheckValid retains its receiver for diagnostics. Only allocate it on failure.
 		if plan.wellKnown == timestampName {
 			t := &timestamppb.Timestamp{Seconds: seconds, Nanos: nanos}
-			if err := t.CheckValid(); err != nil {
-				return err
+			if !t.IsValid() {
+				return (&timestamppb.Timestamp{Seconds: seconds, Nanos: nanos}).CheckValid()
 			}
 			dst.Set(reflect.ValueOf(t.AsTime()))
 			return nil
 		}
 		d := &durationpb.Duration{Seconds: seconds, Nanos: nanos}
-		if err := d.CheckValid(); err != nil {
-			return err
+		if !d.IsValid() {
+			return (&durationpb.Duration{Seconds: seconds, Nanos: nanos}).CheckValid()
 		}
 		value := d.AsDuration()
 		if int64(value/time.Second) != seconds || value%time.Second != time.Duration(nanos) {

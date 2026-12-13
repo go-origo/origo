@@ -46,12 +46,13 @@ type fieldPlan struct {
 }
 
 type valuePlan struct {
-	typ       reflect.Type
-	kind      protoreflect.Kind
-	wellKnown string
-	message   *messagePlan
-	elem, key *valuePlan
-	pointer   bool
+	typ            reflect.Type
+	kind           protoreflect.Kind
+	wellKnown      string
+	seconds, nanos protoreflect.FieldDescriptor
+	message        *messagePlan
+	elem, key      *valuePlan
+	pointer        bool
 }
 
 type messagePlan struct {
@@ -78,6 +79,9 @@ func (m *messagePlan) bind(desc protoreflect.MessageDescriptor) {
 		}
 		if v.message != nil {
 			v.message.bind(fd.Message())
+		} else if v.wellKnown != "" {
+			fields := fd.Message().Fields()
+			v.seconds, v.nanos = fields.ByNumber(1), fields.ByNumber(2)
 		}
 	}
 }

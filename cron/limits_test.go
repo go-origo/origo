@@ -37,3 +37,11 @@ func TestAttachRejectsSubMillisecondInterval(t *testing.T) {
 		t.Fatalf("Build() = %v, want minimum interval error", err)
 	}
 }
+
+func TestAttachRejectsStream(t *testing.T) {
+	app := boot.New(core.App{}, New(Config{}))
+	app.Cron("@every 1m").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })
+	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "cron can't run a stream command") {
+		t.Fatalf("Build() = %v, want stream rejection", err)
+	}
+}

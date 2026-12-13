@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -189,4 +190,30 @@ func FuzzWireDecode(f *testing.F) {
 			t.Fatalf("strict accepted bytes that permissive rejected: %v", permissiveErr)
 		}
 	})
+}
+
+func TestWellKnownFieldValidation(t *testing.T) {
+	m := conversionMethod(t, false)
+	for _, tc := range []struct {
+		field   string
+		seconds int64
+		nanos   int32
+		want    string
+	}{
+		{"delay", 1, -1, "different signs"},
+		{"delay", 10_000_000_000, 0, "overflows time.Duration"},
+		{"when", 0, -1, "out-of-range nanos"},
+		{"when", 253402300800, 0, "after 9999"},
+	} {
+		f := m.fields[tc.field]
+		msg := dynamicpb.NewMessage(f.fd.Message())
+		fields := msg.Descriptor().Fields()
+		msg.Set(fields.ByNumber(1), protoreflect.ValueOfInt64(tc.seconds))
+		msg.Set(fields.ByNumber(2), protoreflect.ValueOfInt32(tc.nanos))
+		dst := reflect.New(f.value.typ).Elem()
+		err := decodeValue(dst, protoreflect.ValueOfMessage(msg), f.value, 0, false)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s (%d, %d): got %v, want %q", tc.field, tc.seconds, tc.nanos, err, tc.want)
+		}
+	}
 }

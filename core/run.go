@@ -96,10 +96,12 @@ func (c *Core[S]) Exec(ctx context.Context, args ...string) error {
 		}
 		return errors.New("origo: nothing to serve: use a command, or add an HTTP channel (origo.Config.HTTP or web.New)")
 	case 1:
+		c.n.stopping.Store(&ctx)
 		return servers[0].Serve(k, ctx)
 	default:
 		serveCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
+		c.n.stopping.Store(&serveCtx)
 		var (
 			mu            sync.Mutex
 			siblingFailed bool
