@@ -104,6 +104,22 @@ func testChainForwarders(t *testing.T, useCore bool) {
 	forwarding(useCore, raw.Handler, raw.Ext.Handler)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
+	subApp := New(App{}, &testChannel{name: "ws"})
+	ev := Event[NoInput]("todo.created")
+	subChain := subApp.WS("todo.created")
+	forwarding(useCore, subChain.Subscribe[NoInput, NoOutput, list0], subChain.Ext.Subscribe[NoInput, NoOutput, list0])(
+		ev,
+		func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil },
+	)
+	onChain := forwarding(useCore, subApp.On, subApp.Ext.On)(ev)
+	onChain.Command(func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	requireBuild(t, subApp)
+	if len(subApp.n.subs) != 1 || subApp.n.subs[0].Event != "todo.created" {
+		t.Fatalf("subscriptions = %+v", subApp.n.subs)
+	}
+	if forwarding(useCore, subApp.Events, subApp.Ext.Events)() != subApp.n.shared.events {
+		t.Fatal("Events() forwarder returned different pointer")
+	}
 	requireBuild(t, app)
 	if got, err := cmd.Call(t.Context(), NoInput{}); err != nil || got != 7 {
 		t.Fatalf("Call = %v, %v", got, err)

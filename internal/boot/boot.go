@@ -10,12 +10,17 @@ import (
 // New configures an app and its channels. S must be a struct that embeds
 // core.Core[S] by value. For a non-struct S, New returns nil.
 func New[S any](app S, channels ...core.Channel) *S {
+	return NewWithEvents(app, nil, channels...)
+}
+
+// NewWithEvents binds a fresh dispatcher to the app before route registration.
+func NewWithEvents[S any](app S, events *core.Events, channels ...core.Channel) *S {
 	chs := make([]any, len(channels))
 	for i, ch := range channels {
 		chs[i] = ch
 	}
 	self := &app
-	if !channel.NewApp(self, chs) {
+	if !channel.NewApp(self, chs, events) {
 		return nil
 	}
 	return self

@@ -28,6 +28,12 @@ func (c *Core[S]) WS(name string) *S { return c.Ext.WS(name) }
 // GRPC sets the gRPC method or service prefix.
 func (c *Core[S]) GRPC(method string) *S { return c.Ext.GRPC(method) }
 
+// On attaches the chain to a domain event so its Command runs as an in-process listener.
+func (c *Core[S]) On(event EventSpec) *S { return c.Ext.On(event) }
+
+// Events returns the app's event dispatcher.
+func (c *Core[S]) Events() *Events { return c.Ext.Events() }
+
 // Doc describes the command.
 func (c *Core[S]) Doc(d Doc) *S { return c.Ext.Doc(d) }
 
@@ -90,6 +96,11 @@ func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, R
 
 // Handler closes the chain with a raw net/http handler on HTTP.
 func (c *Core[S]) Handler(h http.Handler) { c.Ext.Handler(h) }
+
+// Subscribe closes the chain with a client subscription to event authorized by f.
+func (c *Core[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context.Context, I) (O, Result[L])) {
+	c.Ext.Subscribe(event, f)
+}
 
 // Resolver registers a function for an ext field.
 func (c *Core[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {

@@ -1,6 +1,6 @@
 # Go 1.27 `Result[L]` Interface-Identity Reproducer
 
-Standalone minimal reproducer for the Go 1.27.4 compiler bug documented in [ADR-008](../../ARCHITECTURE_DECISIONS.md#adr-008-go-127-resultl-interface-conversion-workaround).
+Standalone minimal reproducer for the Go 1.27.4 compiler bug affecting the conversion of `Result[L]` to `error`.
 
 ## Background
 
