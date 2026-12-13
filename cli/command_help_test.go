@@ -238,8 +238,7 @@ type sliceKindsIn struct {
 func TestPlainSingleHelpSections(t *testing.T) {
 	buf := &bytes.Buffer{}
 	app := boot.New(core.App{}, cli.New(cli.Config{Out: buf, In: strings.NewReader("")}))
-	app.CLI("db reset").Doc(core.Doc{Summary: "Reset database", Description: "Drops every table."}).
-		Set(cli.Confirm, "Reset?").
+	app.CLI("db reset", cli.Confirm("Reset?")).Doc(core.Doc{Summary: "Reset database", Description: "Drops every table."}).
 		Command(func(context.Context, createIn) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})

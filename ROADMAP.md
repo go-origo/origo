@@ -4,6 +4,13 @@ Status of **`origo` v0.x**.
 
 ## Planned
 
+### Todo
+
+Ordered by implementation effort, quickest first.
+
+- [ ] **Broadcasting phase 2** ([#44](https://github.com/go-origo/origo/issues/44)) — Official Redis Pub/Sub adapter, reconnect and resubscribe, namespace isolation and two-instance integration tests.
+- [ ] **Broadcasting phase 3** ([#44](https://github.com/go-origo/origo/issues/44)) — PostgreSQL LISTEN/NOTIFY for live updates, after-commit dispatch and durable queued listeners with the database and queue modules.
+
 ### Needs design
 
 - **Rate limiting**: Transport-agnostic middleware returning `CategoryLimited`, keyed by a resolver and backed by an in-memory stdlib token bucket. Likely ships as the memory driver of the `origo/cache` rate limiter instead of a separate core feature.

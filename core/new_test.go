@@ -10,7 +10,7 @@ func New[S any](app S, channels ...Channel) *S {
 		chs[i] = ch
 	}
 	self := &app
-	if !channel.NewApp(self, chs) {
+	if !channel.NewApp(self, chs, nil) {
 		return nil
 	}
 	return self

@@ -44,31 +44,10 @@ func parseRequest(msg []byte) (request, error) {
 }
 
 func (s *Server) request(r *http.Request, m *method, req request) channel.Request {
-	in := bytes.TrimSpace(req.Input)
-	if bytes.Equal(in, []byte("null")) {
-		in = nil
-	}
-	var body struct {
-		read func(string) (channel.Raw, bool, error)
-		err  error
-	}
+	read, checkEmpty := core.JSONRequest(channel.Key{}, req.Input, m.fieldSet)
 	return channel.Request{
-		Read: func(field string) (channel.Raw, bool, error) {
-			if body.read == nil && body.err == nil {
-				body.read, body.err = core.ReadJSONSet(channel.Key{}, in, m.fieldSet)
-			}
-			if body.err != nil {
-				return channel.Raw{}, false, body.err
-			}
-			return body.read(field)
-		},
-		CheckEmpty: func() error {
-			if body.read != nil || body.err != nil {
-				return body.err
-			}
-			_, err := core.ReadJSONSet(channel.Key{}, in, nil)
-			return err
-		},
+		Read:       read,
+		CheckEmpty: checkEmpty,
 		Outside: func(kind, name string) ([]string, bool) {
 			var v []string
 			switch kind {

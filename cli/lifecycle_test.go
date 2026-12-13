@@ -243,17 +243,17 @@ func TestCLIConfirmStaticNoInputAndBranch(t *testing.T) {
 			Out: &bytes.Buffer{},
 			Err: errOut,
 		}))
-		app.CLI("db reset").Set(cli.Confirm, "Reset the entire database?").
+		app.CLI("db reset", cli.Confirm("Reset the entire database?")).
 			Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				ran = true
 				return core.NoOutput{}, nil
 			})
-		danger := app.CLI("danger").Set(cli.Confirm, "Proceed with dangerous action?").Branch()
+		danger := app.CLI("danger", cli.Confirm("Proceed with dangerous action?")).Branch()
 		danger.CLI("nuke").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			ran = true
 			return core.NoOutput{}, nil
 		})
-		danger.CLI("safe").Set(cli.Confirm, "").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		danger.CLI("safe", cli.Confirm("")).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			ran = true
 			return core.NoOutput{}, nil
 		})
@@ -299,8 +299,7 @@ func TestCLIYesFlagParsingAndHelp(t *testing.T) {
 			Out: out,
 			Err: &bytes.Buffer{},
 		}))
-		app.CLI("db reset").Doc(core.Doc{Summary: "Reset database"}).
-			Set(cli.Confirm, "Reset?").
+		app.CLI("db reset", cli.Confirm("Reset?")).Doc(core.Doc{Summary: "Reset database"}).
 			Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				ran = true
 				return core.NoOutput{}, nil
@@ -333,7 +332,7 @@ func TestCLIYesFlagParsingAndHelp(t *testing.T) {
 			Out: &bytes.Buffer{},
 			Err: &bytes.Buffer{},
 		}))
-		app.CLI("db reset").Set(cli.Confirm, "Reset?").
+		app.CLI("db reset", cli.Confirm("Reset?")).
 			Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
 			})
@@ -410,7 +409,7 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 		{
 			name: "json yes with static cli.Confirm",
 			reg: func(a *core.App) {
-				a.CLI("boom").Set(cli.Confirm, "Confirm?").
+				a.CLI("boom", cli.Confirm("Confirm?")).
 					Command(func(_ context.Context, _ struct {
 						Yes bool `json:"yes"`
 					}) (core.NoOutput, core.NoErrors) {
@@ -423,7 +422,7 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 			reg: func(a *core.App) {
 				a.With(func(ctx context.Context, _ yesMiddlewareIn, next core.Next) core.NoErrors {
 					return next(ctx)
-				}).CLI("boom").Set(cli.Confirm, "Confirm?").
+				}).CLI("boom", cli.Confirm("Confirm?")).
 					Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 						return core.NoOutput{}, nil
 					})
@@ -439,18 +438,6 @@ func TestCLIYesCollisionRejectedAtBuild(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("non-string cli.Confirm rejected at Build", func(t *testing.T) {
-		app := boot.New(core.App{}, cli.New(cli.Config{Out: &bytes.Buffer{}}))
-		app.CLI("bad").Set(cli.Confirm, 42).
-			Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
-				return core.NoOutput{}, nil
-			})
-		err := app.Build()
-		if err == nil || !strings.Contains(err.Error(), "cli.Confirm requires a string value") {
-			t.Fatalf("Build err = %v, want non-string cli.Confirm error", err)
-		}
-	})
 
 	t.Run("json yes allowed when command does not confirm", func(t *testing.T) {
 		out := &bytes.Buffer{}
@@ -475,7 +462,7 @@ func TestCLIConfirmHonorsContext(t *testing.T) {
 	errOut := &bytes.Buffer{}
 	ran := false
 	app := boot.New(core.App{}, cli.New(cli.Config{In: pr, Out: &bytes.Buffer{}, Err: errOut}))
-	app.CLI("db reset").Set(cli.Confirm, "Reset?").
+	app.CLI("db reset", cli.Confirm("Reset?")).
 		Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			ran = true
 			return core.NoOutput{}, nil
