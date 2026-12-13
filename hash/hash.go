@@ -8,8 +8,8 @@
 //	ok, err := hash.Check(ctx, in.Password, user.PasswordHash)
 //
 // Passwords use argon2id by default, or bcrypt. The defaults are strong (RFC 9106
-// argon2id with 64 MiB, bcrypt cost 12), and New rejects settings below the OWASP
-// minimums, so a typo in .env can't weaken stored hashes. Check accepts both formats, and
+// argon2id with 64 MiB, bcrypt cost 12). Any value the algorithm supports is accepted,
+// so tests can use cheap settings; New only rejects values it can't run. Check accepts both formats, and
 // NeedsRehash reports hashes made with another driver or other parameters, so
 // stored hashes can be upgraded at the next successful login.
 //
@@ -60,9 +60,9 @@ type Config struct {
 
 // Argon2Config holds the argon2id cost parameters.
 type Argon2Config struct {
-	// Memory in KiB, at least 19456 (HASH_ARGON2_MEMORY).
+	// Memory in KiB, at least 8 per thread, at most 4 GiB (HASH_ARGON2_MEMORY).
 	Memory int
-	// Time is the number of passes, at least 2 (HASH_ARGON2_TIME).
+	// Time is the number of passes, at least 1 (HASH_ARGON2_TIME).
 	Time int
 	// Threads is the parallelism, 1 to 255 (HASH_ARGON2_THREADS).
 	Threads int
@@ -70,16 +70,9 @@ type Argon2Config struct {
 
 // BcryptConfig holds the bcrypt cost parameter.
 type BcryptConfig struct {
-	// Cost is the work factor, 10 to 31 (HASH_BCRYPT_COST).
+	// Cost is the work factor, 4 to 31 (HASH_BCRYPT_COST).
 	Cost int
 }
-
-// Minimums from the OWASP Password Storage Cheat Sheet.
-const (
-	minArgon2Memory = 19 * 1024
-	minArgon2Time   = 2
-	minBcryptCost   = 10
-)
 
 // ErrNoKey is returned by Encrypt and Decrypt when HASH_KEY is not set.
 var ErrNoKey = errors.New("hash: HASH_KEY is not set")
@@ -173,18 +166,18 @@ func newHasher(cfg Config) (*hasher, error) {
 	if cfg.Driver != Argon2id && cfg.Driver != Bcrypt {
 		errs = append(errs, fmt.Errorf("HASH_DRIVER is %q: use argon2id or bcrypt", cfg.Driver))
 	}
-	if c := cfg.Bcrypt.Cost; c < minBcryptCost || c > bcrypt.MaxCost {
-		errs = append(errs, fmt.Errorf("HASH_BCRYPT_COST is %d: use %d to %d", c, minBcryptCost, bcrypt.MaxCost))
+	if c := cfg.Bcrypt.Cost; c < bcrypt.MinCost || c > bcrypt.MaxCost {
+		errs = append(errs, fmt.Errorf("HASH_BCRYPT_COST is %d: use %d to %d", c, bcrypt.MinCost, bcrypt.MaxCost))
 	}
 	a := cfg.Argon2
 	if a.Threads < 1 || a.Threads > 255 {
 		errs = append(errs, fmt.Errorf("HASH_ARGON2_THREADS is %d: use 1 to 255", a.Threads))
 	}
-	if a.Time < minArgon2Time || int64(a.Time) > 1<<32-1 {
-		errs = append(errs, fmt.Errorf("HASH_ARGON2_TIME is %d: use at least %d", a.Time, minArgon2Time))
+	if a.Time < 1 || int64(a.Time) > 1<<32-1 {
+		errs = append(errs, fmt.Errorf("HASH_ARGON2_TIME is %d: use at least 1", a.Time))
 	}
-	if a.Memory < minArgon2Memory || a.Memory > maxArgon2Memory {
-		errs = append(errs, fmt.Errorf("HASH_ARGON2_MEMORY is %d KiB: use %d to %d", a.Memory, minArgon2Memory, maxArgon2Memory))
+	if minMemory := 8 * max(a.Threads, 1); a.Memory < minMemory || a.Memory > maxArgon2Memory {
+		errs = append(errs, fmt.Errorf("HASH_ARGON2_MEMORY is %d KiB: use %d to %d", a.Memory, minMemory, maxArgon2Memory))
 	}
 	h := &hasher{cfg: cfg}
 	if cfg.Key != "" {

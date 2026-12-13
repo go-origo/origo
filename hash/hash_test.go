@@ -14,7 +14,7 @@ import (
 )
 
 // fast is the cheapest configuration New accepts.
-var fast = map[string]string{"HASH_ARGON2_MEMORY": "19456", "HASH_ARGON2_TIME": "2", "HASH_ARGON2_THREADS": "1", "HASH_BCRYPT_COST": "10"}
+var fast = map[string]string{"HASH_ARGON2_MEMORY": "8", "HASH_ARGON2_TIME": "1", "HASH_ARGON2_THREADS": "1", "HASH_BCRYPT_COST": "4"}
 
 func newKey(t *testing.T) string {
 	t.Helper()
@@ -168,10 +168,11 @@ func TestEncryptWithKeyRotation(t *testing.T) {
 func TestBadConfigFailsAtStartup(t *testing.T) {
 	for name, env := range map[string]map[string]string{
 		"driver":         {"HASH_DRIVER": "md5"},
-		"bcrypt cost":    {"HASH_BCRYPT_COST": "9"},
-		"argon2 time":    {"HASH_ARGON2_TIME": "1"},
+		"bcrypt cost":    {"HASH_BCRYPT_COST": "3"},
+		"argon2 time":    {"HASH_ARGON2_TIME": "0"},
 		"argon2 threads": {"HASH_ARGON2_THREADS": "0"},
-		"argon2 memory":  {"HASH_ARGON2_MEMORY": "19455"},
+		"argon2 memory":  {"HASH_ARGON2_MEMORY": "7"},
+		"memory/thread":  {"HASH_ARGON2_THREADS": "4", "HASH_ARGON2_MEMORY": "31"},
 		"short key":      {"HASH_KEY": base64.StdEncoding.EncodeToString([]byte("short"))},
 		"bad base64 key": {"HASH_KEY": "not base64!"},
 		"previous alone": {"HASH_PREVIOUS_KEYS": newKey(t)},
