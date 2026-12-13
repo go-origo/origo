@@ -87,8 +87,7 @@ func Register(a *app.App, todo *todos.Service) Queue {
 	})
 
 	admin := v1.HTTP("/admin").CLI("admin").MCP("admin").WithRole("admin").Branch()
-	admin.Set(cli.Confirm, "Delete all todos?").
-		HTTP("DELETE /todos").CLI("delete-all").MCP("delete_all").
+	admin.HTTP("DELETE /todos").CLI("delete-all", cli.Confirm("Delete all todos?")).MCP("delete_all").
 		Doc(core.Doc{Summary: "Delete all todos"}).
 		Command(todo.DeleteAll)
 	admin.HTTP("POST /sweep").CLI("sweep").MCP("sweep").

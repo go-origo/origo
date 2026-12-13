@@ -41,33 +41,10 @@ func parseRequest(msg []byte) (request, error) {
 }
 
 func (s *Server) call(ctx context.Context, r *http.Request, m *method, req request) []byte {
-	in := bytes.TrimSpace(req.Input)
-	if bytes.Equal(in, []byte("null")) {
-		in = nil
-	}
-	var (
-		read     func(string) (channel.Raw, bool, error)
-		readErr  error
-		readOnce bool
-	)
+	read, checkEmpty := core.JSONRequest(channel.Key{}, req.Input, m.fieldSet)
 	out, err := m.cmd.Run(channel.Key{}, ctx, "ws", channel.Request{
-		Read: func(field string) (channel.Raw, bool, error) {
-			if !readOnce {
-				readOnce = true
-				read, readErr = core.ReadJSONSet(channel.Key{}, in, m.fieldSet)
-			}
-			if readErr != nil {
-				return channel.Raw{}, false, readErr
-			}
-			return read(field)
-		},
-		CheckEmpty: func() error {
-			if readOnce {
-				return readErr
-			}
-			_, err := core.ReadJSONSet(channel.Key{}, in, nil)
-			return err
-		},
+		Read:       read,
+		CheckEmpty: checkEmpty,
 		Outside: func(kind, name string) ([]string, bool) {
 			var v []string
 			switch kind {

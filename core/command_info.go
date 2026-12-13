@@ -56,6 +56,12 @@ type Info struct {
 	execAnyPtr func(context.Context, source, *call) (any, error)
 	runAny     func(*runCtx, source, *View) (any, error)
 	rawHTTP    http.Handler
+	eventNames []string
+}
+
+// Events returns the names of events this command listens to via On.
+func (c *Info) Events() []string {
+	return slices.Clone(c.eventNames)
 }
 
 func (c *Info) viewPtr(ch string) (*View, bool) {

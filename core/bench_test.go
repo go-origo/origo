@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -246,5 +247,29 @@ func BenchmarkJSON_EncodeDecode(b *testing.B) {
 		if err := channel.UnmarshalJSON(data, &out); err != nil || out.Job != in.Job {
 			b.Fatalf("round trip = %+v, %v", out, err)
 		}
+	}
+}
+
+func BenchmarkMiddlewareFrames(b *testing.B) {
+	pass := func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+		return next(ctx)
+	}
+	for _, n := range []int{1, 2, 4, 6, 9} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			quietBenchmark(b)
+			app := core.New(core.App{})
+			chain := app
+			for range n {
+				chain = chain.With(pass)
+			}
+			cmd := chain.Command(compileVersion)
+			buildBenchmark(b, app)
+			ctx := b.Context()
+			for b.Loop() {
+				if got, err := cmd.Call(ctx, core.NoInput{}); err != nil || got != "v0.4" {
+					b.Fatalf("Call = %q, %v", got, err)
+				}
+			}
+		})
 	}
 }

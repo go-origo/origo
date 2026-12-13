@@ -57,6 +57,24 @@ func (s *Server) serve(r *http.Request, c *conn) {
 	}
 
 	var wg sync.WaitGroup
+	var subs *connSubs
+	if len(s.topics) > 0 {
+		subs = newConnSubs(s.cfg.MaxPending, cancel, c.stop)
+		wg.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case frame := <-subs.outbound:
+					if c.writeMessage(frame.op, frame.payload) != nil {
+						cancel()
+						c.stop()
+						return
+					}
+				}
+			}
+		})
+	}
 	sem := make(chan struct{}, s.cfg.MaxInFlight)
 	writeMessage := func(op byte, payload []byte) bool {
 		if c.writeMessage(op, payload) != nil {
@@ -86,15 +104,45 @@ loop:
 			}
 			continue
 		}
-		m := s.methods[req.Method]
-		if m == nil {
-			if !writeMessage(op, encodeError(req.ID, errUnknownMethod)) {
+		if req.Method == topicsMethod && !s.cfg.DisableMethods {
+			if !writeMessage(op, reply(req.ID, "output", s.topicsList)) {
 				break
 			}
 			continue
 		}
+		var (
+			m     *method
+			isSub bool
+			isUn  bool
+		)
+		switch req.Method {
+		case subscribeMethod:
+			if subs == nil {
+				if !writeMessage(op, encodeError(req.ID, errUnknownTopic)) {
+					break loop
+				}
+				continue
+			}
+			isSub = true
+		case unsubscribeMethod:
+			if subs == nil {
+				if !writeMessage(op, encodeError(req.ID, errUnknownTopic)) {
+					break loop
+				}
+				continue
+			}
+			isUn = true
+		default:
+			m = s.methods[req.Method]
+			if m == nil {
+				if !writeMessage(op, encodeError(req.ID, errUnknownMethod)) {
+					break
+				}
+				continue
+			}
+		}
 		mu.Lock()
-		if draining || s.draining() {
+		if (draining || s.draining()) && !isUn {
 			mu.Unlock()
 			if !writeMessage(op, encodeError(req.ID, errShuttingDown)) {
 				break
@@ -113,7 +161,16 @@ loop:
 		active++
 		mu.Unlock()
 		wg.Go(func() {
-			writeMessage(op, s.call(ctx, r, m, req))
+			var resp []byte
+			switch {
+			case isSub:
+				resp = s.handleSubscribe(ctx, r, op, req, subs)
+			case isUn:
+				resp = s.handleUnsubscribe(req, subs)
+			default:
+				resp = s.call(ctx, r, m, req)
+			}
+			writeMessage(op, resp)
 			mu.Lock()
 			<-sem
 			active--
@@ -125,10 +182,15 @@ loop:
 	}
 	shutdown := r.Context().Err() != nil || s.draining()
 	cancel()
+	if subs != nil {
+		subs.closeAll()
+	}
 	wg.Wait()
 
 	var ce *closeError
 	switch {
+	case subs != nil && subs.slowConsumer.Load():
+		_ = c.close(closeTryAgainLater, "slow consumer")
 	case errors.Is(readErr, errPeerClosed):
 	case shutdown:
 		_ = c.close(closeGoingAway, "server shutting down")

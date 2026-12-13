@@ -437,25 +437,10 @@ func runCLIParity(ctx context.Context, t testing.TB, c *Client, info *core.Info,
 		}
 		args = appendCLIFlag(t, args, o.Name, rv, o.Field.Textual())
 	}
-	if hasCLIConfirm(info) {
+	if cli.NeedsConfirm(channel.Key{}, info) {
 		args = append(args, "--yes")
 	}
 	return c.CLIContext(ctx, args...)
-}
-
-type cliConfirmer interface {
-	CLIConfirm(context.Context) string
-}
-
-var cliConfirmerT = reflect.TypeFor[cliConfirmer]()
-
-func hasCLIConfirm(info *core.Info) bool {
-	if v, ok := info.Value(cli.Confirm); ok {
-		if s, ok := v.(string); ok && s != "" {
-			return true
-		}
-	}
-	return info.In != nil && (info.In.Implements(cliConfirmerT) || reflect.PointerTo(info.In).Implements(cliConfirmerT))
 }
 
 func appendCLIFlag(t testing.TB, args []string, name string, rv reflect.Value, textual bool) []string {

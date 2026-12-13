@@ -60,27 +60,6 @@ func getTypedCall[O any](ap *atomic.Pointer[sync.Pool]) (*sync.Pool, *typedCall[
 	return p, new(typedCall[O])
 }
 
-func allocStepFrames(n int) []stepFrame {
-	switch {
-	case n == 0:
-		return nil
-	case n == 1:
-		var b [1]stepFrame
-		return b[:1]
-	case n <= 3:
-		var b [3]stepFrame
-		return b[:n]
-	case n <= 5:
-		var b [5]stepFrame
-		return b[:n]
-	case n <= 8:
-		var b [8]stepFrame
-		return b[:n]
-	default:
-		return make([]stepFrame, n)
-	}
-}
-
 var (
 	anyCallPool atomic.Pointer[sync.Pool]
 	rawCallPool atomic.Pointer[sync.Pool]
@@ -101,7 +80,7 @@ func runPipelineTyped[O any](ctx context.Context, callPool *atomic.Pointer[sync.
 	// stepFrames stays unpooled because a buggy middleware may retain next()/ctx
 	// past return; call and resolverSlots are pooled safely once stepFrames close.
 	if nFrames > 0 {
-		tc.stepFrames = allocStepFrames(nFrames)
+		tc.stepFrames = make([]stepFrame, nFrames)
 	}
 	if nSlots > 0 {
 		if nSlots <= len(tc.inlineSlots) {

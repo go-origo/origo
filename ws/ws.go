@@ -45,29 +45,39 @@ const NoTimeout time.Duration = -1
 // Path follows the rule shared by web, ws, and mcp: "" selects the default route and "-"
 // mounts no route.
 type Config struct {
-	AllowedHosts    []string      // exact HTTP Host values beyond loopback, including port when present
-	DisableMethods  bool          // disables the reserved $methods discovery call
-	Path            string        // route on the web server; default "/ws", "-" mounts nothing
-	AllowedOrigins  []string      // additional permitted HTTP origins
-	MaxMessageBytes int64         // default 1 MiB, across fragments; negative is rejected
-	MaxInFlight     int           // concurrent calls per connection; default 16, negative is rejected
-	IdleTimeout     time.Duration // closes a silent connection; default 60s, pings every half; NoTimeout disables both, other negatives are rejected
-	WriteTimeout    time.Duration // default 10s; NoTimeout disables it, other negatives are rejected
-	Subprotocols    []string      // accepted Sec-WebSocket-Protocol values, most preferred first
-	Compression     bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
+	AllowedHosts     []string      // exact HTTP Host values beyond loopback, including port when present
+	DisableMethods   bool          // disables the reserved $methods and $topics discovery calls
+	Path             string        // route on the web server; default "/ws", "-" mounts nothing
+	AllowedOrigins   []string      // additional permitted HTTP origins
+	MaxMessageBytes  int64         // default 1 MiB, across fragments; negative is rejected
+	MaxInFlight      int           // concurrent calls per connection; default 16, negative is rejected
+	IdleTimeout      time.Duration // closes a silent connection; default 60s, pings every half; NoTimeout disables both, other negatives are rejected
+	WriteTimeout     time.Duration // default 10s; NoTimeout disables it, other negatives are rejected
+	Subprotocols     []string      // accepted Sec-WebSocket-Protocol values, most preferred first
+	Compression      bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
+	MaxPending       int           // outbound push queue size per connection; default 64, negative is rejected
+	MaxSubscriptions int           // concurrent subscriptions per connection; default 32, negative is rejected
 }
 
-// methodsMethod lists the methods. Addresses can't contain '$', so it never shadows a command.
-const methodsMethod = "$methods"
+// Reserved methods. Addresses can't contain '$', so they never shadow a command.
+const (
+	methodsMethod     = "$methods"
+	topicsMethod      = "$topics"
+	subscribeMethod   = "$subscribe"
+	unsubscribeMethod = "$unsubscribe"
+)
 
 // Server is the WebSocket channel. origo.New and origo.Run build it from origo.Config.WS.
 type Server struct {
-	attached  atomic.Bool
-	cfg       Config
-	methods   map[string]*method
-	list      []byte // the $methods output, encoded once in Attach
-	drain     chan struct{}
-	drainOnce sync.Once
+	attached   atomic.Bool
+	cfg        Config
+	broker     core.Broker
+	methods    map[string]*method
+	list       []byte // the $methods output, encoded once in Attach
+	topics     map[string]*topicSub
+	topicsList []byte // the $topics output, encoded once in Attach
+	drain      chan struct{}
+	drainOnce  sync.Once
 }
 
 type method struct {
@@ -92,6 +102,12 @@ func New(cfg Config) *Server {
 	if cfg.WriteTimeout == 0 {
 		cfg.WriteTimeout = 10 * time.Second
 	}
+	if cfg.MaxPending == 0 {
+		cfg.MaxPending = 64
+	}
+	if cfg.MaxSubscriptions == 0 {
+		cfg.MaxSubscriptions = 32
+	}
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	cfg.Subprotocols = slices.Clone(cfg.Subprotocols)
@@ -111,6 +127,12 @@ func (c *Config) validate() error {
 	}
 	if c.WriteTimeout < 0 && c.WriteTimeout != NoTimeout {
 		errs = append(errs, errors.New("ws: WriteTimeout must be nonnegative or ws.NoTimeout"))
+	}
+	if c.MaxPending < 0 {
+		errs = append(errs, errors.New("ws: MaxPending must be nonnegative"))
+	}
+	if c.MaxSubscriptions < 0 {
+		errs = append(errs, errors.New("ws: MaxSubscriptions must be nonnegative"))
 	}
 	return errors.Join(errs...)
 }
@@ -185,6 +207,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return errors.New("ws: channel already attached")
 	}
 	s.methods = map[string]*method{}
+	s.topics = map[string]*topicSub{}
 	infos := []methodInfo{}
 	var errs []error
 	for _, cmd := range b.Commands {
@@ -221,6 +244,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			info.OutputSchema = &schema
 		}
 		infos = append(infos, info)
+	}
+	if err := s.attachTopics(b); err != nil {
+		errs = append(errs, err)
 	}
 	if s.cfg.DisableMethods {
 		return errors.Join(errs...)
