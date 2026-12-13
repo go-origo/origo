@@ -9,14 +9,35 @@
 //	← {"id": 1, "output": {"id": 7, "title": "Milk"}}
 //	← {"id": 2, "error": {"category": "invalid", "code": "invalid_input", "message": "...", "errors": [...]}}
 //
-// The reserved method "$methods" lists every method with its JSON Schemas.
+// A stream command sends any number of items, then its final reply:
+//
+//	→ {"id": 3, "method": "todo.watch", "input": {"list_id": 1}}
+//	← {"id": 3, "item": {"id": 7, "title": "Milk"}}
+//	← {"id": 3, "item": {"id": 8, "title": "Eggs"}}
+//	← {"id": 3, "output": null}
+//
+// A failure after some items ends the stream with {"id": 3, "error": {...}} instead. A stream
+// holds one MaxInFlight slot until it ends.
+//
+// The reserved method "$methods" lists every method with its JSON Schemas; a stream has
+// "stream": true and its outputSchema describes one item. The reserved method "$cancel"
+// cancels the context of a running call, stream or not, by the id it was sent with ("1" and
+// 1 are different ids):
+//
+//	→ {"id": 4, "method": "$cancel", "input": {"id": 3}}
+//	← {"id": 4, "output": null}
+//
+// $cancel replies null even when no call with that id is running, since the call may have
+// just finished; the canceled call still sends its own final reply. While a call with an id
+// is running, another call with the same id is refused with "duplicate_id".
 //
 // Inputs tagged ws:"header=..." or ws:"cookie=..." are read from the handshake request, so
 // browsers can authenticate with a cookie.
 //
 // When mounted on the web channel, shutdown drains: connections refuse new calls with
-// "shutting_down", let running ones finish, then close with 1001. Calls still running when
-// web's ShutdownTimeout expires see their context canceled.
+// "shutting_down", let running ones finish, then close with 1001. Streams see their context
+// canceled as soon as the drain starts; other calls still running when web's ShutdownTimeout
+// expires see theirs canceled.
 package ws
 
 import (
@@ -62,6 +83,7 @@ type Config struct {
 // Reserved methods. Addresses can't contain '$', so they never shadow a command.
 const (
 	methodsMethod     = "$methods"
+	cancelMethod      = "$cancel"
 	topicsMethod      = "$topics"
 	subscribeMethod   = "$subscribe"
 	unsubscribeMethod = "$unsubscribe"
@@ -186,6 +208,7 @@ type methodInfo struct {
 	Description  string       `json:"description,omitzero"`
 	InputSchema  *core.Schema `json:"inputSchema"`
 	OutputSchema *core.Schema `json:"outputSchema,omitzero"`
+	Stream       bool         `json:"stream,omitzero"`
 }
 
 // Attach plans every method. The core calls it once, at the end of Build.
@@ -231,7 +254,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			continue
 		}
 		in := b.Schemas("#/$defs/")
-		info := methodInfo{Method: name, Summary: cmd.Doc.Summary, Description: cmd.Doc.Description, InputSchema: in.Object(fields)}
+		info := methodInfo{Method: name, Summary: cmd.Doc.Summary, Description: cmd.Doc.Description, InputSchema: in.Object(fields), Stream: cmd.Stream}
 		if defs := in.Named(); len(defs) > 0 {
 			info.InputSchema.Defs = defs
 		}

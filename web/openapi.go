@@ -131,6 +131,11 @@ func statusDescription(status int) string {
 func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
 	r := &openapi.Response{Description: statusDescription(status)}
 	out := e.out
+	if e.cmd.Stream {
+		r.Description = "Server-Sent Events: an `item` event per item, then `done`, or `error` with a problem+json body"
+		r.Content = map[string]openapi.Media{"text/event-stream": {Schema: s.Type(out.Result)}}
+		return r
+	}
 	if out.Result != nil {
 		r.Content = map[string]openapi.Media{"application/json": {Schema: s.Type(out.Result)}}
 	}

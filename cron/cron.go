@@ -96,6 +96,10 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		if spec == "" {
 			continue
 		}
+		if cmd.Stream {
+			errs = append(errs, fmt.Errorf("%s: cron can't run a stream command", cmd.At))
+			continue
+		}
 
 		var failed bool
 		jobLoc, overlap, err := jobSettings(cmd, loc, s.cfg.Overlap)

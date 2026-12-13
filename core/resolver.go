@@ -69,7 +69,7 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 		var in I
 		if inType != noInputT {
 			var err error
-			in, err = fillHookInput[I](ctx, c, r.input, &r.inPool)
+			in, err = fillPooledInput[I](ctx, c.src, c, r.input, &r.inPool)
 			if err != nil {
 				return resolvedValue{}, err
 			}

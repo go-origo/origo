@@ -95,6 +95,7 @@ type shared struct {
 	done         atomic.Bool
 	setupDepth   int
 	buildErr     error
+	stopping     atomic.Pointer[context.Context] // Exec's serving context, canceled when shutdown starts
 }
 
 type node struct {
