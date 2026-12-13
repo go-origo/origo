@@ -35,11 +35,11 @@ func postJSON(t *testing.T, h http.Handler, path string, size int) int {
 func TestMaxBodyOverridesConfig(t *testing.T) {
 	app := boot.New(core.App{}, web.New(web.Config{MaxBodyBytes: 32}))
 	app.HTTP("POST /default").Command(echoNote)
-	app.HTTP("POST /bigger").Set(web.MaxBody, 128).Command(echoNote)
-	app.HTTP("POST /smaller").Set(web.MaxBody, int64(16)).Command(echoNote)
-	uploads := app.HTTP("/uploads").Set(web.MaxBody, 256).Branch()
+	app.HTTP("POST /bigger", web.MaxBody(128)).Command(echoNote)
+	app.HTTP("POST /smaller", web.MaxBody(int64(16))).Command(echoNote)
+	uploads := app.HTTP("/uploads", web.MaxBody(256)).Branch()
 	uploads.HTTP("POST /inherited").Command(echoNote)
-	uploads.HTTP("POST /own").Set(web.MaxBody, 64).Command(echoNote)
+	uploads.HTTP("POST /own", web.MaxBody(64)).Command(echoNote)
 	h, err := web.Handler(app)
 	if err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestMaxBodyLimitsRawHandler(t *testing.T) {
 	}
 	app := boot.New(core.App{}, web.New(web.Config{MaxBodyBytes: 8}))
 	app.HTTP("POST /raw").Handler(http.HandlerFunc(read))
-	app.HTTP("POST /limited").Set(web.MaxBody, 16).Handler(http.HandlerFunc(read))
+	app.HTTP("POST /limited", web.MaxBody(16)).Handler(http.HandlerFunc(read))
 	h, err := web.Handler(app)
 	if err != nil {
 		t.Fatal(err)
@@ -95,12 +95,10 @@ func TestMaxBodyLimitsRawHandler(t *testing.T) {
 }
 
 func TestMaxBodyRejectsInvalidValues(t *testing.T) {
-	for name, value := range map[string]any{
-		"zero": 0, "negative": int64(-1), "string": "1MB", "uint": uint(10), "float": 1e6,
-	} {
+	for name, value := range map[string]int64{"zero": 0, "negative": -1} {
 		t.Run(name, func(t *testing.T) {
 			app := boot.New(core.App{}, web.New(web.Config{}))
-			app.HTTP("POST /x").Set(web.MaxBody, value).Command(echoNote)
+			app.HTTP("POST /x", web.MaxBody(value)).Command(echoNote)
 			err := app.Build()
 			if err == nil || !strings.Contains(err.Error(), "web.MaxBody") {
 				t.Fatalf("err = %v", err)
@@ -128,8 +126,8 @@ func (b *slowBody) Read(p []byte) (int, error) {
 func TestReadTimeoutOverridesServer(t *testing.T) {
 	app := boot.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /default").Command(echoNote)
-	app.HTTP("POST /slow").Set(web.ReadTimeout, 5*time.Second).Command(echoNote)
-	app.HTTP("POST /unlimited").Set(web.ReadTimeout, web.NoTimeout).Command(echoNote)
+	app.HTTP("POST /slow", web.ReadTimeout(5*time.Second)).Command(echoNote)
+	app.HTTP("POST /unlimited", web.ReadTimeout(web.NoTimeout)).Command(echoNote)
 	h, err := web.Handler(app)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +166,7 @@ func TestWriteTimeoutOverridesServer(t *testing.T) {
 	}
 	app := boot.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /default").Command(slow)
-	app.HTTP("GET /bounded").Set(web.WriteTimeout, 50*time.Millisecond).Command(slow)
+	app.HTTP("GET /bounded", web.WriteTimeout(50*time.Millisecond)).Command(slow)
 	h, err := web.Handler(app)
 	if err != nil {
 		t.Fatal(err)
@@ -193,16 +191,14 @@ func TestWriteTimeoutOverridesServer(t *testing.T) {
 }
 
 func TestTimeoutSettingsRejectInvalidValues(t *testing.T) {
-	for name, set := range map[string]func(*core.App) *core.App{
-		"read zero":     func(a *core.App) *core.App { return a.Set(web.ReadTimeout, time.Duration(0)) },
-		"read negative": func(a *core.App) *core.App { return a.Set(web.ReadTimeout, -2*time.Second) },
-		"read int":      func(a *core.App) *core.App { return a.Set(web.ReadTimeout, 30) },
-		"write string":  func(a *core.App) *core.App { return a.Set(web.WriteTimeout, "1s") },
-		"undocumented":  func(a *core.App) *core.App { return a.Set(web.Undocumented, "yes") },
+	for name, opt := range map[string]core.HTTPOption{
+		"read zero":      web.ReadTimeout(0),
+		"read negative":  web.ReadTimeout(-2 * time.Second),
+		"write negative": web.WriteTimeout(-time.Second),
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := boot.New(core.App{}, web.New(web.Config{}))
-			set(app).HTTP("POST /x").Command(echoNote)
+			app.HTTP("POST /x", opt).Command(echoNote)
 			if err := app.Build(); err == nil || !strings.Contains(err.Error(), "web.") {
 				t.Fatalf("err = %v", err)
 			}
@@ -217,11 +213,11 @@ func TestUndocumentedLeavesOpenAPI(t *testing.T) {
 	stats := func(context.Context, core.NoInput) (internalStats, core.NoErrors) { return internalStats{}, nil }
 	app := boot.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /notes").Command(echoNote)
-	app.HTTP("GET /internal/stats").Set(web.Undocumented, true).Command(stats)
-	ops := app.HTTP("/ops").Set(web.Undocumented, true).Branch()
+	app.HTTP("GET /internal/stats", web.Undocumented()).Command(stats)
+	ops := app.HTTP("/ops", web.Undocumented()).Branch()
 	ops.HTTP("GET /health").Command(stats)
 	// /x/{a} and /x/{a...} share one spec path; only the documented one counts.
-	app.HTTP("GET /x/{a}").Set(web.Undocumented, true).Command(func(context.Context, struct {
+	app.HTTP("GET /x/{a}", web.Undocumented()).Command(func(context.Context, struct {
 		A string `json:"a"`
 	}) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil

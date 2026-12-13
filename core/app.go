@@ -362,7 +362,7 @@ func (e *Ext[S]) open() *Ext[S] {
 	return x
 }
 
-func (e *Ext[S]) connect(ch, address string) *S {
+func (e *Ext[S]) connect(ch, address string, opts []setting) *S {
 	x := e.open()
 	if x.n.closed {
 		return x.self
@@ -372,28 +372,50 @@ func (e *Ext[S]) connect(ch, address string) *S {
 		return x.self
 	}
 	x.n.address[ch] = address
+	for i, o := range opts {
+		if o.key == nil {
+			x.n.fail("%s option %d is empty: make it with the channel package", strings.ToUpper(ch), i)
+			continue
+		}
+		if x.n.meta == nil {
+			x.n.meta = map[any]any{}
+		}
+		x.n.meta[o.key] = o.value
+	}
 	return x.self
 }
 
 // HTTP is a method and a path, as in net/http: "POST /todos". Before Branch it is a prefix,
-// such as "/admin".
-func (e *Ext[S]) HTTP(pattern string) *S { return e.connect("http", pattern) }
+// such as "/admin". Options from package web, such as web.MaxBody, configure the route; before
+// Branch they apply to every command in the branch.
+func (e *Ext[S]) HTTP(pattern string, opts ...HTTPOption) *S {
+	return e.connect("http", pattern, settings(opts))
+}
 
-// CLI is a name such as "todo create". Before Branch it is a prefix.
-func (e *Ext[S]) CLI(name string) *S { return e.connect("cli", name) }
+// CLI is a name such as "todo create". Before Branch it is a prefix. Options from package cli,
+// such as cli.Confirm, configure the command; before Branch they apply to every command in it.
+func (e *Ext[S]) CLI(name string, opts ...CLIOption) *S {
+	return e.connect("cli", name, settings(opts))
+}
 
-// MCP is the name of a tool, such as "todo_create". Before Branch it is a prefix.
-func (e *Ext[S]) MCP(name string) *S { return e.connect("mcp", name) }
+// MCP is the name of a tool, such as "todo_create". Before Branch it is a prefix. Options from
+// package mcp, such as mcp.Annotations, configure the tool; before Branch they apply to every tool.
+func (e *Ext[S]) MCP(name string, opts ...MCPOption) *S {
+	return e.connect("mcp", name, settings(opts))
+}
 
-// Cron sets the schedule expression for a cron job, such as "@every 1m".
-func (e *Ext[S]) Cron(spec string) *S { return e.connect("cron", spec) }
+// Cron sets the schedule expression for a cron job, such as "@every 1m". Options from package
+// cron, such as cron.Overlap, configure the job.
+func (e *Ext[S]) Cron(spec string, opts ...CronOption) *S {
+	return e.connect("cron", spec, settings(opts))
+}
 
 // WS is a WebSocket method name, such as "todo.create". Before Branch it is a prefix joined with ".".
-func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name) }
+func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name, nil) }
 
 // GRPC is a full method, such as "todo.v1.Todos/Create". Before Branch it is the service, such as
 // "todo.v1.Todos", and commands in the branch name only the method: GRPC("Create").
-func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method) }
+func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method, nil) }
 
 // Doc describes the command.
 func (e *Ext[S]) Doc(d Doc) *S {
