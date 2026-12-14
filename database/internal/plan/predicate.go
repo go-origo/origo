@@ -32,6 +32,7 @@ const (
 	OpNotInQuery
 	OpExists
 	OpNotExists
+	OpRaw
 )
 
 // MaxDepth bounds predicate nesting, so compiling never recurses unboundedly.
@@ -51,6 +52,7 @@ type node struct {
 	kids  []Predicate
 	sub   *Query // InQuery and Exists
 	rel   *Rel   // a relationship EXISTS of a model query
+	expr  *expr  // a raw fragment
 	err   error
 	depth int
 	size  int

@@ -277,6 +277,9 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 				report(fset.Position(ret.Pos()), "returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first")
 			}
 			for _, f := range dbFindings(cp.info, file, models) {
+				if f.ignore != "" && hasIgnoreComment(fset, file, f.pos, f.end, f.ignore) {
+					continue
+				}
 				report(fset.Position(f.pos), f.msg)
 			}
 			for _, call := range reentrantHookCalls(cp.info, file) {

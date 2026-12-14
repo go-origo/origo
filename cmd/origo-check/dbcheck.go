@@ -42,6 +42,10 @@ var columnPredicates = map[string]bool{
 type dbFinding struct {
 	pos token.Pos
 	msg string
+	// ignore names the //origo:ignore kind that silences the finding on the
+	// call spanning pos to end, when it has one.
+	ignore string
+	end    token.Pos
 }
 
 // modelInfo is a model's metadata as the runtime would compile it. ok is
@@ -123,10 +127,10 @@ func dbFindings(info *types.Info, file *ast.File, models map[*types.Named]*model
 						what += "[" + model.Obj().Name() + "]"
 					}
 				}
-				c.out = append(c.out, dbFinding{call.Pos(), "discarded " + what + "." + name + " result"})
+				c.out = append(c.out, dbFinding{pos: call.Pos(), msg: "discarded " + what + "." + name + " result"})
 			}
 		case *ast.CallExpr:
-			if c.modelFunc(n) {
+			if c.rawSQL(n) || c.modelFunc(n) {
 				return true
 			}
 			name, pkg, model, ok := c.builderCall(n)
@@ -151,7 +155,7 @@ func dbFindings(info *types.Info, file *ast.File, models map[*types.Named]*model
 			case name == "WithQuery" && len(n.Args) == 2:
 				if target := c.relPath(mi, n.Args[0]); target != nil {
 					if _, u, ok := builderOf(c.info.TypeOf(n.Args[1])); ok && u != nil && c.model(u) != target {
-						c.out = append(c.out, dbFinding{n.Args[1].Pos(), "WithQuery takes a model.Builder[" + target.name + "], not model.Builder[" + u.Obj().Name() + "]"})
+						c.out = append(c.out, dbFinding{pos: n.Args[1].Pos(), msg: "WithQuery takes a model.Builder[" + target.name + "], not model.Builder[" + u.Obj().Name() + "]"})
 					}
 				}
 			case (name == "Has" || name == "DoesntHave") && len(n.Args) > 0:
@@ -169,7 +173,7 @@ func dbFindings(info *types.Info, file *ast.File, models map[*types.Named]*model
 						continue
 					}
 					if _, ok := mi.m.Count(rel); !ok {
-						c.out = append(c.out, dbFinding{a.Pos(), mi.name + " has no field tagged model:\"count=" + rel + "\" for WithCount"})
+						c.out = append(c.out, dbFinding{pos: a.Pos(), msg: mi.name + " has no field tagged model:\"count=" + rel + "\" for WithCount"})
 					}
 				}
 			case (name == "Increment" || name == "Decrement") && len(n.Args) == 3:
@@ -183,13 +187,36 @@ func dbFindings(info *types.Info, file *ast.File, models map[*types.Named]*model
 	return c.out
 }
 
+// rawSQL reports a db.Raw call whose SQL is not a constant expression, since
+// a fragment is trusted text that values must reach through placeholders,
+// and whether call is a db.Raw call.
+func (c *dbChecker) rawSQL(call *ast.CallExpr) bool {
+	sel := callSelector(call)
+	if sel == nil {
+		return false
+	}
+	fn := selectionFunc(c.info, sel)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != dbPkgPath || fn.Name() != "Raw" || len(call.Args) == 0 {
+		return false
+	}
+	if _, ok := constString(c.info, call.Args[0]); !ok {
+		c.out = append(c.out, dbFinding{
+			pos:    call.Args[0].Pos(),
+			msg:    "db.Raw SQL is not a constant: pass values as ? arguments (opt out with //origo:ignore raw)",
+			ignore: "raw",
+			end:    call.End(),
+		})
+	}
+	return true
+}
+
 // use reports the errors of a type the runtime rejects as a model, once,
 // and whether its metadata can be checked.
 func (c *dbChecker) use(mi *modelInfo, pos token.Pos) bool {
 	if !mi.reported && len(mi.errs) > 0 {
 		mi.reported = true
 		for _, err := range mi.errs {
-			c.out = append(c.out, dbFinding{pos, err.Error()})
+			c.out = append(c.out, dbFinding{pos: pos, msg: err.Error()})
 		}
 	}
 	return mi.ok
@@ -372,7 +399,7 @@ func (c *dbChecker) edge(mi *modelInfo, e ast.Expr, name string) *dbmeta.Edge {
 	if s := dbmeta.Suggest(name, mi.m.EdgeNames()); s != "" {
 		msg += " (did you mean " + strconv.Quote(s) + "?)"
 	}
-	c.out = append(c.out, dbFinding{e.Pos(), msg})
+	c.out = append(c.out, dbFinding{pos: e.Pos(), msg: msg})
 	return nil
 }
 
@@ -388,11 +415,11 @@ func (c *dbChecker) column(mi *modelInfo, e ast.Expr) {
 		col = name
 	}
 	if !dbmeta.ValidIdent(col) || qualified && !dbmeta.ValidIdent(qual) {
-		c.out = append(c.out, dbFinding{e.Pos(), "invalid column name " + strconv.Quote(name)})
+		c.out = append(c.out, dbFinding{pos: e.Pos(), msg: "invalid column name " + strconv.Quote(name)})
 		return
 	}
 	if qualified && mi.tableKnow && qual != mi.m.Table {
-		c.out = append(c.out, dbFinding{e.Pos(), mi.name + " query cannot use column " + strconv.Quote(name) + " of another table"})
+		c.out = append(c.out, dbFinding{pos: e.Pos(), msg: mi.name + " query cannot use column " + strconv.Quote(name) + " of another table"})
 		return
 	}
 	if _, ok := mi.m.Lookup(col); ok {
@@ -402,7 +429,7 @@ func (c *dbChecker) column(mi *modelInfo, e ast.Expr) {
 	if s := dbmeta.Suggest(col, mi.m.Names()); s != "" {
 		msg += " (did you mean " + strconv.Quote(s) + "?)"
 	}
-	c.out = append(c.out, dbFinding{e.Pos(), msg})
+	c.out = append(c.out, dbFinding{pos: e.Pos(), msg: msg})
 }
 
 func (c *dbChecker) model(named *types.Named) *modelInfo {

@@ -124,6 +124,9 @@ func EagerTree(d *Desc, reqs []EagerReq) ([]*EagerNode, error) {
 				if q.model == nil || q.model.Type != n.Rel.Target.Type {
 					return nil, &Error{Kind: ErrInvalidQuery, Model: d.Name, Clause: "with", Name: prefix, Detail: "the query is not on the related model " + n.Rel.Target.Name}
 				}
+				if q.RawOrdered() {
+					return nil, &Error{Kind: ErrUnsupported, Model: d.Name, Clause: "with", Name: prefix, Detail: "an eager load cannot order by a raw expression"}
+				}
 				if q.hasOffset || q.lock != lockNone || q.skipLocked {
 					return nil, &Error{Kind: ErrUnsupported, Model: d.Name, Clause: "with", Name: prefix, Detail: "an eager load cannot use offset or locks"}
 				}
@@ -224,6 +227,10 @@ func eagerStmt(n *EagerNode, keys []any) (Stmt, error) {
 // childOrder writes the child's orders plus its key as the tiebreaker.
 func (w *writer) childOrder(c Query, pk string, bare bool) {
 	for _, o := range c.orders {
+		if o.expr != nil {
+			w.err = Fail(ErrUnsupported, "with", "", "an eager load cannot order by a raw expression")
+			return
+		}
 		col := o.col
 		if _, name, ok := strings.Cut(col, "."); ok && bare {
 			col = name

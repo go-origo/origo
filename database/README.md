@@ -121,6 +121,24 @@ posts, err := model.Query[Post]().Where(db.Eq("published", true)).Get(ctx)
 
 Use trusted SQL text with PostgreSQL placeholders. Map request-controlled sort keys to allowed columns. A valid column name alone does not grant permission to read it. Capture the returned builder when adding a condition. A discarded `Where` leaves the original query unchanged.
 
+### Raw fragments and the compiled SQL
+
+For what the builder does not model, such as `CASE` or a function call, add a raw fragment. Bind every value through `?`, and write `??` for a literal `?`. The compiler numbers the placeholders together with the rest of the statement:
+
+```go
+q := db.Table("posts").
+	Select("id").
+	SelectRaw(db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100), "heat").
+	WhereRaw(db.Raw("lower(title) LIKE ?", "a%")).
+	OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END, id DESC", me))
+
+sql, args, err := q.ToSQL()
+// SELECT "id", (CASE WHEN votes > $1 THEN 'hot' ELSE 'cold' END) AS "heat" FROM "posts"
+// WHERE (lower(title) LIKE $2) ORDER BY CASE WHEN user_id = $3 THEN 0 ELSE 1 END, id DESC
+```
+
+`db.Cond(e)` turns a fragment into a `Predicate` for `Or`, `Not` and `Having`. Model queries offer `WhereRaw`, `OrderByRaw` and `ToSQL` too. A fragment is trusted text, like the SQL passed to `db.Select`. It is rejected when it contains `;`, a comment, `$`, a backslash in a string literal, or unbalanced quotes or parentheses. `origo-check` reports a `db.Raw` call whose SQL is not a constant. Column names in a fragment are written as is: they are not checked against the model or qualified inside subqueries. Cursor pagination, unions and `WithQuery` loads reject a raw order. `ToSQL` returns placeholders and arguments separately. Never interpolate the arguments into the text.
+
 ## Keep related writes together
 
 Pass the callback context to every write and nested `Call`. A nested `db.Transaction` uses a savepoint. A failed outer transaction discards pending callbacks and events.

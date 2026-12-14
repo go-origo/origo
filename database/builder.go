@@ -104,6 +104,27 @@ func Or(parts ...Predicate) Predicate { return plan.Group(plan.OpOr, parts) }
 // Not negates part.
 func Not(part Predicate) Predicate { return plan.Group(plan.OpNot, []Predicate{part}) }
 
+// Expr is an immutable raw SQL fragment built by Raw. Its zero value is invalid.
+type Expr = plan.Expr
+
+// Raw is a developer-written SQL fragment for what the builder does not
+// model, such as CASE or a function call. Bind every value through a ?
+// placeholder; ?? is a literal ?. The compiler numbers the placeholders with
+// the rest of the statement. Never build sql from input: a fragment is
+// trusted text. It is rejected, at the first terminal, when it contains ;,
+// a comment, $, a backslash in a string literal, or unbalanced parentheses
+// or quotes, so it cannot reach outside its place in the statement:
+//
+//	db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100)
+//
+// Column names in a fragment are written as is: they are not quoted, not
+// checked against a model and not qualified inside subqueries.
+func Raw(sql string, args ...any) Expr { return plan.Raw(sql, args) }
+
+// Cond is the boolean fragment e as a Predicate, in parentheses, for Where,
+// Having, And, Or and Not.
+func Cond(e Expr) Predicate { return plan.RawPredicate(e) }
+
 // Builder is an immutable query on one table. Every method returns a new
 // Builder, so a base query can be shared and extended concurrently. Building
 // does no I/O; terminals run on the app and transaction of their ctx.
@@ -126,6 +147,13 @@ func (b Builder) Latest(column string) Builder { return b.OrderByDesc(column) }
 
 // Oldest appends an ascending order on column.
 func (b Builder) Oldest(column string) Builder { return b.OrderBy(column) }
+
+// OrderByRaw appends the raw fragment e to ORDER BY as written, so it may
+// carry its own direction. A union and cursor pagination reject it.
+func (b Builder) OrderByRaw(e Expr) Builder { return Builder{b.q.OrderRaw(e)} }
+
+// WhereRaw adds the raw boolean fragment e, like Where(Cond(e)).
+func (b Builder) WhereRaw(e Expr) Builder { return b.Where(Cond(e)) }
 
 // Limit replaces the row limit. Limit(0) returns no rows.
 func (b Builder) Limit(n int) Builder { return Builder{b.q.Limit(n)} }
@@ -158,6 +186,10 @@ func (b Builder) SelectCount(column, alias string) Builder {
 func (b Builder) SelectSum(column, alias string) Builder {
 	return Builder{b.q.SelectSum(column, alias)}
 }
+
+// SelectRaw appends (e) AS alias. The alias names the output column, so it
+// is required, and Having can refer to it like the alias of an aggregate.
+func (b Builder) SelectRaw(e Expr, alias string) Builder { return Builder{b.q.SelectRaw(e, alias)} }
 
 // Distinct removes duplicate rows.
 func (b Builder) Distinct() Builder { return Builder{b.q.Distinct()} }
@@ -253,6 +285,17 @@ func Sum[V any](ctx context.Context, q Builder, column string) (*V, error) {
 // AllowGlobal lets Update, Delete, Increment and Decrement on the returned
 // Builder run without a Where. It does not waive invalid predicates.
 func (b Builder) AllowGlobal() Builder { return Builder{b.q.AllowGlobal()} }
+
+// ToSQL compiles the statement Get runs, without running it: PostgreSQL $n
+// placeholders and their arguments, kept apart. Pass both to Select or a
+// driver; never interpolate the arguments into the text.
+func (b Builder) ToSQL() (string, []any, error) {
+	st, err := b.q.SelectStmt(plan.All)
+	if err != nil {
+		return "", nil, err
+	}
+	return st.SQL, st.Args, nil
+}
 
 // Get stores every matching row in *dest, a pointer to a slice; see Select for
 // the mapping. An empty result stores a non-nil empty slice.

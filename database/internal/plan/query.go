@@ -22,6 +22,7 @@ const (
 type order struct {
 	col  string
 	desc bool
+	expr *expr // a raw order, written as is
 }
 
 type projKind uint8
@@ -30,6 +31,7 @@ const (
 	projCol projKind = iota
 	projCount
 	projSum
+	projRaw
 )
 
 // proj is one projected expression of a table query.
@@ -37,6 +39,7 @@ type proj struct {
 	kind  projKind
 	col   string
 	alias string
+	expr  *expr // projRaw
 }
 
 // name is the output column name of p.
@@ -156,7 +159,13 @@ func (q Query) Locked() bool { return q.lock != lockNone || q.skipLocked }
 // Ordered reports whether the query has an ORDER BY.
 func (q Query) Ordered() bool { return len(q.orders) > 0 }
 
-// Orders returns the order columns and directions.
+// RawOrdered reports whether an order is a raw fragment, which pagination by
+// cursor and eager loads cannot seek or rank on.
+func (q Query) RawOrdered() bool {
+	return slices.ContainsFunc(q.orders, func(o order) bool { return o.expr != nil })
+}
+
+// Orders returns the order columns and directions; a raw order has no column.
 func (q Query) Orders() ([]string, []bool) {
 	cols := make([]string, len(q.orders))
 	desc := make([]bool, len(q.orders))
@@ -279,7 +288,20 @@ func (q Query) Order(column string, desc bool) Query {
 	if err := q.column("order by", column); err != nil {
 		return q.fail(err)
 	}
-	q.orders = add(q.orders, order{column, desc})
+	q.orders = add(q.orders, order{col: column, desc: desc})
+	return q
+}
+
+// OrderRaw adds the raw fragment e to ORDER BY, as written, so it may carry
+// its own direction.
+func (q Query) OrderRaw(e Expr) Query {
+	if q.err != nil {
+		return q
+	}
+	if err := e.Err(); err != nil {
+		return q.fail(err)
+	}
+	q.orders = add(q.orders, order{expr: e.e})
 	return q
 }
 
@@ -338,8 +360,10 @@ func (q Query) addProj(p proj) Query {
 	if q.model != nil {
 		return q.fail(Fail(ErrInvalidQuery, "select", p.col, "a model query selects its own columns; use a table query for projections"))
 	}
-	if err := q.column("select", p.col); err != nil {
-		return q.fail(err)
+	if p.kind != projRaw {
+		if err := q.column("select", p.col); err != nil {
+			return q.fail(err)
+		}
 	}
 	if p.alias != "" && !dbmeta.ValidIdent(p.alias) {
 		return q.fail(Fail(ErrInvalidIdentifier, "select", p.alias, "invalid alias"))
@@ -378,6 +402,21 @@ func (q Query) SelectCount(col, alias string) Query {
 // SelectSum appends SUM(col) AS alias.
 func (q Query) SelectSum(col, alias string) Query {
 	return q.addProj(proj{kind: projSum, col: col, alias: alias})
+}
+
+// SelectRaw appends (e) AS alias. The alias is required: it names the
+// output column.
+func (q Query) SelectRaw(e Expr, alias string) Query {
+	if q.err != nil {
+		return q
+	}
+	if err := e.Err(); err != nil {
+		return q.fail(err)
+	}
+	if alias == "" {
+		return q.fail(Fail(ErrInvalidQuery, "select", "", "SelectRaw needs an alias"))
+	}
+	return q.addProj(proj{kind: projRaw, alias: alias, expr: e.e})
 }
 
 // Distinct selects distinct rows.
@@ -701,6 +740,10 @@ func (w *writer) pred(p Predicate, wrap bool) {
 			w.subquery(*n.sub)
 		}
 		w.str(")")
+	case OpRaw:
+		w.str("(")
+		w.rawExpr(n.expr)
+		w.str(")")
 	default:
 		w.err = Fail(ErrInvalidPredicate, "where", "", "invalid operator")
 	}
@@ -807,6 +850,10 @@ func (w *writer) projExpr(p proj) {
 	case projSum:
 		w.str("SUM(")
 		w.col(p.col)
+		w.str(")")
+	case projRaw:
+		w.str("(")
+		w.rawExpr(p.expr)
 		w.str(")")
 	default:
 		w.col(p.col)
@@ -942,7 +989,7 @@ func (q Query) check(outer []string) error {
 		}
 	}
 	for _, p := range q.proj {
-		if err == nil {
+		if err == nil && p.kind != projRaw {
 			err = ref("select", p.col, false)
 		}
 	}
@@ -962,6 +1009,12 @@ func (q Query) check(outer []string) error {
 	walk("having", q.having, true)
 	for _, o := range q.orders {
 		if err == nil {
+			if o.expr != nil {
+				if len(q.unions) > 0 {
+					err = Fail(ErrInvalidQuery, "order by", "", "a union orders by output columns, not raw expressions")
+				}
+				continue
+			}
 			if len(q.unions) > 0 && (strings.Contains(o.col, ".") || !q.outputs(o.col)) {
 				err = Fail(ErrInvalidQuery, "order by", o.col, "a union orders by output columns")
 			} else {
@@ -1080,6 +1133,10 @@ func (w *writer) orderBy(q Query) {
 			w.str(" ORDER BY ")
 		} else {
 			w.str(", ")
+		}
+		if o.expr != nil {
+			w.rawExpr(o.expr)
+			continue
 		}
 		w.col(o.col)
 		if o.desc {

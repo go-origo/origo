@@ -115,6 +115,29 @@ func (b Builder[T]) Latest(column string) Builder[T] { return b.OrderByDesc(colu
 // Oldest appends an ascending order on column.
 func (b Builder[T]) Oldest(column string) Builder[T] { return b.OrderBy(column) }
 
+// OrderByRaw appends the raw fragment e to ORDER BY as written, so it may
+// carry its own direction: db.Raw("CASE WHEN status = ? THEN 0 ELSE 1 END, id DESC", "open").
+// Cursor pagination and WithQuery loads reject it.
+func (b Builder[T]) OrderByRaw(e db.Expr) Builder[T] { return b.set(b.q.OrderRaw(e)) }
+
+// WhereRaw adds the raw boolean fragment e, like Where(db.Cond(e)). Its
+// columns are not checked against T.
+func (b Builder[T]) WhereRaw(e db.Expr) Builder[T] { return b.Where(db.Cond(e)) }
+
+// ToSQL compiles the main SELECT of Get without running it: PostgreSQL $n
+// placeholders and their arguments, kept apart. Eager loads run their own
+// statements and are not included.
+func (b Builder[T]) ToSQL() (string, []any, error) {
+	if _, err := b.tree(); err != nil {
+		return "", nil, err
+	}
+	st, err := b.q.SelectStmt(plan.All)
+	if err != nil {
+		return "", nil, err
+	}
+	return st.SQL, st.Args, nil
+}
+
 // Limit replaces the row limit. Limit(0) returns no rows. In WithQuery it
 // limits the records of each parent.
 func (b Builder[T]) Limit(n int) Builder[T] { return b.set(b.q.Limit(n)) }
@@ -535,6 +558,9 @@ func (b Builder[T]) CursorPaginate(ctx context.Context, c db.CursorRequest) (db.
 	q, err := b.paged("cursor")
 	if err != nil {
 		return db.CursorPaginator[T]{}, err
+	}
+	if q.RawOrdered() {
+		return db.CursorPaginator[T]{}, &db.Error{Kind: db.ErrUnsupported, Model: q.Model().Name, Clause: "cursor", Detail: "cursor pagination cannot seek on a raw order"}
 	}
 	tree, err := b.tree()
 	if err != nil {

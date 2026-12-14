@@ -89,6 +89,9 @@ func use(ctx context.Context, sortKey string) {
 	_, _ = model.Query[Hooky]().Get(ctx)
 	_, _ = model.Query[Hooky]().Get(ctx)
 	_ = model.Load(ctx, &Post{}, "user")
+	_, _, _ = d.Table("posts").WhereRaw(d.Raw("votes > ? AND "+c+" IS NOT NULL", 1)).ToSQL()
+	_, _, _ = d.Table("posts").WhereRaw(d.Raw("votes > " + sortKey)).ToSQL()
+	_, _, _ = d.Table("posts").OrderByRaw(d.Raw(sortKey)).ToSQL() //origo:ignore raw
 }
 
 type Hooky struct{ ID int64 }
@@ -134,6 +137,7 @@ func TestDBFindings(t *testing.T) {
 		`app/app.go:69: WithQuery takes a model.Builder[Post], not model.Builder[User]`,
 		`app/app.go:70: Post has no column "titel" (did you mean "title"?)`,
 		`app/app.go:71: Hooky.BeforeCreate: a BeforeCreate hook must be func(context.Context) error on the pointer receiver`,
+		`app/app.go:75: db.Raw SQL is not a constant: pass values as ? arguments (opt out with //origo:ignore raw)`,
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("diagnostics:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

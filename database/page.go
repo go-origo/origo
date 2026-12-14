@@ -149,6 +149,9 @@ func CursorPaginate[R any](ctx context.Context, q Builder, c CursorRequest) (Cur
 	if q.q.Shaped() {
 		return CursorPaginator[R]{}, plan.Fail(ErrUnsupported, "cursor", "", "cursor pagination of a grouped, joined, distinct or union query")
 	}
+	if q.q.RawOrdered() {
+		return CursorPaginator[R]{}, plan.Fail(ErrUnsupported, "cursor", "", "cursor pagination cannot seek on a raw order")
+	}
 	if err := c.Check(ctx); err != nil {
 		return CursorPaginator[R]{}, err
 	}

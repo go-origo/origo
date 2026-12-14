@@ -105,3 +105,63 @@ func TestConsumerBranchesAndReport(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestConsumerRawFragments(t *testing.T) {
+	p := newRel(t, 2)
+	err := p.run(func(ctx context.Context) error {
+		users, err := seedRel(ctx)
+		if err != nil {
+			return err
+		}
+		type heat struct {
+			Title string
+			Heat  string
+		}
+		var rows []heat
+		q := db.Table("articles").
+			Select("title").
+			SelectRaw(db.Raw("CASE WHEN votes >= ? THEN 'hot' ELSE ? END", int64(10), "cold"), "heat").
+			WhereRaw(db.Raw("lower(title) LIKE ?", "%post")).
+			OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END, id DESC", users[1].ID))
+		if err := q.Get(ctx, &rows); err != nil {
+			return err
+		}
+		want := []heat{{"Third Post", "hot"}, {"Second Post", "hot"}, {"First Post", "cold"}}
+		if !slices.Equal(rows, want) {
+			t.Errorf("table rows = %+v, want %+v", rows, want)
+		}
+
+		type score struct {
+			UserID int64
+			Score  int64
+		}
+		var scores []score
+		if err := db.Table("articles").
+			Select("user_id").
+			SelectRaw(db.Raw("SUM(CASE WHEN votes > ? THEN votes ELSE 0 END)", int64(0)), "score").
+			GroupBy("user_id").
+			Having(db.GTE("score", 15)).
+			Get(ctx, &scores); err != nil {
+			return err
+		}
+		if want := []score{{users[1].ID, 20}}; !slices.Equal(scores, want) {
+			t.Errorf("scores = %+v, want %+v", scores, want)
+		}
+
+		arts, err := model.Query[Article]().
+			WhereRaw(db.Raw("votes % ? = 0", int64(20))).
+			Has("comments").
+			OrderByRaw(db.Raw("votes DESC")).
+			Get(ctx)
+		if err != nil {
+			return err
+		}
+		if len(arts) != 2 || arts[0].Title != "Third Post" || arts[1].Title != "First Post" {
+			t.Errorf("model rows = %+v", arts)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
