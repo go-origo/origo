@@ -396,12 +396,22 @@ func (q Query) SelectAs(col, alias string) Query { return q.addProj(proj{col: co
 
 // SelectCount appends COUNT(col) AS alias.
 func (q Query) SelectCount(col, alias string) Query {
-	return q.addProj(proj{kind: projCount, col: col, alias: alias})
+	return q.aggregate("SelectCount", proj{kind: projCount, col: col, alias: alias})
 }
 
 // SelectSum appends SUM(col) AS alias.
 func (q Query) SelectSum(col, alias string) Query {
-	return q.addProj(proj{kind: projSum, col: col, alias: alias})
+	return q.aggregate("SelectSum", proj{kind: projSum, col: col, alias: alias})
+}
+
+// aggregate appends p, whose alias is required: without one PostgreSQL names
+// the column after the function ("count", "sum"), not the name a destination
+// field or Having would use.
+func (q Query) aggregate(method string, p proj) Query {
+	if q.err == nil && p.alias == "" {
+		return q.fail(Fail(ErrInvalidQuery, "select", p.col, method+" needs an alias"))
+	}
+	return q.addProj(p)
 }
 
 // SelectRaw appends (e) AS alias. The alias is required: it names the

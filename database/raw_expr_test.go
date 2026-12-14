@@ -144,6 +144,18 @@ func TestRawOrderRefusedWhereItCannotWork(t *testing.T) {
 	}
 }
 
+func TestAggregatesNeedAnAlias(t *testing.T) {
+	for name, q := range map[string]db.Builder{
+		"SelectCount": db.Table("posts").SelectCount("id", ""),
+		"SelectSum":   db.Table("posts").SelectSum("votes", ""),
+		"SelectRaw":   db.Table("posts").SelectRaw(db.Raw("1"), ""),
+	} {
+		if _, _, err := q.ToSQL(); !errors.Is(err, db.ErrInvalidQuery) || !strings.Contains(err.Error(), "alias") {
+			t.Errorf("%s without alias: %v", name, err)
+		}
+	}
+}
+
 func TestRawCopiesByteArguments(t *testing.T) {
 	b := []byte("abc")
 	e := db.Raw("data = ?", b)

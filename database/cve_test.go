@@ -43,8 +43,8 @@ func TestCVE_2022_28346_DjangoAliases(t *testing.T) {
 			"SelectSum":   db.Table("posts").SelectSum("votes", a),
 			"SelectRaw":   db.Table("posts").SelectRaw(db.Raw("1"), a),
 		} {
-			if a == "" && name != "SelectRaw" {
-				continue // no alias writes no text; only SelectRaw requires one
+			if a == "" && name == "SelectAs" {
+				continue // no alias is a plain column
 			}
 			if err := toSQLErr(t, q); !errors.Is(err, db.ErrInvalidIdentifier) && !errors.Is(err, db.ErrInvalidQuery) {
 				t.Errorf("%s alias %q: %v", name, a, err)

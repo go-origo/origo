@@ -182,11 +182,12 @@ func (b Builder) Select(columns ...string) Builder { return Builder{b.q.Select(c
 func (b Builder) SelectAs(column, alias string) Builder { return Builder{b.q.SelectAs(column, alias)} }
 
 // SelectCount appends COUNT(column) AS alias, which counts non-null values.
+// The alias is required.
 func (b Builder) SelectCount(column, alias string) Builder {
 	return Builder{b.q.SelectCount(column, alias)}
 }
 
-// SelectSum appends SUM(column) AS alias.
+// SelectSum appends SUM(column) AS alias. The alias is required.
 func (b Builder) SelectSum(column, alias string) Builder {
 	return Builder{b.q.SelectSum(column, alias)}
 }
