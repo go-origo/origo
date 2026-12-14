@@ -53,14 +53,6 @@ type Module[C, T any] struct {
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
 	// when a later Start, Routes or Build fails during New.
 	Stop func(ctx context.Context, state T) error
-	// Channel returns the channel the module adds to the app, such as the gRPC
-	// server of origo/grpc, or nil for none. It may be nil. It runs after Start,
-	// and the channel comes after the ones of Config.
-	Channel func(state T) core.Channel
-	// Foreign lists prefixes, relative to the module's, of variables that other
-	// programs read, such as "GO_" for grpc-go's GRPC_GO_LOG_SEVERITY_LEVEL. New
-	// does not reject them when they are in the .env file and nothing reads them.
-	Foreign []string
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -90,19 +82,10 @@ func (r *Registered[C, T]) Of(app interface{ AppValue(key any) (any, bool) }) (T
 	return v.(T), nil
 }
 
-func (r *Registered[C, T]) foreign() []string { return r.m.Foreign }
-
 func (r *Registered[C, T]) name() string         { return r.m.Name }
 func (r *Registered[C, T]) config() reflect.Type { return reflect.TypeFor[C]() }
 func (r *Registered[C, T]) start(cfg any) (any, error) {
 	return r.m.Start(*cfg.(*C))
-}
-
-func (r *Registered[C, T]) channel(state any) core.Channel {
-	if r.m.Channel == nil {
-		return nil
-	}
-	return r.m.Channel(state.(T))
 }
 
 func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
@@ -128,11 +111,9 @@ func (r *Registered[C, T]) defaults(env *Env) any {
 
 type module interface {
 	name() string
-	foreign() []string
 	config() reflect.Type
 	defaults(env *Env) any
 	start(cfg any) (any, error)
-	channel(state any) core.Channel
 	stopper(state any) func(context.Context) error
 }
 
@@ -212,17 +193,14 @@ func readModules(cfg *Config, env *Env) {
 }
 
 // unreadModuleVars fails for each variable of the .env file that carries a
-// module's prefix but that nothing read, the module's Env or Configure, unless
-// the module lists it as Foreign.
+// module's prefix but that nothing read: the module's Env or Configure.
 func unreadModuleVars(env *Env) error {
 	var errs []error
 	for _, m := range registered() {
 		prefix := env.key(strings.ToUpper(m.name()) + "_")
 		var unread []string
 		for k := range env.fromDot {
-			if !strings.HasPrefix(k, prefix) || slices.ContainsFunc(m.foreign(), func(f string) bool {
-				return strings.HasPrefix(k, prefix+f)
-			}) {
+			if !strings.HasPrefix(k, prefix) {
 				continue
 			}
 			if !env.seen.has(k) {
@@ -248,13 +226,11 @@ func unreadModuleVars(env *Env) error {
 
 // startModules starts every module with its final configuration. The values are
 // keyed by module, for Registered.From, plus the app's close function under
-// channel.CloseKey. It also returns the channels the modules add. When a Start
-// fails, the modules that did start are stopped again and their errors are
-// joined after the start failures.
-func startModules(cfg *Config) (map[any]any, *closer, []core.Channel, error) {
+// channel.CloseKey. When a Start fails, the modules that did start are stopped
+// again and their errors are joined after the start failures.
+func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
 	values := make(map[any]any, len(mods)+2)
-	var chans []core.Channel
 	c := &closer{}
 	// A panic in a Start keeps its identity; the modules already started
 	// are stopped first.
@@ -272,20 +248,17 @@ func startModules(cfg *Config) (map[any]any, *closer, []core.Channel, error) {
 			continue
 		}
 		values[m] = v
-		if ch := m.channel(v); ch != nil {
-			chans = append(chans, ch)
-		}
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
 		}
 	}
 	done = true
 	if len(errs) > 0 {
-		return nil, nil, nil, errors.Join(append(errs, c.unwind())...)
+		return nil, nil, errors.Join(append(errs, c.unwind())...)
 	}
 	values[channel.CloseKey{}] = c.close
 	values[appConfigKey{}] = cfg.App
-	return values, c, chans, nil
+	return values, c, nil
 }
 
 // closer owns the Stop calls of one app. close runs them once, in reverse start

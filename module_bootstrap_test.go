@@ -9,71 +9,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/boot"
-	"github.com/go-origo/origo/internal/channel"
 )
-
-type relayConfig struct{ On bool }
-
-type relayChannel struct{ attached *bool }
-
-func (relayChannel) Name() string { return "relay" }
-func (r relayChannel) Attach(channel.Key, *core.Built) error {
-	*r.attached = true
-	return nil
-}
-
-// relayModule adds its channel only when switched on, like origo/grpc without an address.
-var _ = Register(Module[relayConfig, *relayChannel]{
-	Name:    "relay",
-	Foreign: []string{"LIB_"},
-	Env:     func(c *relayConfig, env *Env) { c.On = env.Bool("ON", c.On) },
-	Start: func(c relayConfig) (*relayChannel, error) {
-		if !c.On {
-			return nil, nil
-		}
-		return &relayChannel{attached: new(bool)}, nil
-	},
-	Channel: func(r *relayChannel) core.Channel {
-		if r == nil {
-			return nil
-		}
-		return r
-	},
-})
-
-func TestModuleChannel(t *testing.T) {
-	o := Options[core.App]{Env: NewEnv(map[string]string{"RELAY_ON": "true"})}
-	a, err := New(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ch, err := a.Channel(channel.Key{}, "relay")
-	if err != nil {
-		t.Fatalf("Channel(relay) = %v", err)
-	}
-	if r := ch.(*relayChannel); !*r.attached {
-		t.Fatal("the module's channel was not attached")
-	}
-
-	o.Env = NewEnv(nil)
-	a, err = New(o)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.Channel(channel.Key{}, "relay"); err == nil {
-		t.Fatal("a module whose Channel returns nil added a channel")
-	}
-}
-
-func TestModuleChannelConflictsWithConfigChannels(t *testing.T) {
-	o := Options[core.App]{
-		Env:    NewEnv(map[string]string{"RELAY_ON": "true"}),
-		Config: Config{Channels: []core.Channel{relayChannel{attached: new(bool)}}},
-	}
-	if _, err := New(o); err == nil {
-		t.Fatal("New with the module's channel also in Config.Channels succeeded")
-	}
-}
 
 func writeDotEnv(t *testing.T, body string) *Env {
 	t.Helper()
@@ -85,14 +21,14 @@ func writeDotEnv(t *testing.T, body string) *Env {
 }
 
 func TestModuleRejectsUnreadDotEnvVars(t *testing.T) {
-	env := writeDotEnv(t, "COUNTER_STAR=4\nCOUNTER_STEP=2\nRELAY_OM=1\n")
+	env := writeDotEnv(t, "COUNTER_STAR=4\nCOUNTER_STEP=2\nCOUNTER_SETP=3\n")
 	_, _, err := newCounterApp(t, Options[core.App]{Env: env})
 	if err == nil {
 		t.Fatal("New accepted misspelled module variables")
 	}
 	for _, want := range []string{
 		"origo: .env COUNTER_STAR: the counter module has no such variable (it reads COUNTER_START, COUNTER_STEP)",
-		"origo: .env RELAY_OM: the relay module has no such variable (it reads RELAY_ON)",
+		"origo: .env COUNTER_SETP: the counter module has no such variable (it reads COUNTER_START, COUNTER_STEP)",
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %v\nwant it to contain %q", err, want)
@@ -100,15 +36,6 @@ func TestModuleRejectsUnreadDotEnvVars(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "COUNTER_STEP:") {
 		t.Errorf("error = %v, names a variable the module reads", err)
-	}
-}
-
-func TestModuleForeignDotEnvVars(t *testing.T) {
-	if _, _, err := newCounterApp(t, Options[core.App]{Env: writeDotEnv(t, "RELAY_LIB_LOG=debug\n")}); err != nil {
-		t.Fatalf("New = %v; RELAY_LIB_ is foreign to the relay module", err)
-	}
-	if _, _, err := newCounterApp(t, Options[core.App]{Env: writeDotEnv(t, "RELAY_LIBLOG=debug\n")}); err == nil {
-		t.Fatal("New accepted RELAY_LIBLOG, which is outside the foreign prefix RELAY_LIB_")
 	}
 }
 
