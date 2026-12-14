@@ -23,6 +23,9 @@ import (
 // option fails at startup, since that is a configuration that does nothing.
 var _ = origo.Register(origo.Module[Config, *Server]{
 	Name: "grpc",
+	// grpc-go reads these families itself (internal/envconfig, grpclog, xds,
+	// alts, gcp/observability), from the .env file too after Env.Export.
+	Foreign: []string{"GO_", "EXPERIMENTAL_", "XDS_", "ENABLE_", "ENFORCE_", "ALTS_", "GCP_", "RING_", "TEST_ONLY_"},
 	Env: func(c *Config, env *origo.Env) {
 		c.Addr = env.String("ADDR", c.Addr)
 		c.Reflection = env.Bool("REFLECTION", c.Reflection)

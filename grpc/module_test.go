@@ -2,6 +2,8 @@ package grpc
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -96,4 +98,44 @@ func TestModuleConflictsWithExplicitChannel(t *testing.T) {
 	if _, err := origo.New(o); err == nil {
 		t.Fatal("New with GRPC_ADDR and grpc.New in Config.Channels succeeded")
 	}
+}
+
+func TestModuleAllowsGRPCGoVarsInDotEnv(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".env")
+	body := "GRPC_ADDR=127.0.0.1:0\n"
+	for _, name := range grpcGoVars {
+		body += name + "=1\n"
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := moduleOptions(nil)
+	o.Env = origo.ReadEnvFile(path)
+	if _, err := origo.New(o); err != nil {
+		t.Fatalf("New = %v; grpc-go reads these variables itself (after Env.Export)", err)
+	}
+	if err := os.WriteFile(path, []byte(body+"GRPC_ADRR=x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o.Env = origo.ReadEnvFile(path)
+	if _, err := origo.New(o); err == nil || !strings.Contains(err.Error(), "GRPC_ADRR") {
+		t.Fatalf("New = %v, want the misspelled GRPC_ADRR rejected", err)
+	}
+}
+
+// grpcGoVars samples grpc-go's own variables, one per family it reads
+// (internal/envconfig, grpclog, xds, alts, gcp observability).
+var grpcGoVars = []string{
+	"GRPC_GO_LOG_SEVERITY_LEVEL",
+	"GRPC_GO_LOG_VERBOSITY_LEVEL",
+	"GRPC_GO_LOG_FORMATTER",
+	"GRPC_GO_IGNORE_TXT_ERRORS",
+	"GRPC_EXPERIMENTAL_XDS_SNI",
+	"GRPC_XDS_BOOTSTRAP",
+	"GRPC_ENABLE_TXT_SERVICE_CONFIG",
+	"GRPC_ENFORCE_ALPN_ENABLED",
+	"GRPC_ALTS_MAX_CONCURRENT_HANDSHAKES",
+	"GRPC_GCP_OBSERVABILITY_CONFIG",
+	"GRPC_RING_HASH_CAP",
+	"GRPC_TEST_ONLY_GOOGLE_C2P_RESOLVER_TRAFFIC_DIRECTOR_URI",
 }
