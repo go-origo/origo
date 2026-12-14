@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -27,7 +28,9 @@ const devUsage = `usage: origo dev [flags] [-- app arguments]
 
 dev builds the app, runs it, and rebuilds and restarts it whenever a file of
 its module changes: Go files, go.mod, go.sum, .env files, and files an app
-embeds (html, css, js, tmpl, sql, json, yaml, toml). A build that fails
+embeds (html, css, js, tmpl, sql, json, yaml, toml; --watch-ext adds others).
+Hidden directories, those starting with _, node_modules, testdata, vendor and
+those --exclude names are not watched. A build that fails
 leaves the running app as it was. A restart interrupts the app, as Ctrl-C
 does, and waits up to --grace for it to stop before killing it. After each
 build the origo analyzer runs in the background and prints what it finds.
@@ -36,6 +39,16 @@ The app runs without arguments, so it serves; give others after --.
 
 Flags:
 `
+
+// listFlag is a flag of comma-separated values that can be repeated.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(v string) error {
+	*l = append(*l, split(v)...)
+	return nil
+}
 
 // devHooks are what dev needs besides env, so tests can drive it.
 type devHooks struct {
@@ -58,7 +71,7 @@ type process interface {
 
 func defaultDevHooks() devHooks {
 	return devHooks{
-		scan: scanModule, spawn: spawnApp,
+		spawn: spawnApp,
 		analyze: func(ctx context.Context, dir string) ([]check.Diagnostic, error) {
 			return check.Analyze(ctx, dir, "./...")
 		},
@@ -71,6 +84,9 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	set.SetOutput(e.stderr)
 	grace := set.Duration("grace", 10*time.Second, "how long a restart waits for the app to stop before killing it")
 	noCheck := set.Bool("no-check", false, "do not run the analyzer after each build")
+	var exts, exclude listFlag
+	set.Var(&exts, "watch-ext", "also watch files with these comma-separated extensions, such as svg,png (repeatable)")
+	set.Var(&exclude, "exclude", "do not watch these comma-separated directories: a name such as tmp anywhere, a path such as web/dist from the module root (repeatable)")
 	set.Usage = func() {
 		_, _ = io.WriteString(e.stderr, devUsage)
 		set.PrintDefaults()
@@ -81,9 +97,17 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 		}
 		return 2
 	}
+	w, err := newWatchSet(exts, exclude)
+	if err != nil {
+		_, _ = fmt.Fprintf(e.stderr, "origo dev: %v\n", err)
+		return 2
+	}
 	h := defaultDevHooks()
 	if e.dev != nil {
 		h = *e.dev
+	}
+	if h.scan == nil {
+		h.scan = w.scan
 	}
 	m, err := scaffold.FindModule(dir)
 	if err != nil {
@@ -264,25 +288,69 @@ func (d *devLoop) stop() {
 	d.checks.Wait()
 }
 
-// watched reports whether a change to the file restarts the app.
-func watched(name string) bool {
-	switch name {
-	case "go.mod", "go.sum":
-		return true
-	}
-	if name == ".env" || strings.HasPrefix(name, ".env.") {
-		return true
-	}
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".go", ".html", ".gohtml", ".tmpl", ".css", ".js", ".sql", ".json", ".yaml", ".yml", ".toml":
-		return true
-	}
-	return false
+// defaultExts are the extensions dev watches besides go.mod, go.sum and .env
+// files: Go and the files an app usually embeds.
+var defaultExts = []string{".go", ".html", ".gohtml", ".tmpl", ".css", ".js", ".sql", ".json", ".yaml", ".yml", ".toml"}
+
+// skippedDirs are never walked, wherever they are.
+var skippedDirs = []string{"node_modules", "testdata", "vendor"}
+
+// watchSet is what dev watches: files by extension, under every directory but
+// the excluded ones.
+type watchSet struct {
+	exts  map[string]bool
+	names map[string]bool // excluded directory names, anywhere
+	paths map[string]bool // excluded directories, slash-separated from the root
 }
 
-// scanModule fingerprints the watched files under root by path, size and
+// newWatchSet adds extensions (with or without the dot) to the defaults, and
+// excludes directories: a name such as tmp anywhere, a path such as web/dist
+// from the module root.
+func newWatchSet(exts, exclude []string) (watchSet, error) {
+	w := watchSet{exts: map[string]bool{}, names: map[string]bool{}, paths: map[string]bool{}}
+	for _, ext := range defaultExts {
+		w.exts[ext] = true
+	}
+	for _, name := range skippedDirs {
+		w.names[name] = true
+	}
+	for _, ext := range exts {
+		ext = "." + strings.ToLower(strings.TrimPrefix(ext, "."))
+		if ext == "." || strings.ContainsAny(ext[1:], `./\*?`) {
+			return watchSet{}, fmt.Errorf("--watch-ext %q: want an extension, such as svg", ext[1:])
+		}
+		w.exts[ext] = true
+	}
+	for _, dir := range exclude {
+		dir = strings.TrimSuffix(filepath.ToSlash(dir), "/")
+		if dir == "" || dir == "." || path.IsAbs(dir) || path.Clean(dir) != dir || dir == ".." || strings.HasPrefix(dir, "../") {
+			return watchSet{}, fmt.Errorf("--exclude %q: want a directory inside the module, such as tmp or web/dist", dir)
+		}
+		if strings.Contains(dir, "/") {
+			w.paths[dir] = true
+		} else {
+			w.names[dir] = true
+		}
+	}
+	return w, nil
+}
+
+// watched reports whether a change to the file restarts the app.
+func (w watchSet) watched(name string) bool {
+	if name == "go.mod" || name == "go.sum" || name == ".env" || strings.HasPrefix(name, ".env.") {
+		return true
+	}
+	return w.exts[strings.ToLower(filepath.Ext(name))]
+}
+
+// skipped reports whether dev walks past the directory rel, relative to the root.
+func (w watchSet) skipped(rel, name string) bool {
+	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || w.names[name] || w.paths[rel]
+}
+
+// scan fingerprints the watched files under root by path, size and
 // modification time.
-func scanModule(root string) (string, error) {
+func (w watchSet) scan(root string) (string, error) {
 	h := sha256.New()
 	err := filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -293,13 +361,15 @@ func scanModule(root string) (string, error) {
 		}
 		name := entry.Name()
 		if entry.IsDir() {
-			if p != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
-				name == "node_modules" || name == "testdata" || name == "vendor") {
-				return filepath.SkipDir
+			if p != root {
+				rel, _ := filepath.Rel(root, p)
+				if w.skipped(filepath.ToSlash(rel), name) {
+					return filepath.SkipDir
+				}
 			}
 			return nil
 		}
-		if !entry.Type().IsRegular() || !watched(name) {
+		if !entry.Type().IsRegular() || !w.watched(name) {
 			return nil
 		}
 		info, err := entry.Info()

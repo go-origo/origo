@@ -231,24 +231,52 @@ func TestDevScan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("go.mod", "module x\n")
-	base, err := scanModule(root)
+	w, err := newWatchSet([]string{"svg", ".PNG"}, []string{"tmp", "web/dist/"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ignored := range []string{"app.log", ".git/HEAD.go", "node_modules/x.js", "testdata/x.go", "_tmp/x.go", "vendor/x.go", "store.db"} {
+	write("go.mod", "module x\n")
+	base, err := w.scan(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ignored := range []string{
+		"app.log", ".git/HEAD.go", "node_modules/x.js", "testdata/x.go", "_tmp/x.go", "vendor/x.go", "store.db",
+		"tmp/x.go", "cmd/tmp/x.go", "web/dist/app.js", "icon.gif",
+	} {
 		write(ignored, "x")
-		if got, _ := scanModule(root); got != base {
+		if got, _ := w.scan(root); got != base {
 			t.Errorf("%s changed the fingerprint", ignored)
 		}
 	}
-	for _, name := range []string{"main.go", "ui/index.html", ".env", ".env.local", "db/q.sql"} {
+	for _, name := range []string{"main.go", "ui/index.html", ".env", ".env.local", "db/q.sql", "logo.svg", "ui/a.png", "dist/x.js", "web/x.js"} {
 		write(name, "x")
-		got, _ := scanModule(root)
+		got, _ := w.scan(root)
 		if got == base {
 			t.Errorf("%s did not change the fingerprint", name)
 		}
 		base = got
+	}
+	// Without the flags, the extra extensions are not watched.
+	plain, err := newWatchSet(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := plain.scan(root)
+	write("other.svg", "x")
+	if after, _ := plain.scan(root); after != before {
+		t.Error("svg watched without --watch-ext")
+	}
+	for _, c := range []struct{ exts, exclude []string }{
+		{[]string{"*.svg"}, nil}, {[]string{"a/b"}, nil}, {[]string{""}, nil},
+		{nil, []string{"../up"}}, {nil, []string{"/abs"}}, {nil, []string{"."}},
+	} {
+		if _, err := newWatchSet(c.exts, c.exclude); err == nil {
+			t.Errorf("%v %v accepted", c.exts, c.exclude)
+		}
+	}
+	if code, _, errOut := runOrigo(t, "-C", root, "dev", "--watch-ext=a/b"); code != 2 || !strings.Contains(errOut, "--watch-ext") {
+		t.Errorf("bad --watch-ext: exit %d: %s", code, errOut)
 	}
 }
 
