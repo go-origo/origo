@@ -32,6 +32,7 @@ jobs:
           cache-dependency-path: |
             grpc/go.sum
             examples/go.sum
+            database/internal/pgparse/go.sum
 
       - name: Fuzz
         run: |
@@ -46,6 +47,16 @@ jobs:
             done
           done
           exit "$status"
+
+      # pgparse checks db.Raw against PostgreSQL's own parser; it builds only
+      # in a workspace with the root module.
+      - name: Fuzz raw fragments against the PostgreSQL parser
+        if: success() || failure()
+        run: |
+          workspace=$(mktemp -d)
+          go -C "$workspace" work init "$PWD" "$PWD/database/internal/pgparse"
+          GOWORK="$workspace/go.work" go -C database/internal/pgparse test -run='^$' \
+            -fuzz='^FuzzRawFragmentsStayInPlace$' -fuzztime="$FUZZTIME" .
 
       # Commit these files under testdata/fuzz so the failure becomes a regular test case.
       - name: Upload failing inputs

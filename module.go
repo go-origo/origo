@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Module describes a package that origo configures and starts for every app, such
@@ -42,7 +43,12 @@ type Module[C, T any] struct {
 	// Env reads the module's variables; names are relative to the module prefix. It may be nil.
 	Env func(cfg *C, env *Env)
 	// Start validates the final configuration and returns the state commands use.
+	// When it fails, it releases whatever it acquired itself.
 	Start func(cfg C) (T, error)
+	// Stop releases the state Start returned. It may be nil. It runs once per app,
+	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
+	// when a later Start, Routes or Build fails during New.
+	Stop func(ctx context.Context, state T) error
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -66,6 +72,18 @@ func (r *Registered[C, T]) start(cfg any) (any, error) {
 	return r.m.Start(*cfg.(*C))
 }
 
+func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
+	if r.m.Stop == nil {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		if err := r.m.Stop(ctx, state.(T)); err != nil {
+			return fmt.Errorf("origo: %s: stop: %w", r.m.Name, err)
+		}
+		return nil
+	}
+}
+
 // defaults returns Default with the module's environment variables applied.
 func (r *Registered[C, T]) defaults(env *Env) any {
 	c := r.m.Default
@@ -80,6 +98,7 @@ type module interface {
 	config() reflect.Type
 	defaults(env *Env) any
 	start(cfg any) (any, error)
+	stopper(state any) func(context.Context) error
 }
 
 var registry struct {
@@ -158,10 +177,21 @@ func readModules(cfg *Config, env *Env) {
 }
 
 // startModules starts every module with its final configuration. The values are
-// keyed by module, for Registered.From.
-func startModules(cfg *Config) (map[any]any, error) {
+// keyed by module, for Registered.From, plus the app's close function under
+// channel.CloseKey. When a Start fails, the modules that did start are stopped
+// again and their errors are joined after the start failures.
+func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
-	values := make(map[any]any, len(mods))
+	values := make(map[any]any, len(mods)+1)
+	c := &closer{}
+	// A panic in a Start keeps its identity; the modules already started
+	// are stopped first.
+	done := false
+	defer func() {
+		if !done {
+			_ = c.unwind()
+		}
+	}()
 	var errs []error
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
@@ -170,6 +200,58 @@ func startModules(cfg *Config) (map[any]any, error) {
 			continue
 		}
 		values[m] = v
+		if stop := m.stopper(v); stop != nil {
+			c.stops = append(c.stops, stop)
+		}
 	}
-	return values, errors.Join(errs...)
+	done = true
+	if len(errs) > 0 {
+		return nil, nil, errors.Join(append(errs, c.unwind())...)
+	}
+	values[channel.CloseKey{}] = c.close
+	return values, c, nil
+}
+
+// closer owns the Stop calls of one app. close runs them once, in reverse start
+// order, attempting every Stop even after a failure; later and concurrent callers
+// get the first result. A panicking Stop does not skip the others; once they all
+// ran, its panic is raised again to every caller.
+type closer struct {
+	once     sync.Once
+	stops    []func(context.Context) error
+	err      error
+	panicked any
+}
+
+func (c *closer) close(ctx context.Context) error {
+	c.once.Do(func() {
+		var errs []error
+		for i := len(c.stops) - 1; i >= 0; i-- {
+			func() {
+				defer func() {
+					if p := recover(); p != nil && c.panicked == nil {
+						c.panicked = p
+					}
+				}()
+				errs = append(errs, c.stops[i](ctx))
+			}()
+		}
+		c.stops = nil
+		c.err = errors.Join(errs...)
+	})
+	if c.panicked != nil {
+		panic(c.panicked)
+	}
+	return c.err
+}
+
+// unwind stops the modules after a failed or panicking startup. A Stop that
+// panics becomes an error instead of hiding the startup failure.
+func (c *closer) unwind() (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = errors.Join(c.err, fmt.Errorf("origo: a module Stop panicked: %v", p))
+		}
+	}()
+	return c.close(context.Background())
 }

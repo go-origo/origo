@@ -134,6 +134,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 			Defs:       make(map[*ast.Ident]types.Object),
 			Uses:       make(map[*ast.Ident]types.Object),
 			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			Instances:  make(map[*ast.Ident]types.Instance),
 		}
 		cfg := types.Config{
 			Context:  tctx,
@@ -239,6 +240,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 		})
 	}
 
+	models := make(map[*types.Named]*modelInfo)
 	report := func(pos token.Position, msg string) {
 		diags = append(diags, diagnostic{File: relPath(baseDir, pos.Filename), Line: pos.Line, Column: pos.Column, Message: msg})
 	}
@@ -273,6 +275,12 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 			})
 			for _, ret := range resultReturns(cp.info, file) {
 				report(fset.Position(ret.Pos()), "returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first")
+			}
+			for _, f := range dbFindings(cp.info, file, models) {
+				if f.ignore != "" && hasIgnoreComment(fset, file, f.pos, f.end, f.ignore) {
+					continue
+				}
+				report(fset.Position(f.pos), f.msg)
 			}
 			for _, call := range reentrantHookCalls(cp.info, file) {
 				report(fset.Position(call.Pos()), "calls Build, Commands, or web.Spec inside an OnBuild/OnOpenAPI hook, which deadlocks: use the hook's argument instead")

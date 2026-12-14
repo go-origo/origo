@@ -84,3 +84,7 @@ type HTTPDrainer interface {
 type HTTPReceiver interface {
 	Mount(Key, []HTTPMounter) error
 }
+
+// CloseKey is the app value under which origo stores the func(context.Context)
+// error that stops the app's modules. Core.Close calls it.
+type CloseKey struct{}

@@ -5,5 +5,47 @@ cd "$(dirname "$0")/../.."
 workspace=$(mktemp -d)
 trap 'rm -rf "$workspace"' EXIT
 
-GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/examples"
-GOWORK="$workspace/go.work" go test -shuffle=on ./grpc/... ./hash/... ./examples/...
+# With CI's PostgreSQL service a missing DSN would skip every integration
+# test and pass; fail instead.
+if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
+	echo "ORIGO_TEST_POSTGRES_DSN is required in CI" >&2
+	exit 1
+fi
+
+GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/examples" \
+	"$PWD/database/postgres" "$PWD/database/migrate" "$PWD/database/internal/pgparse"
+# database/postgres and database/migrate build only here until a root
+# release ships the database packages they import. database/internal/pgparse
+# (the cgo differential test of db.Raw against libpg_query) is never
+# released and always builds here. Their integration tests
+# need ORIGO_TEST_POSTGRES_DSN and skip without it, outside CI.
+export GOWORK="$workspace/go.work"
+db_modules=(database/postgres database/migrate database/internal/pgparse)
+go vet ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/...
+
+# The database modules are the only ones with third-party dependencies
+# besides grpc: lint them and check them for vulnerabilities here too. CI
+# installs every tool; locally a missing linter is reported and skipped.
+run_tool() {
+	local tool=$1
+	shift
+	if command -v "$tool" >/dev/null 2>&1; then
+		"$tool" "$@"
+	elif [ -n "${CI:-}" ]; then
+		echo "$tool is required in CI" >&2
+		exit 1
+	else
+		echo "skipping $tool $* (not installed)" >&2
+	fi
+}
+for module in "${db_modules[@]}"; do
+	(cd "$module" && run_tool staticcheck ./...)
+	(cd "$module" && run_tool golangci-lint run ./...)
+	if command -v govulncheck >/dev/null 2>&1; then
+		(cd "$module" && govulncheck ./...)
+	else
+		(cd "$module" && go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...)
+	fi
+done
+
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/...
