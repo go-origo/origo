@@ -39,7 +39,7 @@ import (
 	"github.com/go-origo/origo"
 )
 
-// Like origo/grpc: the module adds a channel and reads nothing from ctx.
+// The module is registered, but nothing reads it from ctx.
 var module = origo.Register(origo.Module[struct{ Addr string }, int]{
 	Name:  "plain",
 	Start: func(struct{ Addr string }) (int, error) { return 0, nil },

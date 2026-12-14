@@ -30,11 +30,10 @@
 //		}
 //	}
 //
-// Packages that need configuration, such as origo/hash or origo/grpc, register a
-// Module instead of asking the app to build and wire an object: importing them is
-// enough, .env and Configure (through Section) adjust them, commands reach them
-// from ctx, and a module may add a channel. Commands read the app's own settings
-// with AppOf.
+// Packages that need configuration, such as origo/hash, register a Module instead
+// of asking the app to build and wire an object: importing them is enough, .env and
+// Configure (through Section) adjust them, and commands reach them from ctx.
+// Commands read the app's own settings with AppOf.
 package origo
 
 import (
@@ -96,8 +95,7 @@ type Config struct {
 	Broker core.Broker
 	// Broadcast allows publishing specific events without a local WS route, for example from a worker.
 	Broadcast []core.EventSpec
-	// Channels adds channels that no registered Module adds, after the ones above.
-	// Modules such as origo/grpc add their channel themselves.
+	// Channels adds channels from other modules, such as grpc.New, after the ones above.
 	// The channels above are configured only through their own field: passing one here,
 	// such as web.New, makes the app fail to build.
 	Channels []core.Channel
@@ -305,7 +303,7 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("origo.Config: %w", err)
 	}
-	values, c, moduleChannels, err := startModules(&cfg)
+	values, c, err := startModules(&cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -317,7 +315,7 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 			_ = c.unwind()
 		}
 	}()
-	a := boot.NewWith(o.App, values, events, append(cfg.channels(), moduleChannels...)...)
+	a := boot.NewWith(o.App, values, events, cfg.channels()...)
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
 	}

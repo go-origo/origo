@@ -15,8 +15,9 @@ const origoPkgPath = "github.com/go-origo/origo"
 
 // modulePackages tells whether a package reads an origo module from ctx: it has
 // a package-level variable initialized by origo.Register and calls that
-// variable's From method. A package whose module only adds a channel, such as
-// origo/grpc, reads nothing from ctx. Export data leaves unexported variables
+// variable's From method. A package whose functions never call From, such as
+// one that only registers a module for its Start and Stop, reads nothing from
+// ctx. Export data leaves unexported variables
 // out, so the package's source is parsed, once.
 type modulePackages struct {
 	pkgs  map[string]listPackage
