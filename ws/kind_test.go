@@ -12,14 +12,14 @@ import (
 )
 
 type noCredit struct {
-	core.Custom[noCredit]
+	core.ErrOf[noCredit]
 }
 
-func (noCredit) Category() core.CategorySpec {
-	return core.CategorySpec{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402}
+func (noCredit) Kind() core.ErrKind {
+	return core.ErrKind{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402}
 }
 
-func TestCustomCategoryPayloadHasBase(t *testing.T) {
+func TestErrKindPayloadHasBase(t *testing.T) {
 	app := boot.New(core.App{}, New(Config{}))
 	app.WS("pay").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[noCredit]) {
 		return core.NoOutput{}, noCredit{}

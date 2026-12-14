@@ -220,11 +220,11 @@ type limited struct{ core.Limited[limited] }
 type unavailable struct{ core.Unavailable[unavailable] }
 type timeout struct{ core.Timeout[timeout] }
 
-// noCredit is in a custom category, so gRPC maps its Base.
-type noCredit struct{ core.Custom[noCredit] }
+// noCredit has a user-defined kind, so gRPC maps its Base.
+type noCredit struct{ core.ErrOf[noCredit] }
 
-func (noCredit) Category() core.CategorySpec {
-	return core.CategorySpec{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402}
+func (noCredit) Kind() core.ErrKind {
+	return core.ErrKind{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402}
 }
 
 func failWith[F core.Failure](failure F) func(context.Context, core.NoInput) (core.NoOutput, core.Err[F]) {

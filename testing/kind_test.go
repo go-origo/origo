@@ -13,18 +13,18 @@ import (
 )
 
 type outOfCredit struct {
-	core.Custom[outOfCredit]
+	core.ErrOf[outOfCredit]
 }
 
-func (outOfCredit) Category() core.CategorySpec {
-	return core.CategorySpec{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402, Exit: 10}
+func (outOfCredit) Kind() core.ErrKind {
+	return core.ErrKind{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402, Exit: 10}
 }
 
 type payIn struct {
 	Amount int `json:"amount"`
 }
 
-func TestParityCustomCategory(t *testing.T) {
+func TestParityErrKind(t *testing.T) {
 	var cmd *core.Command[payIn, core.NoOutput]
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}},

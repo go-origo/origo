@@ -15,25 +15,25 @@ import (
 	"github.com/go-origo/origo/web"
 )
 
-var paymentRequired = core.CategorySpec{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402, Exit: 10}
+var paymentRequired = core.ErrKind{Name: "payment_required", Base: core.CategoryForbidden, HTTP: 402, Exit: 10}
 
 type noCredit struct {
-	core.Custom[noCredit]
+	core.ErrOf[noCredit]
 	Balance int `json:"balance"`
 }
 
-func (noCredit) Category() core.CategorySpec { return paymentRequired }
+func (noCredit) Kind() core.ErrKind { return paymentRequired }
 
 // archived only sets Base, so every channel uses Base's mapping.
 type archived struct {
-	core.Custom[archived]
+	core.ErrOf[archived]
 }
 
-func (archived) Category() core.CategorySpec {
-	return core.CategorySpec{Name: "gone", Base: core.CategoryNotFound}
+func (archived) Kind() core.ErrKind {
+	return core.ErrKind{Name: "gone", Base: core.CategoryNotFound}
 }
 
-func TestCustomCategoryOnEveryChannel(t *testing.T) {
+func TestErrKindOnEveryChannel(t *testing.T) {
 	app := boot.New(core.App{}, web.New(web.Config{}), cli.New(cli.Config{Out: &bytes.Buffer{}, Err: &bytes.Buffer{}}))
 	pay := app.HTTP("POST /pay").CLI("pay").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[noCredit]) {
 		return core.NoOutput{}, noCredit{Balance: 3}
@@ -80,27 +80,27 @@ func TestCustomCategoryOnEveryChannel(t *testing.T) {
 	}
 }
 
-var badSpec core.CategorySpec
+var badSpec core.ErrKind
 
 type badFailure struct {
-	core.Custom[badFailure]
+	core.ErrOf[badFailure]
 }
 
-func (badFailure) Category() core.CategorySpec { return badSpec }
+func (badFailure) Kind() core.ErrKind { return badSpec }
 
-func TestCustomCategoryRejectedAtBuild(t *testing.T) {
+func TestErrKindRejectedAtBuild(t *testing.T) {
 	for name, tc := range map[string]struct {
-		spec core.CategorySpec
+		spec core.ErrKind
 		want string
 	}{
-		"empty name":    {core.CategorySpec{Base: core.CategoryForbidden}, "use a-z"},
-		"bad name":      {core.CategorySpec{Name: "Pay-Me", Base: core.CategoryForbidden}, "use a-z"},
-		"built-in name": {core.CategorySpec{Name: "forbidden", Base: core.CategoryForbidden}, "is a built-in category"},
-		"internal name": {core.CategorySpec{Name: "internal", Base: core.CategoryForbidden}, "is a built-in category"},
-		"no base":       {core.CategorySpec{Name: "pay"}, "Base"},
-		"internal base": {core.CategorySpec{Name: "pay", Base: core.CategoryInternal}, "Base"},
-		"http 200":      {core.CategorySpec{Name: "pay", Base: core.CategoryForbidden, HTTP: 200}, "HTTP 200"},
-		"exit 4":        {core.CategorySpec{Name: "pay", Base: core.CategoryForbidden, Exit: 4}, "Exit 4"},
+		"empty name":    {core.ErrKind{Base: core.CategoryForbidden}, "use a-z"},
+		"bad name":      {core.ErrKind{Name: "Pay-Me", Base: core.CategoryForbidden}, "use a-z"},
+		"built-in name": {core.ErrKind{Name: "forbidden", Base: core.CategoryForbidden}, "is a built-in category"},
+		"internal name": {core.ErrKind{Name: "internal", Base: core.CategoryForbidden}, "is a built-in category"},
+		"no base":       {core.ErrKind{Name: "pay"}, "Base"},
+		"internal base": {core.ErrKind{Name: "pay", Base: core.CategoryInternal}, "Base"},
+		"http 200":      {core.ErrKind{Name: "pay", Base: core.CategoryForbidden, HTTP: 200}, "HTTP 200"},
+		"exit 4":        {core.ErrKind{Name: "pay", Base: core.CategoryForbidden, Exit: 4}, "Exit 4"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			badSpec = tc.spec
@@ -117,14 +117,14 @@ func TestCustomCategoryRejectedAtBuild(t *testing.T) {
 
 // overQuota reuses the name payment_required with another mapping.
 type overQuota struct {
-	core.Custom[overQuota]
+	core.ErrOf[overQuota]
 }
 
-func (overQuota) Category() core.CategorySpec {
-	return core.CategorySpec{Name: "payment_required", Base: core.CategoryLimited}
+func (overQuota) Kind() core.ErrKind {
+	return core.ErrKind{Name: "payment_required", Base: core.CategoryLimited}
 }
 
-func TestCustomCategoryDefinedTwice(t *testing.T) {
+func TestErrKindDefinedTwice(t *testing.T) {
 	app := boot.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("POST /a").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[noCredit]) {
 		return core.NoOutput{}, nil
@@ -132,7 +132,7 @@ func TestCustomCategoryDefinedTwice(t *testing.T) {
 	app.HTTP("POST /b").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[overQuota]) {
 		return core.NoOutput{}, nil
 	})
-	if err := app.Build(); err == nil || !strings.Contains(err.Error(), `custom category "payment_required" is defined twice`) {
+	if err := app.Build(); err == nil || !strings.Contains(err.Error(), `error kind "payment_required" is defined twice`) {
 		t.Fatalf("Build = %v, want a defined twice error", err)
 	}
 }

@@ -32,8 +32,8 @@ func statusOf(e *core.Error) int {
 			return n
 		}
 	}
-	if spec, ok := e.CustomCategory(); ok && spec.HTTP != 0 {
-		return spec.HTTP
+	if kind, ok := e.Kind(); ok && kind.HTTP != 0 {
+		return kind.HTTP
 	}
 	if n, ok := statuses[e.Base()]; ok {
 		return n

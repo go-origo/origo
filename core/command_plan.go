@@ -124,15 +124,15 @@ func (p *plan) declare(failures []Failure) error {
 		if p.view.errMap[t] != nil {
 			continue
 		}
-		if spec, ok := e.CustomCategory(); ok {
-			if p.s.categories == nil {
-				p.s.categories = map[Category]CategorySpec{}
+		if kind, ok := e.Kind(); ok {
+			if p.s.kinds == nil {
+				p.s.kinds = map[Category]ErrKind{}
 			}
-			if other, seen := p.s.categories[spec.Name]; seen && other != spec {
-				errs = append(errs, fmt.Errorf("%v: custom category %q is defined twice, as %+v and %+v", t, spec.Name, other, spec))
+			if other, seen := p.s.kinds[kind.Name]; seen && other != kind {
+				errs = append(errs, fmt.Errorf("%v: error kind %q is defined twice, as %+v and %+v", t, kind.Name, other, kind))
 				continue
 			}
-			p.s.categories[spec.Name] = spec
+			p.s.kinds[kind.Name] = kind
 		}
 		if i := slices.IndexFunc(p.view.Errors, func(x *Error) bool { return x.Code == e.Code }); i >= 0 {
 			errs = append(errs, fmt.Errorf("%v and %v have the same code %q", reflect.TypeOf(p.view.Errors[i].Data), t, e.Code))

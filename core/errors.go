@@ -32,8 +32,8 @@ const (
 	CategoryInternal Category = "internal" // only for errors that clients can't see
 )
 
-// Failure is an error that clients can see. It embeds one of the types below, or Custom for
-// a category of its own, and T is its own type: the code and the message come from its name.
+// Failure is an error that clients can see. It embeds one of the types below, or ErrOf for
+// a user-defined kind, and T is its own type: the code and the message come from its name.
 //
 //	type TodoNotFound struct{ core.NotFound[TodoNotFound] }
 type Failure interface {
@@ -173,7 +173,7 @@ type Error struct {
 	Data         Failure           // the error itself, or nil
 	builtin      bool
 	defaultError bool
-	spec         *CategorySpec // for a custom category
+	kind         *ErrKind // for a user-defined kind
 	origin       *Info
 	typ          *errorType
 }
@@ -229,20 +229,20 @@ func ExitCode(err error) int {
 		return 0
 	}
 	var category Category
-	var spec CategorySpec
+	var kind ErrKind
 	if e, ok := errors.AsType[*Error](err); ok && e != nil {
 		category = e.Base()
-		spec, _ = e.CustomCategory()
+		kind, _ = e.Kind()
 	} else if f, ok := errors.AsType[Failure](err); ok && !isNil(f) {
-		if c, ok := f.(customCategory); ok {
-			spec = c.categorySpec()
-			category = spec.Base
+		if k, ok := f.(kinded); ok {
+			kind = k.errKind()
+			category = kind.Base
 		} else {
 			category, _ = f.failure()
 		}
 	}
-	if spec.Exit != 0 {
-		return spec.Exit
+	if kind.Exit != 0 {
+		return kind.Exit
 	}
 	if n, ok := builtinExit[category]; ok {
 		return n
