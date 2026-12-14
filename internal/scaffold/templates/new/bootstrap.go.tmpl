@@ -1,0 +1,45 @@
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+{{- if .DB}}
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/migrate"
+	"github.com/go-origo/origo/database/postgres"
+{{- end}}
+
+	"{{.Module}}/app"
+	"{{.Module}}/config"
+{{- if .DB}}
+	"{{.Module}}/database/migrations"
+{{- end}}
+	"{{.Module}}/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+{{- if .DB}}
+		App: app.App{Commands: migrate.New[app.App](migrate.Options{
+			Migrations: migrations.All,
+			// Environment is empty, so migrate asks before it writes; set it from
+			// your deployment, such as "local", once you know where the app runs.
+		})},
+{{- end}}
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+{{- if .DB}}
+			// DATABASE_URL selects the database; without it the app starts and
+			// the database stays off.
+			if c := origo.Section[db.Config](cfg); c.URL != "" {
+				c.Drivers = []db.Driver{postgres.Driver}
+			}
+{{- end}}
+		},
+		Routes: routes.Register,
+	}
+}

@@ -1,0 +1,27 @@
+module {{.Module}}
+
+go 1.27
+
+require (
+	github.com/go-origo/origo {{.Version}}
+{{- if .DB}}
+	github.com/go-origo/origo/database/migrate {{.Version}}
+	github.com/go-origo/origo/database/postgres {{.Version}}
+{{- end}}
+{{- if .GRPC}}
+	github.com/go-origo/origo/grpc {{.Version}}
+{{- end}}
+)
+{{- if .Replace}}
+
+replace (
+	github.com/go-origo/origo => {{.ReplacePath ""}}
+{{- if .DB}}
+	github.com/go-origo/origo/database/migrate => {{.ReplacePath "/database/migrate"}}
+	github.com/go-origo/origo/database/postgres => {{.ReplacePath "/database/postgres"}}
+{{- end}}
+{{- if .GRPC}}
+	github.com/go-origo/origo/grpc => {{.ReplacePath "/grpc"}}
+{{- end}}
+)
+{{- end}}

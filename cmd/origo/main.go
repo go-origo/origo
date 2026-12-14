@@ -14,6 +14,8 @@
 //
 //	go install github.com/go-origo/origo/cmd/origo@latest
 //
+// origo new creates an app, and origo check finds mistakes without running it.
+//
 // It builds and runs the code of the module it is pointed at, as go run does, so
 // use it on modules you trust.
 package main
@@ -76,6 +78,7 @@ Commands every app has:
 Any other command is the app's own, such as "origo migrate:status".
 
 Commands of origo itself:
+  new            create an app (see "origo new -h")
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
   version        print the version of origo
@@ -84,7 +87,7 @@ Commands of origo itself:
 
 // reserved names commands that origo itself will run, so they are never forwarded.
 func reserved(cmd string) bool {
-	return cmd == "new" || cmd == "dev" || strings.HasPrefix(cmd, "make:")
+	return cmd == "dev" || strings.HasPrefix(cmd, "make:")
 }
 
 func run(ctx context.Context, args []string, e env) int {
@@ -131,6 +134,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return 0
 		case cmd == "check":
 			return checkCmd(ctx, dir, pkg, args[1:], e)
+		case cmd == "new":
+			return newCmd(dir, args[1:], e)
 		case cmd == "version":
 			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
 			return 0
