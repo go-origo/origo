@@ -59,7 +59,7 @@ All standard developer tasks are defined in [`Justfile`](Justfile). Format, anal
 | `just check` | Fast local gate: `fmt-check`, `staticcheck`, `lint`, `vet`, `test`, `check-commands` |
 | `just build` | Verify `go build ./...` in the root, `grpc/`, `hash/`, and `examples/` modules |
 | `just ci` | Full local CI parity: `fmt-check`, `staticcheck`, `lint`, `vet`, `vuln`, `check-commands`, `test-cover` (the one race-enabled test run), `test-workspace`, `build`, non-optimized `TestErrorIdentity` |
-| `just release vX.Y.Z` | Release in the order `release.yml` requires: tag the root once CI on `main` passed, wait for the Release run and the Go proxy, open the PR bumping `grpc`, `database/postgres`, `database/migrate` to the root version, tag them after the merge, then open the `examples` bump PR. Idempotent: rerun after merging each PR; it never merges |
+| `just release vX.Y.Z` | Release end to end in the order `release.yml` requires: tag the root once CI on `main` passed; open the PR bumping `grpc`, `database/postgres`, `database/migrate` while the root Release runs, merge it once both pass; push the three nested tags at once; open the `examples` bump PR while their Release runs go, merge it once all pass. Idempotent (rerun after a failure); `--no-merge` stops at each PR instead (`bash .github/scripts/release.sh --no-merge vX.Y.Z`) |
 | `just release-check` | Validate `.golangci.yml` (`golangci-lint config verify`) and `.goreleaser.yml` (`goreleaser check`) |
 
 ## Coding Conventions

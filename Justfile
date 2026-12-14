@@ -323,7 +323,7 @@ openapi-codegen-check:
     EOF
     bunx -p typescript tsc --noEmit --strict --moduleResolution bundler --module esnext --target esnext "$tmpdir/client.ts"
 
-[doc("Release vX.Y.Z: tag the root, bump and tag grpc and database modules, bump examples. Rerun after merging each PR it opens.")]
+[doc("Release vX.Y.Z end to end: tag the root, bump and tag grpc and database modules, bump examples, merging each PR once its checks pass.")]
 [group("Release")]
 release version:
     bash .github/scripts/release.sh {{version}}
