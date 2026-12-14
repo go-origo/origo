@@ -1,5 +1,5 @@
-github.com/go-origo/origo v0.1.1-0.20261214103356-da4befff4101 h1:DrHdA+4WxbbBG3LLzI0jRU/CgNH55GK61/Aeo0QqiN4=
-github.com/go-origo/origo v0.1.1-0.20261214103356-da4befff4101/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.1.1-0.20261214105915-bf6fb7ce940b h1:VThe6cllorq3403fWWj/2DyIHTALo880VmfGHDElDpU=
+github.com/go-origo/origo v0.1.1-0.20261214105915-bf6fb7ce940b/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
 github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
