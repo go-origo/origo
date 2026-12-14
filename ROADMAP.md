@@ -8,7 +8,7 @@ Status of **`origo` v0.x**.
 
 Ordered by implementation effort, quickest first.
 
-- [ ] **Devtools phase 1** ([#67](https://github.com/go-origo/origo/issues/67)) — Built-in `route:list`, `route:show`, `manifest:dump` (manifest v1), `about` and `env:check` (configuration stage only) shipped in every app. Next: the thin `cmd/origo` forwarder, then `origo check` replacing `origo-check`.
+- [ ] **Devtools phase 1** ([#67](https://github.com/go-origo/origo/issues/67)) — Built-in `route:list`, `route:show`, `manifest:dump` (manifest v1), `about` and `env:check` (configuration stage only) shipped in every app, and the `cmd/origo` forwarder. Next: `origo check` replacing `origo-check`, then the generators of phase 2.
 - [ ] **Broadcasting phase 2** ([#44](https://github.com/go-origo/origo/issues/44)) — Official Redis Pub/Sub adapter, reconnect and resubscribe, namespace isolation and two-instance integration tests.
 - [ ] **Broadcasting phase 3** ([#44](https://github.com/go-origo/origo/issues/44)) — PostgreSQL LISTEN/NOTIFY for live updates, after-commit dispatch and durable queued listeners with the database and queue modules.
 

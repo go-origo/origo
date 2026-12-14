@@ -40,6 +40,7 @@ Origo takes its name from the Latin *origo*, meaning "origin" or "source". A com
 - **Composable extensions.** Embed `core.Core[App]` and `core.Ext[S]` to add chainable branch methods, cross-channel or per-channel middleware, `Before` hooks, `Decorate` singletons, and `Lazy[T]` resources.
 - **Stream commands.** `Stream` binds `func(ctx, in, *core.Stream[T]) core.Result[L]` to gRPC server streaming, WebSocket item frames, HTTP Server-Sent Events, CLI NDJSON, aggregated MCP results, and a typed `iter.Seq2` from `Call`.
 - **[Database and models](database/README.md).** Use raw SQL, immutable queries and typed models in one transaction. PostgreSQL and Goose migrations are separate modules.
+- **Inspection commands.** Every app answers `route:list`, `route:show`, `manifest:dump`, `about` and `env:check`, even without a CLI channel; the [`origo`](cmd/origo) command builds the app and runs them: `origo route:list --channel=mcp`.
 - **Built-in static analyzer.** [`origo-check`](cmd/origo-check) catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results.
 
 ## Installation
@@ -58,6 +59,9 @@ go get github.com/go-origo/origo/grpc
 
 # Static analyzer for command wiring
 go install github.com/go-origo/origo/cmd/origo-check@latest
+
+# Developer command: builds the app in the current directory and runs a command
+go install github.com/go-origo/origo/cmd/origo@latest
 ```
 
 ## Quickstart

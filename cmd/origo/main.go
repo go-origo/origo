@@ -1,0 +1,231 @@
+// Command origo runs the commands of an origo app from its source tree: it builds
+// the app with the Go toolchain and runs the binary with the remaining arguments,
+// so that
+//
+//	origo route:list --channel=mcp
+//
+// is go build followed by ./app route:list --channel=mcp. Every app answers
+// route:list, route:show, manifest:dump, about and env:check; any other command,
+// such as migrate:status, is the app's own. Standard input, output and error, and
+// the exit status, are the app's.
+//
+// Install it with:
+//
+//	go install github.com/go-origo/origo/cmd/origo@latest
+//
+// It builds and runs the code of the module it is pointed at, as go run does, so
+// use it on modules you trust.
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"syscall"
+)
+
+func main() {
+	os.Exit(run(context.Background(), os.Args[1:], env{
+		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+		build: goBuild,
+	}))
+}
+
+// env is what run needs from the system, so tests can replace the build.
+type env struct {
+	stdin          io.Reader
+	stdout, stderr io.Writer
+	// build compiles pkg in dir and returns the path of the binary.
+	build func(ctx context.Context, dir, pkg string, stderr io.Writer) (string, error)
+}
+
+const usage = `usage: origo [-C dir] [-p package] <command> [arguments]
+
+origo builds the app in the current directory and runs it with the command:
+"origo route:list" is "go build && ./app route:list".
+
+Flags, before the command:
+  -C dir       run in dir, as go -C does
+  -p package   the app's main package (default ".")
+  --           end of origo's flags: the next word is the app's, even "help";
+               "origo --" alone runs the app without arguments, so it serves
+
+Commands every app has:
+  route:list     list the commands and their bindings on each channel
+  route:show     show one command's inputs, outputs and errors by channel
+  manifest:dump  write the app's manifest as JSON
+  about          show the app, Go and origo versions, channels and modules
+  env:check      check the environment the configuration reads
+
+Any other command is the app's own, such as "origo migrate:status".
+
+Commands of origo itself:
+  version        print the version of origo
+  help           show this help
+`
+
+// reserved names commands that origo itself will run, so they are never forwarded.
+func reserved(cmd string) bool {
+	return cmd == "new" || cmd == "dev" || strings.HasPrefix(cmd, "make:")
+}
+
+func run(ctx context.Context, args []string, e env) int {
+	dir, pkg := ".", "."
+	forward := false
+	for len(args) > 0 && !forward && strings.HasPrefix(args[0], "-") {
+		flag, value, hasValue := strings.Cut(args[0], "=")
+		switch flag {
+		case "--":
+			forward = true
+			args = args[1:]
+			continue
+		case "-h", "-help", "--help":
+			_, _ = io.WriteString(e.stdout, usage)
+			return 0
+		case "-C", "--C", "-p", "--p":
+		default:
+			return fail(e, "unknown flag %s", args[0])
+		}
+		if !hasValue {
+			if len(args) < 2 {
+				return fail(e, "flag %s needs a value", flag)
+			}
+			value, args = args[1], args[1:]
+		}
+		args = args[1:]
+		if strings.TrimLeft(flag, "-") == "C" {
+			dir = value
+		} else {
+			pkg = value
+		}
+	}
+	if len(args) == 0 && !forward {
+		_, _ = io.WriteString(e.stdout, usage)
+		return 0
+	}
+	if !forward && len(args) > 0 {
+		switch cmd := args[0]; {
+		case cmd == "help":
+			_, _ = io.WriteString(e.stdout, usage)
+			return 0
+		case cmd == "version":
+			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
+			return 0
+		case reserved(cmd):
+			return fail(e, "%s is not available yet", cmd)
+		}
+	}
+	bin, err := e.build(ctx, dir, pkg, e.stderr)
+	if err != nil {
+		_, _ = fmt.Fprintf(e.stderr, "origo: %v\n", err)
+		return 1
+	}
+	return runApp(ctx, dir, bin, args, e)
+}
+
+func fail(e env, format string, args ...any) int {
+	_, _ = fmt.Fprintf(e.stderr, "origo: "+format+"\n", args...)
+	_, _ = fmt.Fprintln(e.stderr, `run "origo help" for usage`)
+	return 2
+}
+
+// runApp runs the app in dir with args and returns its exit status. The terminal
+// already sends Ctrl-C to the app, which shares origo's process group, so origo
+// ignores SIGINT; a SIGTERM sent to origo alone is passed on. Sending SIGINT twice
+// would make an origo app exit without its graceful shutdown.
+func runApp(ctx context.Context, dir, bin string, args []string, e env) int {
+	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // G204: runs the app binary origo just built, as go run does
+	cmd.Dir = dir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = e.stdin, e.stdout, e.stderr
+	signal.Ignore(os.Interrupt)
+	defer signal.Reset(os.Interrupt)
+	terms := make(chan os.Signal, 1)
+	signal.Notify(terms, syscall.SIGTERM)
+	defer signal.Stop(terms)
+	if err := cmd.Start(); err != nil {
+		_, _ = fmt.Fprintf(e.stderr, "origo: %v\n", err)
+		return 1
+	}
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		for {
+			select {
+			case s := <-terms:
+				_ = cmd.Process.Signal(s)
+			case <-done:
+				return
+			}
+		}
+	}()
+	err := cmd.Wait()
+	if err == nil {
+		return 0
+	}
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+			return 128 + int(ws.Signal())
+		}
+		return exit.ExitCode()
+	}
+	_, _ = fmt.Fprintf(e.stderr, "origo: %v\n", err)
+	return 1
+}
+
+// goBuild builds pkg into the user cache, one binary per app directory and package,
+// so the Go build cache makes a rebuild of unchanged code fast. It builds to a new
+// directory and renames the binary, so concurrent runs never execute a half-written binary.
+func goBuild(ctx context.Context, dir, pkg string, stderr io.Writer) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("no cache directory for the app binary: %w", err)
+	}
+	sum := sha256.Sum256([]byte(abs + "\x00" + pkg))
+	out := filepath.Join(cache, "origo", "build", hex.EncodeToString(sum[:8]))
+	if err := os.MkdirAll(out, 0o700); err != nil { //nolint:gosec // G703: out is the user cache plus a hash
+		return "", err
+	}
+	name := "app"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	tmp, err := os.MkdirTemp(out, "build-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }() //nolint:gosec // G703: tmp is a fresh directory under out
+	built := filepath.Join(tmp, name)
+	cmd := exec.CommandContext(ctx, "go", "build", "-o", built, pkg) //nolint:gosec // G204: builds the package the user named, as go build does
+	cmd.Dir = abs
+	cmd.Stdout, cmd.Stderr = stderr, stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("go build %s in %s: %w", pkg, abs, err)
+	}
+	bin := filepath.Join(out, name)
+	if err := os.Rename(built, bin); err != nil { //nolint:gosec // G703: both paths are under out
+		return "", err
+	}
+	return bin, nil
+}
+
+func version() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok || bi.Main.Version == "" {
+		return "(devel)"
+	}
+	return bi.Main.Version
+}

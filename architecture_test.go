@@ -16,6 +16,7 @@ var allowedImports = map[string][]string{
 	"bench/runner":           {},
 	"bench/stress":           {"core", "internal/boot", "internal/channel", "mcp", "web"},
 	"cli":                    {"core", "internal/channel", "internal/term"},
+	"cmd/origo":              {},
 	"cmd/origo-check":        {"internal/dbmeta"},
 	"core":                   {"internal/channel", "internal/commit", "openapi"},
 	"database":               {"", "database/internal/plan", "internal/commit"},
