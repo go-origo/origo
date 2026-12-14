@@ -165,9 +165,37 @@ func TestNewProjectRejects(t *testing.T) {
 		{Project{Name: "app", Version: "(devel)"}, "--origo-version"},
 		{Project{Name: "app", Version: "v1.0.0", With: []string{"smtp"}}, `unknown "smtp"`},
 		{Project{Name: "app", Version: "v1.0.0", With: []string{"cron"}}, "at least one channel"},
+		{Project{Name: "app", Version: "v0.3.1-0.20261214152838-3487b4775621+dirty"}, "development build"},
+		{Project{Name: "app", Version: "0.3.0"}, "want a module version"},
+		{Project{Name: "app", Version: "v0.3"}, "want a module version"},
+		{Project{Name: "app", Version: "v01.0.0"}, "want a module version"},
+		{Project{Name: "time", Version: "v1.0.0"}, "standard library"},
+		{Project{Name: "net", Version: "v1.0.0"}, "standard library"},
 	} {
 		if _, err := NewProject(c.p); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%+v: %v, want %q", c.p, err, c.want)
+		}
+	}
+}
+
+func TestNewProjectAccepts(t *testing.T) {
+	for _, p := range []Project{
+		{Name: "time", Module: "example.com/time", Version: "v1.0.0"},  // a std name with --module
+		{Name: "app", Version: "v0.3.1-0.20261214152838-3487b4775621"}, // a pseudo-version
+		{Name: "app", Version: "v1.0.0-rc.1"},
+	} {
+		if _, err := NewProject(p); err != nil {
+			t.Errorf("%+v: %v", p, err)
+		}
+	}
+	// WebSocket needs the web server, so ws alone brings http.
+	p, err := NewProject(Project{Name: "app", Version: "v1.0.0", With: []string{"ws"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range p.Files {
+		if f.Path == "config/origo.go" && !strings.Contains(string(f.Body), "HTTP: &web.Config{") {
+			t.Fatalf("ws without HTTP:\n%s", f.Body)
 		}
 	}
 }

@@ -1,9 +1,11 @@
 package scaffold
 
 import (
+	"cmp"
 	"embed"
 	"errors"
 	"fmt"
+	"go/build"
 	"io/fs"
 	"path"
 	"slices"
@@ -83,6 +85,9 @@ func NewProject(p Project) (*Plan, error) {
 		return nil, fmt.Errorf("%q: an app name starts with a letter and has only letters, digits, '-' and '_'", p.Name)
 	}
 	if p.Module == "" {
+		if stdPackage(p.Name) {
+			return nil, fmt.Errorf("%q is a package of the standard library, so a module of that name cannot build: pass --module, such as example.com/%s", p.Name, p.Name)
+		}
 		p.Module = p.Name
 	}
 	if err := validModule(p.Module); err != nil {
@@ -116,6 +121,10 @@ func NewProject(p Project) (*Plan, error) {
 		// migrate's commands are CLI-only.
 		d.CLI = true
 	}
+	if d.WS && !d.HTTP {
+		// WebSocket is served by the web server.
+		d.HTTP = true
+	}
 	d.With = slices.DeleteFunc(slices.Clone(Channels), func(ch string) bool {
 		return !map[string]bool{"http": d.HTTP, "cli": d.CLI, "mcp": d.MCP, "ws": d.WS, "cron": d.Cron, "db": d.DB, "grpc": d.GRPC}[ch]
 	})
@@ -125,8 +134,12 @@ func NewProject(p Project) (*Plan, error) {
 	switch {
 	case p.Replace != "":
 		d.Version = "v0.0.0"
-	case p.Version == "" || p.Version == "(devel)":
-		return nil, errors.New("this origo is a development build, so it cannot tell which origo version to require: pass --origo-version=vX.Y.Z, or --replace=<origo checkout>")
+	case p.Version == "" || p.Version == "(devel)" || strings.Contains(p.Version, "+"):
+		// A build from a modified checkout is stamped vX.Y.Z-...+dirty, which no
+		// go.mod accepts.
+		return nil, fmt.Errorf("this origo is a development build (%s), so it cannot tell which origo version to require: pass --origo-version=vX.Y.Z, or --replace=<origo checkout>", cmp.Or(p.Version, "(devel)"))
+	case !validVersion(p.Version):
+		return nil, fmt.Errorf("--origo-version %q: want a module version, such as v0.3.0", p.Version)
 	}
 	d.Hello = Command{
 		Package: "hello", Import: p.Module + "/hello", Func: "Greet", Input: "GreetInput", Output: "GreetOutput",
@@ -176,8 +189,35 @@ func NewProject(p Project) (*Plan, error) {
 	if err := d.Hello.commandFiles(plan, "hello"); err != nil {
 		return nil, err
 	}
-	plan.Next = "cd " + p.Name + "\ngo mod tidy\norigo route:list\n"
+	plan.Next = "go mod tidy\norigo route:list\n"
 	return plan, nil
+}
+
+// validVersion accepts vMAJOR.MINOR.PATCH with an optional -prerelease, which
+// covers tags and pseudo-versions.
+func validVersion(v string) bool {
+	core, pre, hasPre := strings.Cut(strings.TrimPrefix(v, "v"), "-")
+	if !strings.HasPrefix(v, "v") || hasPre && (pre == "" || !moduleChars(pre)) {
+		return false
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, n := range parts {
+		if n == "" || len(n) > 1 && n[0] == '0' || strings.Trim(n, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// stdPackage reports whether a module path of one element would collide with a
+// package of the standard library, whose dotless paths the go command also
+// resolves in GOROOT.
+func stdPackage(name string) bool {
+	p, err := build.Default.Import(name, "", build.FindOnly)
+	return err == nil && p.Goroot
 }
 
 func validName(s string) bool {

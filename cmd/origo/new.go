@@ -46,9 +46,9 @@ func newCmd(dir string, args []string, e env) int {
 		set.Usage()
 		return 2
 	}
-	target := rest[0]
-	if !filepath.IsAbs(target) {
-		target = filepath.Join(dir, target)
+	target, err := filepath.Abs(joinDir(dir, rest[0]))
+	if err != nil {
+		return failNew(e, err)
 	}
 	p := scaffold.Project{
 		Name: filepath.Base(target), Module: *module,
@@ -79,7 +79,11 @@ func newCmd(dir string, args []string, e env) int {
 		return failNew(e, err)
 	}
 	plan.Print(e.stdout)
-	_, _ = fmt.Fprintf(e.stdout, "\nNext:\n%s", indent(plan.Next))
+	next := plan.Next
+	if here, err := filepath.Abs(dir); err != nil || here != target {
+		next = "cd " + rest[0] + "\n" + next
+	}
+	_, _ = fmt.Fprintf(e.stdout, "\nNext:\n%s", indent(next))
 	return 0
 }
 

@@ -49,3 +49,6 @@ for module in "${db_modules[@]}"; do
 done
 
 go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/...
+
+# Projects generated with --with=db or grpc download pgx, goose and grpc-go.
+ORIGO_TEST_GENERATED_DEPS=1 go test -count=1 -run 'Builds' ./internal/scaffold/...

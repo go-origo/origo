@@ -60,6 +60,19 @@ func TestNew(t *testing.T) {
 			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
 		}
 	}
+	// "." is the directory origo runs in: the app takes its name.
+	here := filepath.Join(dir, "here-app")
+	if err := os.Mkdir(here, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut = runOrigo(t, "-C", here, "new", "--replace", root, ".")
+	if code != 0 || strings.Contains(out, "cd ") {
+		t.Fatalf("new .: exit %d:\n%s%s", code, out, errOut)
+	}
+	if mod, _ := os.ReadFile(filepath.Join(here, "go.mod")); !strings.HasPrefix(string(mod), "module here-app\n") {
+		t.Fatalf("new . go.mod:\n%s", mod)
+	}
+
 	if code, out, _ := runOrigo(t, "new", "-h"); code != 0 || out != "" {
 		t.Errorf("-h: exit %d", code)
 	}

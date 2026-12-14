@@ -48,7 +48,7 @@ All standard developer tasks are defined in [`Justfile`](Justfile). Format, anal
 | Command | Purpose |
 | --- | --- |
 | `just test` | Run `go test -shuffle=on ./...` in each module |
-| `just test-workspace` | Vet `database/postgres/` and `database/migrate/`, then race-test them with `grpc/`, `hash/`, and `examples/` against the local modules in a temporary Go workspace (PostgreSQL tests need `ORIGO_TEST_POSTGRES_DSN`) |
+| `just test-workspace` | Vet `database/postgres/` and `database/migrate/`, then race-test them with `grpc/`, `hash/`, and `examples/` against the local modules in a temporary Go workspace (PostgreSQL tests need `ORIGO_TEST_POSTGRES_DSN`), and build the projects `origo new` generates with `db` or `grpc` (`ORIGO_TEST_GENERATED_DEPS=1`, which downloads pgx, goose and grpc-go; `just test` builds the others offline) |
 | `just test-race` | Run `go test -race -shuffle=on -count=1 ./...` |
 | `just test-cover` | Run race-enabled tests with atomic coverage and print per-function summary |
 | `just bench` | Run all benchmarks with `-benchmem` |
