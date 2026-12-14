@@ -1,4 +1,4 @@
-package main
+package check
 
 import (
 	"context"
@@ -75,7 +75,7 @@ func TestBackgroundToModuleCalls(t *testing.T) {
 		"plain/plain.go":     moduleCtxPlain,
 		"app/app.go":         moduleCtxApp,
 	})
-	diags, err := analyze(context.Background(), dir, "./app/...")
+	diags, err := Analyze(context.Background(), dir, "./app/...")
 	if err != nil {
 		t.Fatal(err)
 	}

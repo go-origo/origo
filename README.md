@@ -40,7 +40,8 @@ Origo takes its name from the Latin *origo*, meaning "origin" or "source". A com
 - **Composable extensions.** Embed `core.Core[App]` and `core.Ext[S]` to add chainable branch methods, cross-channel or per-channel middleware, `Before` hooks, `Decorate` singletons, and `Lazy[T]` resources.
 - **Stream commands.** `Stream` binds `func(ctx, in, *core.Stream[T]) core.Result[L]` to gRPC server streaming, WebSocket item frames, HTTP Server-Sent Events, CLI NDJSON, aggregated MCP results, and a typed `iter.Seq2` from `Call`.
 - **[Database and models](database/README.md).** Use raw SQL, immutable queries and typed models in one transaction. PostgreSQL and Goose migrations are separate modules.
-- **Built-in static analyzer.** [`origo-check`](cmd/origo-check) catches unregistered exported commands, unclosed chains, and discarded `.Branch()` results.
+- **Inspection commands.** Every app answers `route:list`, `route:show`, `manifest:dump`, `about` and `env:check`, even without a CLI channel; the [`origo`](cmd/origo) command builds the app and runs them: `origo route:list --channel=mcp`.
+- **Built-in static analyzer.** `origo check` catches unregistered exported commands, unclosed chains, discarded `.Branch()` results and misspelled model columns, runs `go vet`, and with `--app` flags MCP tools without a description. Each finding has a stable code; `--json`, `--strict` and `--tag` fit CI. It replaces the former `origo-check` command.
 
 ## Installation
 
@@ -56,8 +57,8 @@ Optional modules and tools:
 # Unary gRPC channel (separate module so grpc-go stays out of the root go.mod)
 go get github.com/go-origo/origo/grpc
 
-# Static analyzer for command wiring
-go install github.com/go-origo/origo/cmd/origo-check@latest
+# Developer command: origo check, and the app's commands (origo route:list, ...)
+go install github.com/go-origo/origo/cmd/origo@latest
 ```
 
 ## Quickstart
@@ -197,7 +198,7 @@ flowchart LR
 - For HTTP endpoints with bounded responses, set `WriteTimeout` to fit their latency budget (for example, 30 seconds). Leave it at zero if a blanket deadline would interrupt streams, and set connection limits at the reverse proxy. WebSocket `MaxInFlight` limits calls per connection.
 - Bindings reject multiple values for the same header or cookie. `validate:"url"` accepts absolute HTTP or HTTPS URLs with a host. Apply destination policy separately if the application fetches a user-provided URL.
 - Choose cron intervals that fit the job. The scheduler requires at least 1 ms for `@every`. With `Overlap` enabled, up to 16 runs of a job can execute simultaneously. Scheduled ticks at capacity are skipped and manual triggers return `cron.ErrJobRunning`.
-- Custom `CLIFormat` methods write directly to the configured output. Sanitize untrusted text when writing it to a terminal. Run `origo-check` only on trusted Go modules, as you would with `go build`.
+- Custom `CLIFormat` methods write directly to the configured output. Sanitize untrusted text when writing it to a terminal. Run `origo check` only on trusted Go modules, as you would with `go build`.
 
 ## Benchmarks
 
@@ -242,7 +243,7 @@ Contributions are welcome. Read the [contributing guide](CONTRIBUTING.md), [code
 Run the local quality gates before pushing:
 
 ```sh
-just check       # gofmt, staticcheck, golangci-lint, go vet, go test, origo-check
+just check       # gofmt, staticcheck, golangci-lint, go vet, go test, origo check
 just test-race   # race detector across root, grpc, and examples
 ```
 

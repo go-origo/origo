@@ -1,0 +1,370 @@
+// Package manifest describes a built origo app as deterministic, versioned JSON:
+// its commands, their bindings on each channel, the inputs, outputs and errors each
+// channel sees, and the events clients can subscribe to. The origo package serves
+// it through the route:list, route:show and manifest:dump commands of every app.
+//
+// A manifest holds no environment values and no machine paths: At is the file name
+// and line that registered a command, as in build errors.
+package manifest
+
+import (
+	"cmp"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"maps"
+	"runtime/debug"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
+)
+
+// SchemaVersion is the version of the manifest format. A change that older readers
+// cannot read increments it.
+const SchemaVersion = 1
+
+// CallChannel names the direct Call view, which Info.Views yields as "".
+const CallChannel = "call"
+
+// Manifest describes one built app.
+type Manifest struct {
+	SchemaVersion int                     `json:"schemaVersion"`
+	Origo         string                  `json:"origo"`
+	App           App                     `json:"app"`
+	Channels      []string                `json:"channels"`
+	Modules       []string                `json:"modules"`
+	Commands      []*Command              `json:"commands"`
+	Events        []*Event                `json:"events"`
+	Defs          map[string]*core.Schema `json:"$defs,omitzero"`
+}
+
+// App is the application's own identity.
+type App struct {
+	Name    string `json:"name,omitzero"`
+	Version string `json:"version,omitzero"`
+}
+
+// Command is one registered command, or the authorizer of a subscription.
+type Command struct {
+	// ID names the command in this manifest: its function, with "#2", "#3", ... for
+	// later registrations of the same function, or its first binding.
+	ID          string              `json:"id"`
+	Func        string              `json:"func,omitzero"`
+	At          string              `json:"at"`
+	Summary     string              `json:"summary,omitzero"`
+	Description string              `json:"description,omitzero"`
+	OperationID string              `json:"operationId,omitzero"`
+	Tags        []string            `json:"tags,omitzero"`
+	Stream      bool                `json:"stream,omitzero"`
+	Raw         bool                `json:"raw,omitzero"`
+	Listens     []string            `json:"listens,omitzero"`
+	Bindings    map[string]Binding  `json:"bindings"`
+	Inputs      map[string]*Input   `json:"inputs,omitzero"`
+	Output      *Output             `json:"output,omitzero"`
+	Errors      map[string][]*Error `json:"errors,omitzero"`
+}
+
+// Binding is where a channel exposes a command.
+type Binding struct {
+	Method  string `json:"method,omitzero"`
+	Address string `json:"address"`
+}
+
+// String is the binding as it is registered, such as "POST /todos".
+func (b Binding) String() string { return strings.TrimSpace(b.Method + " " + b.Address) }
+
+// Input is what one channel accepts.
+type Input struct {
+	Schema  *core.Schema `json:"schema"`
+	Outside []Outside    `json:"outside,omitzero"`
+}
+
+// Outside is an input a channel reads from a header, cookie or flag.
+type Outside struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// Output is what a command returns, or each item a stream command sends.
+type Output struct {
+	Schema   *core.Schema `json:"schema,omitzero"`
+	Headers  []string     `json:"headers,omitzero"`
+	Statuses []int        `json:"statuses,omitzero"`
+}
+
+// Error is a failure a channel can report.
+type Error struct {
+	Category string `json:"category"`
+	Code     string `json:"code"`
+}
+
+// Event is an event clients can subscribe to, or that a command listens to.
+type Event struct {
+	Name      string       `json:"name"`
+	Keyed     bool         `json:"keyed,omitzero"`
+	Payload   *core.Schema `json:"payload,omitzero"`
+	Subscribe string       `json:"subscribe,omitzero"` // ID of the authorizer
+	Listeners []string     `json:"listeners,omitzero"`
+}
+
+// Schema is a JSON Schema, as in OpenAPI.
+type Schema = core.Schema
+
+// Source is what Build reads.
+type Source struct {
+	App     App
+	Modules []string
+	Built   *core.Built
+}
+
+// Build describes the app src.Built was built from.
+func Build(src Source) *Manifest {
+	b := src.Built
+	k := channel.Key{}
+	schemas := b.Schemas("#/$defs/")
+	m := &Manifest{
+		SchemaVersion: SchemaVersion,
+		Origo:         Version(),
+		App:           src.App,
+		Modules:       slices.Sorted(slices.Values(src.Modules)),
+		Channels:      []string{},
+		Commands:      []*Command{},
+		Events:        []*Event{},
+	}
+	for _, ch := range channel.Names {
+		if b.HasChannel(k, ch) {
+			m.Channels = append(m.Channels, ch)
+		}
+	}
+	ids := newIDs()
+	events := map[string]*Event{}
+	event := func(name string) *Event {
+		if events[name] == nil {
+			events[name] = &Event{Name: name}
+		}
+		return events[name]
+	}
+	for _, info := range b.Commands {
+		c := command(info, schemas, ids)
+		m.Commands = append(m.Commands, c)
+		for _, name := range c.Listens {
+			e := event(name)
+			e.Listeners = append(e.Listeners, c.ID)
+		}
+	}
+	for _, sub := range b.Subscriptions {
+		c := command(sub.Authorizer, schemas, ids)
+		m.Commands = append(m.Commands, c)
+		e := event(sub.Event)
+		e.Keyed = sub.Keyed
+		e.Payload = schemas.Type(sub.Payload)
+		e.Subscribe = c.ID
+	}
+	slices.SortFunc(m.Commands, func(a, b *Command) int { return strings.Compare(a.ID, b.ID) })
+	for _, name := range slices.Sorted(maps.Keys(events)) {
+		e := events[name]
+		slices.Sort(e.Listeners)
+		m.Events = append(m.Events, e)
+	}
+	if defs := schemas.Named(); len(defs) > 0 {
+		m.Defs = defs
+	}
+	return m
+}
+
+func command(info *core.Info, schemas *core.Schemas, ids *idSet) *Command {
+	c := &Command{
+		Func:        info.Func,
+		At:          info.At,
+		Summary:     info.Doc.Summary,
+		Description: info.Doc.Description,
+		OperationID: info.Doc.OperationID,
+		Tags:        slices.Clone(info.Doc.Tags),
+		Stream:      info.Stream,
+		Raw:         info.RawHTTPHandler(channel.Key{}) != nil,
+		Listens:     slices.Sorted(slices.Values(info.Events())),
+		Bindings:    map[string]Binding{},
+	}
+	for _, ch := range channel.Names {
+		if a := info.Address(ch); a != "" {
+			c.Bindings[ch] = Binding{Method: info.Method(ch), Address: a}
+		}
+	}
+	c.ID = ids.add(cmp.Or(info.Func, info.String()))
+	if c.Raw {
+		return c
+	}
+	for ch, v := range info.Views() {
+		name := cmp.Or(ch, CallChannel)
+		var fields []core.Field
+		for _, f := range v.Fields {
+			if f.Name != "" {
+				fields = append(fields, f)
+			}
+		}
+		in := &Input{Schema: schemas.Object(fields)}
+		for _, o := range v.Outside {
+			if o.Channel == ch {
+				in.Outside = append(in.Outside, Outside{Kind: o.Kind, Name: o.Name})
+			}
+		}
+		if c.Inputs == nil {
+			c.Inputs = map[string]*Input{}
+		}
+		c.Inputs[name] = in
+		var errs []*Error
+		for _, e := range v.Errors {
+			errs = append(errs, &Error{Category: string(e.Category), Code: e.Code})
+		}
+		slices.SortFunc(errs, func(a, b *Error) int {
+			return cmp.Or(strings.Compare(a.Category, b.Category), strings.Compare(a.Code, b.Code))
+		})
+		if len(errs) > 0 {
+			if c.Errors == nil {
+				c.Errors = map[string][]*Error{}
+			}
+			c.Errors[name] = errs
+		}
+	}
+	c.Output = output(info, schemas)
+	return c
+}
+
+func output(info *core.Info, schemas *core.Schemas) *Output {
+	if info.Stream {
+		return &Output{Schema: schemas.Type(info.Out)}
+	}
+	o := info.Output()
+	if o == nil {
+		return nil
+	}
+	out := &Output{Statuses: slices.Clone(o.Statuses)}
+	if o.Result != nil {
+		out.Schema = schemas.Type(o.Result)
+	}
+	for _, h := range o.Headers {
+		out.Headers = append(out.Headers, h.Name)
+	}
+	if out.Schema == nil && out.Headers == nil && out.Statuses == nil {
+		return nil
+	}
+	return out
+}
+
+// idSet gives each command a distinct ID in registration order.
+type idSet struct{ seen map[string]int }
+
+func newIDs() *idSet { return &idSet{seen: map[string]int{}} }
+
+func (s *idSet) add(id string) string {
+	s.seen[id]++
+	if n := s.seen[id]; n > 1 {
+		return id + "#" + strconv.Itoa(n)
+	}
+	return id
+}
+
+// Version is the version of origo the running binary was built with, or "(devel)".
+func Version() string {
+	const mod = "github.com/go-origo/origo"
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "(devel)"
+	}
+	if bi.Main.Path == mod {
+		return cmp.Or(bi.Main.Version, "(devel)")
+	}
+	for _, d := range bi.Deps {
+		if d.Path == mod {
+			if d.Replace != nil {
+				return "(devel)"
+			}
+			return d.Version
+		}
+	}
+	return "(devel)"
+}
+
+// Encode writes m as indented JSON with sorted object keys, so that the same app
+// always produces the same bytes.
+func (m *Manifest) Encode(w io.Writer) error { return encode(w, m) }
+
+// EncodeCommand writes c as Encode would, with the named schemas of m it may
+// reference, as {"command": ..., "$defs": ...}.
+func (m *Manifest) EncodeCommand(w io.Writer, c *Command) error {
+	return encode(w, struct {
+		Command *Command           `json:"command"`
+		Defs    map[string]*Schema `json:"$defs,omitzero"`
+	}{c, m.Defs})
+}
+
+func encode(w io.Writer, v any) error {
+	b, err := channel.MarshalJSON(v, json.Deterministic(true), jsontext.WithIndent("  "))
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	_, err = w.Write(b)
+	return err
+}
+
+// Decode reads a manifest written by Encode. It rejects a manifest of another
+// schemaVersion, which this version of origo cannot compare.
+func Decode(r io.Reader) (*Manifest, error) {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	var head struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(data, &head); err != nil {
+		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	if head.SchemaVersion != SchemaVersion {
+		return nil, fmt.Errorf("manifest: schemaVersion %d is not supported by this origo, which reads version %d: regenerate it with manifest:dump", head.SchemaVersion, SchemaVersion)
+	}
+	m := &Manifest{}
+	if err := channel.UnmarshalJSON(data, m); err != nil {
+		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	return m, nil
+}
+
+// Find returns the commands ref names: by ID, by a binding such as "POST /todos" or
+// "todo create", or by the end of the ID or function name, such as "Service.Create"
+// or the "todos.Service.List#2" route:list shows.
+func (m *Manifest) Find(ref string) []*Command {
+	ref = strings.TrimSpace(ref)
+	for _, c := range m.Commands {
+		if c.ID == ref {
+			return []*Command{c}
+		}
+	}
+	var found []*Command
+	for _, c := range m.Commands {
+		if slices.ContainsFunc(slices.Collect(maps.Values(c.Bindings)), func(b Binding) bool {
+			return b.Address == ref || b.String() == ref
+		}) {
+			found = append(found, c)
+		}
+	}
+	if len(found) > 0 {
+		return found
+	}
+	for _, c := range m.Commands {
+		if endsWith(c.ID, ref) || c.Func != "" && endsWith(c.Func, ref) {
+			found = append(found, c)
+		}
+	}
+	return found
+}
+
+// endsWith reports whether name ends with ref at a package or selector boundary.
+func endsWith(name, ref string) bool {
+	return strings.HasSuffix(name, "."+ref) || strings.HasSuffix(name, "/"+ref)
+}

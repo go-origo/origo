@@ -1,4 +1,4 @@
-package main
+package check
 
 import (
 	"context"
@@ -102,7 +102,7 @@ func (h *Hooky) BeforeCreate() error { return nil }
 func TestDBFindings(t *testing.T) {
 	t.Parallel()
 	dir := setupTempModule(t, map[string]string{"app/app.go": dbFixture})
-	diags, err := analyze(context.Background(), dir, "./...")
+	diags, err := Analyze(context.Background(), dir, "./...")
 	if err != nil {
 		t.Fatal(err)
 	}

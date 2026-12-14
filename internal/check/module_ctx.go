@@ -1,4 +1,4 @@
-package main
+package check
 
 import (
 	"go/ast"
@@ -152,6 +152,7 @@ func backgroundToModuleCalls(info *types.Info, file *ast.File, mods *modulePacka
 			found = append(found, dbFinding{
 				pos:    arg.Pos(),
 				end:    call.End(),
+				code:   CodeBackgroundCtx,
 				ignore: "ctx",
 				msg: "passes context." + name + "() to " + fn.Pkg().Name() + "." + fn.Name() +
 					", which reads its module from ctx and fails outside a command: pass the command's ctx",

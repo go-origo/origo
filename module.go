@@ -258,6 +258,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	}
 	values[channel.CloseKey{}] = c.close
 	values[appConfigKey{}] = cfg.App
+	c.app = cfg.App
 	return values, c, nil
 }
 
@@ -266,6 +267,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 // get the first result. A panicking Stop does not skip the others; once they all
 // ran, its panic is raised again to every caller.
 type closer struct {
+	// app is the final AppConfig, for the inspection commands: AppValue is not
+	// promoted to an app type that embeds several extensions.
+	app      AppConfig
 	once     sync.Once
 	stops    []func(context.Context) error
 	err      error

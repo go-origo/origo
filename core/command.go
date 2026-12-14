@@ -92,7 +92,7 @@ func prepareDirectInput[I any](ctx context.Context, in I, plan *inputPlan, ch *i
 func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
 	var l L
 	n := e.open().n
-	info := &Info{At: n.caller(), Doc: n.doc, In: reflect.TypeFor[I](), Out: reflect.TypeFor[O](), n: n, s: n.shared, failed: l.list()}
+	info := &Info{At: n.caller(), Doc: n.doc, Func: funcName(reflect.ValueOf(f)), In: reflect.TypeFor[I](), Out: reflect.TypeFor[O](), n: n, s: n.shared, failed: l.list()}
 	cmd := &Command[I, O]{info: info}
 	if n.closed {
 		return cmd

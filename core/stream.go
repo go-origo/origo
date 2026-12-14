@@ -122,6 +122,7 @@ func (e *Ext[S]) Stream[I, T any, L failures](f func(ctx context.Context, in I, 
 		}
 	}
 	cmd := e.Command(run)
+	cmd.info.Func = funcName(reflect.ValueOf(f))
 	cmd.info.Out = reflect.TypeFor[T]()
 	cmd.info.Stream = true
 	return &StreamCommand[I, T]{cmd: cmd}

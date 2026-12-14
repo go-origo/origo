@@ -1,6 +1,6 @@
 // Package dbmeta holds the struct mapping rules of origo/database: column and
 // table naming, the db and model tag grammar, and the normalized descriptors
-// both the runtime (from reflect) and origo-check (from go/types) build. It
+// both the runtime (from reflect) and origo check (from go/types) build. It
 // sees neither reflect nor go/types: each adapter translates its type into a
 // Struct first, so the two can never disagree on a rule.
 package dbmeta

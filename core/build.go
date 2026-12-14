@@ -144,6 +144,17 @@ func (c *Core[S]) Commands() []*Info {
 	return slices.Clone(c.n.cmds)
 }
 
+// BuiltApp builds the app and returns every command and subscription, connected to
+// a channel or not, for first-party tools that describe the whole app. Its name
+// differs from Built so that an app type declaring its own Built method keeps it.
+func (c *Core[S]) BuiltApp(_ channel.Key) (*Built, error) {
+	if err := c.Build(); err != nil {
+		return nil, err
+	}
+	s := c.n.shared
+	return &Built{Commands: slices.Clone(s.cmds), Subscriptions: slices.Clone(s.subs), s: s}, nil
+}
+
 // Channel builds the app and retrieves a configured channel by name.
 func (c *Core[S]) Channel(_ channel.Key, name string) (Channel, error) {
 	if err := c.Build(); err != nil {

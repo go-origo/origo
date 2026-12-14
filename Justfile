@@ -291,16 +291,17 @@ ci: fmt-check staticcheck lint vet vuln check-commands test-cover test-workspace
     go -C hash test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
     go -C examples test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
-[doc("Run origo static command and chain analyzer across all packages.")]
+[doc("Run origo check (the static analyzer, without go vet) across all packages.")]
 [group("Quality")]
 check-commands:
     #!/usr/bin/env bash
     set -euo pipefail
     tmpdir=$(mktemp -d)
     trap 'rm -rf "$tmpdir"' EXIT
-    go build -o "$tmpdir/origo-check" ./cmd/origo-check
-    "$tmpdir/origo-check" ./...
-    (cd examples && "$tmpdir/origo-check" ./...)
+    go build -o "$tmpdir/origo" ./cmd/origo
+    # go vet runs on its own in the vet recipe.
+    "$tmpdir/origo" check --no-vet ./...
+    "$tmpdir/origo" -C examples check --no-vet ./...
 
 [doc("Export OpenAPI 3.1.0 from todoapp and verify real TypeScript client codegen via openapi-typescript.")]
 [group("Testing")]

@@ -7,6 +7,7 @@ import (
 	"iter"
 	"net/http"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,8 +42,12 @@ func (v View) UsesExt(name string, t reflect.Type) bool {
 
 // Info describes a registered command.
 type Info struct {
-	At      string
-	Doc     Doc
+	At  string
+	Doc Doc
+	// Func names the registered Go function, such as "example.com/app/todos.Service.Create",
+	// for tools that show it. It is empty for a function literal, whose name the compiler
+	// numbers and changes when another one is added before it.
+	Func    string
 	In, Out reflect.Type
 	// Stream is true for a stream command, whose Out is the type of each item.
 	Stream     bool
@@ -59,6 +64,56 @@ type Info struct {
 	runAny     func(*runCtx, source, *View) (any, error)
 	rawHTTP    http.Handler
 	eventNames []string
+}
+
+// funcName returns the stable name of a function value, or "" for a function literal.
+// A method value loses its "-fm" suffix and pointer receiver, and a generic function its
+// type arguments, so the name reads as it is written in the source.
+func funcName(v reflect.Value) string {
+	if v.Kind() != reflect.Func || v.IsNil() {
+		return ""
+	}
+	f := runtime.FuncForPC(v.Pointer())
+	if f == nil {
+		return ""
+	}
+	name := stripTypeArgs(strings.TrimSuffix(f.Name(), "-fm"))
+	name = strings.NewReplacer("(*", "", ")", "").Replace(name)
+	last := name[strings.LastIndex(name, "/")+1:]
+	for part := range strings.SplitSeq(last, ".") {
+		if isLiteralPart(part) {
+			return ""
+		}
+	}
+	return name
+}
+
+// stripTypeArgs removes each bracketed group of type arguments, so that
+// "pkg.(*Svc[...]).Do[...]" keeps its method: "pkg.(*Svc).Do".
+func stripTypeArgs(name string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range name {
+		switch {
+		case r == '[':
+			depth++
+		case r == ']' && depth > 0:
+			depth--
+		case depth == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// isLiteralPart reports whether part is a compiler-made name such as "func2" or "gowrap1".
+func isLiteralPart(part string) bool {
+	for _, prefix := range []string{"func", "gowrap", "deferwrap"} {
+		if rest, ok := strings.CutPrefix(part, prefix); ok && rest != "" && strings.Trim(rest, "0123456789") == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Events returns the names of events this command listens to via On.

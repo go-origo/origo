@@ -502,6 +502,26 @@ func (e *Ext[S]) Branch() *S {
 	return spawn(*x.self, b)
 }
 
+// handlerName names a raw handler: its function for an http.HandlerFunc, otherwise
+// its type, since only a func value has a code pointer.
+func handlerName(h http.Handler) string {
+	if isNil(h) {
+		return ""
+	}
+	v := reflect.ValueOf(h)
+	if v.Kind() == reflect.Func {
+		return funcName(v)
+	}
+	t := v.Type()
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.PkgPath() == "" || t.Name() == "" {
+		return ""
+	}
+	return t.PkgPath() + "." + t.Name()
+}
+
 // Handler closes the chain with a raw net/http handler on HTTP.
 func (e *Ext[S]) Handler(h http.Handler) {
 	n := e.open().n
@@ -528,6 +548,7 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	info := &Info{
 		At:      n.caller(),
 		Doc:     n.doc,
+		Func:    handlerName(h),
 		In:      reflect.TypeFor[NoInput](),
 		Out:     reflect.TypeFor[NoOutput](),
 		n:       n,

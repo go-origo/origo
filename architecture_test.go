@@ -12,11 +12,11 @@ const module = "github.com/go-origo/origo"
 // allowedImports mirrors the dependency rules in AGENTS.md. Every package must
 // be listed, so a new package needs an explicit decision about its boundary.
 var allowedImports = map[string][]string{
-	"":                       {"cli", "core", "cron", "internal/boot", "internal/channel", "mcp", "web", "ws"},
+	"":                       {"cli", "core", "cron", "internal/boot", "internal/channel", "internal/manifest", "internal/term", "mcp", "web", "ws"},
 	"bench/runner":           {},
 	"bench/stress":           {"core", "internal/boot", "internal/channel", "mcp", "web"},
 	"cli":                    {"core", "internal/channel", "internal/term"},
-	"cmd/origo-check":        {"internal/dbmeta"},
+	"cmd/origo":              {"internal/channel", "internal/check", "internal/manifest"},
 	"core":                   {"internal/channel", "internal/commit", "openapi"},
 	"database":               {"", "database/internal/plan", "internal/commit"},
 	"database/dbtest":        {"", "core", "database", "database/factory"},
@@ -27,8 +27,10 @@ var allowedImports = map[string][]string{
 	"cron":                   {"core", "internal/channel"},
 	"internal/boot":          {"core", "internal/channel"},
 	"internal/channel":       {},
+	"internal/check":         {"internal/dbmeta", "internal/manifest"},
 	"internal/commit":        {},
 	"internal/dbmeta":        {},
+	"internal/manifest":      {"core", "internal/channel", "internal/term"},
 	"internal/term":          {},
 	"mcp":                    {"core", "internal/channel"},
 	"openapi":                {},
