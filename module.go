@@ -57,6 +57,10 @@ type Module[C, T any] struct {
 	// server of origo/grpc, or nil for none. It may be nil. It runs after Start,
 	// and the channel comes after the ones of Config.
 	Channel func(state T) core.Channel
+	// Foreign lists prefixes, relative to the module's, of variables that other
+	// programs read, such as "GO_" for grpc-go's GRPC_GO_LOG_SEVERITY_LEVEL. New
+	// does not reject them when they are in the .env file and nothing reads them.
+	Foreign []string
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -85,6 +89,8 @@ func (r *Registered[C, T]) Of(app interface{ AppValue(key any) (any, bool) }) (T
 	}
 	return v.(T), nil
 }
+
+func (r *Registered[C, T]) foreign() []string { return r.m.Foreign }
 
 func (r *Registered[C, T]) name() string         { return r.m.Name }
 func (r *Registered[C, T]) config() reflect.Type { return reflect.TypeFor[C]() }
@@ -122,6 +128,7 @@ func (r *Registered[C, T]) defaults(env *Env) any {
 
 type module interface {
 	name() string
+	foreign() []string
 	config() reflect.Type
 	defaults(env *Env) any
 	start(cfg any) (any, error)
@@ -205,14 +212,17 @@ func readModules(cfg *Config, env *Env) {
 }
 
 // unreadModuleVars fails for each variable of the .env file that carries a
-// module's prefix but that nothing read: the module's Env or Configure.
+// module's prefix but that nothing read, the module's Env or Configure, unless
+// the module lists it as Foreign.
 func unreadModuleVars(env *Env) error {
 	var errs []error
 	for _, m := range registered() {
 		prefix := env.key(strings.ToUpper(m.name()) + "_")
 		var unread []string
 		for k := range env.fromDot {
-			if !strings.HasPrefix(k, prefix) {
+			if !strings.HasPrefix(k, prefix) || slices.ContainsFunc(m.foreign(), func(f string) bool {
+				return strings.HasPrefix(k, prefix+f)
+			}) {
 				continue
 			}
 			if !env.seen.has(k) {

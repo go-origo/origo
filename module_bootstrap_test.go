@@ -24,8 +24,9 @@ func (r relayChannel) Attach(channel.Key, *core.Built) error {
 
 // relayModule adds its channel only when switched on, like origo/grpc without an address.
 var _ = Register(Module[relayConfig, *relayChannel]{
-	Name: "relay",
-	Env:  func(c *relayConfig, env *Env) { c.On = env.Bool("ON", c.On) },
+	Name:    "relay",
+	Foreign: []string{"LIB_"},
+	Env:     func(c *relayConfig, env *Env) { c.On = env.Bool("ON", c.On) },
 	Start: func(c relayConfig) (*relayChannel, error) {
 		if !c.On {
 			return nil, nil
@@ -99,6 +100,15 @@ func TestModuleRejectsUnreadDotEnvVars(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "COUNTER_STEP:") {
 		t.Errorf("error = %v, names a variable the module reads", err)
+	}
+}
+
+func TestModuleForeignDotEnvVars(t *testing.T) {
+	if _, _, err := newCounterApp(t, Options[core.App]{Env: writeDotEnv(t, "RELAY_LIB_LOG=debug\n")}); err != nil {
+		t.Fatalf("New = %v; RELAY_LIB_ is foreign to the relay module", err)
+	}
+	if _, _, err := newCounterApp(t, Options[core.App]{Env: writeDotEnv(t, "RELAY_LIBLOG=debug\n")}); err == nil {
+		t.Fatal("New accepted RELAY_LIBLOG, which is outside the foreign prefix RELAY_LIB_")
 	}
 }
 
