@@ -33,9 +33,12 @@ func Options() origo.Options[app.App] {
 		// environment are applied before it.
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 {{- if .DB}}
+			c := origo.Section[db.Config](cfg)
+			// Models lists every model: origo make:model prints the line to add.
+			c.Models = []db.Model{}
 			// DATABASE_URL selects the database; without it the app starts and
 			// the database stays off.
-			if c := origo.Section[db.Config](cfg); c.URL != "" {
+			if c.URL != "" {
 				c.Drivers = []db.Driver{postgres.Driver}
 			}
 {{- end}}

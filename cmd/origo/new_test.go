@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func runOrigo(t *testing.T, args ...string) (int, string, string) {
@@ -120,5 +121,53 @@ func TestMakeCommand(t *testing.T) {
 	}
 	if code, _, errOut := runOrigo(t, "-C", t.TempDir(), "make:command", "todos.X"); code != 1 || !strings.Contains(errOut, "not inside a Go module") {
 		t.Errorf("outside a module: exit %d: %s", code, errOut)
+	}
+}
+
+func TestMakeMigrationAndModel(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 10, 15, 0, 0, time.UTC)
+	origo := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		code := run(context.Background(), append([]string{"-C", dir}, args...), env{
+			stdin: strings.NewReader(""), stdout: &out, stderr: &errOut,
+			clock: func() time.Time { return at },
+		})
+		return code, out.String(), errOut.String()
+	}
+	code, out, errOut := origo("make:model", "--migration", "--factory", "--dry-run", "Post")
+	if code != 0 || out != "create database/factories/post.go\ncreate database/migrations/2026_12_14_101500_create_posts_table.go\ncreate models/post.go\n" {
+		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Fatal("--dry-run wrote files")
+	}
+	code, out, errOut = origo("make:model", "Post", "--migration", "--factory")
+	if code != 0 || !strings.Contains(out, "model.Of[models.Post]()") || !strings.Contains(out, `{Name: "2026_12_14_101500_create_posts_table", Run: createPostsTable},`) {
+		t.Fatalf("make:model: exit %d:\n%s%s", code, out, errOut)
+	}
+	// Same second: the next free one.
+	code, out, errOut = origo("make:migration", "add_title_to_posts_table")
+	if code != 0 || !strings.Contains(out, "create database/migrations/2026_12_14_101501_add_title_to_posts_table.go\n") {
+		t.Fatalf("make:migration: exit %d:\n%s%s", code, out, errOut)
+	}
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"make:model", "Post"}, 1, "models already declares Post"},
+		{[]string{"make:model", "post"}, 1, "exported Go type"},
+		{[]string{"make:model"}, 2, "usage: origo make:model"},
+		{[]string{"make:migration", "Bad"}, 1, "lower snake case"},
+		{[]string{"make:migration"}, 2, "usage: origo make:migration"},
+	} {
+		code, _, errOut := origo(c.args...)
+		if code != c.code || !strings.Contains(errOut, c.want) {
+			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
+		}
 	}
 }

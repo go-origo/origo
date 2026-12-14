@@ -123,7 +123,7 @@ func TestOwnCommands(t *testing.T) {
 	if r := runFake(t, "", nil, "version"); r.code != 0 || !strings.HasPrefix(r.stdout, "origo ") {
 		t.Errorf("version: %+v", r)
 	}
-	for _, cmd := range []string{"dev", "make:model"} {
+	for _, cmd := range []string{"dev", "make:job"} {
 		if r := runFake(t, "", nil, cmd); r.code != 2 || len(r.builds) != 0 || !strings.Contains(r.stderr, "not available yet") {
 			t.Errorf("%s: %+v", cmd, r)
 		}

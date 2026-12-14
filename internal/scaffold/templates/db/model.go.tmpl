@@ -1,0 +1,10 @@
+package {{.Package}}
+
+import "time"
+
+// {{.Type}} is a row of the {{.Table}} table.
+type {{.Type}} struct {
+	ID        int64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}

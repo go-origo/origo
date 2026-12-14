@@ -35,6 +35,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"syscall"
+	"time"
 )
 
 func main() {
@@ -55,6 +56,15 @@ type env struct {
 	// start runs bin in dir with args and returns its exit status. runApp replaces
 	// origo with the app where the system can.
 	start func(ctx context.Context, dir, bin string, args []string, e env) int
+	// clock is the time generators use, time.Now when nil.
+	clock func() time.Time
+}
+
+func (e env) now() time.Time {
+	if e.clock != nil {
+		return e.clock()
+	}
+	return time.Now()
 }
 
 const usage = `usage: origo [-C dir] [-p package] <command> [arguments]
@@ -80,6 +90,8 @@ Any other command is the app's own, such as "origo migrate:status".
 Commands of origo itself:
   new            create an app (see "origo new -h")
   make:command   write a command and its test (see "origo make:command -h")
+  make:migration write a migration (see "origo make:migration -h")
+  make:model     write a model, with --migration and --factory (see "origo make:model -h")
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
   version        print the version of origo
@@ -139,6 +151,10 @@ func run(ctx context.Context, args []string, e env) int {
 			return newCmd(dir, args[1:], e)
 		case cmd == "make:command":
 			return makeCommandCmd(dir, args[1:], e)
+		case cmd == "make:migration":
+			return makeMigrationCmd(dir, args[1:], e)
+		case cmd == "make:model":
+			return makeModelCmd(dir, args[1:], e)
 		case cmd == "version":
 			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
 			return 0
