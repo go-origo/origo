@@ -1,6 +1,8 @@
 name: Release
 
 # Release order: nested modules require a published root, never a replace.
+# `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps; rerun it
+# after merging each PR it opens.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
 #   2. In grpc/, database/postgres/ and database/migrate/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
