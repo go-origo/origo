@@ -58,6 +58,8 @@ type env struct {
 	start func(ctx context.Context, dir, bin string, args []string, e env) int
 	// clock is the time generators use, time.Now when nil.
 	clock func() time.Time
+	// dev replaces what origo dev watches and runs, when set.
+	dev *devHooks
 }
 
 func (e env) now() time.Time {
@@ -89,6 +91,7 @@ Any other command is the app's own, such as "origo migrate:status".
 
 Commands of origo itself:
   new            create an app (see "origo new -h")
+  dev            rebuild and restart the app on every change (see "origo dev -h")
   make:command   write a command and its test (see "origo make:command -h")
   make:migration write a migration (see "origo make:migration -h")
   make:model     write a model, with --migration and --factory (see "origo make:model -h")
@@ -100,7 +103,7 @@ Commands of origo itself:
 
 // reserved names commands that origo itself will run, so they are never forwarded.
 func reserved(cmd string) bool {
-	return cmd == "dev" || strings.HasPrefix(cmd, "make:")
+	return strings.HasPrefix(cmd, "make:")
 }
 
 func run(ctx context.Context, args []string, e env) int {
@@ -147,6 +150,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return 0
 		case cmd == "check":
 			return checkCmd(ctx, dir, pkg, args[1:], e)
+		case cmd == "dev":
+			return devCmd(ctx, dir, pkg, args[1:], e)
 		case cmd == "new":
 			return newCmd(dir, args[1:], e)
 		case cmd == "make:command":
