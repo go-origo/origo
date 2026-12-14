@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -117,13 +118,15 @@ func TestStreamCancel(t *testing.T) {
 		t.Fatal(`"1" canceled call 1`)
 	case <-time.After(20 * time.Millisecond):
 	}
-	if got := encode(t, c.call(t, `{"id":3,"method":"$cancel","input":{"id":1}}`)); got != `{"id":3,"output":null}` {
-		t.Fatalf("cancel: %s", got)
+	// The server cancels call 1 before it answers $cancel, so the stream's
+	// final reply may come first: replies to different ids have no order.
+	c.send(t, true, opText, []byte(`{"id":3,"method":"$cancel","input":{"id":1}}`))
+	got := []string{encode(t, c.reply(t, opText)), encode(t, c.reply(t, opText))}
+	slices.Sort(got)
+	if want := []string{`{"id":1,"output":null}`, `{"id":3,"output":null}`}; !slices.Equal(got, want) {
+		t.Fatalf("cancel and canceled stream end: %s, want %s in any order", got, want)
 	}
 	<-done
-	if got := encode(t, c.reply(t, opText)); got != `{"id":1,"output":null}` {
-		t.Fatalf("canceled stream end: %s", got)
-	}
 	if got := encode(t, c.call(t, `{"id":4,"method":"$cancel","input":{}}`)); got != `{"error":{"category":"invalid","code":"bad_request","message":"$cancel takes {\"id\": string or number}"},"id":4}` {
 		t.Fatalf("bad cancel: %s", got)
 	}
