@@ -259,8 +259,12 @@ func OrderFields(d *Desc, cols []string) ([][]int, []reflect.Type, error) {
 		if _, after, ok := strings.Cut(c, "."); ok {
 			name = after
 		}
+		// A scalar destination has no fields, and no model to look in.
+		if d.Scalar {
+			return nil, nil, Fail(ErrInvalidQuery, "cursor", c, "the order column must be a field of the result")
+		}
 		j, ok := d.Lookup(name)
-		if !ok || d.Scalar {
+		if !ok {
 			return nil, nil, Fail(ErrInvalidQuery, "cursor", c, "the order column must be a field of the result")
 		}
 		col := d.Columns[j]

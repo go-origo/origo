@@ -98,7 +98,10 @@ type Column struct {
 	Default  bool // omitted from inserts when zero
 	JSON     bool
 	Nullable bool
-	Role     Role
+	// SignedInt is set for a signed integer kind, named types such as
+	// type UserID int64 included.
+	SignedInt bool
+	Role      Role
 }
 
 // EdgeKind is a relationship kind.
@@ -272,10 +275,9 @@ func Compile(s *Struct) (*Model, []error) {
 	return c.m, c.errs
 }
 
-// SignedIntKey reports whether the column is a non-null signed integer.
-func (col Column) SignedIntKey() bool {
-	return !col.Nullable && slices.Contains([]string{"int", "int8", "int16", "int32", "int64"}, col.Type)
-}
+// SignedIntKey reports whether the column is a non-null signed integer, by
+// kind, so a named key type such as type UserID int64 counts.
+func (col Column) SignedIntKey() bool { return !col.Nullable && col.SignedInt }
 
 func validTable(s string) bool {
 	schema, table, ok := strings.Cut(s, ".")
@@ -341,7 +343,7 @@ func (c *compiler) fields(s *Struct, prefix []int, fieldPrefix string, top bool)
 		if col == "" {
 			col = Snake(f.Name)
 		}
-		column := Column{Name: col, Field: name, Path: path, Type: f.Type, Default: opts["default"], JSON: opts["json"], Nullable: f.Nullable}
+		column := Column{Name: col, Field: name, Path: path, Type: f.Type, Default: opts["default"], JSON: opts["json"], Nullable: f.Nullable, SignedInt: f.SignedInt}
 		if f.SoftDelete {
 			switch {
 			case !top || opts["json"] || opts["pk"]:

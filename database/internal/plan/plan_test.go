@@ -167,3 +167,32 @@ func BenchmarkCompile(b *testing.B) {
 		}
 	})
 }
+
+type (
+	namedKey      int64
+	namedKeyModel struct {
+		ID   namedKey
+		Name string
+	}
+	stringKeyModel struct {
+		ID   string
+		Name string
+	}
+)
+
+// TestNamedIntegerKeyIsGenerated: AutoID goes by kind, so type UserID int64
+// is a generated key like int64, and a zero one is left to the database.
+func TestNamedIntegerKeyIsGenerated(t *testing.T) {
+	for typ, want := range map[reflect.Type]bool{
+		reflect.TypeFor[namedKeyModel]():  true,
+		reflect.TypeFor[stringKeyModel](): false,
+	} {
+		d, err := DescribeModel(typ)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := d.Columns[d.PK].AutoID; got != want {
+			t.Errorf("%v: AutoID = %v, want %v", typ, got, want)
+		}
+	}
+}

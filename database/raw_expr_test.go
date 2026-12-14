@@ -144,6 +144,31 @@ func TestRawOrderRefusedWhereItCannotWork(t *testing.T) {
 	}
 }
 
+// TestCursorsOverScalarsFailWithoutPanic: a scalar destination has no
+// fields to seek on, and used to dereference a nil model.
+func TestCursorsOverScalarsFailWithoutPanic(t *testing.T) {
+	rec := &recorder{}
+	h := newHarness(t, rec, nil)
+	err := h.run(func(ctx context.Context) error {
+		for _, err := range db.LazyByID[int64](ctx, db.Table("posts").Select("id"), "id", 10) {
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if !errors.Is(err, db.ErrInvalidQuery) {
+		t.Fatalf("LazyByID[int64] = %v, want ErrInvalidQuery", err)
+	}
+	err = h.run(func(ctx context.Context) error {
+		_, err := db.CursorPaginate[int64](ctx, db.Table("posts").Select("id").OrderBy("id"), db.Cursor("", 10))
+		return err
+	})
+	if !errors.Is(err, db.ErrInvalidQuery) {
+		t.Fatalf("CursorPaginate[int64] = %v, want ErrInvalidQuery", err)
+	}
+}
+
 func TestAggregatesNeedAnAlias(t *testing.T) {
 	for name, q := range map[string]db.Builder{
 		"SelectCount": db.Table("posts").SelectCount("id", ""),

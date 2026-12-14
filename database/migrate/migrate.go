@@ -413,6 +413,9 @@ func Fresh(ctx context.Context, o Options) ([]Applied, error) {
 		return nil, err
 	}
 	schema, _ := quote(o.FreshSchema)
+	if err := freshHoldsEverything(ctx, o.FreshSchema, schema); err != nil {
+		return nil, err
+	}
 	if _, err := db.Exec(db.Outside(ctx), "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
 		return nil, err
 	}
@@ -420,6 +423,37 @@ func Fresh(ctx context.Context, o Options) ([]Applied, error) {
 		return nil, err
 	}
 	return Up(ctx, o)
+}
+
+// freshHoldsEverything refuses migrate:fresh unless FreshSchema is the
+// current schema, where Up creates the version table and unqualified tables,
+// and the version table the search path finds is in it. Otherwise the drop
+// would leave versions marked applied elsewhere and Up would apply nothing
+// to the empty schema.
+func freshHoldsEverything(ctx context.Context, name, quoted string) error {
+	ctx = db.Outside(ctx)
+	// Create it first, so a schema missing after an earlier run still counts
+	// as the head of the search path.
+	if _, err := db.Exec(ctx, "CREATE SCHEMA IF NOT EXISTS "+quoted); err != nil {
+		return err
+	}
+	var where struct {
+		Current  *string
+		Versions *string
+	}
+	err := db.SelectOne(ctx, &where, `SELECT current_schema() AS current,
+		(SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		 WHERE c.oid = to_regclass($1)) AS versions`, table)
+	if err != nil {
+		return plan.Wrap(nil, "cannot read the search path", "", err)
+	}
+	switch {
+	case where.Current == nil || *where.Current != name:
+		return fmt.Errorf("%w: FreshSchema %q must come first in the search_path, where migrations create their tables", ErrRefused, name)
+	case where.Versions != nil && *where.Versions != name:
+		return fmt.Errorf("%w: %s is in schema %q, outside FreshSchema %q", ErrRefused, table, *where.Versions, name)
+	}
+	return nil
 }
 
 // ErrRefused reports a destructive command the environment forbids.

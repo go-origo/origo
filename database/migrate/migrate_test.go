@@ -381,6 +381,32 @@ func TestFreshRefusalsAndRun(t *testing.T) {
 	}
 }
 
+// TestFreshRefusesASchemaOutsideTheSearchPath: dropping a schema that does
+// not hold the version table would leave the versions marked applied and Up
+// would report success over an empty schema.
+func TestFreshRefusesASchemaOutsideTheSearchPath(t *testing.T) {
+	fresh, other := newSchema(t), newSchema(t)
+	o := migrate.Options{Migrations: []migrate.Migration{createPosts, seedPost}, FreshSchema: fresh, Disposable: []string{"testing"}, Environment: "testing"}
+
+	// The versions live in other, first in its search path.
+	elsewhere := newApp(t, other, o)
+	if err := elsewhere.run(t, func(ctx context.Context) error { _, err := migrate.Up(ctx, o); return err }); err != nil {
+		t.Fatal(err)
+	}
+	// FreshSchema is not the current schema.
+	if err := elsewhere.run(t, func(ctx context.Context) error { _, err := migrate.Fresh(ctx, o); return err }); !errors.Is(err, migrate.ErrRefused) {
+		t.Fatalf("fresh with another current schema: %v", err)
+	}
+	// FreshSchema comes first, but the version table the path finds is in other.
+	both := newApp(t, fresh+","+other, o)
+	if err := both.run(t, func(ctx context.Context) error { _, err := migrate.Fresh(ctx, o); return err }); !errors.Is(err, migrate.ErrRefused) {
+		t.Fatalf("fresh with the versions in another schema: %v", err)
+	}
+	if n := count(t, elsewhere, "SELECT count(*) FROM posts"); n != 1 {
+		t.Fatalf("posts in %s = %d after the refusals", other, n)
+	}
+}
+
 func TestCommandsAreCLIOnly(t *testing.T) {
 	s := newSchema(t)
 	a := newApp(t, s, migrate.Options{Migrations: []migrate.Migration{createPosts}, Environment: "local"})

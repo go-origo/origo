@@ -148,8 +148,15 @@ type state struct {
 }
 
 // redact returns scheme://host/path of rawURL, without user, password,
-// query or fragment, which can all carry secrets.
+// query or fragment, which can all carry secrets. Everything up to the last @
+// goes before parsing: a password with an unescaped / or ? would otherwise
+// end the authority early and be read as host, port or path.
 func redact(rawURL string) string {
+	if scheme, rest, ok := strings.Cut(rawURL, "://"); ok {
+		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
+			rawURL = scheme + "://" + rest[i+1:]
+		}
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		scheme, _, _ := strings.Cut(rawURL, "://")
