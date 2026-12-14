@@ -21,8 +21,12 @@ func Options() origo.Options[app.App] {
 	}, nil)
 	todo := &todos.Service{Audit: audit, StorePath: config.StorePath()}
 	return origo.Options[app.App]{
-		App:    app.App{Auth: auth.New[app.App](config.Auth())},
 		Config: config.Origo(todo),
+		// The only configuration besides config.Origo and .env: modules take
+		// their settings here, the app never builds a configured object.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[auth.Config](cfg).FindUser = config.FindUser
+		},
 		Routes: func(a *app.App) { routes.Register(a, todo) },
 	}
 }

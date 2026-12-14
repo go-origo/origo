@@ -10,7 +10,7 @@ import (
 
 func TestFindUser(t *testing.T) {
 	errDown := errors.New("db down")
-	a := &Auth[struct{}]{cfg: Config{FindUser: func(_ context.Context, token string) (User, error) {
+	find := findUser(func(_ context.Context, token string) (User, error) {
 		switch token {
 		case "ada":
 			return User{Name: "ada"}, nil
@@ -18,23 +18,23 @@ func TestFindUser(t *testing.T) {
 			return User{}, errDown
 		}
 		return User{}, InvalidToken{}
-	}}}
+	})
 	ctx := t.Context()
 
-	if u, err := a.findUser(ctx, credentials{}); err != nil || u.SignedIn() {
+	if u, err := find(ctx, credentials{}); err != nil || u.SignedIn() {
 		t.Fatalf("no token = %v %v, want anonymous", u, err)
 	}
-	if u, err := a.findUser(ctx, credentials{Token: "ada"}); err != nil || !u.SignedIn() {
+	if u, err := find(ctx, credentials{Token: "ada"}); err != nil || !u.SignedIn() {
 		t.Fatalf("ada = %v %v", u, err)
 	}
-	if _, err := a.findUser(ctx, credentials{Token: "bad"}); !errors.As(err, new(InvalidToken)) {
+	if _, err := find(ctx, credentials{Token: "bad"}); !errors.As(err, new(InvalidToken)) {
 		t.Fatalf("bad token = %v, want InvalidToken", err)
 	}
-	if _, err := a.findUser(ctx, credentials{Token: "down"}); !errors.Is(err, errDown) {
+	if _, err := find(ctx, credentials{Token: "down"}); !errors.Is(err, errDown) {
 		t.Fatalf("lookup failure = %v, want it passed through", err)
 	}
 	pre := WithUser(ctx, User{Name: "pre", Role: "admin"})
-	if u, err := a.findUser(pre, credentials{Token: "bad"}); err != nil || u.user.Name != "pre" {
+	if u, err := find(pre, credentials{Token: "bad"}); err != nil || u.user.Name != "pre" {
 		t.Fatalf("context user = %v %v, want it to win over the token", u, err)
 	}
 }

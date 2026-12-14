@@ -9,16 +9,17 @@ import (
 	"github.com/go-origo/origo/mcp"
 )
 
-// MCPResources exposes todo data as MCP resources.
-func MCPResources(todo *todos.Service) []mcp.Resource {
+// MCPResources exposes todo data as MCP resources. A resource is not a command,
+// so its ctx carries no app and origo.AppOf fails there: version is the app's.
+func MCPResources(todo *todos.Service, version string) []mcp.Resource {
 	return []mcp.Resource{
 		{
 			URI:         "todo://summary",
 			Name:        "Todo Summary",
 			Description: "Live count of todos stored in todoapp.",
 			MIMEType:    "application/json",
-			Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
-				sum, err := todo.Summarize(ctx, todos.SummaryInput{Build: todos.BuildInfo{Version: "0.4.0"}})
+			Read: func(context.Context) ([]mcp.ResourceContent, error) {
+				sum, err := todo.Summary(version)
 				if err != nil {
 					return nil, err
 				}
@@ -34,8 +35,8 @@ func MCPResources(todo *todos.Service) []mcp.Resource {
 			Name:        "Runtime Status",
 			Description: "Build metadata, store backend, sweep count, and lazy init state.",
 			MIMEType:    "application/json",
-			Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
-				st, err := todo.OpsStatus(ctx, todos.OpsStatusInput{Build: todos.BuildInfo{Version: "0.4.0"}})
+			Read: func(context.Context) ([]mcp.ResourceContent, error) {
+				st, err := todo.Status(version)
 				if err != nil {
 					return nil, err
 				}

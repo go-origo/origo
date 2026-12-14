@@ -18,10 +18,14 @@ import (
 	"github.com/go-origo/origo/ws"
 )
 
+// Version is the app's version. Commands read it, after APP_VERSION, with
+// origo.AppOf(ctx).
+const Version = "0.4.0"
+
 // Origo configures every channel of the app. The MCP resources read from todo.
 func Origo(todo *todos.Service) origo.Config {
 	return origo.Config{
-		App: origo.AppConfig{Name: "Todos", Version: "0.4.0"},
+		App: origo.AppConfig{Name: "Todos", Version: Version},
 		HTTP: &web.Config{
 			// loopback only: the demo tokens default to "ada" and "root"
 			Addr:       cmp.Or(os.Getenv("TODOAPP_ADDR"), "127.0.0.1:8080"),
@@ -32,7 +36,7 @@ func Origo(todo *todos.Service) origo.Config {
 		MCP: &mcp.Config{
 			Path:      "/mcp",
 			Name:      "todoapp",
-			Resources: MCPResources(todo),
+			Resources: MCPResources(todo, Version),
 			Prompts:   MCPPrompts(),
 		},
 		Cron: &cron.Config{},

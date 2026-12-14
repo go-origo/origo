@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/examples/todoapp/auth"
 	"github.com/go-origo/origo/examples/todoapp/money"
@@ -399,16 +400,6 @@ func ReadSession(_ context.Context, in struct {
 	return in.Session, nil
 }
 
-// BuildInfo holds application build metadata injected via core.Decorate.
-type BuildInfo struct {
-	Version string `json:"version"`
-}
-
-// SummaryInput injects static application metadata decorated on App.
-type SummaryInput struct {
-	Build BuildInfo `ext:"build_info"`
-}
-
 // Summary reports the current todo count and application build version.
 type Summary struct {
 	Version string `json:"version"`
@@ -421,14 +412,24 @@ func (s Summary) CLIFormat(w io.Writer) error {
 	return err
 }
 
-// Summarize returns the current todo count and application build version.
-func (s *Service) Summarize(_ context.Context, in SummaryInput) (Summary, core.NoErrors) {
+// Summarize returns the current todo count and the version of the app running ctx.
+func (s *Service) Summarize(ctx context.Context, _ core.NoInput) (Summary, core.NoErrors) {
+	app, err := origo.AppOf(ctx)
+	if err != nil {
+		return Summary{}, err
+	}
+	return s.Summary(app.Version)
+}
+
+// Summary returns the current todo count with version, for callers outside a
+// command, such as MCP resources, whose ctx belongs to no app.
+func (s *Service) Summary(version string) (Summary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.loadLocked(); err != nil {
 		return Summary{}, err
 	}
-	return Summary{Version: in.Build.Version, Count: len(s.todos)}, nil
+	return Summary{Version: version, Count: len(s.todos)}, nil
 }
 
 // PurgeExpired executes scheduled todo housekeeping and increments SweepCount.
@@ -456,11 +457,6 @@ func (s *Service) StoreLabel() string {
 	return s.StorePath
 }
 
-// OpsStatusInput injects static build metadata for runtime diagnostics.
-type OpsStatusInput struct {
-	Build BuildInfo `ext:"build_info"`
-}
-
 // OpsStatus reports build, store, cron sweep, and lazy initialization status.
 type OpsStatus struct {
 	Version          string `json:"version"`
@@ -480,15 +476,26 @@ func (o OpsStatus) CLIFormat(w io.Writer) error {
 	return err
 }
 
-// OpsStatus returns runtime diagnostics without eagerly initializing Lazy dependencies.
-func (s *Service) OpsStatus(_ context.Context, in OpsStatusInput) (OpsStatus, core.NoErrors) {
+// OpsStatus returns runtime diagnostics, with the version of the app running ctx,
+// without eagerly initializing Lazy dependencies.
+func (s *Service) OpsStatus(ctx context.Context, _ core.NoInput) (OpsStatus, core.NoErrors) {
+	app, err := origo.AppOf(ctx)
+	if err != nil {
+		return OpsStatus{}, err
+	}
+	return s.Status(app.Version)
+}
+
+// Status is OpsStatus with version, for callers outside a command, such as MCP
+// resources.
+func (s *Service) Status(version string) (OpsStatus, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.loadLocked(); err != nil {
 		return OpsStatus{}, err
 	}
 	return OpsStatus{
-		Version:          in.Build.Version,
+		Version:          version,
 		Todos:            len(s.todos),
 		Sweeps:           s.sweeps.Load(),
 		AuditInitialized: s.AuditInitialized(),

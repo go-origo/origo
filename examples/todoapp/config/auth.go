@@ -30,6 +30,3 @@ func FindUser(_ context.Context, token string) (auth.User, error) {
 	}
 	return auth.User{}, auth.InvalidToken{}
 }
-
-// Auth configures the auth extension.
-func Auth() auth.Config { return auth.Config{FindUser: FindUser} }

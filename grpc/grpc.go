@@ -32,7 +32,9 @@ import (
 )
 
 // Config configures a gRPC server. Zero values select the defaults; invalid
-// negative values make Build fail.
+// negative values make Build fail. An app built by origo.New or origo.Run gets
+// its gRPC channel from this package's module, configured by GRPC_* variables or
+// origo.Section[grpc.Config]; New is for apps that add the channel themselves.
 type Config struct {
 	// AllowUnknownFields ignores unknown request fields, including nested messages.
 	AllowUnknownFields   bool
@@ -45,6 +47,8 @@ type Config struct {
 	Reflection           bool
 	TLS                  *tls.Config // takes precedence over credentials in ServerOptions
 	Health               bool        // registers grpc.health.v1.Health
+
+	envErr error // an out-of-range GRPC_* value, reported by the module's Start
 }
 
 // Server is the gRPC channel.
@@ -121,8 +125,9 @@ func Proto(app App) ([]byte, error) {
 	return nil, errors.New("grpc: multiple protobuf packages; use ProtoFiles")
 }
 
-// ProtoFiles builds the app and returns one proto3 file per protobuf package.
-func ProtoFiles(app App) (map[string][]byte, error) {
+// ServerOf builds the app and returns its gRPC channel, for example to serve it
+// on a listener of its own with ServeListener.
+func ServerOf(app App) (*Server, error) {
 	ch, err := app.Channel(channel.Key{}, "grpc")
 	if err != nil {
 		return nil, err
@@ -130,6 +135,15 @@ func ProtoFiles(app App) (map[string][]byte, error) {
 	s, ok := ch.(*Server)
 	if !ok || s.server == nil {
 		return nil, errors.New("grpc: the app's grpc channel is not a *grpc.Server")
+	}
+	return s, nil
+}
+
+// ProtoFiles builds the app and returns one proto3 file per protobuf package.
+func ProtoFiles(app App) (map[string][]byte, error) {
+	s, err := ServerOf(app)
+	if err != nil {
+		return nil, err
 	}
 	files := make(map[string][]byte, len(s.files))
 	for name, data := range s.files {
