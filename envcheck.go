@@ -42,7 +42,8 @@ var errEnvCheck = errors.New("env:check found problems")
 // envCheck runs the configuration stage of o: the environment overrides, the
 // modules' configuration and Configure. It starts no module and registers no route,
 // so it reports every missing or invalid setting even when the app cannot build.
-// Variables that only Routes, a module's Start or a command read are not listed.
+// Variables that only Routes, a module's Start or a command read are not listed,
+// and a value a module rejects only in Start, such as a pool size of 0, shows as set.
 func envCheck[S any](o Options[S], args []string, w io.Writer) error {
 	fs := flags("env:check")
 	asJSON := fs.Bool("json", false, "print JSON")
@@ -77,8 +78,18 @@ func envCheck[S any](o Options[S], args []string, w io.Writer) error {
 		r.Vars = append(r.Vars, v)
 	}
 	for _, e := range leaves(cfgErr) {
-		if _, ok := errors.AsType[*varError](e); ok {
-			continue // reported by its row, without the value its message quotes
+		if ve, ok := errors.AsType[*varError](e); ok {
+			// A row reports it, without the value its message quotes. An error recorded
+			// on Options.Env before origo read it has no row yet: add one.
+			if u, ok := uses[ve.Key]; ok && (u.invalid || u.required) {
+				continue
+			}
+			if _, ok := uses[ve.Key]; !ok {
+				uses[ve.Key] = varUse{}
+				r.Vars = append(r.Vars, envVar{Name: ve.Key, Status: ve.Status, Required: ve.Status == "missing", Source: env.source(ve.Key)})
+			}
+			r.Problems = append(r.Problems, fmt.Sprintf("%s is %s", ve.Key, ve.Status))
+			continue
 		}
 		if s, ok := errors.AsType[*dotEnvSyntaxError](e); ok {
 			r.Problems = append(r.Problems, fmt.Sprintf("%s:%d: invalid syntax", s.Source, s.Line))

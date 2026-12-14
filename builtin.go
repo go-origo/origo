@@ -46,7 +46,9 @@ var builtins = []string{"about", "env:check", "manifest:dump", "route:list", "ro
 // env:check stops earlier, after Configure: it starts no module, so it reports every
 // missing or invalid variable the configuration reads (with its source but never its
 // value) even when the app cannot start, and compares them with .env.example. It
-// exits with status 1 when a required variable is missing or a value is invalid.
+// exits with status 1 when a required variable is missing, a value that Env or a
+// built-in channel setting reads is invalid, or the configuration fails. A value
+// that only a module's Start checks, such as a pool size of 0, is not checked.
 func Builtin[S any, P interface {
 	*S
 	Build() error

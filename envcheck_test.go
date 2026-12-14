@@ -149,3 +149,26 @@ func TestEnvCheckSyntaxErrorHidesText(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, out)
 	}
 }
+
+// An error recorded on Options.Env before origo reads it has no lookup of its own,
+// but New fails on it, so env:check must too.
+func TestEnvCheckReportsErrorsRecordedEarlier(t *testing.T) {
+	env := NewEnv(nil)
+	_ = env.Require("PORT")
+	o := envCheckOptions(map[string]string{"API_KEY": "k", "DB_PASSWORD": "p"})
+	o.Env = env.With(map[string]string{"API_KEY": "k", "DB_PASSWORD": "p"})
+	r, code, _ := envCheckJSON(t, o, "--example=")
+	if code != 1 || r.OK || !slices.Contains(r.Problems, "PORT is missing") || varOf(r, "PORT").Status != "missing" {
+		t.Fatalf("exit %d: %+v", code, r)
+	}
+}
+
+func TestNilEnvRequire(t *testing.T) {
+	var env *Env
+	if got := env.Require("X"); got != "" {
+		t.Fatalf("Require = %q", got)
+	}
+	if got := env.Int("X", 3); got != 3 {
+		t.Fatalf("Int = %d", got)
+	}
+}

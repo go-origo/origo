@@ -213,8 +213,9 @@ func (e *Env) String(name, fallback string) string {
 // varError is a missing or invalid variable. Its message can quote the value, so
 // env:check reports only Key.
 type varError struct {
-	Key string
-	Err error
+	Key    string
+	Status string // "missing" or "invalid", as env:check shows it
+	Err    error
 }
 
 func (e *varError) Error() string { return e.Err.Error() }
@@ -223,10 +224,10 @@ func (e *varError) Unwrap() error { return e.Err }
 // invalid records err for the variable name, whose value its reader rejected.
 func (e *Env) invalid(name string, err error) {
 	key := e.key(name)
-	if e.seen != nil {
+	if e != nil && e.seen != nil {
 		e.seen.mark(key, func(u *varUse) { u.invalid = true })
 	}
-	e.addErr(&varError{key, err})
+	e.addErr(&varError{key, "invalid", err})
 }
 
 // source says where the value of the full name key comes from: "process", ".env"
@@ -254,16 +255,16 @@ func lookupEnvIs(key, v string) bool {
 // records an error returned by Err and returns "".
 func (e *Env) Require(name string) string {
 	if v, ok := e.Lookup(name); ok && v != "" {
-		if e.seen != nil {
+		if e != nil && e.seen != nil {
 			e.seen.mark(e.key(name), func(u *varUse) { u.required = true })
 		}
 		return v
 	}
 	key := e.key(name)
-	if e.seen != nil {
+	if e != nil && e.seen != nil {
 		e.seen.mark(key, func(u *varUse) { u.required = true })
 	}
-	e.addErr(&varError{key, fmt.Errorf("origo: env %s is required", key)})
+	e.addErr(&varError{key, "missing", fmt.Errorf("origo: env %s is required", key)})
 	return ""
 }
 
