@@ -32,6 +32,20 @@ func loadDotEnv(path string, allowMissing bool) (map[string]string, error) {
 	return parseDotEnv(path, data, os.LookupEnv)
 }
 
+// dotEnvSyntaxError locates a syntax error of a .env file. Its message can quote the
+// file's text, so env:check reports only Source and Line.
+type dotEnvSyntaxError struct {
+	Source string
+	Line   int
+	Err    error
+}
+
+func (e *dotEnvSyntaxError) Error() string {
+	return fmt.Sprintf("origo: %s:%d: %v", e.Source, e.Line, e.Err)
+}
+
+func (e *dotEnvSyntaxError) Unwrap() error { return e.Err }
+
 // parseDotEnv parses a .env payload following the godotenv format:
 //   - Blank lines and # comment lines are ignored; UTF-8 BOM and CRLF/CR are normalized.
 //   - Optional "export" prefix followed by horizontal whitespace.
@@ -64,12 +78,12 @@ func parseDotEnv(source string, data []byte, lookup func(string) (string, bool))
 		stmtLine := line
 		key, nextPos, err := parseDotEnvKey(src, pos)
 		if err != nil {
-			return nil, fmt.Errorf("origo: %s:%d: %w", source, stmtLine, err)
+			return nil, &dotEnvSyntaxError{source, stmtLine, err}
 		}
 
 		val, nextPos, nextLine, err := parseDotEnvVal(src, nextPos, stmtLine, out, lookup)
 		if err != nil {
-			return nil, fmt.Errorf("origo: %s:%d: %w", source, stmtLine, err)
+			return nil, &dotEnvSyntaxError{source, stmtLine, err}
 		}
 
 		out[key] = val

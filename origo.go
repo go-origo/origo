@@ -35,8 +35,9 @@
 // Configure (through Section) adjust them, and commands reach them from ctx.
 // Commands read the app's own settings with AppOf.
 //
-// Every app also answers route:list, route:show, manifest:dump and about, even
-// without a CLI channel, to describe its commands without serving them; see Builtin.
+// Every app also answers route:list, route:show, manifest:dump, about and env:check,
+// even without a CLI channel, to describe its commands and configuration without
+// serving them; see Builtin.
 package origo
 
 import (
@@ -290,10 +291,10 @@ func Run[S any, P interface {
 	}
 }
 
-// build resolves environment overrides, starts the modules, creates the app and
-// registers its routes. For a non-struct S it panics, as any use of the nil app
-// would. When it fails or panics after the modules started, it stops them first.
-func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
+// configure resolves the environment overrides, the modules' configuration and
+// Configure, without starting anything. It returns the Env it read, whose lookups
+// env:check reports, with every error at once.
+func configure[S any](o Options[S]) (Config, *Env, error) {
 	var env *Env
 	if o.Env != nil {
 		env = o.Env.clone()
@@ -301,12 +302,21 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 		env = ReadEnv("")
 	}
 	cfg := o.Config.clone()
-	applyEnv(&cfg, env.WithPrefix(o.EnvPrefix))
-	readModules(&cfg, env.WithPrefix(o.EnvPrefix))
+	prefixed := env.WithPrefix(o.EnvPrefix)
+	applyEnv(&cfg, prefixed)
+	readModules(&cfg, prefixed)
 	if o.Configure != nil {
 		o.Configure(&cfg, env)
 	}
-	if err := errors.Join(env.Err(), errors.Join(cfg.errs...), unreadModuleVars(env.WithPrefix(o.EnvPrefix))); err != nil {
+	return cfg, env, errors.Join(env.Err(), errors.Join(cfg.errs...), unreadModuleVars(prefixed))
+}
+
+// build resolves environment overrides, starts the modules, creates the app and
+// registers its routes. For a non-struct S it panics, as any use of the nil app
+// would. When it fails or panics after the modules started, it stops them first.
+func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
+	cfg, _, err := configure(o)
+	if err != nil {
 		return nil, nil, err
 	}
 	events, err := core.NewEvents(cfg.Broker, cfg.Broadcast...)

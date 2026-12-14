@@ -1,0 +1,176 @@
+package origo
+
+import (
+	"cmp"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"slices"
+	"text/tabwriter"
+
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/term"
+)
+
+// envReport is what env:check prints. It names variables and files, never values.
+type envReport struct {
+	OK       bool          `json:"ok"`
+	Vars     []envVar      `json:"vars"`
+	Example  *exampleCheck `json:"example,omitzero"`
+	Problems []string      `json:"problems"`
+}
+
+type envVar struct {
+	Name     string `json:"name"`
+	Status   string `json:"status"` // set, empty, unset, missing or invalid
+	Required bool   `json:"required"`
+	Source   string `json:"source,omitzero"` // process, .env or options
+}
+
+type exampleCheck struct {
+	Path string `json:"path"`
+	// Undocumented lists the required variables the file leaves out.
+	Undocumented []string `json:"undocumented"`
+	// Unread lists the variables of the file that the configuration never read.
+	Unread []string `json:"unread"`
+}
+
+// errEnvCheck makes env:check exit with status 1 once it printed its report.
+var errEnvCheck = errors.New("env:check found problems")
+
+// envCheck runs the configuration stage of o: the environment overrides, the
+// modules' configuration and Configure. It starts no module and registers no route,
+// so it reports every missing or invalid setting even when the app cannot build.
+// Variables that only Routes, a module's Start or a command read are not listed.
+func envCheck[S any](o Options[S], args []string, w io.Writer) error {
+	fs := flags("env:check")
+	asJSON := fs.Bool("json", false, "print JSON")
+	example := fs.String("example", ".env.example", "compare with this file; a missing file, or \"\", skips the comparison")
+	pos, err := parse(fs, args, w)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usage("takes no arguments, got %q", pos[0])
+	}
+	_, env, cfgErr := configure(o)
+	r := envReport{Vars: []envVar{}, Problems: []string{}}
+	uses := env.seen.uses()
+	for _, name := range slices.Sorted(maps.Keys(uses)) {
+		u := uses[name]
+		v := envVar{Name: name, Required: u.required, Source: env.source(name), Status: "unset"}
+		val, set := env.vars[name]
+		switch {
+		case u.invalid:
+			v.Status = "invalid"
+		case set && val != "":
+			v.Status = "set"
+		case u.required:
+			v.Status = "missing"
+		case set:
+			v.Status = "empty"
+		}
+		if v.Status == "invalid" || v.Status == "missing" {
+			r.Problems = append(r.Problems, fmt.Sprintf("%s is %s", name, v.Status))
+		}
+		r.Vars = append(r.Vars, v)
+	}
+	for _, e := range leaves(cfgErr) {
+		if _, ok := errors.AsType[*varError](e); ok {
+			continue // reported by its row, without the value its message quotes
+		}
+		if s, ok := errors.AsType[*dotEnvSyntaxError](e); ok {
+			r.Problems = append(r.Problems, fmt.Sprintf("%s:%d: invalid syntax", s.Source, s.Line))
+			continue
+		}
+		r.Problems = append(r.Problems, e.Error())
+	}
+	var documented map[string]string
+	if *example != "" {
+		documented, err = loadDotEnv(*example, true)
+	}
+	if s, ok := errors.AsType[*dotEnvSyntaxError](err); ok {
+		r.Problems = append(r.Problems, fmt.Sprintf("%s:%d: invalid syntax", s.Source, s.Line))
+	} else if err != nil {
+		r.Problems = append(r.Problems, err.Error())
+	} else if documented != nil {
+		x := &exampleCheck{Path: *example, Undocumented: []string{}, Unread: []string{}}
+		for _, v := range r.Vars {
+			if _, ok := documented[v.Name]; !ok && v.Required {
+				x.Undocumented = append(x.Undocumented, v.Name)
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(documented)) {
+			if _, ok := uses[name]; !ok {
+				x.Unread = append(x.Unread, name)
+			}
+		}
+		r.Example = x
+	}
+	r.OK = len(r.Problems) == 0
+	if *asJSON {
+		b, err := channel.MarshalJSON(r)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "%s\n", b); err != nil {
+			return err
+		}
+	} else if err := writeEnvReport(w, r); err != nil {
+		return err
+	}
+	if !r.OK {
+		return errEnvCheck
+	}
+	return nil
+}
+
+func writeEnvReport(w io.Writer, r envReport) error {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "VARIABLE\tSTATUS\tUSE\tSOURCE")
+	for _, v := range r.Vars {
+		use := "optional"
+		if v.Required {
+			use = "required"
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term.Sanitize(v.Name), v.Status, use, cmp.Or(v.Source, "-"))
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if x := r.Example; x != nil {
+		_, _ = fmt.Fprintf(w, "\n%s\n", term.Sanitize(x.Path))
+		if len(x.Undocumented) == 0 && len(x.Unread) == 0 {
+			_, _ = fmt.Fprintln(w, "  matches the variables the configuration reads")
+		}
+		for _, name := range x.Undocumented {
+			_, _ = fmt.Fprintf(w, "  required but not documented: %s\n", term.Sanitize(name))
+		}
+		for _, name := range x.Unread {
+			_, _ = fmt.Fprintf(w, "  documented but not read: %s\n", term.Sanitize(name))
+		}
+	}
+	if len(r.Problems) > 0 {
+		_, _ = fmt.Fprintln(w, "\nproblems")
+		for _, p := range r.Problems {
+			_, _ = fmt.Fprintf(w, "  %s\n", term.Sanitize(p))
+		}
+	}
+	return nil
+}
+
+// leaves flattens errors.Join trees into their single errors.
+func leaves(err error) []error {
+	if err == nil {
+		return nil
+	}
+	if j, ok := err.(interface{ Unwrap() []error }); ok {
+		var out []error
+		for _, e := range j.Unwrap() {
+			out = append(out, leaves(e)...)
+		}
+		return out
+	}
+	return []error{err}
+}

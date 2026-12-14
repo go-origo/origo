@@ -37,10 +37,16 @@ var builtins = []string{"about", "env:check", "manifest:dump", "route:list", "ro
 //	route:show    <command> [--channel=...] [--json]
 //	manifest:dump [-o file]
 //	about         [--json]
+//	env:check     [--example=.env.example] [--json]
 //
 // Inspecting runs project code: like New it reads the environment, runs Configure,
 // starts the registered modules, registers the routes and runs the OnBuild hooks. It
 // never serves a request or runs a job, and it stops the modules before it returns.
+//
+// env:check stops earlier, after Configure: it starts no module, so it reports every
+// missing or invalid variable the configuration reads (with its source but never its
+// value) even when the app cannot start, and compares them with .env.example. It
+// exits with status 1 when a required variable is missing or a value is invalid.
 func Builtin[S any, P interface {
 	*S
 	Build() error
@@ -48,16 +54,21 @@ func Builtin[S any, P interface {
 	if len(args) == 0 {
 		return false, 0
 	}
-	run := map[string]func([]string, io.Writer, func() (*manifest.Manifest, error)) error{
-		"about":         about,
-		"manifest:dump": dumpManifest,
-		"route:list":    routeList,
-		"route:show":    routeShow,
-	}[args[0]]
-	if run == nil {
-		return false, 0
+	var err error
+	if args[0] == "env:check" {
+		err = envCheck(o, args[1:], stdout)
+	} else {
+		run := map[string]func([]string, io.Writer, func() (*manifest.Manifest, error)) error{
+			"about":         about,
+			"manifest:dump": dumpManifest,
+			"route:list":    routeList,
+			"route:show":    routeShow,
+		}[args[0]]
+		if run == nil {
+			return false, 0
+		}
+		err = run(args[1:], stdout, func() (*manifest.Manifest, error) { return inspect[S, P](o) })
 	}
-	err := run(args[1:], stdout, func() (*manifest.Manifest, error) { return inspect[S, P](o) })
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return true, 0

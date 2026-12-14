@@ -20,6 +20,8 @@ import (
 type Env struct {
 	vars    map[string]string
 	fromDot map[string]string
+	// process is true when vars include the process environment, for env:check.
+	process bool
 	prefix  string
 	errs    *[]error
 	// seen holds every full name looked up, shared by the prefixed views, so New
@@ -31,13 +33,42 @@ type Env struct {
 // read one from several goroutines.
 type lookups struct {
 	mu    sync.Mutex
-	names map[string]struct{}
+	names map[string]*varUse
+}
+
+// varUse is how the app read one variable, for env:check.
+type varUse struct {
+	required bool // read with Require
+	invalid  bool // set to a value its reader rejected
 }
 
 func (l *lookups) add(name string) {
 	l.mu.Lock()
-	l.names[name] = struct{}{}
+	if l.names[name] == nil {
+		l.names[name] = &varUse{}
+	}
 	l.mu.Unlock()
+}
+
+// mark changes the use of name, which add recorded first.
+func (l *lookups) mark(name string, f func(*varUse)) {
+	l.mu.Lock()
+	if l.names[name] == nil {
+		l.names[name] = &varUse{}
+	}
+	f(l.names[name])
+	l.mu.Unlock()
+}
+
+// uses returns a copy of every recorded use.
+func (l *lookups) uses() map[string]varUse {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(map[string]varUse, len(l.names))
+	for k, u := range l.names {
+		out[k] = *u
+	}
+	return out
 }
 
 func (l *lookups) has(name string) bool {
@@ -60,7 +91,7 @@ func (l *lookups) withPrefix(prefix string) []string {
 	return out
 }
 
-func newLookups() *lookups { return &lookups{names: map[string]struct{}{}} }
+func newLookups() *lookups { return &lookups{names: map[string]*varUse{}} }
 
 // NewEnv returns an Env backed only by vars, ignoring the process environment
 // and any .env file. Pass NewEnv(nil) to disable environment overrides in tests.
@@ -96,9 +127,10 @@ func ReadEnvFile(path string) *Env {
 func readEnvFile(path string, allowMissing bool) *Env {
 	errs := []error(nil)
 	e := &Env{
-		vars: make(map[string]string),
-		errs: &errs,
-		seen: newLookups(),
+		vars:    make(map[string]string),
+		process: true,
+		errs:    &errs,
+		seen:    newLookups(),
 	}
 	dotVars, err := loadDotEnv(path, allowMissing)
 	if err != nil {
@@ -129,6 +161,7 @@ func (e *Env) clone() *Env {
 	return &Env{
 		vars:    maps.Clone(e.vars),
 		fromDot: maps.Clone(e.fromDot),
+		process: e.process,
 		prefix:  e.prefix,
 		errs:    &errs,
 		seen:    newLookups(),
@@ -177,13 +210,60 @@ func (e *Env) String(name, fallback string) string {
 	return fallback
 }
 
+// varError is a missing or invalid variable. Its message can quote the value, so
+// env:check reports only Key.
+type varError struct {
+	Key string
+	Err error
+}
+
+func (e *varError) Error() string { return e.Err.Error() }
+func (e *varError) Unwrap() error { return e.Err }
+
+// invalid records err for the variable name, whose value its reader rejected.
+func (e *Env) invalid(name string, err error) {
+	key := e.key(name)
+	if e.seen != nil {
+		e.seen.mark(key, func(u *varUse) { u.invalid = true })
+	}
+	e.addErr(&varError{key, err})
+}
+
+// source says where the value of the full name key comes from: "process", ".env"
+// or "options" (Options.Env or With), or "" when it is not set.
+func (e *Env) source(key string) string {
+	v, ok := e.vars[key]
+	if !ok {
+		return ""
+	}
+	if e.process && lookupEnvIs(key, v) {
+		return "process"
+	}
+	if dv, ok := e.fromDot[key]; ok && dv == v {
+		return ".env"
+	}
+	return "options"
+}
+
+func lookupEnvIs(key, v string) bool {
+	got, ok := os.LookupEnv(key)
+	return ok && got == v
+}
+
 // Require returns the variable's value when set and non-empty. Otherwise it
 // records an error returned by Err and returns "".
 func (e *Env) Require(name string) string {
 	if v, ok := e.Lookup(name); ok && v != "" {
+		if e.seen != nil {
+			e.seen.mark(e.key(name), func(u *varUse) { u.required = true })
+		}
 		return v
 	}
-	e.addErr(fmt.Errorf("origo: env %s is required", e.key(name)))
+	key := e.key(name)
+	if e.seen != nil {
+		e.seen.mark(key, func(u *varUse) { u.required = true })
+	}
+	e.addErr(&varError{key, fmt.Errorf("origo: env %s is required", key)})
 	return ""
 }
 
@@ -196,7 +276,7 @@ func (e *Env) Int(name string, fallback int) int {
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil {
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
 		return fallback
 	}
 	return n
@@ -211,7 +291,7 @@ func (e *Env) Int64(name string, fallback int64) int64 {
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 	if err != nil {
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
 		return fallback
 	}
 	return n
@@ -231,7 +311,7 @@ func (e *Env) Bool(name string, fallback bool) bool {
 	case "0", "f", "false", "no", "off":
 		return false
 	default:
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid boolean", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid boolean", e.key(name), v))
 		return fallback
 	}
 }
@@ -246,7 +326,7 @@ func (e *Env) Duration(name string, fallback time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(strings.TrimSpace(v))
 	if err != nil {
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid duration", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid duration", e.key(name), v))
 		return fallback
 	}
 	return d
@@ -295,6 +375,7 @@ func (e *Env) WithPrefix(prefix string) *Env {
 	return &Env{
 		vars:    e.vars,
 		fromDot: e.fromDot,
+		process: e.process,
 		prefix:  e.prefix + prefix,
 		errs:    e.errs,
 		seen:    e.seen,
@@ -388,7 +469,7 @@ func applyEnv(cfg *Config, e *Env) {
 		if locName, ok := e.Lookup("CRON_LOCATION"); ok && locName != "" {
 			loc, err := time.LoadLocation(strings.TrimSpace(locName))
 			if err != nil {
-				e.addErr(fmt.Errorf("origo: env %s=%q: invalid timezone", e.key("CRON_LOCATION"), locName))
+				e.invalid("CRON_LOCATION", fmt.Errorf("origo: env %s=%q: invalid timezone", e.key("CRON_LOCATION"), locName))
 			} else {
 				cfg.Cron.Location = loc
 			}
@@ -404,11 +485,11 @@ func envPositiveInt(e *Env, name string, fallback int) int {
 	}
 	n, err := strconv.Atoi(strings.TrimSpace(v))
 	if err != nil {
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
 		return fallback
 	}
 	if n <= 0 {
-		e.addErr(fmt.Errorf("origo: env %s=%q: must be positive", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: must be positive", e.key(name), v))
 		return fallback
 	}
 	return n
@@ -421,11 +502,11 @@ func envPositiveInt64(e *Env, name string, fallback int64) int64 {
 	}
 	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
 	if err != nil {
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid integer", e.key(name), v))
 		return fallback
 	}
 	if n <= 0 {
-		e.addErr(fmt.Errorf("origo: env %s=%q: must be positive", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: must be positive", e.key(name), v))
 		return fallback
 	}
 	return n
@@ -438,11 +519,11 @@ func envPositiveDuration(e *Env, name string, fallback time.Duration) time.Durat
 	}
 	d, err := time.ParseDuration(strings.TrimSpace(v))
 	if err != nil {
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid duration", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid duration", e.key(name), v))
 		return fallback
 	}
 	if d <= 0 {
-		e.addErr(fmt.Errorf("origo: env %s=%q: duration must be positive", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: duration must be positive", e.key(name), v))
 		return fallback
 	}
 	return d
@@ -460,11 +541,11 @@ func envOptionalTimeout(e *Env, name string, fallback time.Duration) time.Durati
 	}
 	d, err := time.ParseDuration(trimmed)
 	if err != nil {
-		e.addErr(fmt.Errorf("origo: env %s=%q: invalid duration (use a Go duration or \"none\")", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: invalid duration (use a Go duration or \"none\")", e.key(name), v))
 		return fallback
 	}
 	if d <= 0 {
-		e.addErr(fmt.Errorf("origo: env %s=%q: duration must be positive or \"none\"", e.key(name), v))
+		e.invalid(name, fmt.Errorf("origo: env %s=%q: duration must be positive or \"none\"", e.key(name), v))
 		return fallback
 	}
 	return d
