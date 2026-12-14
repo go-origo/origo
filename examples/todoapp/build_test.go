@@ -276,7 +276,9 @@ func TestWithoutExtension(t *testing.T) {
 	if _, err := newApp(auth.Config{}, origo.Config{}, nil); err == nil || !strings.Contains(err.Error(), "FindUser") {
 		t.Fatalf("expected FindUser error, got %v", err)
 	}
-	if _, err := origo.New(origo.Options[copied]{App: copied{Auth: auth.New[bare](auth.Config{FindUser: config.FindUser})}}); err == nil || !strings.Contains(err.Error(), "write [copied]") {
+	if _, err := origo.New(origo.Options[copied]{Configure: func(cfg *origo.Config, _ *origo.Env) {
+		origo.Section[auth.Config](cfg).FindUser = config.FindUser
+	}}); err == nil || !strings.Contains(err.Error(), "write [copied]") {
 		t.Fatalf("expected write [copied] error, got %v", err)
 	}
 

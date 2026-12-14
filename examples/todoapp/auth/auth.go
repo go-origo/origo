@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/openapi"
 )
@@ -34,7 +35,12 @@ func (u OptionalUser) User() (User, bool) { return u.user, u.ok }
 // SignedIn reports whether a user is present.
 func (u OptionalUser) SignedIn() bool { return u.ok }
 
-// Config configures user lookup for the auth extension.
+// Config configures user lookup for the auth extension. The app sets it in its
+// bootstrap, never by building the extension:
+//
+//	Configure: func(cfg *origo.Config, _ *origo.Env) {
+//		origo.Section[auth.Config](cfg).FindUser = config.FindUser
+//	},
 type Config struct {
 	// FindUser returns InvalidToken for a credential it rejects, which callers see as 401.
 	// Any other error stays private and callers see 500.
@@ -54,21 +60,29 @@ type (
 	WrongRole struct{ core.Forbidden[WrongRole] }
 )
 
-// Auth is the authentication extension embedded in App.
+// module holds Config for every app. An app that does not embed Auth, such as one
+// that only uses User, needs no FindUser; one that does fails to build without it.
+var module = origo.Register(origo.Module[Config, Config]{
+	Name:  "auth",
+	Start: func(cfg Config) (Config, error) { return cfg, nil },
+})
+
+// Auth is the authentication extension embedded in App. Its zero value is ready:
+// FindUser comes from Config.
 type Auth[S any] struct {
 	core.Ext[S]
-	cfg Config
 }
-
-// New constructs an Auth extension with the given configuration.
-func New[S any](cfg Config) Auth[S] { return Auth[S]{cfg: cfg} }
 
 // Setup registers auth resolvers, fail-closed build checks, and OpenAPI security hooks.
 func (a *Auth[S]) Setup(app *core.App) error {
-	if a.cfg.FindUser == nil {
-		return errors.New("needs auth.Config{FindUser: ...}")
+	cfg, err := module.Of(app)
+	if err != nil {
+		return err
 	}
-	app.Resolver("auth", a.findUser)
+	if cfg.FindUser == nil {
+		return errors.New("needs origo.Section[auth.Config](cfg).FindUser in the bootstrap")
+	}
+	app.Resolver("auth", findUser(cfg.FindUser))
 	app.Resolver("auth", needUser)
 	// "get /v1/todos" → anonymous allowed; web leaves Authorization out of the parameters.
 	secured := map[string]bool{}
@@ -87,18 +101,20 @@ type credentials struct {
 	Token string `http:"header=Authorization" cli:"flag=authorization" mcp:"header=Authorization" ws:"header=Authorization"`
 }
 
-func (a *Auth[S]) findUser(ctx context.Context, in credentials) (OptionalUser, core.Err[InvalidToken]) {
-	if u, ok := ctx.Value(userKey{}).(User); ok {
+func findUser(find func(context.Context, string) (User, error)) func(context.Context, credentials) (OptionalUser, core.Err[InvalidToken]) {
+	return func(ctx context.Context, in credentials) (OptionalUser, core.Err[InvalidToken]) {
+		if u, ok := ctx.Value(userKey{}).(User); ok {
+			return Some(u), nil
+		}
+		if in.Token == "" {
+			return OptionalUser{}, nil
+		}
+		u, err := find(ctx, in.Token)
+		if err != nil {
+			return OptionalUser{}, err
+		}
 		return Some(u), nil
 	}
-	if in.Token == "" {
-		return OptionalUser{}, nil
-	}
-	u, err := a.cfg.FindUser(ctx, in.Token)
-	if err != nil {
-		return OptionalUser{}, err
-	}
-	return Some(u), nil
 }
 
 type maybeSignedIn struct {

@@ -29,7 +29,6 @@ func healthHandler() http.Handler {
 // Register registers every command of the app. The returned Queue lets background
 // workers create todos through the same pipeline.
 func Register(a *app.App, todo *todos.Service) Queue {
-	a.Decorate("build_info", todos.BuildInfo{Version: "0.4.0"})
 	a.Public().HTTP("GET /healthz").Handler(healthHandler())
 	purge := a.Public().WithCronLog().Cron("@every 1h").
 		Doc(core.Doc{Summary: "Purge expired todos"}).

@@ -3,8 +3,8 @@ module github.com/go-origo/origo/examples
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.1.1-0.20261212180858-e1cc4d1b9954
-	github.com/go-origo/origo/grpc v0.1.1-0.20261212180858-e1cc4d1b9954
+	github.com/go-origo/origo v0.1.1-0.20261214100535-f1c4a0586698
+	github.com/go-origo/origo/grpc v0.1.1-0.20261214100535-f1c4a0586698
 	google.golang.org/grpc v1.85.1
 	google.golang.org/protobuf v1.36.12
 )

@@ -41,9 +41,9 @@ type testApp struct {
 // newApp creates and builds the app with origo.New.
 func newApp(authConfig auth.Config, cfg origo.Config, register func(*app.App)) (*app.App, error) {
 	return origo.New(origo.Options[app.App]{
-		App:    app.App{Auth: auth.New[app.App](authConfig)},
-		Config: cfg,
-		Routes: register,
+		Config:    cfg,
+		Configure: func(cfg *origo.Config, _ *origo.Env) { *origo.Section[auth.Config](cfg) = authConfig },
+		Routes:    register,
 	})
 }
 
@@ -364,13 +364,13 @@ func TestNewFeaturesShowcase(t *testing.T) {
 	var errOut bytes.Buffer
 	inBuf := strings.NewReader("n\n")
 	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
-		HTTP: &web.Config{Title: "Todos", Version: "0.4.0", Docs: &web.DocsConfig{}},
+		App:  origo.AppConfig{Name: "Todos", Version: config.Version},
+		HTTP: &web.Config{Docs: &web.DocsConfig{}},
 		CLI:  &cli.Config{In: inBuf, Out: &out, Err: &errOut},
 		MCP: &mcp.Config{
 			Path:      "/mcp",
 			Name:      "todoapp",
-			Version:   "0.4.0",
-			Resources: config.MCPResources(svc),
+			Resources: config.MCPResources(svc, config.Version),
 			Prompts:   config.MCPPrompts(),
 		},
 		Cron: &cron.Config{},
