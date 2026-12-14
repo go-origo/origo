@@ -17,6 +17,11 @@ type {{.Output}} struct {
 }
 
 // {{.Func}} {{.Summary}}.
+{{- if .Example}}
+//
+// Its field, its result and its body are an example: replace them, and the
+// inputs of its test.
+{{- end}}
 //
 // To declare a failure callers can handle, define a type such as
 //

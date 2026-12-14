@@ -16,7 +16,7 @@ import (
 	"github.com/go-origo/origo/web"
 {{- end}}
 
-	"{{.Import}}"
+	{{if .Alias}}{{.Package}} {{end}}"{{.Import}}"
 )
 
 // Test{{.Func}} runs {{.Func}} through Call and every channel it is bound to,

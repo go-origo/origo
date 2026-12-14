@@ -16,6 +16,11 @@ type Command struct {
 	Input   string
 	Output  string
 	Summary string // completes "// Func ...", without the final period
+	// Alias imports the package under its name, which differs from the last
+	// element of Import.
+	Alias bool
+	// Example marks the example body as one to replace.
+	Example bool
 
 	// Bindings, empty when the command is not bound to the channel.
 	HTTP, CLI, MCP, WS, GRPC string

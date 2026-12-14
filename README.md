@@ -61,7 +61,7 @@ go get github.com/go-origo/origo/grpc
 go install github.com/go-origo/origo/cmd/origo@latest
 ```
 
-`origo new myapp --with=http,cli,mcp` creates an app laid out like [`examples/todoapp`](examples/todoapp): `main.go`, `bootstrap`, `config`, `routes`, an example command with its parity test, `go.mod`, `.env.example`, a Justfile and a README. It never overwrites a file, and `--dry-run` lists what it would create. The other channels are `ws`, `cron`, `grpc` and `db` (PostgreSQL and migrations).
+`origo new myapp --with=http,cli,mcp` creates an app laid out like [`examples/todoapp`](examples/todoapp): `main.go`, `bootstrap`, `config`, `routes`, an example command with its parity test, `go.mod`, `.env.example`, a Justfile and a README. It never overwrites a file, and `--dry-run` lists what it would create. The other channels are `ws`, `cron`, `grpc` and `db` (PostgreSQL and migrations). Inside the app, `origo make:command todos.Complete` writes `todos/complete.go` with its parity test and prints the line to add to `routes.Register`.
 
 ## Quickstart
 

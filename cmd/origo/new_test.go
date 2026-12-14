@@ -77,3 +77,48 @@ func TestNew(t *testing.T) {
 		t.Errorf("-h: exit %d", code)
 	}
 }
+
+func TestMakeCommand(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sub := filepath.Join(dir, "deep")
+	if err := os.Mkdir(sub, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runOrigo(t, "-C", sub, "make:command", "--dry-run", "todos.Complete")
+	if code != 0 || out != "create todos/complete.go\ncreate todos/complete_test.go\n" {
+		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "todos")); err == nil {
+		t.Fatal("--dry-run wrote files")
+	}
+	// From a subdirectory, the package is relative to the module root.
+	code, out, errOut = runOrigo(t, "-C", sub, "make:command", "todos.Complete", "--with=cli", "--summary=marks a todo as done")
+	if code != 0 || !strings.Contains(out, `importing "example.com/x/todos"`) || !strings.Contains(out, `a.CLI("todos complete")`) {
+		t.Fatalf("make: exit %d:\n%s%s", code, out, errOut)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "todos", "complete.go"))
+	if err != nil || !strings.Contains(string(body), "// Complete marks a todo as done.") {
+		t.Fatalf("complete.go: %v\n%s", err, body)
+	}
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"make:command", "todos.Complete"}, 1, "already declares Complete"},
+		{[]string{"make:command", "--dry-run", "todos.Complete"}, 1, "already declares Complete"},
+		{[]string{"make:command"}, 2, "usage: origo make:command"},
+		{[]string{"make:command", "todos.lower"}, 1, "exported Go function"},
+	} {
+		code, _, errOut := runOrigo(t, append([]string{"-C", dir}, c.args...)...)
+		if code != c.code || !strings.Contains(errOut, c.want) {
+			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
+		}
+	}
+	if code, _, errOut := runOrigo(t, "-C", t.TempDir(), "make:command", "todos.X"); code != 1 || !strings.Contains(errOut, "not inside a Go module") {
+		t.Errorf("outside a module: exit %d: %s", code, errOut)
+	}
+}

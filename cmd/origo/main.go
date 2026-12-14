@@ -79,6 +79,7 @@ Any other command is the app's own, such as "origo migrate:status".
 
 Commands of origo itself:
   new            create an app (see "origo new -h")
+  make:command   write a command and its test (see "origo make:command -h")
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
   version        print the version of origo
@@ -136,6 +137,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return checkCmd(ctx, dir, pkg, args[1:], e)
 		case cmd == "new":
 			return newCmd(dir, args[1:], e)
+		case cmd == "make:command":
+			return makeCommandCmd(dir, args[1:], e)
 		case cmd == "version":
 			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
 			return 0
