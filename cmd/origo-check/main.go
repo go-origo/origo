@@ -1,6 +1,10 @@
 // Command origo-check statically analyzes origo applications for unregistered
 // commands and unclosed registration chains. It invokes the Go toolchain, so
 // run it on modules you trust, as you would with go build.
+//
+// Deprecated: use "origo check", from github.com/go-origo/origo/cmd/origo, which runs
+// the same analyzer with go vet, stable diagnostic codes, --json and --strict.
+// origo-check keeps its flags, output and exit statuses until it is removed.
 package main
 
 import (
@@ -10,6 +14,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/go-origo/origo/internal/check"
 )
 
 func main() {
@@ -32,7 +38,7 @@ func run(ctx context.Context, args []string, dir string, stderr io.Writer) int {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
-	diags, err := analyze(ctx, dir, patterns...)
+	diags, err := check.Analyze(ctx, dir, patterns...)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "origo-check: %v\n", err)
 		return 2

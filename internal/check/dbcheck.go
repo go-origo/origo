@@ -1,4 +1,4 @@
-package main
+package check
 
 import (
 	"go/ast"
@@ -42,6 +42,8 @@ var columnPredicates = map[string]bool{
 type dbFinding struct {
 	pos token.Pos
 	msg string
+	// code is the finding's Code; empty means CodeModel.
+	code string
 	// ignore names the //origo:ignore kind that silences the finding on the
 	// call spanning pos to end, when it has one.
 	ignore string
@@ -127,7 +129,7 @@ func dbFindings(info *types.Info, file *ast.File, models map[*types.Named]*model
 						what += "[" + model.Obj().Name() + "]"
 					}
 				}
-				c.out = append(c.out, dbFinding{pos: call.Pos(), msg: "discarded " + what + "." + name + " result"})
+				c.out = append(c.out, dbFinding{pos: call.Pos(), code: CodeDiscardedBuilder, msg: "discarded " + what + "." + name + " result"})
 			}
 		case *ast.CallExpr:
 			if c.rawSQL(n) || c.modelFunc(n) {
@@ -202,6 +204,7 @@ func (c *dbChecker) rawSQL(call *ast.CallExpr) bool {
 	if _, ok := constString(c.info, call.Args[0]); !ok {
 		c.out = append(c.out, dbFinding{
 			pos:    call.Args[0].Pos(),
+			code:   CodeRawSQL,
 			msg:    "db.Raw SQL is not a constant: pass values as ? arguments (opt out with //origo:ignore raw)",
 			ignore: "raw",
 			end:    call.End(),

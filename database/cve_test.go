@@ -19,8 +19,8 @@ import (
 // Not covered here: Django CVE-2022-34265 (Trunc kind / Extract lookup_name)
 // has no counterpart, since no origo API takes an SQL keyword as a string
 // (direction, join kind and lock mode are methods). Prisma has no CVE for
-// $queryRawUnsafe; its misuse, raw SQL built from input, is what origo-check
-// reports for a non-constant db.Raw (see cmd/origo-check TestDBFindings).
+// $queryRawUnsafe; its misuse, raw SQL built from input, is what origo check
+// reports for a non-constant db.Raw (see internal/check TestDBFindings).
 
 // toSQLErr compiles q and returns the error, failing when it compiles.
 func toSQLErr(t *testing.T, q db.Builder) error {

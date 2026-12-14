@@ -76,6 +76,8 @@ Commands every app has:
 Any other command is the app's own, such as "origo migrate:status".
 
 Commands of origo itself:
+  check          find mistakes without running the app: the origo analyzer and
+                 go vet, plus the app's manifest with --app (see "origo check -h")
   version        print the version of origo
   help           show this help
 `
@@ -127,6 +129,8 @@ func run(ctx context.Context, args []string, e env) int {
 		case cmd == "help":
 			_, _ = io.WriteString(e.stdout, usage)
 			return 0
+		case cmd == "check":
+			return checkCmd(ctx, dir, pkg, args[1:], e)
 		case cmd == "version":
 			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
 			return 0

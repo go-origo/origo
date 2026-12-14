@@ -1,4 +1,4 @@
-package main
+package check
 
 import (
 	"cmp"
@@ -63,15 +63,27 @@ var chainCloserMethods = map[string]bool{
 	"Subscribe": true,
 }
 
-type diagnostic struct {
-	File    string
-	Line    int
-	Column  int
-	Message string
+// Diagnostic is one finding, at a position relative to the analyzed directory.
+type Diagnostic struct {
+	Code     string   `json:"code"`
+	Severity Severity `json:"severity"`
+	Tags     []string `json:"tags,omitzero"`
+	File     string   `json:"file,omitzero"`
+	Line     int      `json:"line,omitzero"`
+	Column   int      `json:"column,omitzero"`
+	Message  string   `json:"message"`
 }
 
-func (d diagnostic) String() string {
+// String is the format origo-check prints: "file:line: message".
+func (d Diagnostic) String() string {
 	return fmt.Sprintf("%s:%d: %s", d.File, d.Line, d.Message)
+}
+
+func newDiagnostic(code string, pos token.Position, baseDir, msg string) Diagnostic {
+	return Diagnostic{
+		Code: code, Severity: SeverityError, Tags: tagsOf[code],
+		File: relPath(baseDir, pos.Filename), Line: pos.Line, Column: pos.Column, Message: msg,
+	}
 }
 
 type funcKey struct {
@@ -86,7 +98,10 @@ type candidate struct {
 	pos  token.Position
 }
 
-func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic, error) {
+// Analyze type-checks the packages patterns name in dir, with the Go toolchain, and
+// reports the origo mistakes it finds, sorted by position. Every finding of the
+// analyzer is an error. It runs go list, so use it on modules you trust.
+func Analyze(ctx context.Context, dir string, patterns ...string) ([]Diagnostic, error) {
 	targets, exports, all, err := loadPackages(ctx, dir, patterns)
 	if err != nil {
 		return nil, err
@@ -227,23 +242,18 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 		}
 	}
 
-	var diags []diagnostic
+	var diags []Diagnostic
 	for _, c := range candidates {
 		if registered[c.key] {
 			continue
 		}
-		diags = append(diags, diagnostic{
-			File:    relPath(baseDir, c.pos.Filename),
-			Line:    c.pos.Line,
-			Column:  c.pos.Column,
-			Message: "unregistered origo command " + c.name,
-		})
+		diags = append(diags, newDiagnostic(CodeUnregistered, c.pos, baseDir, "unregistered origo command "+c.name))
 	}
 
 	models := make(map[*types.Named]*modelInfo)
 	mods := &modulePackages{pkgs: all, cache: map[string]bool{}}
-	report := func(pos token.Position, msg string) {
-		diags = append(diags, diagnostic{File: relPath(baseDir, pos.Filename), Line: pos.Line, Column: pos.Column, Message: msg})
+	report := func(code string, pos token.Position, msg string) {
+		diags = append(diags, newDiagnostic(code, pos, baseDir, msg))
 	}
 	for _, cp := range checked {
 		for _, file := range cp.files {
@@ -260,36 +270,36 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 				if sel == nil {
 					return true
 				}
-				var msg string
+				var code, msg string
 				switch {
 				case isDiscardedBranch(cp.info, sel):
-					msg = "discarded origo branch (assign the result of .Branch() or chain from it)"
+					code, msg = CodeDiscardedBranch, "discarded origo branch (assign the result of .Branch() or chain from it)"
 				case isUnclosedChainCall(cp.info, sel) && !usesChainParam(cp.info, call, chainParams):
-					msg = "unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)"
+					code, msg = CodeUnclosedChain, "unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)"
 				default:
 					return true
 				}
 				if !hasIgnoreComment(fset, file, stmt.Pos(), stmt.End(), "unclosed") {
-					report(fset.Position(stmt.Pos()), msg)
+					report(code, fset.Position(stmt.Pos()), msg)
 				}
 				return true
 			})
 			for _, ret := range resultReturns(cp.info, file) {
-				report(fset.Position(ret.Pos()), "returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first")
+				report(CodeResultIdentity, fset.Position(ret.Pos()), "returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first")
 			}
 			for _, f := range slices.Concat(dbFindings(cp.info, file, models), backgroundToModuleCalls(cp.info, file, mods)) {
 				if f.ignore != "" && hasIgnoreComment(fset, file, f.pos, f.end, f.ignore) {
 					continue
 				}
-				report(fset.Position(f.pos), f.msg)
+				report(cmp.Or(f.code, CodeModel), fset.Position(f.pos), f.msg)
 			}
 			for _, call := range reentrantHookCalls(cp.info, file) {
-				report(fset.Position(call.Pos()), "calls Build, Commands, or web.Spec inside an OnBuild/OnOpenAPI hook, which deadlocks: use the hook's argument instead")
+				report(CodeReentrantHook, fset.Position(call.Pos()), "calls Build, Commands, or web.Spec inside an OnBuild/OnOpenAPI hook, which deadlocks: use the hook's argument instead")
 			}
 		}
 	}
 
-	slices.SortFunc(diags, func(a, b diagnostic) int {
+	slices.SortFunc(diags, func(a, b Diagnostic) int {
 		return cmp.Or(
 			cmp.Compare(a.File, b.File),
 			cmp.Compare(a.Line, b.Line),
