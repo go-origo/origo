@@ -1,5 +1,5 @@
 // Package check finds mistakes in origo applications: statically, by type-checking
-// their source (Analyze, which origo-check and origo check run), and from the
+// their source (Analyze, which origo check runs), and from the
 // manifest of a built app (Manifest). Each finding has a stable Code that tools and
 // CI filters can rely on, a Severity and Tags.
 package check

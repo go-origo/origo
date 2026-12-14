@@ -74,7 +74,7 @@ type Diagnostic struct {
 	Message  string   `json:"message"`
 }
 
-// String is the format origo-check prints: "file:line: message".
+// String is "file:line: message".
 func (d Diagnostic) String() string {
 	return fmt.Sprintf("%s:%d: %s", d.File, d.Line, d.Message)
 }

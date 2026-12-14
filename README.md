@@ -41,7 +41,7 @@ Origo takes its name from the Latin *origo*, meaning "origin" or "source". A com
 - **Stream commands.** `Stream` binds `func(ctx, in, *core.Stream[T]) core.Result[L]` to gRPC server streaming, WebSocket item frames, HTTP Server-Sent Events, CLI NDJSON, aggregated MCP results, and a typed `iter.Seq2` from `Call`.
 - **[Database and models](database/README.md).** Use raw SQL, immutable queries and typed models in one transaction. PostgreSQL and Goose migrations are separate modules.
 - **Inspection commands.** Every app answers `route:list`, `route:show`, `manifest:dump`, `about` and `env:check`, even without a CLI channel; the [`origo`](cmd/origo) command builds the app and runs them: `origo route:list --channel=mcp`.
-- **Built-in static analyzer.** `origo check` catches unregistered exported commands, unclosed chains, discarded `.Branch()` results and misspelled model columns, runs `go vet`, and with `--app` flags MCP tools without a description. Each finding has a stable code; `--json`, `--strict` and `--tag` fit CI. (`origo-check` still works but is deprecated.)
+- **Built-in static analyzer.** `origo check` catches unregistered exported commands, unclosed chains, discarded `.Branch()` results and misspelled model columns, runs `go vet`, and with `--app` flags MCP tools without a description. Each finding has a stable code; `--json`, `--strict` and `--tag` fit CI. It replaces the former `origo-check` command.
 
 ## Installation
 
