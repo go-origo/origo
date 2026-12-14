@@ -85,6 +85,7 @@ func TestNewModelBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a generated project")
 	}
+	needsDeps(t, []string{"db"})
 	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: []string{"cli", "db"}})
 	if err != nil {
 		t.Fatal(err)
