@@ -3,7 +3,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"io"
 	"time"
@@ -41,19 +40,15 @@ func scheduleWindow(ctx context.Context, in windowInput) (windowOutput, core.NoE
 	return windowOutput(out), err
 }
 
-// options describes the app. Importing origo/grpc adds the gRPC channel once it
-// has an address: GRPC_ADDR in .env, or the default below.
-func options() origo.Options[core.App] {
+// options describes the app. rpc is a parameter so tests can serve it on a bufconn.
+func options(rpc *grpc.Server) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Config: origo.Config{
 			App:  origo.AppConfig{Name: "todo-grpc"},
 			HTTP: &web.Config{Addr: "127.0.0.1:8081"},
 			CLI:  &cli.Config{},
-		},
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			rpc := origo.Section[grpc.Config](cfg)
-			rpc.Addr = cmp.Or(rpc.Addr, "127.0.0.1:9090")
-			rpc.Reflection, rpc.Health = true, true
+			// gRPC lives in its own module, so it is added through Channels.
+			Channels: []core.Channel{rpc},
 		},
 		Routes: func(app *core.App) {
 			app.HTTP("POST /windows").GRPC("todo.v1.Todos/ScheduleWindow").Command(scheduleWindow)
@@ -75,5 +70,5 @@ func (p protoFile) CLIFormat(w io.Writer) error {
 }
 
 func main() {
-	origo.Run(options())
+	origo.Run(options(grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true, Health: true})))
 }

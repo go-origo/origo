@@ -29,12 +29,8 @@ import (
 )
 
 func TestScheduleWindow(t *testing.T) {
-	app, err := origo.New(options())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rpc, err := channelgrpc.ServerOf(app)
-	if err != nil {
+	rpc := channelgrpc.New(channelgrpc.Config{Reflection: true})
+	if _, err := origo.New(options(rpc)); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -108,7 +104,7 @@ func TestErrorIdentity(t *testing.T) {
 	want := errors.New("schedule backend unavailable")
 	wrapped := fmt.Errorf("schedule window: %w", want)
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	o := options()
+	o := options(channelgrpc.New(channelgrpc.Config{}))
 	baseRoutes := o.Routes
 	o.Routes = func(app *core.App) {
 		baseRoutes(app)
@@ -132,7 +128,7 @@ func TestErrorIdentity(t *testing.T) {
 
 func TestProtoCommand(t *testing.T) {
 	var out bytes.Buffer
-	o := options()
+	o := options(channelgrpc.New(channelgrpc.Config{}))
 	o.Config.CLI = &cli.Config{Out: &out}
 	app, err := origo.New(o)
 	if err != nil {
