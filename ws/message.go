@@ -173,6 +173,9 @@ func errorBody(pub *core.Error, data bool) ([]byte, error) {
 		jsontext.String("code"), jsontext.String(pub.Code),
 		jsontext.String("message"), jsontext.String(pub.Message),
 	}
+	if base := pub.Base(); base != pub.Category {
+		tokens = append(tokens, jsontext.String("base"), jsontext.String(string(base)))
+	}
 	for _, t := range tokens {
 		if err := enc.WriteToken(t); err != nil {
 			return nil, err

@@ -142,7 +142,7 @@ func isCategoryType(t reflect.Type) bool {
 	}
 	name, _, _ := strings.Cut(t.Name(), "[")
 	switch name {
-	case "Invalid", "Unauthenticated", "Forbidden", "NotFound", "Conflict", "Limited", "Unavailable", "Timeout":
+	case "Invalid", "Unauthenticated", "Forbidden", "NotFound", "Conflict", "Limited", "Unavailable", "Timeout", "ErrOf":
 		return true
 	default:
 		return false
@@ -196,7 +196,16 @@ func declare(f Failure) (*Error, error) {
 	if self != t {
 		return nil, fmt.Errorf("%v embeds an error made for %v: write [%s]", t, self, t.Name())
 	}
+	var kind *ErrKind
+	if k, ok := f.(kinded); ok {
+		ek := k.errKind()
+		if err := ek.check(); err != nil {
+			return nil, fmt.Errorf("%v: %w", t, err)
+		}
+		kind = &ek
+	}
 	return &Error{
+		kind:         kind,
 		Category:     category,
 		Code:         info.code,
 		Message:      info.message,

@@ -45,6 +45,7 @@ jobs:
           cache: true
           cache-dependency-path: |
             grpc/go.sum
+            hash/go.sum
             examples/go.sum
             database/postgres/go.sum
             database/migrate/go.sum
@@ -82,6 +83,20 @@ jobs:
 
       - name: Test gRPC
         working-directory: grpc
+        run: |
+          staticcheck ./...
+          govulncheck ./...
+          go vet ./...
+          go test -race -shuffle=on -count=1 ./...
+
+      - name: Run golangci-lint for hash
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.15.0
+          working-directory: hash
+
+      - name: Test hash
+        working-directory: hash
         run: |
           staticcheck ./...
           govulncheck ./...
@@ -141,4 +156,5 @@ jobs:
         run: |
           go build ./...
           go -C grpc build ./...
+          go -C hash build ./...
           go -C examples build -o /dev/null ./...

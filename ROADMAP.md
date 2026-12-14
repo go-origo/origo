@@ -28,7 +28,7 @@ Application-level packages inspired by Laravel (and its Go ports such as Goravel
 - **No global facades**: Laravel's `Cache::get()` becomes an explicit value (`cache.Store`) registered with `Set` and reached through a typed resolver or `ctx`. Testable, no hidden state.
 - **origo integration**: Each module exposes middleware, resolvers, and `OnBuild` checks where it fits, so it works the same on HTTP, CLI, MCP, WebSocket, gRPC, and `cron`. Fail-closed by default (missing config, unknown driver, or unauthenticated access fail at `Build()` or return a typed error).
 - **Fakes for tests**: Every module ships a fake (`mail.Fake`, `queue.Fake`, ...) with assertions, ready for `origotest`.
-- **Errors map to categories**: Driver errors map to `core` categories (`CategoryLimited`, `CategoryUnauthorized`, `CategoryForbidden`, `CategoryNotFound`, ...).
+- **Errors map to categories**: Driver errors map to `core` categories (`CategoryLimited`, `CategoryUnauthenticated`, `CategoryForbidden`, `CategoryNotFound`, ...).
 
 ### Modules
 
@@ -42,7 +42,7 @@ Application-level packages inspired by Laravel (and its Go ports such as Goravel
   - *Sub-packages*: `auth/social` (OAuth2/OIDC login like Socialite: Google, GitHub, Apple, Microsoft), `auth/passkeys` (WebAuthn registration/login), `auth/twofactor` (TOTP, recovery codes, confirm flow like Fortify).
 - **`origo/session`**: Sessions with drivers (encrypted cookie, database, Redis, memory), flash data, ID regeneration on login, CSRF tokens, and idle/absolute expiry. Session-backed on HTTP and WebSocket handshake; ignored or token-based on CLI/MCP/gRPC.
 - **`origo/drive`**: Filesystem abstraction like Laravel Storage: `Put`/`Get`/streams/`Delete`/`List`, visibility, temporary signed URLs. Drivers: local, S3-compatible (S3, R2, MinIO), GCS, plus a fake. Integrates with `web` uploads.
-- **`origo/hash`**: Worth having, kept small: password hashing with argon2id (default) and bcrypt, `NeedsRehash`, and an `Encrypter` (AES-256-GCM, key rotation) used by `session` cookies and signed URLs. Needed by `auth` and `session`, so it comes first. Open question: name it `origo/crypto` since it holds both.
+- **`origo/hash`**: Worth having, kept small: password hashing with argon2id (default) and bcrypt, `NeedsRehash`, and an `Encrypter` (AES-256-GCM, key rotation) used by `session` cookies and signed URLs. Needed by `auth` and `session`, so it comes first. Shipped as `origo/hash` (stacked on the module system); the `crypto` rename stays open until `session` uses the encrypter.
 - **`origo/notifications`**: Later phase. One notification, many channels (mail, database, Slack, SMS, web push), `Notifiable` interface, queued delivery via `origo/queue`. Depends on mail, queue, and database, so it waits for those.
 - **`origo/utils`**: Needs design. Generic helpers inspired by Laravel `Str`/`Arr`/Collections and `Pipeline`. Go style discourages a `utils` grab-bag, so prefer focused packages (`str`, `collect`, `pipeline`) and add only helpers the other modules actually need. Likely zero-dependency.
 

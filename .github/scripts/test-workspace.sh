@@ -12,7 +12,7 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
 	exit 1
 fi
 
-GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/examples" \
+GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/examples" \
 	"$PWD/database/postgres" "$PWD/database/migrate"
 # database/postgres and database/migrate build only here until a root
 # release ships the database packages they import. Their integration tests
@@ -46,4 +46,4 @@ for module in "${db_modules[@]}"; do
 	fi
 done
 
-go test -race -shuffle=on -count=1 ./grpc/... ./examples/... ./database/postgres/... ./database/migrate/...
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/...
