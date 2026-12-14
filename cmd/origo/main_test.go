@@ -19,6 +19,11 @@ func TestMain(m *testing.M) {
 	if os.Getenv("ORIGO_FAKE_APP") == "1" {
 		fakeApp(os.Args[1:])
 	}
+	// The test binary doubles as origo itself, to run main and its exec of the app.
+	if os.Getenv("ORIGO_TEST_MAIN") == "1" {
+		os.Args = append([]string{"origo"}, os.Args[1:]...)
+		main()
+	}
 	os.Exit(m.Run())
 }
 
@@ -54,13 +59,14 @@ func runFake(t *testing.T, stdin string, buildErr error, args ...string) result 
 	var r result
 	r.code = run(context.Background(), args, env{
 		stdin: strings.NewReader(stdin), stdout: &out, stderr: &errOut,
-		build: func(_ context.Context, dir, pkg string, _ io.Writer) (string, error) {
+		build: func(_ context.Context, dir, pkg string, _ io.Writer) (string, func(), error) {
 			r.builds = append(r.builds, dir+" "+pkg)
 			if buildErr != nil {
-				return "", buildErr
+				return "", nil, buildErr
 			}
-			return os.Args[0], nil
+			return os.Args[0], nil, nil
 		},
+		start: runChild,
 	})
 	r.stdout, r.stderr = out.String(), errOut.String()
 	return r
@@ -100,6 +106,9 @@ func TestFlags(t *testing.T) {
 	if r := runFake(t, "", nil, "-C"); r.code != 2 {
 		t.Fatalf("missing value: %+v", r)
 	}
+	if r := runFake(t, "", nil, "-p", "-toolexec=/bin/true", "about"); r.code != 2 || len(r.builds) != 0 {
+		t.Fatalf("a package starting with '-' was built: %+v", r)
+	}
 }
 
 func TestOwnCommands(t *testing.T) {
@@ -131,12 +140,12 @@ func TestBuildFailure(t *testing.T) {
 	}
 }
 
-// TestRealApp builds testdata/app with the Go toolchain and runs it.
-func TestRealApp(t *testing.T) {
+// realAppEnv points the app binary to a temporary cache and keeps Go's own build cache.
+func realAppEnv(t *testing.T) {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("builds an app")
 	}
-	// The app binary goes to a temporary cache; Go's own build cache stays.
 	gocache, err := exec.Command("go", "env", "GOCACHE").Output()
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +154,13 @@ func TestRealApp(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("LocalAppData", t.TempDir())
+}
+
+// TestRealApp builds testdata/app with the Go toolchain and runs it as a child.
+func TestRealApp(t *testing.T) {
+	realAppEnv(t)
 	var out, errOut bytes.Buffer
-	e := env{stdin: strings.NewReader(""), stdout: &out, stderr: &errOut, build: goBuild}
+	e := env{stdin: strings.NewReader(""), stdout: &out, stderr: &errOut, build: goBuild, start: runChild}
 	if code := run(t.Context(), []string{"-p", "./testdata/app", "route:list"}, e); code != 0 || !strings.Contains(out.String(), "greet") {
 		t.Fatalf("route:list: exit %d: %s%s", code, out.String(), errOut.String())
 	}
@@ -160,5 +174,58 @@ func TestRealApp(t *testing.T) {
 	errOut.Reset()
 	if code := run(t.Context(), []string{"-p", "./testdata/missing", "about"}, e); code != 1 || !strings.Contains(errOut.String(), "go build") {
 		t.Fatalf("missing package: exit %d: %s", code, errOut.String())
+	}
+}
+
+// TestMainExecsApp runs main, which replaces the process with the app where it can.
+func TestMainExecsApp(t *testing.T) {
+	realAppEnv(t)
+	for _, tc := range []struct {
+		args     []string
+		code     int
+		contains string
+	}{
+		{[]string{"-p", "./testdata/app", "greet", "--name", "Ada"}, 0, "hi Ada"},
+		{[]string{"-p", "./testdata/app", "nope"}, 2, "unknown command"},
+	} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], tc.args...)
+		cmd.Env = append(os.Environ(), "ORIGO_TEST_MAIN=1")
+		out, err := cmd.CombinedOutput()
+		code := 0
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
+			code = exit.ExitCode()
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if code != tc.code || !strings.Contains(string(out), tc.contains) {
+			t.Fatalf("%q: exit %d: %s", tc.args, code, out)
+		}
+	}
+}
+
+// When the cached binary cannot be replaced, as while it runs on Windows, the new
+// one runs from its own directory, which the cleanup removes.
+func TestBuildWhenBinaryIsBusy(t *testing.T) {
+	realAppEnv(t)
+	bin, cleanup, err := goBuild(t.Context(), ".", "./testdata/app", io.Discard)
+	if err != nil || cleanup != nil {
+		t.Fatalf("first build: %v, cleanup %v", err, cleanup != nil)
+	}
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(bin, "busy"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	other, cleanup, err := goBuild(t.Context(), ".", "./testdata/app", io.Discard)
+	if err != nil || cleanup == nil || other == bin {
+		t.Fatalf("busy build: %q, %v, cleanup %v", other, err, cleanup != nil)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Fatal(err)
+	}
+	cleanup()
+	if _, err := os.Stat(filepath.Dir(other)); !os.IsNotExist(err) {
+		t.Fatalf("cleanup left %s: %v", filepath.Dir(other), err)
 	}
 }

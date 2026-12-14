@@ -6,8 +6,9 @@
 //
 // is go build followed by ./app route:list --channel=mcp. Every app answers
 // route:list, route:show, manifest:dump, about and env:check; any other command,
-// such as migrate:status, is the app's own. Standard input, output and error, and
-// the exit status, are the app's.
+// such as migrate:status, is the app's own. On Unix origo replaces itself with the
+// app, so the terminal, the signals and the exit status are the app's; elsewhere
+// the app runs as a child with origo's standard streams and exit status.
 //
 // Install it with:
 //
@@ -37,16 +38,21 @@ import (
 func main() {
 	os.Exit(run(context.Background(), os.Args[1:], env{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
-		build: goBuild,
+		build: goBuild, start: runApp,
 	}))
 }
 
-// env is what run needs from the system, so tests can replace the build.
+// env is what run needs from the system, so tests can replace the build and the
+// way the app runs.
 type env struct {
 	stdin          io.Reader
 	stdout, stderr io.Writer
-	// build compiles pkg in dir and returns the path of the binary.
-	build func(ctx context.Context, dir, pkg string, stderr io.Writer) (string, error)
+	// build compiles pkg in dir and returns the path of the binary and a cleanup
+	// to call once the binary no longer runs, or nil.
+	build func(ctx context.Context, dir, pkg string, stderr io.Writer) (bin string, cleanup func(), err error)
+	// start runs bin in dir with args and returns its exit status. runApp replaces
+	// origo with the app where the system can.
+	start func(ctx context.Context, dir, bin string, args []string, e env) int
 }
 
 const usage = `usage: origo [-C dir] [-p package] <command> [arguments]
@@ -108,6 +114,9 @@ func run(ctx context.Context, args []string, e env) int {
 		} else {
 			pkg = value
 		}
+		if strings.HasPrefix(value, "-") {
+			return fail(e, "%s %q: a directory or package cannot start with '-'", flag, value)
+		}
 	}
 	if len(args) == 0 && !forward {
 		_, _ = io.WriteString(e.stdout, usage)
@@ -125,12 +134,15 @@ func run(ctx context.Context, args []string, e env) int {
 			return fail(e, "%s is not available yet", cmd)
 		}
 	}
-	bin, err := e.build(ctx, dir, pkg, e.stderr)
+	bin, cleanup, err := e.build(ctx, dir, pkg, e.stderr)
 	if err != nil {
 		_, _ = fmt.Fprintf(e.stderr, "origo: %v\n", err)
 		return 1
 	}
-	return runApp(ctx, dir, bin, args, e)
+	if cleanup != nil {
+		defer cleanup()
+	}
+	return e.start(ctx, dir, bin, args, e)
 }
 
 func fail(e env, format string, args ...any) int {
@@ -139,36 +151,30 @@ func fail(e env, format string, args ...any) int {
 	return 2
 }
 
-// runApp runs the app in dir with args and returns its exit status. The terminal
-// already sends Ctrl-C to the app, which shares origo's process group, so origo
-// ignores SIGINT; a SIGTERM sent to origo alone is passed on. Sending SIGINT twice
-// would make an origo app exit without its graceful shutdown.
-func runApp(ctx context.Context, dir, bin string, args []string, e env) int {
+// runChild runs the app as a child process and returns its exit status, for systems
+// where origo cannot replace itself with the app. The console sends Ctrl-C to the
+// app too, so origo only keeps it from stopping origo; it neither ignores it, which
+// the app would inherit, nor sends it again, which would skip the app's graceful
+// shutdown.
+func runChild(ctx context.Context, dir, bin string, args []string, e env) int {
 	cmd := exec.CommandContext(ctx, bin, args...) //nolint:gosec // G204: runs the app binary origo just built, as go run does
 	cmd.Dir = dir
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = e.stdin, e.stdout, e.stderr
-	signal.Ignore(os.Interrupt)
-	defer signal.Reset(os.Interrupt)
-	terms := make(chan os.Signal, 1)
-	signal.Notify(terms, syscall.SIGTERM)
-	defer signal.Stop(terms)
-	if err := cmd.Start(); err != nil {
-		_, _ = fmt.Fprintf(e.stderr, "origo: %v\n", err)
-		return 1
-	}
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
 		for {
 			select {
-			case s := <-terms:
-				_ = cmd.Process.Signal(s)
+			case <-interrupts:
 			case <-done:
 				return
 			}
 		}
 	}()
-	err := cmd.Wait()
+	err := cmd.Run()
 	if err == nil {
 		return 0
 	}
@@ -183,21 +189,23 @@ func runApp(ctx context.Context, dir, bin string, args []string, e env) int {
 }
 
 // goBuild builds pkg into the user cache, one binary per app directory and package,
-// so the Go build cache makes a rebuild of unchanged code fast. It builds to a new
-// directory and renames the binary, so concurrent runs never execute a half-written binary.
-func goBuild(ctx context.Context, dir, pkg string, stderr io.Writer) (string, error) {
+// so the Go build cache makes a rebuild of unchanged code fast. It builds into a new
+// directory and renames the binary, so concurrent runs never execute a half-written
+// binary. Where a running binary cannot be replaced (Windows), it runs the new one
+// from its own directory, which the cleanup removes.
+func goBuild(ctx context.Context, dir, pkg string, stderr io.Writer) (string, func(), error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
-		return "", fmt.Errorf("no cache directory for the app binary: %w", err)
+		return "", nil, fmt.Errorf("no cache directory for the app binary: %w", err)
 	}
 	sum := sha256.Sum256([]byte(abs + "\x00" + pkg))
 	out := filepath.Join(cache, "origo", "build", hex.EncodeToString(sum[:8]))
 	if err := os.MkdirAll(out, 0o700); err != nil { //nolint:gosec // G703: out is the user cache plus a hash
-		return "", err
+		return "", nil, err
 	}
 	name := "app"
 	if runtime.GOOS == "windows" {
@@ -205,21 +213,23 @@ func goBuild(ctx context.Context, dir, pkg string, stderr io.Writer) (string, er
 	}
 	tmp, err := os.MkdirTemp(out, "build-")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	defer func() { _ = os.RemoveAll(tmp) }() //nolint:gosec // G703: tmp is a fresh directory under out
+	cleanup := func() { _ = os.RemoveAll(tmp) } //nolint:gosec // G703: tmp is a fresh directory under out
 	built := filepath.Join(tmp, name)
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", built, pkg) //nolint:gosec // G204: builds the package the user named, as go build does
 	cmd.Dir = abs
 	cmd.Stdout, cmd.Stderr = stderr, stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("go build %s in %s: %w", pkg, abs, err)
+		cleanup()
+		return "", nil, fmt.Errorf("go build %s in %s: %w", pkg, abs, err)
 	}
 	bin := filepath.Join(out, name)
 	if err := os.Rename(built, bin); err != nil { //nolint:gosec // G703: both paths are under out
-		return "", err
+		return built, cleanup, nil //nolint:nilerr // bin is busy, such as a running app on Windows: run the new binary from its own directory
 	}
-	return bin, nil
+	cleanup()
+	return bin, nil, nil
 }
 
 func version() string {
