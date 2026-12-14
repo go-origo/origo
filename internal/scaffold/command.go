@@ -64,8 +64,12 @@ func (c Command) commandFiles(p *Plan, dir string) error {
 		HTTP, CLI, MCP, GRPC bool
 	}{Command: c, HTTP: c.HTTP != "", CLI: c.CLI != "", MCP: c.MCP != "", GRPC: c.GRPC != ""}
 	base := dir + "/" + Snake(c.Func)
-	for name, tmpl := range map[string]string{base + ".go": "command/command.go.tmpl", base + "_test.go": "command/command_test.go.tmpl"} {
-		body, err := render(tmpl, data)
+	for _, f := range []struct{ name, tmpl string }{
+		{base + ".go", "command/command.go.tmpl"},
+		{base + "_test.go", "command/command_test.go.tmpl"},
+	} {
+		name := f.name
+		body, err := render(f.tmpl, data)
 		if err != nil {
 			return err
 		}

@@ -62,11 +62,13 @@ func TestNewCommandRejects(t *testing.T) {
 	}
 }
 
+// TestNewCommandBuilds leaves grpc out, so it builds offline: the gRPC binding
+// is checked in TestNewCommandRejects.
 func TestNewCommandBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a generated project")
 	}
-	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: []string{"http", "cli", "mcp", "ws", "grpc"}})
+	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: []string{"http", "cli", "mcp", "ws"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,9 +82,9 @@ func TestNewCommandBuilds(t *testing.T) {
 	}
 	var imports, binds []string
 	for _, mc := range []MakeCommand{
-		{Ref: "todos.Complete", Summary: "marks a todo as done"}, // a new package
-		{Ref: "hello.Farewell", With: CommandChannels},           // next to Greet
-		{Ref: "internal/my-tools.Sweep", With: []string{"cli"}},  // a name that is not the directory's
+		{Ref: "todos.Complete", Summary: "marks a todo as done"},            // a new package
+		{Ref: "hello.Farewell", With: []string{"http", "cli", "mcp", "ws"}}, // next to Greet
+		{Ref: "internal/my-tools.Sweep", With: []string{"cli"}},             // a name that is not the directory's
 	} {
 		p, err := NewCommand(m, mc)
 		if err != nil {
