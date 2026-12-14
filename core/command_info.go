@@ -7,6 +7,7 @@ import (
 	"iter"
 	"net/http"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -41,8 +42,12 @@ func (v View) UsesExt(name string, t reflect.Type) bool {
 
 // Info describes a registered command.
 type Info struct {
-	At      string
-	Doc     Doc
+	At  string
+	Doc Doc
+	// Func names the registered Go function, such as "example.com/app/todos.Service.Create",
+	// for tools that show it. It is empty for a function literal, whose name the compiler
+	// numbers and changes when another one is added before it.
+	Func    string
 	In, Out reflect.Type
 	// Stream is true for a stream command, whose Out is the type of each item.
 	Stream     bool
@@ -59,6 +64,43 @@ type Info struct {
 	runAny     func(*runCtx, source, *View) (any, error)
 	rawHTTP    http.Handler
 	eventNames []string
+}
+
+// funcName returns the stable name of a function value, or "" for a function literal.
+// A method value loses its "-fm" suffix and pointer receiver, and a generic function its
+// type arguments, so the name reads as it is written in the source.
+func funcName(v reflect.Value) string {
+	if v.Kind() != reflect.Func || v.IsNil() {
+		return ""
+	}
+	f := runtime.FuncForPC(v.Pointer())
+	if f == nil {
+		return ""
+	}
+	name := strings.TrimSuffix(f.Name(), "-fm")
+	if i := strings.Index(name, "["); i >= 0 {
+		if j := strings.LastIndex(name, "]"); j > i {
+			name = name[:i] + name[j+1:]
+		}
+	}
+	name = strings.NewReplacer("(*", "", ")", "").Replace(name)
+	last := name[strings.LastIndex(name, "/")+1:]
+	for part := range strings.SplitSeq(last, ".") {
+		if isLiteralPart(part) {
+			return ""
+		}
+	}
+	return name
+}
+
+// isLiteralPart reports whether part is a compiler-made name such as "func2" or "gowrap1".
+func isLiteralPart(part string) bool {
+	for _, prefix := range []string{"func", "gowrap", "deferwrap"} {
+		if rest, ok := strings.CutPrefix(part, prefix); ok && rest != "" && strings.Trim(rest, "0123456789") == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Events returns the names of events this command listens to via On.

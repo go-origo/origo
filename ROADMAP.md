@@ -8,6 +8,7 @@ Status of **`origo` v0.x**.
 
 Ordered by implementation effort, quickest first.
 
+- [ ] **Devtools phase 1** ([#67](https://github.com/go-origo/origo/issues/67)) — Built-in `route:list`, `route:show`, `manifest:dump` (manifest v1) and `about` shipped in every app. Next: `env:check` through the configuration stage only, then the thin `cmd/origo` forwarder, then `origo check` replacing `origo-check`.
 - [ ] **Broadcasting phase 2** ([#44](https://github.com/go-origo/origo/issues/44)) — Official Redis Pub/Sub adapter, reconnect and resubscribe, namespace isolation and two-instance integration tests.
 - [ ] **Broadcasting phase 3** ([#44](https://github.com/go-origo/origo/issues/44)) — PostgreSQL LISTEN/NOTIFY for live updates, after-commit dispatch and durable queued listeners with the database and queue modules.
 
@@ -61,3 +62,4 @@ Start after `origotest`, so every module's fake targets it from day one. `hash` 
 
 1. **Compile-time channel gating**: Apps are created through `origo.New` or `origo.Run`, and channels are configured through `origo.Config`. Binding a command to a channel the config leaves out fails at `Build()`, not at compile time. Revisit only if Go's type system makes compile-time gating worth the extra boilerplate.
 2. **Upstream Go 1.27 `Result[L]` issue tracking**: Submit the standalone reproducer in [`docs/reproducers/go127-result-identity`](docs/reproducers/go127-result-identity/README.md) upstream and verify across subsequent Go toolchain releases before removing the `out, err := ...` guard.
+3. **Devtools metadata** ([#67](https://github.com/go-origo/origo/issues/67)): `route:show` shows bindings, inputs, errors and outputs per channel, but not middleware and resolvers, which need a hook that names them consistently. `about` cannot name the database driver: the root package must not import `database`, so modules need a way to describe themselves. `Info.Func` identifies a command for display and lookup only; `diff` should compare bindings by channel and address.

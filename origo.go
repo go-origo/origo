@@ -34,6 +34,9 @@
 // of asking the app to build and wire an object: importing them is enough, .env and
 // Configure (through Section) adjust them, and commands reach them from ctx.
 // Commands read the app's own settings with AppOf.
+//
+// Every app also answers route:list, route:show, manifest:dump and about, even
+// without a CLI channel, to describe its commands without serving them; see Builtin.
 package origo
 
 import (
@@ -245,6 +248,9 @@ func create[S any, P interface {
 		}
 	}()
 	err = P(a).Build()
+	if err == nil {
+		err = reserved(a)
+	}
 	done = true
 	if err != nil {
 		return nil, nil, errors.Join(err, c.unwind())
@@ -257,13 +263,17 @@ const closeTimeout = 30 * time.Second
 
 // Run creates the application from o, registers its commands and runs it with the
 // program arguments: one command when there are arguments, otherwise every server
-// until SIGINT or SIGTERM. On failure it prints the error to stderr and exits with
-// core.ExitCode.
+// until SIGINT or SIGTERM. The inspection commands of Builtin, such as route:list,
+// answer before the app's own. On failure it prints the error to stderr and exits
+// with core.ExitCode.
 func Run[S any, P interface {
 	*S
 	Build() error
 	Run() error
 }](o Options[S]) {
+	if ok, code := Builtin[S, P](o, os.Args[1:], os.Stdout, os.Stderr); ok {
+		os.Exit(code)
+	}
 	a, c, err := create[S, P](o)
 	if err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "error:", err)

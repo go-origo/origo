@@ -1,0 +1,306 @@
+package origo
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"runtime"
+	"slices"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/manifest"
+)
+
+// builtins are the commands every app answers before its own, even without a CLI
+// channel. A CLI command whose first word is one of them fails New and Run.
+var builtins = []string{"about", "env:check", "manifest:dump", "route:list", "route:show"}
+
+// Builtin answers the inspection commands every app has, for a main that calls New
+// instead of Run:
+//
+//	if ok, code := origo.Builtin(opts, os.Args[1:], os.Stdout, os.Stderr); ok {
+//		os.Exit(code)
+//	}
+//
+// It reports false when args name another command, and otherwise the exit status.
+// The commands are:
+//
+//	route:list    [--channel=http|cli|mcp|ws|cron|grpc] [--json]
+//	route:show    <command> [--channel=...] [--json]
+//	manifest:dump [-o file]
+//	about         [--json]
+//
+// Inspecting runs project code: like New it reads the environment, runs Configure,
+// starts the registered modules, registers the routes and runs the OnBuild hooks. It
+// never serves a request or runs a job, and it stops the modules before it returns.
+func Builtin[S any, P interface {
+	*S
+	Build() error
+}](o Options[S], args []string, stdout, stderr io.Writer) (handled bool, code int) {
+	if len(args) == 0 {
+		return false, 0
+	}
+	run := map[string]func([]string, io.Writer, func() (*manifest.Manifest, error)) error{
+		"about":         about,
+		"manifest:dump": dumpManifest,
+		"route:list":    routeList,
+		"route:show":    routeShow,
+	}[args[0]]
+	if run == nil {
+		return false, 0
+	}
+	err := run(args[1:], stdout, func() (*manifest.Manifest, error) { return inspect[S, P](o) })
+	switch {
+	case err == nil, errors.Is(err, flag.ErrHelp):
+		return true, 0
+	case errors.Is(err, errUsage):
+		_, _ = fmt.Fprintf(stderr, "error: %s %v\n", args[0], err)
+		return true, 2
+	default:
+		_, _ = fmt.Fprintln(stderr, "error:", err)
+		return true, core.ExitCode(err)
+	}
+}
+
+var errUsage = errors.New("usage")
+
+func usage(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", errUsage, fmt.Sprintf(format, args...))
+}
+
+// inspect creates the app as New does, describes it and stops its modules.
+func inspect[S any, P interface {
+	*S
+	Build() error
+}](o Options[S]) (_ *manifest.Manifest, err error) {
+	a, c, err := create[S, P](o)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+		err = errors.Join(err, c.close(ctx))
+	}()
+	built, err := builtApp(a)
+	if err != nil {
+		return nil, err
+	}
+	var modules []string
+	for _, m := range registered() {
+		modules = append(modules, m.name())
+	}
+	return manifest.Build(manifest.Source{
+		App:     manifest.App{Name: c.app.Name, Version: c.app.Version},
+		Modules: modules,
+		Built:   built,
+	}), nil
+}
+
+// builtApp reaches Core.BuiltApp, which an app type hides when it declares or
+// embeds another BuiltApp.
+func builtApp(a any) (*core.Built, error) {
+	app, ok := a.(interface {
+		BuiltApp(channel.Key) (*core.Built, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("origo: %T hides core.Core's BuiltApp method: rename its own", a)
+	}
+	return app.BuiltApp(channel.Key{})
+}
+
+// reserved fails for each CLI command whose first word is a built-in command.
+func reserved(a any) error {
+	built, err := builtApp(a)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, info := range built.Commands {
+		word, _, _ := strings.Cut(info.Address("cli"), " ")
+		if slices.Contains(builtins, word) {
+			errs = append(errs, fmt.Errorf("%s: the CLI command %q is reserved by origo: rename it", info.At, word))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func flags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+// parse reads flags placed before and after the positional arguments. For --help
+// it prints the flags to w.
+func parse(fs *flag.FlagSet, args []string, w io.Writer) ([]string, error) {
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				_, _ = fmt.Fprintf(w, "usage: %s [flags]\n", fs.Name())
+				fs.SetOutput(w)
+				fs.PrintDefaults()
+				return nil, err
+			}
+			return nil, usage("%v", err)
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+func channelFlag(fs *flag.FlagSet) *string {
+	return fs.String("channel", "", "show only this channel: http, cli, mcp, ws, cron or grpc")
+}
+
+func checkChannel(ch string) error {
+	if ch != "" && !manifest.KnownChannel(ch) {
+		return usage("unknown channel %q: use http, cli, mcp, ws, cron or grpc", ch)
+	}
+	return nil
+}
+
+func routeList(args []string, w io.Writer, load func() (*manifest.Manifest, error)) error {
+	fs := flags("route:list")
+	ch, asJSON := channelFlag(fs), fs.Bool("json", false, "print JSON")
+	pos, err := parse(fs, args, w)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usage("takes no arguments, got %q", pos[0])
+	}
+	if err := checkChannel(*ch); err != nil {
+		return err
+	}
+	m, err := load()
+	if err != nil {
+		return err
+	}
+	m = m.Filter(*ch)
+	if *asJSON {
+		return m.Encode(w)
+	}
+	return manifest.WriteList(w, m)
+}
+
+func routeShow(args []string, w io.Writer, load func() (*manifest.Manifest, error)) error {
+	fs := flags("route:show")
+	ch, asJSON := channelFlag(fs), fs.Bool("json", false, "print JSON")
+	pos, err := parse(fs, args, w)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usage("takes one command, such as todos.Service.Create, \"POST /todos\" or \"todo create\"")
+	}
+	if err := checkChannel(*ch); err != nil {
+		return err
+	}
+	m, err := load()
+	if err != nil {
+		return err
+	}
+	found := m.Find(pos[0])
+	switch len(found) {
+	case 0:
+		return core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_command", fmt.Sprintf("no command matches %q: see route:list", pos[0]))
+	case 1:
+	default:
+		ids := make([]string, len(found))
+		for i, c := range found {
+			ids[i] = manifest.Short(c.ID)
+		}
+		return core.ChannelError(channel.Key{}, core.CategoryInvalid, "ambiguous_command", fmt.Sprintf("%q matches %d commands: %s", pos[0], len(found), strings.Join(ids, ", ")))
+	}
+	c := found[0]
+	if *ch != "" {
+		bound := m.Filter(*ch).Find(c.ID)
+		if len(bound) != 1 || bound[0].ID != c.ID {
+			return core.ChannelError(channel.Key{}, core.CategoryNotFound, "not_bound", fmt.Sprintf("%s is not bound to %s", manifest.Short(c.ID), *ch))
+		}
+		c = bound[0]
+	}
+	if *asJSON {
+		return m.EncodeCommand(w, c)
+	}
+	return manifest.WriteShow(w, m, c, *ch)
+}
+
+func dumpManifest(args []string, w io.Writer, load func() (*manifest.Manifest, error)) error {
+	fs := flags("manifest:dump")
+	out := fs.String("o", "", "write to this file instead of stdout")
+	pos, err := parse(fs, args, w)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usage("takes no arguments, got %q", pos[0])
+	}
+	m, err := load()
+	if err != nil {
+		return err
+	}
+	if *out == "" {
+		return m.Encode(w)
+	}
+	f, err := os.Create(*out)
+	if err != nil {
+		return err
+	}
+	return errors.Join(m.Encode(f), f.Close())
+}
+
+func about(args []string, w io.Writer, load func() (*manifest.Manifest, error)) error {
+	fs := flags("about")
+	asJSON := fs.Bool("json", false, "print JSON")
+	pos, err := parse(fs, args, w)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usage("takes no arguments, got %q", pos[0])
+	}
+	m, err := load()
+	if err != nil {
+		return err
+	}
+	info := struct {
+		App      manifest.App `json:"app"`
+		Origo    string       `json:"origo"`
+		Go       string       `json:"go"`
+		Channels []string     `json:"channels"`
+		Modules  []string     `json:"modules"`
+		Commands int          `json:"commands"`
+		Events   int          `json:"events"`
+	}{m.App, m.Origo, runtime.Version(), m.Channels, m.Modules, len(m.Commands), len(m.Events)}
+	if *asJSON {
+		b, err := channel.MarshalJSON(info)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(w, "%s\n", b)
+		return err
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintf(tw, "Application\t%s\n", strings.TrimSpace(cmp.Or(m.App.Name, "-")+" "+m.App.Version))
+	_, _ = fmt.Fprintf(tw, "Origo\t%s\n", m.Origo)
+	_, _ = fmt.Fprintf(tw, "Go\t%s\n", info.Go)
+	_, _ = fmt.Fprintf(tw, "Channels\t%s\n", cmp.Or(strings.Join(m.Channels, ", "), "-"))
+	_, _ = fmt.Fprintf(tw, "Modules\t%s\n", cmp.Or(strings.Join(m.Modules, ", "), "-"))
+	_, _ = fmt.Fprintf(tw, "Commands\t%d\n", info.Commands)
+	_, _ = fmt.Fprintf(tw, "Events\t%d\n", info.Events)
+	return tw.Flush()
+}

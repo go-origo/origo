@@ -312,6 +312,7 @@ func (e *Ext[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context
 	info := &Info{
 		At:     n.caller(),
 		Doc:    n.doc,
+		Func:   funcName(reflect.ValueOf(f)),
 		In:     reflect.TypeFor[I](),
 		Out:    outT,
 		n:      n,

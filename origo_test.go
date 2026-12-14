@@ -254,6 +254,8 @@ func TestRun(t *testing.T) {
 		{[]string{"greet", "--name", "Ada"}, 0, `"hi Ada"`},
 		{[]string{"fail"}, core.ExitCode(notFound{}), "error: gone"},
 		{[]string{"nope"}, 2, "unknown command"},
+		{[]string{"route:list", "--channel=cli"}, 0, "greet"},
+		{[]string{"route:show", "nope"}, core.ExitCode(core.ChannelError(channel.Key{}, core.CategoryNotFound, "x", "x")), "no command matches"},
 	}
 	for _, tc := range tests {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
