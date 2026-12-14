@@ -17,3 +17,14 @@ func AppValue(ctx context.Context, key any) (any, bool) {
 	v, ok := rc.running.Command.s.values[key]
 	return v, ok
 }
+
+// AppValue returns the value the app stored under key, as AppValue does for an
+// invocation ctx. Extensions read it in Setup, for example to check at build time
+// that a module they rely on is configured, instead of failing at the first call.
+func (e *Ext[S]) AppValue(key any) (any, bool) {
+	if e == nil || e.n == nil || e.n.shared == nil {
+		return nil, false
+	}
+	v, ok := e.n.values[key]
+	return v, ok
+}

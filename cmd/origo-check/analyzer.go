@@ -87,7 +87,7 @@ type candidate struct {
 }
 
 func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic, error) {
-	targets, exports, err := loadPackages(ctx, dir, patterns)
+	targets, exports, all, err := loadPackages(ctx, dir, patterns)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +241,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 	}
 
 	models := make(map[*types.Named]*modelInfo)
+	mods := &modulePackages{pkgs: all, cache: map[string]bool{}}
 	report := func(pos token.Position, msg string) {
 		diags = append(diags, diagnostic{File: relPath(baseDir, pos.Filename), Line: pos.Line, Column: pos.Column, Message: msg})
 	}
@@ -276,7 +277,7 @@ func analyze(ctx context.Context, dir string, patterns ...string) ([]diagnostic,
 			for _, ret := range resultReturns(cp.info, file) {
 				report(fset.Position(ret.Pos()), "returns a core.Result call as error, which breaks error identity on Go 1.27.4: assign it to a local first")
 			}
-			for _, f := range dbFindings(cp.info, file, models) {
+			for _, f := range slices.Concat(dbFindings(cp.info, file, models), backgroundToModuleCalls(cp.info, file, mods)) {
 				if f.ignore != "" && hasIgnoreComment(fset, file, f.pos, f.end, f.ignore) {
 					continue
 				}

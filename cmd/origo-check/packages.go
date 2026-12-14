@@ -26,6 +26,7 @@ type listPackage struct {
 	// CompiledGoFiles are what the compiler sees, cgo output included (go list -compiled).
 	CompiledGoFiles []string          `json:"CompiledGoFiles"`
 	ImportMap       map[string]string `json:"ImportMap"`
+	Imports         []string          `json:"Imports"`
 	Error           *listPackageError `json:"Error"`
 }
 
@@ -59,7 +60,7 @@ func (p *pkgImporter) ImportFrom(path, dir string, mode types.ImportMode) (*type
 	return p.base.Import(path)
 }
 
-func loadPackages(ctx context.Context, dir string, patterns []string) ([]listPackage, map[string]string, error) {
+func loadPackages(ctx context.Context, dir string, patterns []string) ([]listPackage, map[string]string, map[string]listPackage, error) {
 	args := make([]string, 0, 6+len(patterns))
 	args = append(args, "list", "-deps", "-export", "-compiled", "-json", "--")
 	args = append(args, patterns...)
@@ -72,27 +73,30 @@ func loadPackages(ctx context.Context, dir string, patterns []string) ([]listPac
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil, fmt.Errorf("go list: %w", err)
+		return nil, nil, nil, fmt.Errorf("go list: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, nil, fmt.Errorf("go list: %w", err)
+		return nil, nil, nil, fmt.Errorf("go list: %w", err)
 	}
-	targets, exports, decodeErr := decodeList(stdout)
+	targets, exports, all, decodeErr := decodeList(stdout)
 	_, _ = io.Copy(io.Discard, stdout) // after a decode error, let go list finish writing
 	if err := cmd.Wait(); err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, nil, fmt.Errorf("go list: %w: %s", err, msg)
+			return nil, nil, nil, fmt.Errorf("go list: %w: %s", err, msg)
 		}
-		return nil, nil, fmt.Errorf("go list: %w", err)
+		return nil, nil, nil, fmt.Errorf("go list: %w", err)
 	}
 	if decodeErr != nil {
-		return nil, nil, decodeErr
+		return nil, nil, nil, decodeErr
 	}
-	return targets, exports, nil
+	return targets, exports, all, nil
 }
 
-func decodeList(r io.Reader) ([]listPackage, map[string]string, error) {
+// decodeList returns the packages matching the patterns, the export data of
+// every package, and every package by import path.
+func decodeList(r io.Reader) ([]listPackage, map[string]string, map[string]listPackage, error) {
 	exports := make(map[string]string)
+	all := make(map[string]listPackage)
 	var targets []listPackage
 	seen := make(map[string]bool)
 	dec := jsontext.NewDecoder(r)
@@ -103,11 +107,12 @@ func decodeList(r io.Reader) ([]listPackage, map[string]string, error) {
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("decode go list output: %w", err)
+			return nil, nil, nil, fmt.Errorf("decode go list output: %w", err)
 		}
 		if pkg.ForTest != "" {
 			continue
 		}
+		all[pkg.ImportPath] = pkg
 		if pkg.Export != "" {
 			exports[pkg.ImportPath] = pkg.Export
 		}
@@ -115,14 +120,14 @@ func decodeList(r io.Reader) ([]listPackage, map[string]string, error) {
 			continue
 		}
 		if pkg.Error != nil {
-			return nil, nil, fmt.Errorf("%s: %s", pkg.ImportPath, pkg.Error.Err)
+			return nil, nil, nil, fmt.Errorf("%s: %s", pkg.ImportPath, pkg.Error.Err)
 		}
 		if !seen[pkg.ImportPath] {
 			seen[pkg.ImportPath] = true
 			targets = append(targets, pkg)
 		}
 	}
-	return targets, exports, nil
+	return targets, exports, all, nil
 }
 
 func resolveBaseDir(dir string) string {

@@ -12,8 +12,10 @@
 //	// bootstrap/app.go
 //	func Options() origo.Options[app.App] {
 //		return origo.Options[app.App]{
-//			App:    app.App{Auth: auth.New[app.App](config.Auth())},
 //			Config: config.Origo(),
+//			Configure: func(cfg *origo.Config, env *origo.Env) {
+//				origo.Section[hash.Config](cfg).Bcrypt.Cost = 13
+//			},
 //			Routes: routes.Register,
 //		}
 //	}
@@ -28,9 +30,11 @@
 //		}
 //	}
 //
-// Packages that need configuration, such as origo/hash, register a Module instead of
-// asking the app to build and wire an object: importing them is enough, .env and
-// Configure (through Section) adjust them, and commands reach them from ctx.
+// Packages that need configuration, such as origo/hash or origo/grpc, register a
+// Module instead of asking the app to build and wire an object: importing them is
+// enough, .env and Configure (through Section) adjust them, commands reach them
+// from ctx, and a module may add a channel. Commands read the app's own settings
+// with AppOf.
 package origo
 
 import (
@@ -61,6 +65,24 @@ type AppConfig struct {
 	Description string // web Description
 }
 
+type appConfigKey struct{}
+
+// AppOf returns the AppConfig of the app running the invocation ctx belongs to,
+// after the APP_* variables and Configure, so a command reads the app's name or
+// version without having it wired in:
+//
+//	app, err := origo.AppOf(ctx)
+//	// app.Version
+//
+// It fails when ctx comes from outside an invocation, such as context.Background.
+func AppOf(ctx context.Context) (AppConfig, error) {
+	v, ok := core.AppValue(ctx, appConfigKey{})
+	if !ok {
+		return AppConfig{}, errors.New("origo: AppOf: ctx is not from a command of an origo app")
+	}
+	return v.(AppConfig), nil
+}
+
 // Config configures an application and its channels. A nil channel field leaves that
 // channel out of the app.
 type Config struct {
@@ -74,7 +96,8 @@ type Config struct {
 	Broker core.Broker
 	// Broadcast allows publishing specific events without a local WS route, for example from a worker.
 	Broadcast []core.EventSpec
-	// Channels adds channels from other modules, such as grpc.New, after the ones above.
+	// Channels adds channels that no registered Module adds, after the ones above.
+	// Modules such as origo/grpc add their channel themselves.
 	// The channels above are configured only through their own field: passing one here,
 	// such as web.New, makes the app fail to build.
 	Channels []core.Channel
@@ -275,14 +298,14 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 	if o.Configure != nil {
 		o.Configure(&cfg, env)
 	}
-	if err := errors.Join(env.Err(), errors.Join(cfg.errs...)); err != nil {
+	if err := errors.Join(env.Err(), errors.Join(cfg.errs...), unreadModuleVars(env.WithPrefix(o.EnvPrefix))); err != nil {
 		return nil, nil, err
 	}
 	events, err := core.NewEvents(cfg.Broker, cfg.Broadcast...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("origo.Config: %w", err)
 	}
-	values, c, err := startModules(&cfg)
+	values, c, moduleChannels, err := startModules(&cfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -294,7 +317,7 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 			_ = c.unwind()
 		}
 	}()
-	a := boot.NewWith(o.App, values, events, cfg.channels()...)
+	a := boot.NewWith(o.App, values, events, append(cfg.channels(), moduleChannels...)...)
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
 	}

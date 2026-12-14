@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 
@@ -33,7 +34,10 @@ import (
 //
 // New and Run configure each module from Default, then the environment (HASH_ROUNDS,
 // after Options.EnvPrefix), then Options.Configure through Section, and start it. A
-// bad value or a failed Start fails New and Run, never the first call.
+// bad value or a failed Start fails New and Run, never the first call. So does a
+// variable in the .env file that carries the module's prefix but that neither Env
+// nor Configure reads, such as a misspelled HASH_ROUDS. Variables of the process
+// environment are not checked, since other programs share them.
 type Module[C, T any] struct {
 	// Name is lowercase letters and digits. Upper-cased with "_", it prefixes the
 	// module's environment variables.
@@ -49,6 +53,10 @@ type Module[C, T any] struct {
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
 	// when a later Start, Routes or Build fails during New.
 	Stop func(ctx context.Context, state T) error
+	// Channel returns the channel the module adds to the app, such as the gRPC
+	// server of origo/grpc, or nil for none. It may be nil. It runs after Start,
+	// and the channel comes after the ones of Config.
+	Channel func(state T) core.Channel
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -66,10 +74,29 @@ func (r *Registered[C, T]) From(ctx context.Context) (T, error) {
 	return v.(T), nil
 }
 
+// Of returns the module's state for app, the *core.App an extension's Setup
+// receives, so that the extension checks at build time that the module it relies
+// on is configured.
+func (r *Registered[C, T]) Of(app interface{ AppValue(key any) (any, bool) }) (T, error) {
+	v, ok := app.AppValue(r)
+	if !ok {
+		var zero T
+		return zero, fmt.Errorf("origo: %s: the app was not created by origo.New or origo.Run", r.m.Name)
+	}
+	return v.(T), nil
+}
+
 func (r *Registered[C, T]) name() string         { return r.m.Name }
 func (r *Registered[C, T]) config() reflect.Type { return reflect.TypeFor[C]() }
 func (r *Registered[C, T]) start(cfg any) (any, error) {
 	return r.m.Start(*cfg.(*C))
+}
+
+func (r *Registered[C, T]) channel(state any) core.Channel {
+	if r.m.Channel == nil {
+		return nil
+	}
+	return r.m.Channel(state.(T))
 }
 
 func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
@@ -98,6 +125,7 @@ type module interface {
 	config() reflect.Type
 	defaults(env *Env) any
 	start(cfg any) (any, error)
+	channel(state any) core.Channel
 	stopper(state any) func(context.Context) error
 }
 
@@ -176,13 +204,47 @@ func readModules(cfg *Config, env *Env) {
 	}
 }
 
+// unreadModuleVars fails for each variable of the .env file that carries a
+// module's prefix but that nothing read: the module's Env or Configure.
+func unreadModuleVars(env *Env) error {
+	var errs []error
+	for _, m := range registered() {
+		prefix := env.key(strings.ToUpper(m.name()) + "_")
+		var unread []string
+		for k := range env.fromDot {
+			if !strings.HasPrefix(k, prefix) {
+				continue
+			}
+			if !env.seen.has(k) {
+				unread = append(unread, k)
+			}
+		}
+		if len(unread) == 0 {
+			continue
+		}
+		slices.Sort(unread)
+		read := env.seen.withPrefix(prefix)
+		slices.Sort(read)
+		known := "it reads no variables"
+		if len(read) > 0 {
+			known = "it reads " + strings.Join(read, ", ")
+		}
+		for _, k := range unread {
+			errs = append(errs, fmt.Errorf("origo: .env %s: the %s module has no such variable (%s)", k, m.name(), known))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // startModules starts every module with its final configuration. The values are
 // keyed by module, for Registered.From, plus the app's close function under
-// channel.CloseKey. When a Start fails, the modules that did start are stopped
-// again and their errors are joined after the start failures.
-func startModules(cfg *Config) (map[any]any, *closer, error) {
+// channel.CloseKey. It also returns the channels the modules add. When a Start
+// fails, the modules that did start are stopped again and their errors are
+// joined after the start failures.
+func startModules(cfg *Config) (map[any]any, *closer, []core.Channel, error) {
 	mods := registered()
-	values := make(map[any]any, len(mods)+1)
+	values := make(map[any]any, len(mods)+2)
+	var chans []core.Channel
 	c := &closer{}
 	// A panic in a Start keeps its identity; the modules already started
 	// are stopped first.
@@ -200,16 +262,20 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			continue
 		}
 		values[m] = v
+		if ch := m.channel(v); ch != nil {
+			chans = append(chans, ch)
+		}
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
 		}
 	}
 	done = true
 	if len(errs) > 0 {
-		return nil, nil, errors.Join(append(errs, c.unwind())...)
+		return nil, nil, nil, errors.Join(append(errs, c.unwind())...)
 	}
 	values[channel.CloseKey{}] = c.close
-	return values, c, nil
+	values[appConfigKey{}] = cfg.App
+	return values, c, chans, nil
 }
 
 // closer owns the Stop calls of one app. close runs them once, in reverse start

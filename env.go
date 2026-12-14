@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-origo/origo/web"
@@ -21,7 +22,45 @@ type Env struct {
 	fromDot map[string]string
 	prefix  string
 	errs    *[]error
+	// seen holds every full name looked up, shared by the prefixed views, so New
+	// can reject module variables of the .env file that nothing read.
+	seen *lookups
 }
+
+// lookups records names under a lock: an Env used to be read-only, so callers may
+// read one from several goroutines.
+type lookups struct {
+	mu    sync.Mutex
+	names map[string]struct{}
+}
+
+func (l *lookups) add(name string) {
+	l.mu.Lock()
+	l.names[name] = struct{}{}
+	l.mu.Unlock()
+}
+
+func (l *lookups) has(name string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.names[name]
+	return ok
+}
+
+// withPrefix returns the recorded names that start with prefix.
+func (l *lookups) withPrefix(prefix string) []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for k := range l.names {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func newLookups() *lookups { return &lookups{names: map[string]struct{}{}} }
 
 // NewEnv returns an Env backed only by vars, ignoring the process environment
 // and any .env file. Pass NewEnv(nil) to disable environment overrides in tests.
@@ -30,6 +69,7 @@ func NewEnv(vars map[string]string) *Env {
 	return &Env{
 		vars: maps.Clone(vars),
 		errs: &errs,
+		seen: newLookups(),
 	}
 }
 
@@ -58,6 +98,7 @@ func readEnvFile(path string, allowMissing bool) *Env {
 	e := &Env{
 		vars: make(map[string]string),
 		errs: &errs,
+		seen: newLookups(),
 	}
 	dotVars, err := loadDotEnv(path, allowMissing)
 	if err != nil {
@@ -90,6 +131,7 @@ func (e *Env) clone() *Env {
 		fromDot: maps.Clone(e.fromDot),
 		prefix:  e.prefix,
 		errs:    &errs,
+		seen:    newLookups(),
 	}
 }
 
@@ -114,7 +156,13 @@ func (e *Env) addErr(err error) {
 
 // Lookup returns the raw value for name and whether the variable is set.
 func (e *Env) Lookup(name string) (string, bool) {
-	if e == nil || e.vars == nil {
+	if e == nil {
+		return "", false
+	}
+	if e.seen != nil {
+		e.seen.add(e.key(name))
+	}
+	if e.vars == nil {
 		return "", false
 	}
 	v, ok := e.vars[e.key(name)]
@@ -235,17 +283,21 @@ func (e *Env) With(vars map[string]string) *Env {
 func (e *Env) WithPrefix(prefix string) *Env {
 	if e == nil {
 		errs := []error(nil)
-		return &Env{prefix: prefix, errs: &errs}
+		return &Env{prefix: prefix, errs: &errs, seen: newLookups()}
 	}
 	if e.errs == nil {
 		errs := []error(nil)
 		e.errs = &errs
+	}
+	if e.seen == nil {
+		e.seen = newLookups()
 	}
 	return &Env{
 		vars:    e.vars,
 		fromDot: e.fromDot,
 		prefix:  e.prefix + prefix,
 		errs:    e.errs,
+		seen:    e.seen,
 	}
 }
 
