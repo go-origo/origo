@@ -77,12 +77,7 @@ func funcName(v reflect.Value) string {
 	if f == nil {
 		return ""
 	}
-	name := strings.TrimSuffix(f.Name(), "-fm")
-	if i := strings.Index(name, "["); i >= 0 {
-		if j := strings.LastIndex(name, "]"); j > i {
-			name = name[:i] + name[j+1:]
-		}
-	}
+	name := stripTypeArgs(strings.TrimSuffix(f.Name(), "-fm"))
 	name = strings.NewReplacer("(*", "", ")", "").Replace(name)
 	last := name[strings.LastIndex(name, "/")+1:]
 	for part := range strings.SplitSeq(last, ".") {
@@ -91,6 +86,24 @@ func funcName(v reflect.Value) string {
 		}
 	}
 	return name
+}
+
+// stripTypeArgs removes each bracketed group of type arguments, so that
+// "pkg.(*Svc[...]).Do[...]" keeps its method: "pkg.(*Svc).Do".
+func stripTypeArgs(name string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range name {
+		switch {
+		case r == '[':
+			depth++
+		case r == ']' && depth > 0:
+			depth--
+		case depth == 0:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }
 
 // isLiteralPart reports whether part is a compiler-made name such as "func2" or "gowrap1".

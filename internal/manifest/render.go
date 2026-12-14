@@ -47,7 +47,7 @@ func WriteList(w io.Writer, m *Manifest) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "COMMAND\tCHANNEL\tBINDING\tAT")
 	for _, c := range m.Commands {
-		id := term.Sanitize(Short(c.ID))
+		id := term.Sanitize(ShortID(c))
 		if c.Stream {
 			id += " (stream)"
 		}
@@ -71,7 +71,7 @@ func WriteList(w io.Writer, m *Manifest) error {
 // when it is not empty.
 func WriteShow(w io.Writer, m *Manifest, c *Command, ch string) error {
 	p := func(format string, args ...any) { _, _ = fmt.Fprintf(w, format, args...) }
-	p("%s\n", term.Sanitize(Short(c.ID)))
+	p("%s\n", term.Sanitize(ShortID(c)))
 	if c.Func != "" {
 		p("  func:     %s\n", term.Sanitize(c.Func))
 	}
@@ -136,13 +136,15 @@ func viewBody(in *Input, errs []*Error) string {
 	return b.String()
 }
 
-// Short drops the package directory from an ID, such as "todos.Service.Create"
-// for "example.com/app/todos.Service.Create", for display.
-func Short(id string) string {
-	if i := strings.LastIndex(id, "/"); i >= 0 && !strings.Contains(id[:i], " ") {
-		return id[i+1:]
+// ShortID is c's ID for display: an ID made from the function drops the package
+// directory, such as "todos.Service.Create#2" for
+// "example.com/app/todos.Service.Create#2". An ID made from a binding, such as a
+// cron schedule or a gRPC method, is shown whole.
+func ShortID(c *Command) string {
+	if c.Func == "" || !strings.HasPrefix(c.ID, c.Func) {
+		return c.ID
 	}
-	return id
+	return c.ID[strings.LastIndex(c.Func, "/")+1:]
 }
 
 // bindingOrder lists c's channels in the order of channel.Names.

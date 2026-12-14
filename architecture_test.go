@@ -12,7 +12,7 @@ const module = "github.com/go-origo/origo"
 // allowedImports mirrors the dependency rules in AGENTS.md. Every package must
 // be listed, so a new package needs an explicit decision about its boundary.
 var allowedImports = map[string][]string{
-	"":                       {"cli", "core", "cron", "internal/boot", "internal/channel", "internal/manifest", "mcp", "web", "ws"},
+	"":                       {"cli", "core", "cron", "internal/boot", "internal/channel", "internal/manifest", "internal/term", "mcp", "web", "ws"},
 	"bench/runner":           {},
 	"bench/stress":           {"core", "internal/boot", "internal/channel", "mcp", "web"},
 	"cli":                    {"core", "internal/channel", "internal/term"},

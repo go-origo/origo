@@ -62,6 +62,38 @@ func TestInfoFunc(t *testing.T) {
 	}
 }
 
+func TestStripTypeArgs(t *testing.T) {
+	for in, want := range map[string]string{
+		"pkg.(*Svc[...]).Do[...]":     "pkg.(*Svc).Do",
+		"pkg.Generic[...]":            "pkg.Generic",
+		"pkg.Svc[...].Get":            "pkg.Svc.Get",
+		"example.com/a/b.Plain":       "example.com/a/b.Plain",
+		"pkg.(*Svc[go.shape.int]).Do": "pkg.(*Svc).Do",
+	} {
+		if got := stripTypeArgs(in); got != want {
+			t.Errorf("stripTypeArgs(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+type funcNameGenericService[T any] struct{}
+
+func (*funcNameGenericService[T]) Do(context.Context, NoInput) (NoOutput, NoErrors) {
+	return NoOutput{}, nil
+}
+
+func TestInfoFuncGenericMethod(t *testing.T) {
+	app := New(App{}, &testChannel{name: "cli"})
+	app.CLI("do").Command((&funcNameGenericService[int]{}).Do)
+	built, err := app.BuiltApp(channel.Key{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := built.Commands[0].Func, "github.com/go-origo/origo/core.funcNameGenericService.Do"; got != want {
+		t.Fatalf("Func = %q, want %q", got, want)
+	}
+}
+
 func TestIsLiteralPart(t *testing.T) {
 	for part, want := range map[string]bool{"func1": true, "func12": true, "gowrap3": true, "func": false, "funcs": false, "Create": false, "function2x": false} {
 		if got := isLiteralPart(part); got != want {

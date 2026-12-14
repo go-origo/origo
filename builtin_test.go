@@ -260,3 +260,19 @@ func TestBuiltinAppWithExtensions(t *testing.T) {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errOut.String())
 	}
 }
+
+func TestBuiltinListKeepsBindingIDs(t *testing.T) {
+	o := Options[core.App]{
+		Config: Config{CLI: &cli.Config{}},
+		Env:    NewEnv(map[string]string{"APP_NAME": "\x1b]0;pwned\x07"}),
+		Routes: func(a *core.App) {
+			a.CLI("a/b c").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		},
+	}
+	if _, code, out, errOut := runBuiltin(t, o, "route:list"); code != 0 || !strings.Contains(out, "a/b c  ") {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+	if _, _, out, _ := runBuiltin(t, o, "about"); strings.ContainsAny(out, "\x1b\x07") {
+		t.Fatalf("about wrote control characters: %q", out)
+	}
+}

@@ -64,15 +64,17 @@ func TestFilter(t *testing.T) {
 	}
 }
 
-func TestShort(t *testing.T) {
-	for id, want := range map[string]string{
-		"example.com/app/todos.Service.Create": "todos.Service.Create",
-		"todos.Create":                         "todos.Create",
-		"GET /todos/{id}":                      "GET /todos/{id}",
-		"POST /a/b":                            "POST /a/b",
+func TestShortID(t *testing.T) {
+	for _, tc := range []struct{ id, fn, want string }{
+		{"example.com/app/todos.Service.Create", "example.com/app/todos.Service.Create", "todos.Service.Create"},
+		{"example.com/app/todos.Service.List#2", "example.com/app/todos.Service.List", "todos.Service.List#2"},
+		{"todos.Create", "todos.Create", "todos.Create"},
+		{"GET /todos/{id}", "", "GET /todos/{id}"},
+		{"*/5 * * * *", "", "*/5 * * * *"},
+		{"todo.v1.Todos/Create", "", "todo.v1.Todos/Create"},
 	} {
-		if got := Short(id); got != want {
-			t.Errorf("Short(%q) = %q, want %q", id, got, want)
+		if got := ShortID(&Command{ID: tc.id, Func: tc.fn}); got != tc.want {
+			t.Errorf("ShortID(%q) = %q, want %q", tc.id, got, tc.want)
 		}
 	}
 }

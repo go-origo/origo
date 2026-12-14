@@ -16,6 +16,7 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/manifest"
+	"github.com/go-origo/origo/internal/term"
 )
 
 // builtins are the commands every app answers before its own, even without a CLI
@@ -221,7 +222,7 @@ func routeShow(args []string, w io.Writer, load func() (*manifest.Manifest, erro
 	default:
 		ids := make([]string, len(found))
 		for i, c := range found {
-			ids[i] = manifest.Short(c.ID)
+			ids[i] = manifest.ShortID(c)
 		}
 		return core.ChannelError(channel.Key{}, core.CategoryInvalid, "ambiguous_command", fmt.Sprintf("%q matches %d commands: %s", pos[0], len(found), strings.Join(ids, ", ")))
 	}
@@ -229,7 +230,7 @@ func routeShow(args []string, w io.Writer, load func() (*manifest.Manifest, erro
 	if *ch != "" {
 		bound := m.Filter(*ch).Find(c.ID)
 		if len(bound) != 1 || bound[0].ID != c.ID {
-			return core.ChannelError(channel.Key{}, core.CategoryNotFound, "not_bound", fmt.Sprintf("%s is not bound to %s", manifest.Short(c.ID), *ch))
+			return core.ChannelError(channel.Key{}, core.CategoryNotFound, "not_bound", fmt.Sprintf("%s is not bound to %s", manifest.ShortID(c), *ch))
 		}
 		c = bound[0]
 	}
@@ -295,11 +296,12 @@ func about(args []string, w io.Writer, load func() (*manifest.Manifest, error)) 
 		return err
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintf(tw, "Application\t%s\n", strings.TrimSpace(cmp.Or(m.App.Name, "-")+" "+m.App.Version))
-	_, _ = fmt.Fprintf(tw, "Origo\t%s\n", m.Origo)
+	// The app's name and version come from the environment: never let them drive the terminal.
+	_, _ = fmt.Fprintf(tw, "Application\t%s\n", term.Sanitize(strings.TrimSpace(cmp.Or(m.App.Name, "-")+" "+m.App.Version)))
+	_, _ = fmt.Fprintf(tw, "Origo\t%s\n", term.Sanitize(m.Origo))
 	_, _ = fmt.Fprintf(tw, "Go\t%s\n", info.Go)
-	_, _ = fmt.Fprintf(tw, "Channels\t%s\n", cmp.Or(strings.Join(m.Channels, ", "), "-"))
-	_, _ = fmt.Fprintf(tw, "Modules\t%s\n", cmp.Or(strings.Join(m.Modules, ", "), "-"))
+	_, _ = fmt.Fprintf(tw, "Channels\t%s\n", term.Sanitize(cmp.Or(strings.Join(m.Channels, ", "), "-")))
+	_, _ = fmt.Fprintf(tw, "Modules\t%s\n", term.Sanitize(cmp.Or(strings.Join(m.Modules, ", "), "-")))
 	_, _ = fmt.Fprintf(tw, "Commands\t%d\n", info.Commands)
 	_, _ = fmt.Fprintf(tw, "Events\t%d\n", info.Events)
 	return tw.Flush()
