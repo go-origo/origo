@@ -28,7 +28,7 @@ Application-level packages inspired by Laravel (and its Go ports such as Goravel
 - **No global facades**: Laravel's `Cache::get()` becomes an explicit value (`cache.Store`) registered with `Set` and reached through a typed resolver or `ctx`. Testable, no hidden state.
 - **origo integration**: Each module exposes middleware, resolvers, and `OnBuild` checks where it fits, so it works the same on HTTP, CLI, MCP, WebSocket, gRPC, and `cron`. Fail-closed by default (missing config, unknown driver, or unauthenticated access fail at `Build()` or return a typed error).
 - **Fakes for tests**: Every module ships a fake (`mail.Fake`, `queue.Fake`, ...) with assertions, ready for `origotest`.
-- **Errors map to categories**: Driver errors map to `core` categories (`CategoryLimited`, `CategoryUnauthorized`, `CategoryForbidden`, `CategoryNotFound`, ...).
+- **Errors map to categories**: Driver errors map to `core` categories (`CategoryLimited`, `CategoryUnauthenticated`, `CategoryForbidden`, `CategoryNotFound`, ...).
 
 ### Modules
 

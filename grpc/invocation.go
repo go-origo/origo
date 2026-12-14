@@ -79,10 +79,10 @@ var errorCodes = map[core.Category]codes.Code{
 
 func rpcError(ctx context.Context, err error) error {
 	e, ok := errors.AsType[*core.Error](err)
-	if !ok || e == nil || errorCodes[e.Category] == codes.OK {
+	if !ok || e == nil || errorCodes[e.Base()] == codes.OK {
 		return status.Error(codes.Internal, "internal error")
 	}
-	st := status.New(errorCodes[e.Category], e.Message)
+	st := status.New(errorCodes[e.Base()], e.Message)
 	info := &errdetails.ErrorInfo{Reason: e.Code, Domain: "origo"}
 	for _, f := range e.Body() {
 		value := e.Value(f)
