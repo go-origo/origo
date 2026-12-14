@@ -112,8 +112,9 @@ type Expr = plan.Expr
 // placeholder; ?? is a literal ?. The compiler numbers the placeholders with
 // the rest of the statement. Never build sql from input: a fragment is
 // trusted text. It is rejected, at the first terminal, when it contains ;,
-// a comment, $, a backslash in a string literal, or unbalanced parentheses
-// or quotes, so it cannot reach outside its place in the statement:
+// a comment, $, a backslash in a string literal, unbalanced parentheses or
+// quotes, invalid UTF-8, or a ? touching a letter, digit or _ (where $n would
+// merge with it), so it cannot reach outside its place in the statement:
 //
 //	db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100)
 //
@@ -148,9 +149,12 @@ func (b Builder) Latest(column string) Builder { return b.OrderByDesc(column) }
 // Oldest appends an ascending order on column.
 func (b Builder) Oldest(column string) Builder { return b.OrderBy(column) }
 
-// OrderByRaw appends the raw fragment e to ORDER BY as written, so it may
-// carry its own direction. A union and cursor pagination reject it.
-func (b Builder) OrderByRaw(e Expr) Builder { return Builder{b.q.OrderRaw(e)} }
+// OrderByRaw appends an ascending order on (e). A union and cursor
+// pagination reject it.
+func (b Builder) OrderByRaw(e Expr) Builder { return Builder{b.q.OrderRaw(e, false)} }
+
+// OrderByRawDesc appends a descending order on (e).
+func (b Builder) OrderByRawDesc(e Expr) Builder { return Builder{b.q.OrderRaw(e, true)} }
 
 // WhereRaw adds the raw boolean fragment e, like Where(Cond(e)).
 func (b Builder) WhereRaw(e Expr) Builder { return b.Where(Cond(e)) }

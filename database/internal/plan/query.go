@@ -22,7 +22,7 @@ const (
 type order struct {
 	col  string
 	desc bool
-	expr *expr // a raw order, written as is
+	expr *expr // a raw order, written in parentheses
 }
 
 type projKind uint8
@@ -292,16 +292,16 @@ func (q Query) Order(column string, desc bool) Query {
 	return q
 }
 
-// OrderRaw adds the raw fragment e to ORDER BY, as written, so it may carry
-// its own direction.
-func (q Query) OrderRaw(e Expr) Query {
+// OrderRaw adds (e) to ORDER BY. The parentheses keep the fragment in its
+// place, so the direction is desc, not text in the fragment.
+func (q Query) OrderRaw(e Expr, desc bool) Query {
 	if q.err != nil {
 		return q
 	}
 	if err := e.Err(); err != nil {
 		return q.fail(err)
 	}
-	q.orders = add(q.orders, order{expr: e.e})
+	q.orders = add(q.orders, order{expr: e.e, desc: desc})
 	return q
 }
 
@@ -1135,10 +1135,12 @@ func (w *writer) orderBy(q Query) {
 			w.str(", ")
 		}
 		if o.expr != nil {
+			w.str("(")
 			w.rawExpr(o.expr)
-			continue
+			w.str(")")
+		} else {
+			w.col(o.col)
 		}
-		w.col(o.col)
 		if o.desc {
 			w.str(" DESC")
 		}

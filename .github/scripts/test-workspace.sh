@@ -13,13 +13,15 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
 fi
 
 GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/examples" \
-	"$PWD/database/postgres" "$PWD/database/migrate"
+	"$PWD/database/postgres" "$PWD/database/migrate" "$PWD/database/internal/pgparse"
 # database/postgres and database/migrate build only here until a root
-# release ships the database packages they import. Their integration tests
+# release ships the database packages they import. database/internal/pgparse
+# (the cgo differential test of db.Raw against libpg_query) is never
+# released and always builds here. Their integration tests
 # need ORIGO_TEST_POSTGRES_DSN and skip without it, outside CI.
 export GOWORK="$workspace/go.work"
-db_modules=(database/postgres database/migrate)
-go vet ./database/postgres/... ./database/migrate/...
+db_modules=(database/postgres database/migrate database/internal/pgparse)
+go vet ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/...
 
 # The database modules are the only ones with third-party dependencies
 # besides grpc: lint them and check them for vulnerabilities here too. CI
@@ -46,4 +48,4 @@ for module in "${db_modules[@]}"; do
 	fi
 done
 
-go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/...
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/...

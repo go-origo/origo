@@ -130,14 +130,15 @@ q := db.Table("posts").
 	Select("id").
 	SelectRaw(db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100), "heat").
 	WhereRaw(db.Raw("lower(title) LIKE ?", "a%")).
-	OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END, id DESC", me))
+	OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END", me)).
+	OrderByDesc("id")
 
 sql, args, err := q.ToSQL()
 // SELECT "id", (CASE WHEN votes > $1 THEN 'hot' ELSE 'cold' END) AS "heat" FROM "posts"
-// WHERE (lower(title) LIKE $2) ORDER BY CASE WHEN user_id = $3 THEN 0 ELSE 1 END, id DESC
+// WHERE (lower(title) LIKE $2) ORDER BY (CASE WHEN user_id = $3 THEN 0 ELSE 1 END), "id" DESC
 ```
 
-`db.Cond(e)` turns a fragment into a `Predicate` for `Or`, `Not` and `Having`. Model queries offer `WhereRaw`, `OrderByRaw` and `ToSQL` too. A fragment is trusted text, like the SQL passed to `db.Select`. It is rejected when it contains `;`, a comment, `$`, a backslash in a string literal, or unbalanced quotes or parentheses. `origo-check` reports a `db.Raw` call whose SQL is not a constant. Column names in a fragment are written as is: they are not checked against the model or qualified inside subqueries. Cursor pagination, unions and `WithQuery` loads reject a raw order. `ToSQL` returns placeholders and arguments separately. Never interpolate the arguments into the text.
+`db.Cond(e)` turns a fragment into a `Predicate` for `Or`, `Not` and `Having`. Every fragment is written in parentheses, so `OrderByRawDesc` gives the direction. Model queries offer `WhereRaw`, `OrderByRaw` and `ToSQL` too. A fragment is trusted text, like the SQL passed to `db.Select`. It is rejected when it contains `;`, a comment, `$`, a backslash in a string literal, unbalanced quotes or parentheses, invalid UTF-8, or a `?` touching a letter, digit or `_`. A differential fuzz test checks these rules against PostgreSQL's own parser. `origo-check` reports a `db.Raw` call whose SQL is not a constant. Column names in a fragment are written as is: they are not checked against the model or qualified inside subqueries. Cursor pagination, unions and `WithQuery` loads reject a raw order. `ToSQL` returns placeholders and arguments separately. Never interpolate the arguments into the text.
 
 ## Keep related writes together
 

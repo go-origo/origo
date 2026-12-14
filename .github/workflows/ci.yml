@@ -49,6 +49,7 @@ jobs:
             examples/go.sum
             database/postgres/go.sum
             database/migrate/go.sum
+            database/internal/pgparse/go.sum
 
       - name: Check formatting
         run: |

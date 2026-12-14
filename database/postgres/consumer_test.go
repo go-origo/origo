@@ -122,7 +122,8 @@ func TestConsumerRawFragments(t *testing.T) {
 			Select("title").
 			SelectRaw(db.Raw("CASE WHEN votes >= ? THEN 'hot' ELSE ? END", int64(10), "cold"), "heat").
 			WhereRaw(db.Raw("lower(title) LIKE ?", "%post")).
-			OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END, id DESC", users[1].ID))
+			OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END", users[1].ID)).
+			OrderByDesc("id")
 		if err := q.Get(ctx, &rows); err != nil {
 			return err
 		}
@@ -151,7 +152,7 @@ func TestConsumerRawFragments(t *testing.T) {
 		arts, err := model.Query[Article]().
 			WhereRaw(db.Raw("votes % ? = 0", int64(20))).
 			Has("comments").
-			OrderByRaw(db.Raw("votes DESC")).
+			OrderByRawDesc(db.Raw("votes")).
 			Get(ctx)
 		if err != nil {
 			return err

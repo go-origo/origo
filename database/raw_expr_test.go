@@ -19,7 +19,8 @@ func TestToSQLNumbersRawFragmentsWithTheQuery(t *testing.T) {
 		Where(db.Eq("published", true)).
 		WhereRaw(db.Raw("lower(title) LIKE ?", "a%")).
 		Where(db.Or(db.Cond(db.Raw("data ?? 'tag'")), db.IsNull("hidden_at"))).
-		OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END, id DESC NULLS LAST", 7)).
+		OrderByRaw(db.Raw("CASE WHEN user_id = ? THEN 0 ELSE 1 END", 7)).
+		OrderByRawDesc(db.Raw("coalesce(updated_at, created_at)")).
 		Limit(5)
 	sql, args, err := q.ToSQL()
 	if err != nil {
@@ -27,7 +28,7 @@ func TestToSQLNumbersRawFragmentsWithTheQuery(t *testing.T) {
 	}
 	want := `SELECT "id", (CASE WHEN votes > $1 THEN 'hot?' ELSE $2 END) AS "heat" FROM "posts"` +
 		` WHERE "published" = $3 AND (lower(title) LIKE $4) AND ((data ? 'tag') OR "hidden_at" IS NULL)` +
-		` ORDER BY CASE WHEN user_id = $5 THEN 0 ELSE 1 END, id DESC NULLS LAST LIMIT $6`
+		` ORDER BY (CASE WHEN user_id = $5 THEN 0 ELSE 1 END), (coalesce(updated_at, created_at)) DESC LIMIT $6`
 	if sql != want {
 		t.Fatalf("SQL  = %s\nwant = %s", sql, want)
 	}
@@ -76,12 +77,12 @@ func TestModelToSQL(t *testing.T) {
 	sql, args, err := model.Query[Post]().
 		WhereRaw(db.Raw("votes % ? = 0", 2)).
 		WhereHas("comments", db.Eq("body", "hi")).
-		OrderByRaw(db.Raw("title IS NULL, title")).
+		OrderByRaw(db.Raw("title IS NULL")).
 		ToSQL()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{`FROM "posts" WHERE (votes % $1 = 0) AND EXISTS (`, `"comments"."body" = $2`, `ORDER BY title IS NULL, title`} {
+	for _, part := range []string{`FROM "posts" WHERE (votes % $1 = 0) AND EXISTS (`, `"comments"."body" = $2`, `ORDER BY (title IS NULL)`} {
 		if !strings.Contains(sql, part) {
 			t.Fatalf("SQL %s lacks %s", sql, part)
 		}
@@ -109,6 +110,9 @@ func TestRawRejectsWhatCouldEscapeItsPlace(t *testing.T) {
 		"too few args":    db.Raw("votes > ?"),
 		"too many args":   db.Raw("votes > ?", 1, 2),
 		"predicate arg":   db.Raw("votes > ?", db.Eq("a", 1)),
+		"digit after ?":   db.Raw("votes > ?0", 1),
+		"invalid UTF-8":   db.Raw("title = '\xf4'"),
+		"word before ?":   db.Raw("votes >a?", 1),
 		"zero expression": {},
 	} {
 		t.Run(name, func(t *testing.T) {

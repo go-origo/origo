@@ -3,6 +3,7 @@ package plan
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // maxExprLen bounds the text of one raw fragment.
@@ -23,8 +24,9 @@ type expr struct {
 // placeholders in order; ?? is a literal ?. The fragment must stand alone
 // inside the statement it joins, so it fails closed on what could reach
 // outside it: statement separators, comments, unbalanced parentheses or
-// quotes, $ (positional placeholders and dollar quoting) and backslashes in
-// string literals.
+// quotes, $ (positional placeholders and dollar quoting), backslashes in
+// string literals, and a ? touching a letter, digit or _, where the number
+// would merge with it.
 func Raw(sql string, args []any) Expr {
 	e := &expr{}
 	if err := e.parse(sql); err != nil {
@@ -55,6 +57,9 @@ func (e *expr) parse(sql string) error {
 	if len(sql) > maxExprLen {
 		return rawErr("fragment too long")
 	}
+	if !utf8.ValidString(sql) {
+		return rawErr("invalid UTF-8")
+	}
 	var b strings.Builder
 	depth := 0
 	for i := 0; i < len(sql); i++ {
@@ -77,6 +82,11 @@ func (e *expr) parse(sql string) error {
 				b.WriteByte('?')
 				i++
 				continue
+			}
+			// $n would merge with a word character on either side: ?0
+			// becomes $10 and a? the identifier a$1.
+			if i > 0 && wordByte(sql[i-1]) || i+1 < len(sql) && wordByte(sql[i+1]) {
+				return rawErr("a placeholder next to a letter, digit or _; add a space")
 			}
 			e.parts = append(e.parts, b.String())
 			b.Reset()
@@ -106,6 +116,12 @@ func (e *expr) parse(sql string) error {
 	}
 	e.parts = append(e.parts, b.String())
 	return nil
+}
+
+// wordByte reports whether c can continue a PostgreSQL identifier or number,
+// non-ASCII bytes included.
+func wordByte(c byte) bool {
+	return c == '_' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80
 }
 
 // Err returns the construction error of e, or the error of a zero e.

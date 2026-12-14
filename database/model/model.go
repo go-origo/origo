@@ -115,10 +115,13 @@ func (b Builder[T]) Latest(column string) Builder[T] { return b.OrderByDesc(colu
 // Oldest appends an ascending order on column.
 func (b Builder[T]) Oldest(column string) Builder[T] { return b.OrderBy(column) }
 
-// OrderByRaw appends the raw fragment e to ORDER BY as written, so it may
-// carry its own direction: db.Raw("CASE WHEN status = ? THEN 0 ELSE 1 END, id DESC", "open").
-// Cursor pagination and WithQuery loads reject it.
-func (b Builder[T]) OrderByRaw(e db.Expr) Builder[T] { return b.set(b.q.OrderRaw(e)) }
+// OrderByRaw appends an ascending order on (e), such as
+// db.Raw("CASE WHEN status = ? THEN 0 ELSE 1 END", "open"). Cursor
+// pagination and WithQuery loads reject it.
+func (b Builder[T]) OrderByRaw(e db.Expr) Builder[T] { return b.set(b.q.OrderRaw(e, false)) }
+
+// OrderByRawDesc appends a descending order on (e).
+func (b Builder[T]) OrderByRawDesc(e db.Expr) Builder[T] { return b.set(b.q.OrderRaw(e, true)) }
 
 // WhereRaw adds the raw boolean fragment e, like Where(db.Cond(e)). Its
 // columns are not checked against T.
