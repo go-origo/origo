@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -51,5 +52,24 @@ func TestViewSteps(t *testing.T) {
 	}
 	if got := show("cli"); !slices.Equal(got, slices.Delete(slices.Clone(want), 2, 3)) {
 		t.Errorf("cli steps = %q", got)
+	}
+}
+
+// Two resolvers of one ext name whose types print alike (billing/model.User,
+// auth/model.User) must still sort the same way on every run.
+func TestStepsTypeID(t *testing.T) {
+	type User struct{}
+	for _, tc := range []struct {
+		t    reflect.Type
+		want string
+	}{
+		{reflect.TypeFor[User](), "github.com/go-origo/origo/core.User"},
+		{reflect.TypeFor[*User](), "*github.com/go-origo/origo/core.User"},
+		{reflect.TypeFor[time.Time](), "time.Time"},
+		{reflect.TypeFor[[]string](), "[]string"},
+	} {
+		if got := typeID(tc.t); got != tc.want {
+			t.Errorf("typeID(%v) = %q, want %q", tc.t, got, tc.want)
+		}
 	}
 }

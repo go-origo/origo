@@ -3,6 +3,7 @@ package core
 import (
 	"cmp"
 	"maps"
+	"reflect"
 	"slices"
 )
 
@@ -55,10 +56,23 @@ func (v View) Steps() []Step {
 	}
 	rs := slices.Collect(maps.Keys(v.slots))
 	slices.SortFunc(rs, func(a, b *resolver) int {
-		return cmp.Or(cmp.Compare(a.key.ext, b.key.ext), cmp.Compare(a.key.t.String(), b.key.t.String()))
+		return cmp.Or(cmp.Compare(a.key.ext, b.key.ext), cmp.Compare(typeID(a.key.t), typeID(b.key.t)), cmp.Compare(a.at, b.at))
 	})
 	for _, r := range rs {
 		out = append(out, Step{Kind: StepResolver, Func: r.fn, At: r.at, Ext: r.key.ext, Type: r.key.t.String()})
 	}
 	return out
+}
+
+// typeID is t's name with its package path: String alone shows model.User for
+// both billing/model.User and auth/model.User, and the order must not depend
+// on map iteration.
+func typeID(t reflect.Type) string {
+	if t.Name() != "" {
+		return t.PkgPath() + "." + t.Name()
+	}
+	if t.Kind() == reflect.Pointer && t.Elem().Name() != "" {
+		return "*" + typeID(t.Elem())
+	}
+	return t.String()
 }
