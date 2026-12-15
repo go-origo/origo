@@ -104,6 +104,7 @@ Commands of origo itself:
   make:command   write a command and its test (see "origo make:command -h")
   make:migration write a migration (see "origo make:migration -h")
   make:model     write a model, with --migration and --factory (see "origo make:model -h")
+  model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
   diff           compare the app's contract with a saved manifest:dump, failing
@@ -173,6 +174,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return makeMigrationCmd(dir, args[1:], e)
 		case cmd == "make:model":
 			return makeModelCmd(dir, args[1:], e)
+		case cmd == "model:show":
+			return modelShowCmd(ctx, dir, args[1:], e)
 		case cmd == "version":
 			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
 			return 0
