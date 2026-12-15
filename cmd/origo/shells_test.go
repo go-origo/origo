@@ -66,7 +66,9 @@ COMP_LINE=$LINE; COMP_POINT=${#LINE}; COMPREPLY=()
 _origo 2>/dev/null
 printf '%s\n' "${COMPREPLY[@]}"`, []string{"--norc", "--noprofile", "-c"}},
 		{"fish", `origo completion fish | source
-complete -C "$LINE" | string replace -r '\t.*' ''`, []string{"--no-config", "-c"}},
+# string replace fails when it replaces nothing, as for a word without a
+# description.
+complete -C "$LINE" | string replace -r '\t.*' ''; true`, []string{"--no-config", "-c"}},
 		{"pwsh", `origo completion powershell | Out-String | Invoke-Expression
 (TabExpansion2 -inputScript $env:LINE -cursorColumn $env:LINE.Length).CompletionMatches | ForEach-Object { $_.CompletionText }`, []string{"-NoProfile", "-NonInteractive", "-Command"}},
 	}
