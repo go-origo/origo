@@ -48,7 +48,7 @@ func (e *Ext[S]) Before[I any, L failures](f func(context.Context, I) (context.C
 	}
 	inType := reflect.TypeFor[I]()
 	var l L
-	mw := &middleware{at: x.n.caller(), in: inType, errs: l.list()}
+	mw := &middleware{kind: StepBefore, fn: funcName(reflect.ValueOf(f)), at: x.n.caller(), in: inType, errs: l.list()}
 	mw.before = func(ctx context.Context, c *call) (context.Context, error) {
 		var in I
 		if inType != noInputT {
@@ -74,6 +74,8 @@ func (e *Ext[S]) Before[I any, L failures](f func(context.Context, I) (context.C
 
 type middleware struct {
 	channel string // Empty means all channels and Call.
+	kind    StepKind
+	fn      string
 	at      string
 	in      reflect.Type
 	input   *inputPlan
@@ -94,7 +96,7 @@ func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Co
 	}
 	inType := reflect.TypeFor[I]()
 	var l L
-	mw := &middleware{channel: ch, at: x.n.caller(), in: inType, errs: l.list()}
+	mw := &middleware{channel: ch, kind: StepWith, fn: funcName(reflect.ValueOf(m)), at: x.n.caller(), in: inType, errs: l.list()}
 	if inType == noInputT {
 		mw.run = func(ctx context.Context, _ *call, next Next) error {
 			var in I
@@ -130,6 +132,8 @@ func (e *Ext[S]) Timeout(d time.Duration) *S {
 		return x.self
 	}
 	mw := &middleware{
+		kind: StepTimeout,
+		fn:   d.String(),
 		at:   x.n.caller(),
 		in:   noInputT,
 		errs: []Failure{requestTimeout{}},

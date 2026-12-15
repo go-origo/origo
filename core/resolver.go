@@ -14,6 +14,7 @@ type resolverKey struct {
 
 type resolver struct {
 	key    resolverKey
+	fn     string // empty for Decorate
 	at     string
 	in     reflect.Type
 	input  *inputPlan
@@ -63,7 +64,7 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 	}
 	inType := reflect.TypeFor[I]()
 	var l L
-	r := &resolver{key: key, at: n.caller(), in: inType, errs: l.list()}
+	r := &resolver{key: key, fn: funcName(reflect.ValueOf(f)), at: n.caller(), in: inType, errs: l.list()}
 	pack := resolverPacker[V]()
 	r.run = func(ctx context.Context, c *call) (resolvedValue, error) {
 		var in I

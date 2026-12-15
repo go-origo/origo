@@ -55,6 +55,9 @@ func TestDiff(t *testing.T) {
 			m.Defs["Todo"].Description = "a todo"
 			m.Commands = append([]*Command{{ID: "a", Bindings: map[string]Binding{}}}, m.Commands...)
 		}, nil},
+		{"middleware and resolvers are ignored", func(m *Manifest) {
+			cmd(m).Inputs["http"].Steps = []Step{{Kind: "with", Func: "auth.Require", At: "routes.go:3"}, {Kind: "resolver", Ext: "user", Type: "auth.User", At: "main.go:9"}}
+		}, nil},
 		{"a renamed $def with the same shape", func(m *Manifest) {
 			m.Defs["Item"] = m.Defs["Todo"]
 			delete(m.Defs, "Todo")

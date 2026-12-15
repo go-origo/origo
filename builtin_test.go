@@ -47,11 +47,15 @@ func inspectOptions(cfg Config) Options[core.App] {
 			_ = env.String("SECRET_TOKEN", "")
 		},
 		Routes: func(a *core.App) {
-			a.HTTP("POST /items").CLI("item create").MCP("item_create").Command(svc.Create)
+			a.HTTP("POST /items").CLI("item create").MCP("item_create").WithHTTP(inspectAudit).Command(svc.Create)
 			a.HTTP("GET /items").CLI("item list").Command(svc.List)
 			a.HTTP("GET /health").Command(svc.List)
 		},
 	}
+}
+
+func inspectAudit(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	return next(ctx)
 }
 
 func fullConfig() Config {
@@ -158,6 +162,12 @@ func TestBuiltinRouteShow(t *testing.T) {
 		if code != 0 || !strings.Contains(out, "inspectService.Create") || !strings.Contains(out, "title: string (required)") {
 			t.Fatalf("route:show %q: exit %d: %s%s", ref, code, out, errOut)
 		}
+	}
+	// Middleware shows on the views it wraps, with where it was attached.
+	_, _, out, _ := runBuiltin(t, o, "route:show", "Create")
+	if !strings.Contains(out, "  view (http):\n") || !strings.Contains(out, "    with:     origo.inspectAudit (http only)  builtin_test.go:") ||
+		strings.Count(out, "inspectAudit") != 1 {
+		t.Fatalf("middleware:\n%s", out)
 	}
 	_, code, out, _ := runBuiltin(t, o, "route:show", "Create", "--json", "--channel=mcp")
 	var shown struct {
