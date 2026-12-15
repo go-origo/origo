@@ -1,0 +1,26 @@
+package {{.Package}}_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	origotest "github.com/go-origo/origo/testing"
+
+	{{if .Alias}}{{.Package}} {{end}}"{{.Import}}"
+)
+
+// Test{{.Name}} runs {{.Name}} once through Call, as its schedule would.
+func Test{{.Name}}(t *testing.T) {
+	var cmd *core.Command[core.NoInput, {{.Package}}.{{.Output}}]
+	origotest.New(t, origo.Options[core.App]{
+		Routes: func(a *core.App) { cmd = a.Command({{.Package}}.{{.Name}}) },
+	})
+	out, err := cmd.Call(t.Context(), core.NoInput{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Processed != 0 {
+		t.Fatalf("processed %d", out.Processed)
+	}
+}

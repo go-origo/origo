@@ -1,0 +1,20 @@
+package {{.Package}}
+
+import "github.com/go-origo/origo/core"
+
+// {{.Payload}} is the payload of {{.Name}}.
+type {{.Payload}} struct {
+	ID int64 `json:"id"`
+}
+
+// {{.Name}} is dispatched when {{.Summary}}. Dispatch it from a command with
+{{- if .Keyed}}
+// {{.Name}}.Dispatch(ctx, key, payload): listeners run in process, and when it
+// is broadcast, clients subscribed to "{{.Event}}/<key>" receive the payload.
+{{- else}}
+// {{.Name}}.Dispatch(ctx, payload): listeners run in process, and when it is
+// broadcast, clients subscribed to "{{.Event}}" receive the payload.
+{{- end}}
+//
+// The payload's field is an example: replace it, and the payloads of its test.
+var {{.Name}} = core.{{if .Keyed}}KeyedEvent{{else}}Event{{end}}[{{.Payload}}]("{{.Event}}")

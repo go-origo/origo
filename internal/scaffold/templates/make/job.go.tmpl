@@ -1,0 +1,24 @@
+package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+// {{.Output}} is the result of {{.Name}}, which schedule:run prints.
+type {{.Output}} struct {
+	Processed int `json:"processed"`
+}
+
+// {{.Name}} {{.Summary}}. It runs on the schedule its registration gives, and now
+// with "origo schedule:run {{.Package}}.{{.Name}}".
+//
+// A job takes no input: read what it needs from the database or from a
+// module. Its body is an example: replace it, and its test.
+func {{.Name}}(ctx context.Context, _ core.NoInput) ({{.Output}}, core.NoErrors) {
+	if err := ctx.Err(); err != nil {
+		return {{.Output}}{}, err
+	}
+	return {{.Output}}{}, nil
+}

@@ -59,33 +59,11 @@ func FindModule(dir string) (Module, error) {
 // NewCommand plans a command and its parity test in m, relative to m.Root, and
 // the registration to paste in routes.Register.
 func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
-	dir, name, ok := cutLast(mc.Ref, ".")
-	if !ok || dir == "" {
-		return nil, fmt.Errorf("%q: want <package>.<Name>, such as todos.Complete", mc.Ref)
-	}
-	if !token.IsIdentifier(name) || !token.IsExported(name) {
-		return nil, fmt.Errorf("%q: the command is an exported Go function, such as Complete", name)
-	}
-	if path.Clean(dir) != dir || path.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") || strings.Contains(dir, `\`) {
-		return nil, fmt.Errorf("%q: the package is a directory inside the module, such as todos or internal/todos", dir)
-	}
-	if dir == "." {
-		return nil, errors.New("the module root holds package main, which cannot be imported: put the command in a package, such as todos.Complete")
-	}
-	pkgName, declared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(dir)))
+	t, err := resolveRef(m, mc.Ref, "the command is an exported Go function, such as Complete", "todos.Complete")
 	if err != nil {
 		return nil, err
 	}
-	base := path.Base(dir)
-	if pkgName == "" {
-		pkgName = strings.ToLower(strings.NewReplacer("-", "", ".", "").Replace(base))
-		if !token.IsIdentifier(pkgName) {
-			return nil, fmt.Errorf("%q: not a usable package name", base)
-		}
-	}
-	if pkgName == "main" {
-		return nil, fmt.Errorf("%s is package main, which cannot be imported", dir)
-	}
+	dir, name, pkgName, base, declared := t.dir, t.name, t.pkg, path.Base(t.dir), t.declared
 	c := Command{
 		Package: pkgName, Import: m.Path + "/" + dir, Alias: pkgName != base,
 		Func: name, Input: name + "Input", Output: name + "Output",
@@ -137,6 +115,62 @@ func cutLast(s, sep string) (string, string, bool) {
 		return s, "", false
 	}
 	return s[:i], s[i+len(sep):], true
+}
+
+// ref is a resolved <package dir>.<Name> argument of a generator.
+type ref struct {
+	dir, name, pkg string
+	declared       map[string]bool
+}
+
+func (r ref) importPath(m Module) string { return m.Path + "/" + r.dir }
+func (r ref) alias() bool                { return r.pkg != path.Base(r.dir) }
+
+// resolveRef checks a <package dir>.<Name> argument, such as todos.Complete or
+// internal/todos.Complete, and reads the package it names. want says what Name
+// must be, example is a valid argument.
+func resolveRef(m Module, arg, want, example string) (ref, error) {
+	dir, name, ok := cutLast(arg, ".")
+	if !ok || dir == "" {
+		return ref{}, fmt.Errorf("%q: want <package>.<Name>, such as %s", arg, example)
+	}
+	if !token.IsIdentifier(name) || !token.IsExported(name) {
+		return ref{}, fmt.Errorf("%q: %s", name, want)
+	}
+	if path.Clean(dir) != dir || path.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") || strings.Contains(dir, `\`) {
+		return ref{}, fmt.Errorf("%q: the package is a directory inside the module, such as todos or internal/todos", dir)
+	}
+	if dir == "." {
+		return ref{}, fmt.Errorf("the module root holds package main, which cannot be imported: use a package, such as %s", example)
+	}
+	pkgName, declared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(dir)))
+	if err != nil {
+		return ref{}, err
+	}
+	if pkgName == "" {
+		pkgName = strings.ToLower(strings.NewReplacer("-", "", ".", "").Replace(path.Base(dir)))
+		if !token.IsIdentifier(pkgName) {
+			return ref{}, fmt.Errorf("%q: not a usable package name", path.Base(dir))
+		}
+	}
+	if pkgName == "main" {
+		return ref{}, fmt.Errorf("%s is package main, which cannot be imported", dir)
+	}
+	return ref{dir: dir, name: name, pkg: pkgName, declared: declared}, nil
+}
+
+// clash fails when the package already declares one of names.
+func (r ref) clash(names ...string) error {
+	var found []string
+	for _, n := range names {
+		if r.declared[n] {
+			found = append(found, n)
+		}
+	}
+	if len(found) > 0 {
+		return fmt.Errorf("%s already declares %s", r.dir, strings.Join(found, ", "))
+	}
+	return nil
 }
 
 // readPackage returns the package name of the Go files in dir, without its

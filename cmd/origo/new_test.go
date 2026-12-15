@@ -171,3 +171,35 @@ func TestMakeMigrationAndModel(t *testing.T) {
 		}
 	}
 }
+
+func TestMakeMore(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args  []string
+		files string
+		next  string
+	}{
+		{[]string{"make:event", "--keyed", "todos.Completed"}, "create todos/completed.go\ncreate todos/completed_test.go\n", `"todos.completed/<key>"`},
+		{[]string{"make:middleware", "auth.RequireAdmin"}, "create auth/require_admin.go\ncreate auth/require_admin_test.go\n", "a.With(auth.RequireAdmin)"},
+		{[]string{"make:job", "--schedule=@daily", "todos.Purge"}, "create todos/purge.go\ncreate todos/purge_test.go\n", `a.Cron("@daily")`},
+		{[]string{"make:module", "payments"}, "create payments/payments.go\ncreate payments/payments_test.go\n", "PAYMENTS_URL="},
+	} {
+		code, out, errOut := runOrigo(t, append([]string{"-C", dir, tc.args[0], "--dry-run"}, tc.args[1:]...)...)
+		if code != 0 || out != tc.files {
+			t.Fatalf("%v --dry-run: exit %d:\n%s%s", tc.args, code, out, errOut)
+		}
+		code, out, errOut = runOrigo(t, append([]string{"-C", dir}, tc.args...)...)
+		if code != 0 || !strings.HasPrefix(out, tc.files) || !strings.Contains(out, tc.next) {
+			t.Fatalf("%v: exit %d:\n%s%s", tc.args, code, out, errOut)
+		}
+		if code, _, errOut := runOrigo(t, append([]string{"-C", dir}, tc.args...)...); code != 1 || !strings.Contains(errOut, "already") {
+			t.Fatalf("%v again: exit %d %s", tc.args, code, errOut)
+		}
+	}
+	if code, _, errOut := runOrigo(t, "-C", dir, "make:job"); code != 2 || !strings.Contains(errOut, "usage: origo make:job") {
+		t.Fatalf("no argument: exit %d %s", code, errOut)
+	}
+}
