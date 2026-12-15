@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/check"
@@ -30,8 +29,10 @@ func modelShowCmd(ctx context.Context, dir string, args []string, e env) int {
 	fs.SetOutput(e.stderr)
 	asJSON := fs.Bool("json", false, "print JSON")
 	fs.Usage = func() {
-		_, _ = io.WriteString(e.stderr, modelShowUsage)
-		fs.PrintDefaults()
+		writeUsage(e.stderr, modelShowUsage, fs)
+	}
+	if probed(fs, e) {
+		return 0
 	}
 	pos, code := parseFlags(fs, args)
 	if code >= 0 {
@@ -94,7 +95,7 @@ func writeModelList(w io.Writer, models []check.Model) {
 		_, _ = fmt.Fprintln(w, "no models")
 		return
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTable(w)
 	_, _ = fmt.Fprintln(tw, "MODEL\tTABLE\tCOLUMNS\tRELATIONS\tAT")
 	for _, m := range models {
 		table := tableOf(m)
@@ -125,7 +126,7 @@ func writeModel(w io.Writer, m check.Model) {
 		}
 	}
 	_, _ = fmt.Fprintf(w, "table  %s\n\n", tableOf(m))
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTable(w)
 	_, _ = fmt.Fprintln(tw, "COLUMN\tFIELD\tTYPE\tATTRIBUTES")
 	for _, c := range m.Columns {
 		var attrs []string
@@ -142,7 +143,7 @@ func writeModel(w io.Writer, m check.Model) {
 	_ = tw.Flush()
 	if len(m.Relations) > 0 {
 		_, _ = fmt.Fprintln(w)
-		tw = tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+		tw = newTable(w)
 		_, _ = fmt.Fprintln(tw, "RELATION\tKIND\tMODEL\tKEYS")
 		for _, r := range m.Relations {
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Name, r.Kind, r.Model, relationKeys(r))

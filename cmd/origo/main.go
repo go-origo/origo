@@ -25,6 +25,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -60,6 +61,19 @@ type env struct {
 	clock func() time.Time
 	// dev replaces what origo dev watches and runs, when set.
 	dev *devHooks
+	// probe, when set, receives a command's flags once it defines them, and the
+	// command returns without parsing: completion reads the flags this way.
+	probe func(*flag.FlagSet)
+}
+
+// probed hands set to e.probe, if completion asks for it, and reports whether
+// the command must return.
+func probed(set *flag.FlagSet, e env) bool {
+	if e.probe == nil {
+		return false
+	}
+	e.probe(set)
+	return true
 }
 
 func (e env) now() time.Time {
@@ -116,9 +130,37 @@ Commands of origo itself:
                  go vet, plus the app's manifest with --app (see "origo check -h")
   diff           compare the app's contract with a saved manifest:dump, failing
                  on breaking changes (see "origo diff -h")
+  completion     print the shell completion script: bash, zsh, fish or
+                 powershell (see "origo completion -h")
   version        print the version of origo
   help           show this help
 `
+
+// ownCommands are the commands origo runs itself, but completion, version and
+// help.
+var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []string, e env) int{
+	"check": checkCmd,
+	"diff":  diffCmd,
+	"dev":   devCmd,
+	"new":   func(_ context.Context, dir, _ string, args []string, e env) int { return newCmd(dir, args, e) },
+	"make:command": func(_ context.Context, dir, _ string, args []string, e env) int {
+		return makeCommandCmd(dir, args, e)
+	},
+	"make:migration": func(_ context.Context, dir, _ string, args []string, e env) int {
+		return makeMigrationCmd(dir, args, e)
+	},
+	"make:model": func(_ context.Context, dir, _ string, args []string, e env) int { return makeModelCmd(dir, args, e) },
+	"make:event": func(_ context.Context, dir, _ string, args []string, e env) int { return makeEventCmd(dir, args, e) },
+	"make:middleware": func(_ context.Context, dir, _ string, args []string, e env) int {
+		return makeMiddlewareCmd(dir, args, e)
+	},
+	"make:job":      func(_ context.Context, dir, _ string, args []string, e env) int { return makeJobCmd(dir, args, e) },
+	"make:resource": func(_ context.Context, dir, _ string, args []string, e env) int { return makeResourceCmd(dir, args, e) },
+	"make:module":   func(_ context.Context, dir, _ string, args []string, e env) int { return makeModuleCmd(dir, args, e) },
+	"model:show": func(ctx context.Context, dir, _ string, args []string, e env) int {
+		return modelShowCmd(ctx, dir, args, e)
+	},
+}
 
 // generators are the make: commands, for suggestions.
 var generators = []string{"make:command", "make:event", "make:job", "make:middleware", "make:migration", "make:model", "make:module", "make:resource"}
@@ -165,14 +207,14 @@ func run(ctx context.Context, args []string, e env) int {
 	dir, pkg := ".", "."
 	forward := false
 	for len(args) > 0 && !forward && strings.HasPrefix(args[0], "-") {
-		flag, value, hasValue := strings.Cut(args[0], "=")
-		switch flag {
+		name, value, hasValue := strings.Cut(args[0], "=")
+		switch name {
 		case "--":
 			forward = true
 			args = args[1:]
 			continue
 		case "-h", "-help", "--help":
-			_, _ = io.WriteString(e.stdout, usage)
+			writeMainUsage(e.stdout)
 			return 0
 		case "-C", "--C", "-p", "--p":
 		default:
@@ -180,55 +222,35 @@ func run(ctx context.Context, args []string, e env) int {
 		}
 		if !hasValue {
 			if len(args) < 2 {
-				return fail(e, "flag %s needs a value", flag)
+				return fail(e, "flag %s needs a value", name)
 			}
 			value, args = args[1], args[1:]
 		}
 		args = args[1:]
-		if strings.TrimLeft(flag, "-") == "C" {
+		if strings.TrimLeft(name, "-") == "C" {
 			dir = value
 		} else {
 			pkg = value
 		}
 		if strings.HasPrefix(value, "-") {
-			return fail(e, "%s %q: a directory or package cannot start with '-'", flag, value)
+			return fail(e, "%s %q: a directory or package cannot start with '-'", name, value)
 		}
 	}
 	if len(args) == 0 && !forward {
-		_, _ = io.WriteString(e.stdout, usage)
+		writeMainUsage(e.stdout)
 		return 0
 	}
 	if !forward && len(args) > 0 {
 		switch cmd := args[0]; {
 		case cmd == "help":
-			_, _ = io.WriteString(e.stdout, usage)
+			writeMainUsage(e.stdout)
 			return 0
-		case cmd == "check":
-			return checkCmd(ctx, dir, pkg, args[1:], e)
-		case cmd == "diff":
-			return diffCmd(ctx, dir, pkg, args[1:], e)
-		case cmd == "dev":
-			return devCmd(ctx, dir, pkg, args[1:], e)
-		case cmd == "new":
-			return newCmd(dir, args[1:], e)
-		case cmd == "make:command":
-			return makeCommandCmd(dir, args[1:], e)
-		case cmd == "make:migration":
-			return makeMigrationCmd(dir, args[1:], e)
-		case cmd == "make:model":
-			return makeModelCmd(dir, args[1:], e)
-		case cmd == "make:event":
-			return makeEventCmd(dir, args[1:], e)
-		case cmd == "make:middleware":
-			return makeMiddlewareCmd(dir, args[1:], e)
-		case cmd == "make:job":
-			return makeJobCmd(dir, args[1:], e)
-		case cmd == "make:resource":
-			return makeResourceCmd(dir, args[1:], e)
-		case cmd == "make:module":
-			return makeModuleCmd(dir, args[1:], e)
-		case cmd == "model:show":
-			return modelShowCmd(ctx, dir, args[1:], e)
+		case cmd == "completion":
+			return completionCmd(args[1:], e)
+		case cmd == "__complete":
+			return completeCmd(ctx, dir, args[1:], e)
+		case ownCommands[cmd] != nil:
+			return ownCommands[cmd](ctx, dir, pkg, args[1:], e)
 		case cmd == "version":
 			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
 			return 0

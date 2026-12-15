@@ -5,7 +5,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -35,8 +34,10 @@ func newCmd(dir string, args []string, e env) int {
 	replace := set.String("replace", "", "point go.mod at the origo checkout in this directory")
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, newUsage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, newUsage, set)
+	}
+	if probed(set, e) {
+		return 0
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
@@ -72,18 +73,19 @@ func newCmd(dir string, args []string, e env) int {
 		return failNew(e, err)
 	}
 	if *dryRun {
-		plan.Print(e.stdout)
+		printPlan(e.stdout, plan)
 		return 0
 	}
 	if err := plan.Write(target); err != nil {
 		return failNew(e, err)
 	}
-	plan.Print(e.stdout)
+	printPlan(e.stdout, plan)
 	next := plan.Next
 	if here, err := filepath.Abs(dir); err != nil || here != target {
 		next = "cd " + rest[0] + "\n" + next
 	}
-	_, _ = fmt.Fprintf(e.stdout, "\nNext:\n%s", indent(next))
+	s := styleFor(e.stdout)
+	_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(next)))
 	return 0
 }
 

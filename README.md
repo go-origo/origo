@@ -45,27 +45,51 @@ Origo takes its name from the Latin *origo*, meaning "origin" or "source". A com
 
 ## Installation
 
-Requires Go 1.27 or later.
+Requires Go 1.27 or later. Start with the `origo` command, which creates apps, runs them while you edit them, generates code and checks it:
 
 ```sh
-go get github.com/go-origo/origo
-```
-
-Optional modules and tools:
-
-```sh
-# Unary gRPC channel (separate module so grpc-go stays out of the root go.mod)
-go get github.com/go-origo/origo/grpc
-
-# Developer command: origo new, origo check, and the app's commands (origo route:list, ...)
 go install github.com/go-origo/origo/cmd/origo@latest
 ```
 
-`origo new myapp --with=http,cli,mcp` creates an app laid out like [`examples/todoapp`](examples/todoapp): `main.go`, `bootstrap`, `config`, `routes`, an example command with its parity test, `go.mod`, `.env.example`, a Justfile and a README. It never overwrites a file, and `--dry-run` lists what it would create. The other channels are `ws`, `cron`, `grpc` and `db` (PostgreSQL and migrations). Inside the app, `origo make:command todos.Complete` writes `todos/complete.go` with its parity test and prints the line to add to `routes.Register`; `origo make:model Post --migration --factory` and `origo make:migration add_title_to_posts_table` do the same for the database, `origo make:event todos.Completed`, `make:middleware auth.RequireAdmin`, `make:job todos.PurgeExpired --schedule "0 3 * * *"` and `make:module payments` write an event, middleware, a scheduled job or an `origo.Register` module with its test, and `origo make:resource Post --channels=http,cli` writes the model, its migration and factory and CRUD commands with a test against the database, and `origo model:show Post` prints the table, columns, relationships with their keys and hooks the runtime will map, from the source, without a database. `origo dev` rebuilds and restarts the app on every change the system reports (`--poll` for Docker volumes or NFS, `--watch-ext=svg` watches more files, `--exclude=web/dist` fewer), keeps the running app when the build fails, and runs the analyzer in the background. `origo openapi:dump -o openapi.json --ts web/api.d.ts` exports the OpenAPI document and its TypeScript types (`openapi-typescript` through `bunx`, `pnpm dlx` or `npx`, whichever is installed), `origo proto:dump -o proto` the gRPC `.proto` files. Before a deploy, `origo check --deploy --env-file prod.env` reports what the configuration lacks for production (missing variables, `APP_ENV`, the docs UI, loopback-only hosts, disabled timeouts, a database URL without TLS, ...) without printing a value. `origo command:call posts.Create --json '{"title":"Example"}'` runs one command through the Call pipeline and prints its result (`--yes` confirms a command that asks to; the Call view has no header, cookie or flag, so a command behind authentication read from one fails as from a Go `Call`). `origo event:list` and `origo schedule:list` show the events and the cron jobs with their next run (`event:list --dispatches` adds where the source dispatches each event, and the events dispatched that nothing declares), and `origo schedule:run todos.Service.PurgeExpired` runs one job now. In CI, `origo diff --against api.json` compares the app's contract with a committed `origo manifest:dump -o api.json` and fails on breaking changes: a removed binding, a newly required input, a removed field. It names the changes it cannot classify, such as a changed type, and ignores source positions, ordering and renamed functions.
+`origo new` writes a `go.mod` that requires the framework. To add it to an existing module instead:
+
+```sh
+go get github.com/go-origo/origo
+
+# Unary gRPC channel (separate module so grpc-go stays out of the root go.mod)
+go get github.com/go-origo/origo/grpc
+```
 
 ## Quickstart
 
-Save this as `main.go`. The `json:"name"` tag names the HTTP body field, CLI flag, and MCP argument.
+```sh
+origo new hello && cd hello
+go mod tidy
+origo dev                  # serve on http://127.0.0.1:8080, restarting on every save
+```
+
+From a second terminal, the example command answers on every channel:
+
+```sh
+curl -fsS http://127.0.0.1:8080/hello -H 'Content-Type: application/json' -d '{"name":"Ada"}'
+origo hello --name Ada     # origo builds the app and runs its command
+origo route:list           # every command and its bindings
+```
+
+Add the next command with its test, then paste the line it prints into `routes/routes.go`; `origo dev` picks it up on save:
+
+```sh
+origo make:command --summary "says goodbye" hello.Farewell
+origo check                # find mistakes without running the app
+```
+
+### The origo command
+
+`origo new myapp --with=http,cli,mcp` creates an app laid out like [`examples/todoapp`](examples/todoapp): `main.go`, `bootstrap`, `config`, `routes`, an example command with its parity test, `go.mod`, `.env.example`, a Justfile and a README. It never overwrites a file, and `--dry-run` lists what it would create. The other channels are `ws`, `cron`, `grpc` and `db` (PostgreSQL and migrations). Inside the app, `origo make:command todos.Complete` writes `todos/complete.go` with its parity test and prints the line to add to `routes.Register`; `origo make:model Post --migration --factory` and `origo make:migration add_title_to_posts_table` do the same for the database, `origo make:event todos.Completed`, `make:middleware auth.RequireAdmin`, `make:job todos.PurgeExpired --schedule "0 3 * * *"` and `make:module payments` write an event, middleware, a scheduled job or an `origo.Register` module with its test, and `origo make:resource Post --channels=http,cli` writes the model, its migration and factory and CRUD commands with a test against the database, and `origo model:show Post` prints the table, columns, relationships with their keys and hooks the runtime will map, from the source, without a database. `origo dev` rebuilds and restarts the app on every change the system reports (`--poll` for Docker volumes or NFS, `--watch-ext=svg` watches more files, `--exclude=web/dist` fewer), keeps the running app when the build fails, and runs the analyzer in the background. `origo openapi:dump -o openapi.json --ts web/api.d.ts` exports the OpenAPI document and its TypeScript types (`openapi-typescript` through `bunx`, `pnpm dlx` or `npx`, whichever is installed), `origo proto:dump -o proto` the gRPC `.proto` files. Before a deploy, `origo check --deploy --env-file prod.env` reports what the configuration lacks for production (missing variables, `APP_ENV`, the docs UI, loopback-only hosts, disabled timeouts, a database URL without TLS, ...) without printing a value. `origo command:call posts.Create --json '{"title":"Example"}'` runs one command through the Call pipeline and prints its result (`--yes` confirms a command that asks to; the Call view has no header, cookie or flag, so a command behind authentication read from one fails as from a Go `Call`). `origo event:list` and `origo schedule:list` show the events and the cron jobs with their next run (`event:list --dispatches` adds where the source dispatches each event, and the events dispatched that nothing declares), and `origo schedule:run todos.Service.PurgeExpired` runs one job now. In CI, `origo diff --against api.json` compares the app's contract with a committed `origo manifest:dump -o api.json` and fails on breaking changes: a removed binding, a newly required input, a removed field. It names the changes it cannot classify, such as a changed type, and ignores source positions, ordering and renamed functions. `origo completion bash|zsh|fish|powershell` prints the script that completes origo's commands, their flags and the values of those flags, such as the channels of `--with` or the packages of `make:command` (`origo completion -h` says where to load it).
+
+### Without the origo command
+
+An app is a plain Go program, and `origo` only needs its main package. Save this as `main.go` in a module that requires `github.com/go-origo/origo`. The `json:"name"` tag names the HTTP body field, CLI flag, and MCP argument.
 
 ```go
 package main
@@ -108,16 +132,16 @@ func main() {
 }
 ```
 
-Start HTTP with `go run .` in one terminal and run `curl` in another. CLI and MCP run separately.
+Start HTTP with `origo dev` (or `go run .`) in one terminal and run `curl` in another. CLI and MCP run separately.
 
 ```sh
 curl -fsS http://localhost:8080/greet -H 'Content-Type: application/json' -d '{"name":"Ada"}'
 curl -fsS http://localhost:8080/openapi.json
 
-go run . greet --name Ada
+origo greet --name Ada     # or: go run . greet --name Ada
 
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"greet","arguments":{"name":"Ada"}}}' \
-  | go run . mcp
+  | origo mcp
 ```
 
 `origo.Run` creates the app from `Options`, calls `Routes`, builds it, and runs one command when there are arguments or every server until SIGINT/SIGTERM. On failure it prints the error and exits with `core.ExitCode`. When you need the built `*App` back without starting it — for tests (`httptest`, `app.Exec`, `Call`), `defer` cleanup in `main`, or mounting `web.Handler(app)` in an existing server — call `origo.New(opts)` instead.
