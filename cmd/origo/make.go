@@ -13,8 +13,9 @@ const makeCommandUsage = `usage: origo make:command [flags] <package>.<Name>
 make:command writes a command and its parity test in the package directory,
 relative to the module root (todos.Complete writes todos/complete.go and
 todos/complete_test.go), then prints the line that registers it in
-routes.Register. It never overwrites a file, nor reuses a name the package
-declares.
+routes.Register; --register adds that line, and the import, to
+routes/routes.go instead. It never overwrites a file, nor reuses a name the
+package declares.
 
 Flags:
 `
@@ -25,6 +26,7 @@ func makeCommandCmd(dir string, args []string, e env) int {
 	with := set.String("with", strings.Join(scaffold.DefaultChannels, ","), "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ","))
 	summary := set.String("summary", "", `what it does, completing "<Name> ...", such as "marks a todo as done"`)
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
+	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
 	set.Usage = func() {
 		writeUsage(e.stderr, makeCommandUsage, set)
 	}
@@ -47,12 +49,20 @@ func makeCommandCmd(dir string, args []string, e env) int {
 	if err != nil {
 		return failMake(e, "make:command", err)
 	}
-	return writePlan(e, "make:command", plan, m.Root, *dryRun)
+	return writePlan(e, "make:command", plan, m.Root, *dryRun, *register)
 }
 
 // writePlan writes plan under root, or only lists it with dryRun, then prints
-// what comes next.
-func writePlan(e env, cmd string, plan *scaffold.Plan, root string, dryRun bool) int {
+// what comes next. With register it also adds the registrations to the app's
+// files, and prints only what remains to do.
+func writePlan(e env, cmd string, plan *scaffold.Plan, root string, dryRun, register bool) int {
+	next := plan.Next
+	if register {
+		if err := plan.Register(root); err != nil {
+			return failMake(e, cmd, err)
+		}
+		next = plan.After
+	}
 	if dryRun {
 		if err := plan.Check(root); err != nil {
 			return failMake(e, cmd, err)
@@ -64,8 +74,8 @@ func writePlan(e env, cmd string, plan *scaffold.Plan, root string, dryRun bool)
 		return failMake(e, cmd, err)
 	}
 	printPlan(e.stdout, plan)
-	if plan.Next != "" {
-		_, _ = fmt.Fprintf(e.stdout, "\n%s", styleFor(e.stdout).next(plan.Next))
+	if next != "" {
+		_, _ = fmt.Fprintf(e.stdout, "\n%s", styleFor(e.stdout).next(next))
 	}
 	return 0
 }
@@ -79,7 +89,8 @@ const makeMigrationUsage = `usage: origo make:migration [flags] <name>
 
 make:migration writes a migration named after the current UTC time and name,
 such as database/migrations/2026_12_14_101500_create_posts_table.go, then prints
-the entry to add to migrations.All. create_<table>_table creates the table,
+the entry to add to migrations.All, which --register adds instead.
+create_<table>_table creates the table,
 add_<...>_to_<table>_table changes it; --create and --table name the table
 for any other name.
 
@@ -93,6 +104,7 @@ func makeMigrationCmd(dir string, args []string, e env) int {
 	create := set.String("create", "", "the table the migration creates")
 	table := set.String("table", "", "the table the migration changes")
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
+	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
 	set.Usage = func() {
 		writeUsage(e.stderr, makeMigrationUsage, set)
 	}
@@ -115,7 +127,7 @@ func makeMigrationCmd(dir string, args []string, e env) int {
 	if err != nil {
 		return failMake(e, "make:migration", err)
 	}
-	return writePlan(e, "make:migration", plan, m.Root, *dryRun)
+	return writePlan(e, "make:migration", plan, m.Root, *dryRun, *register)
 }
 
 const makeModelUsage = `usage: origo make:model [flags] <Name>
@@ -123,7 +135,8 @@ const makeModelUsage = `usage: origo make:model [flags] <Name>
 make:model writes a model, such as models/post.go for Post, with an ID and
 timestamps, then prints the line that lists it in db.Config.Models. With
 --migration it also writes the migration that creates its table, and with
---factory its factory; a collision in any file writes none.
+--factory its factory; a collision in any file writes none. --register adds
+the printed lines to c.Models in bootstrap and to migrations.All instead.
 
 Flags:
 `
@@ -137,6 +150,7 @@ func makeModelCmd(dir string, args []string, e env) int {
 	withFactory := set.Bool("factory", false, "also write its factory")
 	factoryDir := set.String("factory-dir", "database/factories", "the factories package")
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
+	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
 	set.Usage = func() {
 		writeUsage(e.stderr, makeModelUsage, set)
 	}
@@ -162,7 +176,7 @@ func makeModelCmd(dir string, args []string, e env) int {
 	if err != nil {
 		return failMake(e, "make:model", err)
 	}
-	return writePlan(e, "make:model", plan, m.Root, *dryRun)
+	return writePlan(e, "make:model", plan, m.Root, *dryRun, *register)
 }
 
 // makeRefCmd runs a generator that takes one <package>.<Name> argument.
@@ -193,7 +207,7 @@ func makeRefCmd(dir string, args []string, e env, name, usage string, flags func
 	if err != nil {
 		return failMake(e, name, err)
 	}
-	return writePlan(e, name, p, m.Root, *dryRun)
+	return writePlan(e, name, p, m.Root, *dryRun, false)
 }
 
 const makeEventUsage = `usage: origo make:event [flags] <package>.<Name>
@@ -281,8 +295,10 @@ make:resource writes the model Name with its migration and factory (as
 --with asks), and a package of commands that create, read, list, change and
 delete its records (Post writes posts/posts.go), with a test that runs them
 against DATABASE_URL in a schema of its own. It then prints their
-registration, bound only to the channels --channels selects. It works in an
-app that "origo new --with=db" created, and never overwrites a file.
+registration, bound only to the channels --channels selects; --register adds
+it, with the model and the migration, to routes, bootstrap and migrations.All
+instead. It works in an app that "origo new --with=db" created, and never
+overwrites a file.
 
 Flags:
 `
@@ -293,6 +309,7 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	with := set.String("with", strings.Join(scaffold.ResourceParts, ","), "what to generate besides the commands, some of "+strings.Join(scaffold.ResourceParts, ",")+"; without model, models.<Name> must exist")
 	channels := set.String("channels", "", "the channels the printed registration binds, some of "+strings.Join(scaffold.ResourceChannels, ","))
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
+	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
 	set.Usage = func() {
 		writeUsage(e.stderr, makeResourceUsage, set)
 	}
@@ -319,5 +336,5 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	if err != nil {
 		return failMake(e, "make:resource", err)
 	}
-	return writePlan(e, "make:resource", p, m.Root, *dryRun)
+	return writePlan(e, "make:resource", p, m.Root, *dryRun, *register)
 }

@@ -1,4 +1,6 @@
-package {{.Package}}
+{{if .NewPackage}}// Package {{.Package}} holds the database models of the app, one struct a
+// table.
+{{end}}package {{.Package}}
 
 import "time"
 

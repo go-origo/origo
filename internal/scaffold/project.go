@@ -186,6 +186,7 @@ func NewProject(p Project) (*Plan, error) {
 			return nil, err
 		}
 	}
+	d.Hello.NewPackage = true
 	if err := d.Hello.commandFiles(plan, "hello"); err != nil {
 		return nil, err
 	}

@@ -272,6 +272,10 @@ func printPlan(w io.Writer, plan *scaffold.Plan) {
 	var b strings.Builder
 	plan.Print(&b)
 	for line := range strings.Lines(b.String()) {
+		if strings.HasPrefix(line, " ") { // an entry an update inserts
+			_, _ = fmt.Fprint(w, s.paint(s.command, term.Sanitize(strings.TrimSuffix(line, "\n")))+"\n")
+			continue
+		}
 		verb, path, _ := strings.Cut(strings.TrimSuffix(line, "\n"), " ")
 		_, _ = fmt.Fprintf(w, "%s %s\n", s.bold(s.ok, verb), term.Sanitize(path))
 	}
