@@ -93,6 +93,31 @@ func TestNewResourceRejects(t *testing.T) {
 	}
 }
 
+// TestNewResourceArticle writes "an" before a name with a vowel, in the
+// comments and the printed summaries.
+func TestNewResourceArticle(t *testing.T) {
+	t.Parallel()
+	_, m := dbProject(t)
+	for name, want := range map[string]string{"Article": "an article", "Item": "an item", "Post": "a post", "User": "a user"} {
+		p, err := NewResource(m, MakeResource{Name: name, Channels: []string{"http"}, Now: resourceNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(p.Next, `Summary: "Creates `+want+`"`) {
+			t.Errorf("%s registration:\n%s", name, p.Next)
+		}
+		var src string
+		for _, f := range p.Files {
+			if f.Path == strings.ToLower(name)+"s/"+strings.ToLower(name)+"s.go" {
+				src = string(f.Body)
+			}
+		}
+		if !strings.Contains(src, "// Create creates "+want+".") {
+			t.Errorf("%s commands lack %q:\n%s", name, "Create creates "+want, src)
+		}
+	}
+}
+
 // TestNewResourceBuilds generates a resource in a new db app, registers it
 // as printed and runs its test, against ORIGO_TEST_POSTGRES_DSN when set.
 func TestNewResourceBuilds(t *testing.T) {

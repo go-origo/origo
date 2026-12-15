@@ -71,6 +71,16 @@ import (
 
 var _ = model.Query[models.Post]
 var _ = model.Of[models.User]
+`, "posts/posts.go": `package posts
+
+import "github.com/go-origo/origo/core"
+
+// patch is what model.Patch writes, not a model.
+type patch struct {
+	Title core.Sometimes[string] ` + "`db:\"title\"`" + `
+}
+
+var _ = patch{}
 `})
 	ms, err := Models(context.Background(), dir, "./...")
 	if err != nil {
