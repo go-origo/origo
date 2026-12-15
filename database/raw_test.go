@@ -180,3 +180,26 @@ func TestClosedApp(t *testing.T) {
 		t.Fatalf("after Close = %v", err)
 	}
 }
+
+func TestEnvCheckReportsWhatStartRejects(t *testing.T) {
+	connects := 0
+	drv := fakeDriver(&recorder{})
+	connect := drv.Connect
+	drv.Connect = func(url string) (driver.Connector, error) {
+		connects++
+		return connect(url)
+	}
+	var out, errOut strings.Builder
+	_, code := origo.Builtin[core.App](origo.Options[core.App]{
+		Env: origo.NewEnv(map[string]string{"DATABASE_URL": "fake://u:hunter2@h/d", "DATABASE_MAX_CONNECTIONS": "0"}),
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[db.Config](cfg).Drivers = []db.Driver{drv}
+		},
+	}, []string{"env:check", "--example="}, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "origo: database: MaxConnections must be at least 1") {
+		t.Fatalf("exit %d: %s%s", code, &out, &errOut)
+	}
+	if connects != 0 || strings.Contains(out.String(), "hunter2") {
+		t.Fatalf("env:check connected %d times or leaked the URL: %s", connects, &out)
+	}
+}

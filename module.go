@@ -46,8 +46,13 @@ type Module[C, T any] struct {
 	Default C
 	// Env reads the module's variables; names are relative to the module prefix. It may be nil.
 	Env func(cfg *C, env *Env)
-	// Start validates the final configuration and returns the state commands use.
-	// When it fails, it releases whatever it acquired itself.
+	// Validate checks the final configuration without side effects: no
+	// connection, file or goroutine. New and Run call it for every module before
+	// any Start, and env:check and deploy:check report its errors without
+	// starting anything. Its errors must never quote a value. It may be nil.
+	Validate func(cfg C) error
+	// Start returns the state commands use from the final configuration, which
+	// Validate accepted. When it fails, it releases whatever it acquired itself.
 	Start func(cfg C) (T, error)
 	// Stop releases the state Start returned. It may be nil. It runs once per app,
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
@@ -104,6 +109,13 @@ func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
 	}
 }
 
+func (r *Registered[C, T]) validate(cfg any) error {
+	if r.m.Validate == nil {
+		return nil
+	}
+	return r.m.Validate(*cfg.(*C))
+}
+
 func (r *Registered[C, T]) deploy(cfg any) []string {
 	if r.m.Deploy == nil {
 		return nil
@@ -126,6 +138,7 @@ type module interface {
 	defaults(env *Env) any
 	start(cfg any) (any, error)
 	stopper(state any) func(context.Context) error
+	validate(cfg any) error
 	deploy(cfg any) []string
 }
 
@@ -202,6 +215,19 @@ func readModules(cfg *Config, env *Env) {
 	for _, m := range mods {
 		cfg.sections[m.config()] = m.defaults(env)
 	}
+}
+
+// validateModules runs every module's Validate on its final configuration.
+func validateModules(cfg *Config) error {
+	var errs []error
+	for _, m := range registered() {
+		if c, ok := cfg.sections[m.config()]; ok {
+			if err := m.validate(c); err != nil {
+				errs = append(errs, fmt.Errorf("origo: %s: %w", m.name(), err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // unreadModuleVars fails for each variable of the .env file that carries a

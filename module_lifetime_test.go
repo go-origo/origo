@@ -43,6 +43,8 @@ type lifeConfig struct {
 	PanicStop  bool
 	// DeployMessage is what the module's Deploy reports, if anything.
 	DeployMessage string
+	// Invalid is the error the module's Validate returns, if anything.
+	Invalid string
 }
 
 type lifeState struct {
@@ -57,6 +59,12 @@ type lifeBConfig struct{ lifeConfig }
 func lifeModule[C any](name string, get func(C) lifeConfig) *Registered[C, *lifeState] {
 	return Register(Module[C, *lifeState]{
 		Name: name,
+		Validate: func(c C) error {
+			if m := get(c).Invalid; m != "" {
+				return errors.New(m)
+			}
+			return nil
+		},
 		Start: func(c C) (*lifeState, error) {
 			cfg := get(c)
 			if cfg.FailStart {
@@ -282,5 +290,32 @@ func TestModuleStopPanicKeepsStartError(t *testing.T) { // M7
 	_, err := New(lifeOptions(log, func(a, b *lifeConfig) { a.PanicStop, b.FailStart = true, true }))
 	if err == nil || !strings.Contains(err.Error(), "start failed") || !strings.Contains(err.Error(), "stop panicked") {
 		t.Fatalf("New = %v", err)
+	}
+}
+
+func TestModuleValidateBeforeAnyStart(t *testing.T) {
+	log := &lifeLog{}
+	_, err := New(lifeOptions(log, func(_, b *lifeConfig) { b.Invalid = "Size must be positive" }))
+	if err == nil || !strings.Contains(err.Error(), "origo: lifeb: Size must be positive") {
+		t.Fatalf("New = %v, want lifeb's Validate error", err)
+	}
+	if got := log.get(); len(got) != 0 {
+		t.Fatalf("calls = %v, want none: no Start once a Validate fails", got)
+	}
+}
+
+func TestEnvAndDeployCheckReportValidate(t *testing.T) {
+	for _, cmd := range []string{"env:check", "deploy:check"} {
+		t.Run(cmd, func(t *testing.T) {
+			log := &lifeLog{}
+			o := lifeOptions(log, func(a, _ *lifeConfig) { a.Invalid = "Size must be positive" })
+			_, code, out, errOut := runBuiltin(t, o, cmd, "--json")
+			if code != 1 || !strings.Contains(out, "origo: lifea: Size must be positive") {
+				t.Fatalf("exit %d: %s%s", code, out, errOut)
+			}
+			if got := log.get(); len(got) != 0 {
+				t.Fatalf("%s called %v", cmd, got)
+			}
+		})
 	}
 }

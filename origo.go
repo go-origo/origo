@@ -296,7 +296,7 @@ func Run[S any, P interface {
 }
 
 // configure resolves the environment overrides, the modules' configuration and
-// Configure, without starting anything. It returns the Env it read, whose lookups
+// Configure, and validates the modules' configuration, without starting anything. It returns the Env it read, whose lookups
 // env:check reports, with every error at once.
 func configure[S any](o Options[S]) (Config, *Env, error) {
 	var env *Env
@@ -312,7 +312,8 @@ func configure[S any](o Options[S]) (Config, *Env, error) {
 	if o.Configure != nil {
 		o.Configure(&cfg, env)
 	}
-	return cfg, env, errors.Join(env.Err(), errors.Join(cfg.errs...), unreadModuleVars(prefixed))
+	err := errors.Join(env.Err(), errors.Join(cfg.errs...), unreadModuleVars(prefixed), validateModules(&cfg))
+	return cfg, env, err
 }
 
 // build resolves environment overrides, starts the modules, creates the app and
