@@ -99,10 +99,12 @@ Point `DATABASE_URL` at your disposable database. Check the target before confir
 
 ```sh
 export DATABASE_URL='postgres://localhost:5432/origo_demo'
-go run . migrate:status
-go run . migrate --seed
-go run . posts
+origo migrate:status
+origo migrate --seed
+origo posts
 ```
+
+[`origo`](../cmd/origo) builds the app and runs its command; `go run . migrate:status` does the same without it.
 
 The last command prints `{"items":["First post"]}` with indentation. Running the seed again reuses the row by its unique title. Migrations run explicitly. Once applied, keep their names and bodies unchanged and add a new migration for the next change.
 
