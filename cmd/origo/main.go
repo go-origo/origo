@@ -87,6 +87,9 @@ Commands every app has:
   about          show the app, Go and origo versions, channels and modules
   env:check      check the environment the configuration reads
   event:list     list the events, who may subscribe and who listens
+  openapi:dump   write the HTTP OpenAPI document (-o file); with --ts file origo
+                 also writes its TypeScript types through bunx openapi-typescript
+  proto:dump     write the gRPC .proto files (-o dir)
   schedule:list  list the cron jobs and their next run
   schedule:run   run one cron job now, with the modules started
 
@@ -172,6 +175,10 @@ func run(ctx context.Context, args []string, e env) int {
 			return 0
 		case reserved(cmd):
 			return fail(e, "%s is not available yet", cmd)
+		case cmd == "openapi:dump":
+			if code, ok := openapiTS(ctx, dir, pkg, args[1:], e); ok {
+				return code
+			}
 		}
 	}
 	bin, cleanup, err := e.build(ctx, dir, pkg, e.stderr)

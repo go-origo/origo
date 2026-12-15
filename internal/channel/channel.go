@@ -64,6 +64,13 @@ type Request struct {
 	Confirm func(prompt string) error
 }
 
+// FileExporter is optionally implemented by channels (such as grpc) that describe
+// the app in files of their own format. The proto:dump built-in writes them,
+// named by their relative, slash-separated paths.
+type FileExporter interface {
+	ExportFiles(Key) (map[string][]byte, error)
+}
+
 // HTTPMounter is optionally implemented by channels (such as mcp) that can
 // mount an http.Handler directly onto the web server's mux.
 type HTTPMounter interface {

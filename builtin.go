@@ -22,7 +22,7 @@ import (
 
 // builtins are the commands every app answers before its own, even without a CLI
 // channel. A CLI command whose first word is one of them fails New and Run.
-var builtins = []string{"about", "env:check", "event:list", "manifest:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
+var builtins = []string{"about", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
 
 // Builtin answers the inspection commands every app has, for a main that calls New
 // instead of Run:
@@ -40,12 +40,19 @@ var builtins = []string{"about", "env:check", "event:list", "manifest:dump", "ro
 //	about         [--json]
 //	env:check     [--example=.env.example] [--json]
 //	event:list    [--json]
+//	openapi:dump  [-o file]
+//	proto:dump    [-o dir] [--force]
 //	schedule:list [--json]
 //	schedule:run  <job>
 //
 // Inspecting runs project code: like New it reads the environment, runs Configure,
 // starts the registered modules, registers the routes and runs the OnBuild hooks. It
 // never serves a request, and it stops the modules before it returns.
+//
+// openapi:dump writes the HTTP channel's OpenAPI document. proto:dump writes the
+// proto3 files of the gRPC channel (or of any channel that exports files): the
+// only one to stdout, or every one under -o, never overwriting one without
+// --force.
 //
 // schedule:list shows the cron jobs with their next run; an @every job has none
 // until the scheduler starts. schedule:run runs one job now, through the cron
@@ -69,6 +76,10 @@ func Builtin[S any, P interface {
 	switch args[0] {
 	case "env:check":
 		err = envCheck(o, args[1:], stdout)
+	case "openapi:dump":
+		err = openapiDump[S, P](o, args[1:], stdout)
+	case "proto:dump":
+		err = protoDump[S, P](o, args[1:], stdout)
 	case "schedule:list":
 		err = scheduleList[S, P](o, args[1:], stdout)
 	case "schedule:run":
