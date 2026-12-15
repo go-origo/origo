@@ -130,3 +130,19 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("missing dir: exit %d, want 2:\n%s", code, out)
 	}
 }
+
+func TestCheckDeploy(t *testing.T) {
+	dir := checkModule(t, "package main\n\nfunc main() {}\n")
+	r := runFake(t, "", nil, "-C", dir, "check", "--no-vet", "--deploy")
+	if r.code != 1 || !strings.Contains(r.stdout, "error deploy-config: API_SECRET is missing") {
+		t.Fatalf("%+v", r)
+	}
+	r = runFake(t, "", nil, "-C", dir, "check", "--no-vet", "--deploy", "--env-file", "prod.env")
+	if r.code != 0 || !strings.Contains(r.stdout, "warning deploy-docs") {
+		t.Fatalf("--env-file: %+v", r)
+	}
+	r = runFake(t, "", nil, "-C", dir, "check", "--no-vet", "--deploy", "--env-file", "prod.env", "--strict", "--json")
+	if r.code != 1 || !strings.Contains(r.stdout, `"tags":["deploy"]`) {
+		t.Fatalf("--strict --json: %+v", r)
+	}
+}

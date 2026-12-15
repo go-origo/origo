@@ -41,6 +41,8 @@ type lifeConfig struct {
 	FailStop   error
 	PanicStart bool
 	PanicStop  bool
+	// DeployMessage is what the module's Deploy reports, if anything.
+	DeployMessage string
 }
 
 type lifeState struct {
@@ -65,6 +67,12 @@ func lifeModule[C any](name string, get func(C) lifeConfig) *Registered[C, *life
 			}
 			cfg.Log.add("start " + name)
 			return &lifeState{name: name, cfg: cfg}, nil
+		},
+		Deploy: func(c C) []string {
+			if m := get(c).DeployMessage; m != "" {
+				return []string{m}
+			}
+			return nil
 		},
 		Stop: func(_ context.Context, s *lifeState) error {
 			s.cfg.Log.add("stop " + name)

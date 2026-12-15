@@ -86,6 +86,7 @@ Commands every app has:
   manifest:dump  write the app's manifest as JSON
   about          show the app, Go and origo versions, channels and modules
   env:check      check the environment the configuration reads
+  deploy:check   report what the configuration lacks for production
   event:list     list the events, who may subscribe and who listens
   openapi:dump   write the HTTP OpenAPI document (-o file); with --ts file origo
                  also writes its TypeScript types with openapi-typescript, through

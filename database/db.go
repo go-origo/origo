@@ -121,7 +121,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.MaxLifetime = env.Duration("MAX_LIFETIME", c.MaxLifetime)
 		c.MaxIdleTime = env.Duration("MAX_IDLE_TIME", c.MaxIdleTime)
 	},
-	Start: start,
+	Start:  start,
+	Deploy: deploy,
 	Stop: func(_ context.Context, st *state) error {
 		if st.pool == nil {
 			return nil
@@ -449,6 +450,25 @@ func Ping(ctx context.Context) error {
 	}
 	if err := st.poolFor(ctx).PingContext(ctx); err != nil {
 		return st.fail(ctx, err)
+	}
+	return nil
+}
+
+// deploy reports a PostgreSQL URL that turns TLS off or leaves it optional.
+// It names the setting, never the URL, which holds the password.
+func deploy(c Config) []string {
+	u, err := url.Parse(c.URL)
+	if err != nil || c.URL == "" {
+		return nil
+	}
+	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
+		return nil
+	}
+	switch mode := u.Query().Get("sslmode"); mode {
+	case "":
+		return []string{"DATABASE_URL sets no sslmode, which defaults to prefer: connections may go unencrypted; add sslmode=require, verify-ca or verify-full"}
+	case "disable", "allow", "prefer":
+		return []string{"DATABASE_URL has sslmode=" + mode + ": connections may go unencrypted; use require, verify-ca or verify-full"}
 	}
 	return nil
 }

@@ -22,7 +22,7 @@ import (
 
 // builtins are the commands every app answers before its own, even without a CLI
 // channel. A CLI command whose first word is one of them fails New and Run.
-var builtins = []string{"about", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
+var builtins = []string{"about", "deploy:check", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
 
 // Builtin answers the inspection commands every app has, for a main that calls New
 // instead of Run:
@@ -39,6 +39,7 @@ var builtins = []string{"about", "env:check", "event:list", "manifest:dump", "op
 //	manifest:dump [-o file]
 //	about         [--json]
 //	env:check     [--example=.env.example] [--json]
+//	deploy:check  [--env-file=file] [--strict] [--json]
 //	event:list    [--json]
 //	openapi:dump  [-o file]
 //	proto:dump    [-o dir] [--force]
@@ -48,6 +49,14 @@ var builtins = []string{"about", "env:check", "event:list", "manifest:dump", "op
 // Inspecting runs project code: like New it reads the environment, runs Configure,
 // starts the registered modules, registers the routes and runs the OnBuild hooks. It
 // never serves a request, and it stops the modules before it returns.
+//
+// deploy:check stops after Configure too, and reports what the configuration
+// lacks for production, never quoting a value: errors for what env:check finds,
+// and warnings (which fail it only with --strict) for an APP_ENV other than
+// production, no APP_VERSION, variables read from .env, CLI_YES, HTTP on loopback only,
+// the docs UI, no CrossOrigin protection, disabled timeouts, MCP and WebSocket
+// that accept only loopback hosts, MCP without RequireInitialize, and each
+// module's Deploy messages.
 //
 // openapi:dump writes the HTTP channel's OpenAPI document. proto:dump writes the
 // proto3 files of the gRPC channel (or of any channel that exports files): the
@@ -76,6 +85,8 @@ func Builtin[S any, P interface {
 	switch args[0] {
 	case "env:check":
 		err = envCheck(o, args[1:], stdout)
+	case "deploy:check":
+		err = deployCheck(o, args[1:], stdout)
 	case "openapi:dump":
 		err = openapiDump[S, P](o, args[1:], stdout)
 	case "proto:dump":

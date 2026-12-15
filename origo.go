@@ -66,6 +66,10 @@ type AppConfig struct {
 	Name        string // web Title, mcp Name, cli Name
 	Version     string // web Version, mcp Version
 	Description string // web Description
+	// Env names the environment the app runs in, such as "local", "staging" or
+	// "production", from APP_ENV. origo only reads it in deploy:check, which
+	// expects "production"; an app may pass it on, as to migrate.Options.Environment.
+	Env string
 }
 
 type appConfigKey struct{}
