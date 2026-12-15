@@ -3,6 +3,7 @@ package origo
 import (
 	"cmp"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,7 +22,7 @@ import (
 
 // builtins are the commands every app answers before its own, even without a CLI
 // channel. A CLI command whose first word is one of them fails New and Run.
-var builtins = []string{"about", "env:check", "manifest:dump", "route:list", "route:show"}
+var builtins = []string{"about", "env:check", "event:list", "manifest:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
 
 // Builtin answers the inspection commands every app has, for a main that calls New
 // instead of Run:
@@ -38,10 +39,18 @@ var builtins = []string{"about", "env:check", "manifest:dump", "route:list", "ro
 //	manifest:dump [-o file]
 //	about         [--json]
 //	env:check     [--example=.env.example] [--json]
+//	event:list    [--json]
+//	schedule:list [--json]
+//	schedule:run  <job>
 //
 // Inspecting runs project code: like New it reads the environment, runs Configure,
 // starts the registered modules, registers the routes and runs the OnBuild hooks. It
-// never serves a request or runs a job, and it stops the modules before it returns.
+// never serves a request, and it stops the modules before it returns.
+//
+// schedule:list shows the cron jobs with their next run; an @every job has none
+// until the scheduler starts. schedule:run runs one job now, through the cron
+// channel as the scheduler would, with the modules started: it is the only
+// built-in that runs the app's own code, and it exits with the job's status.
 //
 // env:check stops earlier, after Configure: it starts no module, so it reports every
 // missing or invalid variable the configuration reads (with its source but never its
@@ -57,11 +66,17 @@ func Builtin[S any, P interface {
 		return false, 0
 	}
 	var err error
-	if args[0] == "env:check" {
+	switch args[0] {
+	case "env:check":
 		err = envCheck(o, args[1:], stdout)
-	} else {
+	case "schedule:list":
+		err = scheduleList[S, P](o, args[1:], stdout)
+	case "schedule:run":
+		err = scheduleRun[S, P](o, args[1:], stdout)
+	default:
 		run := map[string]func([]string, io.Writer, func() (*manifest.Manifest, error)) error{
 			"about":         about,
+			"event:list":    eventList,
 			"manifest:dump": dumpManifest,
 			"route:list":    routeList,
 			"route:show":    routeShow,
@@ -93,10 +108,23 @@ func usage(format string, args ...any) error {
 func inspect[S any, P interface {
 	*S
 	Build() error
-}](o Options[S]) (_ *manifest.Manifest, err error) {
+}](o Options[S]) (m *manifest.Manifest, err error) {
+	err = withApp[S, P](o, func(_ *S, _ *core.Built, got *manifest.Manifest) error {
+		m = got
+		return nil
+	})
+	return m, err
+}
+
+// withApp creates the app as New does, calls f with it, its built state and its
+// manifest, and stops its modules.
+func withApp[S any, P interface {
+	*S
+	Build() error
+}](o Options[S], f func(a *S, built *core.Built, m *manifest.Manifest) error) (err error) {
 	a, c, err := create[S, P](o)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
@@ -105,17 +133,17 @@ func inspect[S any, P interface {
 	}()
 	built, err := builtApp(a)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var modules []string
 	for _, m := range registered() {
 		modules = append(modules, m.name())
 	}
-	return manifest.Build(manifest.Source{
+	return f(a, built, manifest.Build(manifest.Source{
 		App:     manifest.App{Name: c.app.Name, Version: c.app.Version},
 		Modules: modules,
 		Built:   built,
-	}), nil
+	}))
 }
 
 // builtApp reaches Core.BuiltApp, which an app type hides when it declares or
@@ -318,4 +346,31 @@ func about(args []string, w io.Writer, load func() (*manifest.Manifest, error)) 
 	_, _ = fmt.Fprintf(tw, "Commands\t%d\n", info.Commands)
 	_, _ = fmt.Fprintf(tw, "Events\t%d\n", info.Events)
 	return tw.Flush()
+}
+
+func eventList(args []string, w io.Writer, load func() (*manifest.Manifest, error)) error {
+	fs := flags("event:list")
+	asJSON := fs.Bool("json", false, "print JSON")
+	pos, err := parse(fs, args, w)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usage("takes no arguments, got %q", pos[0])
+	}
+	m, err := load()
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		b, err := channel.MarshalJSON(struct {
+			Events []*manifest.Event `json:"events"`
+		}{m.Events}, json.Deterministic(true))
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(w, "%s\n", b)
+		return err
+	}
+	return manifest.WriteEvents(w, m)
 }

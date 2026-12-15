@@ -118,3 +118,37 @@ func TestTriggerOverlapAllowsConcurrentRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestJobs(t *testing.T) {
+	if _, err := cron.Jobs(nil); err == nil {
+		t.Fatal("Jobs(nil) succeeded")
+	}
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := boot.New(core.App{}, web.New(web.Config{}), cron.New(cron.Config{}))
+	app.HTTP("GET /ping").Command(emptyCmd)
+	every := app.Cron("@every 90s").Command(emptyCmd)
+	daily := app.Cron("0 3 * * *", cron.Location(ny), cron.Overlap(true)).Command(emptyCmd)
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := cron.Jobs(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 2 || jobs[0].Command != every.Info() || jobs[1].Command != daily.Info() {
+		t.Fatalf("jobs = %+v", jobs)
+	}
+	if s := jobs[0].Schedule; s.Every() != 90*time.Second || s.Location() != time.UTC || jobs[0].Overlap {
+		t.Fatalf("@every job: every %v, location %v, overlap %v", s.Every(), s.Location(), jobs[0].Overlap)
+	}
+	if s := jobs[1].Schedule; s.Every() != 0 || s.Location() != ny || !jobs[1].Overlap || s.String() != "0 3 * * *" {
+		t.Fatalf("daily job: every %v, location %v, overlap %v", s.Every(), s.Location(), jobs[1].Overlap)
+	}
+	var nilSched *cron.Schedule
+	if nilSched.Every() != 0 || nilSched.Location() != nil {
+		t.Fatal("nil schedule")
+	}
+}

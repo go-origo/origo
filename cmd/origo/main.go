@@ -86,6 +86,9 @@ Commands every app has:
   manifest:dump  write the app's manifest as JSON
   about          show the app, Go and origo versions, channels and modules
   env:check      check the environment the configuration reads
+  event:list     list the events, who may subscribe and who listens
+  schedule:list  list the cron jobs and their next run
+  schedule:run   run one cron job now, with the modules started
 
 Any other command is the app's own, such as "origo migrate:status".
 

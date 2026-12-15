@@ -269,6 +269,16 @@ func output(info *core.Info, schemas *core.Schemas) *Output {
 	return out
 }
 
+// IDs returns the ID Build gives each registered command of b.
+func IDs(b *core.Built) map[*core.Info]string {
+	ids := newIDs()
+	out := make(map[*core.Info]string, len(b.Commands))
+	for _, info := range b.Commands {
+		out[info] = ids.add(cmp.Or(info.Func, info.String()))
+	}
+	return out
+}
+
 // idSet gives each command a distinct ID in registration order.
 type idSet struct{ seen map[string]int }
 

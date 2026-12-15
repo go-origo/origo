@@ -225,24 +225,53 @@ func (s *Scheduler) runLoop(ctx context.Context, wg *sync.WaitGroup, j *job) {
 	}
 }
 
+// Job is a command the app's scheduler runs.
+type Job struct {
+	Command *core.Info
+	// Schedule is in the job's location: Config.Location, or Location on the job.
+	Schedule *Schedule
+	Overlap  bool
+}
+
+// Jobs returns the jobs of the app's cron channel, in registration order.
+func Jobs(app App) ([]Job, error) {
+	s, err := scheduler(app)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Job, len(s.jobs))
+	for i, j := range s.jobs {
+		out[i] = Job{Command: j.cmd, Schedule: j.sched, Overlap: j.overlap}
+	}
+	return out, nil
+}
+
+func scheduler(app App) (*Scheduler, error) {
+	if app == nil {
+		return nil, errors.New("cron: app is nil")
+	}
+	ch, err := app.Channel(channel.Key{}, "cron")
+	if err != nil {
+		return nil, err
+	}
+	s, ok := ch.(*Scheduler)
+	if !ok || s == nil {
+		return nil, fmt.Errorf("cron: the app's cron channel is %T, not *cron.Scheduler", ch)
+	}
+	return s, nil
+}
+
 // Trigger executes a single cron command immediately through the cron channel pipeline.
 func Trigger(ctx context.Context, app App, info *core.Info) error {
 	if ctx == nil {
 		return errors.New("cron: context is nil")
 	}
-	if app == nil {
-		return errors.New("cron: app is nil")
-	}
 	if info == nil {
 		return errors.New("cron: command is nil")
 	}
-	ch, err := app.Channel(channel.Key{}, "cron")
+	s, err := scheduler(app)
 	if err != nil {
 		return err
-	}
-	s, ok := ch.(*Scheduler)
-	if !ok || s == nil {
-		return fmt.Errorf("cron: the app's cron channel is %T, not *cron.Scheduler", ch)
 	}
 	j := s.byInfo[info]
 	if j == nil {
