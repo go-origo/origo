@@ -7,10 +7,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/go-origo/origo/internal/channel"
@@ -53,8 +51,7 @@ func checkCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	deploy := fs.Bool("deploy", false, "also check the app's configuration for production (deploy:check)")
 	envFile := fs.String("env-file", "", "with --deploy, read the environment from this file and the process instead of .env")
 	fs.Usage = func() {
-		_, _ = io.WriteString(e.stderr, checkUsage)
-		fs.PrintDefaults()
+		writeUsage(e.stderr, checkUsage, fs)
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -113,16 +110,9 @@ func checkCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 		}
 		_, _ = fmt.Fprintf(e.stdout, "%s\n", b)
 	} else {
+		s := styleFor(e.stdout)
 		for _, d := range diags {
-			if d.File == "" {
-				_, _ = fmt.Fprintf(e.stdout, "%s %s: %s\n", d.Severity, d.Code, d.Message)
-				continue
-			}
-			pos := fmt.Sprintf("%s:%d", d.File, d.Line)
-			if d.Column > 0 {
-				pos += ":" + strconv.Itoa(d.Column)
-			}
-			_, _ = fmt.Fprintf(e.stdout, "%s: %s %s: %s\n", pos, d.Severity, d.Code, d.Message)
+			_, _ = fmt.Fprintln(e.stdout, s.diagnostic(d))
 		}
 	}
 	if failed {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-origo/origo/internal/check"
 	"github.com/go-origo/origo/internal/scaffold"
+	"github.com/go-origo/origo/internal/term"
 )
 
 const devUsage = `usage: origo dev [flags] [-- app arguments]
@@ -85,8 +86,7 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	poll := set.Bool("poll", false, "look for changes every 300ms instead of being notified, for file systems that send no notifications such as some Docker volumes and NFS")
 	set.Var(&exclude, "exclude", "do not watch these comma-separated directories: a name such as tmp anywhere, a path such as web/dist from the module root (repeatable)")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, devUsage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, devUsage, set)
 	}
 	if err := set.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -141,7 +141,8 @@ type devLoop struct {
 func (d *devLoop) logf(format string, args ...any) {
 	d.printMu.Lock()
 	defer d.printMu.Unlock()
-	_, _ = fmt.Fprintf(d.e.stderr, "origo dev: "+format+"\n", args...)
+	s := styleFor(d.e.stderr)
+	_, _ = fmt.Fprintf(d.e.stderr, "%s %s\n", s.bold(s.title, "origo dev:"), fmt.Sprintf(format, args...))
 }
 
 func (d *devLoop) run(ctx context.Context) int {
@@ -233,12 +234,18 @@ func (d *devLoop) runCheck(parent context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		s := styleFor(d.e.stderr)
+		prefix := s.bold(s.title, "origo check:")
 		var b strings.Builder
 		if err != nil {
-			fmt.Fprintf(&b, "origo check: %v\n", err)
+			fmt.Fprintf(&b, "%s %v\n", prefix, err)
 		}
 		for _, diag := range diags {
-			fmt.Fprintf(&b, "origo check: %s\n", diag)
+			if s.on {
+				fmt.Fprintf(&b, "%s %s %s\n", prefix, s.paint(s.muted, term.Sanitize(fmt.Sprintf("%s:%d:", diag.File, diag.Line))), term.Sanitize(diag.Message))
+			} else {
+				fmt.Fprintf(&b, "%s %s\n", prefix, diag)
+			}
 		}
 		d.printMu.Lock()
 		defer d.printMu.Unlock()
@@ -246,7 +253,7 @@ func (d *devLoop) runCheck(parent context.Context) {
 		if b.String() != d.lastPrinted {
 			d.lastPrinted = b.String()
 			if b.Len() == 0 {
-				b.WriteString("origo check: no findings\n")
+				b.WriteString(prefix + " " + s.paint(s.ok, "no findings") + "\n")
 			}
 			_, _ = io.WriteString(d.e.stderr, b.String())
 		}

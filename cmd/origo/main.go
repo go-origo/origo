@@ -172,7 +172,7 @@ func run(ctx context.Context, args []string, e env) int {
 			args = args[1:]
 			continue
 		case "-h", "-help", "--help":
-			_, _ = io.WriteString(e.stdout, usage)
+			writeMainUsage(e.stdout)
 			return 0
 		case "-C", "--C", "-p", "--p":
 		default:
@@ -195,13 +195,13 @@ func run(ctx context.Context, args []string, e env) int {
 		}
 	}
 	if len(args) == 0 && !forward {
-		_, _ = io.WriteString(e.stdout, usage)
+		writeMainUsage(e.stdout)
 		return 0
 	}
 	if !forward && len(args) > 0 {
 		switch cmd := args[0]; {
 		case cmd == "help":
-			_, _ = io.WriteString(e.stdout, usage)
+			writeMainUsage(e.stdout)
 			return 0
 		case cmd == "check":
 			return checkCmd(ctx, dir, pkg, args[1:], e)

@@ -8,7 +8,6 @@ import (
 	"io"
 	"slices"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/check"
@@ -47,8 +46,7 @@ func eventsCmd(ctx context.Context, dir, pkg string, args []string, e env) (int,
 	fs.Bool("dispatches", true, "add where the source dispatches each event")
 	asJSON := fs.Bool("json", false, "print JSON")
 	fs.Usage = func() {
-		_, _ = io.WriteString(e.stderr, eventsUsage)
-		fs.PrintDefaults()
+		writeUsage(e.stderr, eventsUsage, fs)
 	}
 	patterns, code := parseFlags(fs, args)
 	if code >= 0 {
@@ -131,7 +129,7 @@ func writeEventRows(w io.Writer, rows []*eventRow, unnamed []check.Dispatch) {
 		_, _ = fmt.Fprintln(w, "no events")
 		return
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	tw := newTable(w)
 	_, _ = fmt.Fprintln(tw, "EVENT\tKEYED\tSUBSCRIBE\tLISTENERS\tDISPATCHED BY")
 	for _, r := range rows {
 		keyed := "no"

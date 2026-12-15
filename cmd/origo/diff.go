@@ -42,8 +42,7 @@ func diffCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	strict := set.Bool("strict", false, "fail on unsupported changes too")
 	asJSON := set.Bool("json", false, "print a JSON report")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, diffUsage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, diffUsage, set)
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
@@ -78,7 +77,7 @@ func diffCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 		}
 		_, _ = fmt.Fprintf(e.stdout, "%s\n", b)
 	} else {
-		writeDiff(e.stdout, r)
+		writeDiff(e.stdout, styleFor(e.stdout), r)
 	}
 	if failed {
 		return 1
@@ -86,11 +85,12 @@ func diffCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	return 0
 }
 
-func writeDiff(w io.Writer, r manifest.Report) {
+func writeDiff(w io.Writer, s style, r manifest.Report) {
 	if len(r.Changes) == 0 {
-		_, _ = fmt.Fprintln(w, "no changes")
+		_, _ = fmt.Fprintln(w, s.paint(s.ok, "no changes"))
 		return
 	}
+	heading := map[manifest.Kind]string{manifest.Breaking: s.required, manifest.Unsupported: s.flagType, manifest.Compatible: s.ok}
 	for _, k := range []manifest.Kind{manifest.Breaking, manifest.Unsupported, manifest.Compatible} {
 		n := 0
 		for _, c := range r.Changes {
@@ -98,7 +98,7 @@ func writeDiff(w io.Writer, r manifest.Report) {
 				continue
 			}
 			if n == 0 {
-				_, _ = fmt.Fprintf(w, "%s:\n", k)
+				_, _ = fmt.Fprintln(w, s.bold(heading[k], string(k)+":"))
 			}
 			n++
 			_, _ = fmt.Fprintf(w, "  %s\n", c)

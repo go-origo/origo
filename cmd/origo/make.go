@@ -3,7 +3,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/go-origo/origo/internal/scaffold"
@@ -27,8 +26,7 @@ func makeCommandCmd(dir string, args []string, e env) int {
 	summary := set.String("summary", "", `what it does, completing "<Name> ...", such as "marks a todo as done"`)
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, makeCommandUsage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, makeCommandUsage, set)
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
@@ -56,15 +54,15 @@ func writePlan(e env, cmd string, plan *scaffold.Plan, root string, dryRun bool)
 		if err := plan.Check(root); err != nil {
 			return failMake(e, cmd, err)
 		}
-		plan.Print(e.stdout)
+		printPlan(e.stdout, plan)
 		return 0
 	}
 	if err := plan.Write(root); err != nil {
 		return failMake(e, cmd, err)
 	}
-	plan.Print(e.stdout)
+	printPlan(e.stdout, plan)
 	if plan.Next != "" {
-		_, _ = fmt.Fprintf(e.stdout, "\n%s", plan.Next)
+		_, _ = fmt.Fprintf(e.stdout, "\n%s", styleFor(e.stdout).next(plan.Next))
 	}
 	return 0
 }
@@ -93,8 +91,7 @@ func makeMigrationCmd(dir string, args []string, e env) int {
 	table := set.String("table", "", "the table the migration changes")
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, makeMigrationUsage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, makeMigrationUsage, set)
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
@@ -135,8 +132,7 @@ func makeModelCmd(dir string, args []string, e env) int {
 	factoryDir := set.String("factory-dir", "database/factories", "the factories package")
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, makeModelUsage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, makeModelUsage, set)
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
@@ -167,8 +163,7 @@ func makeRefCmd(dir string, args []string, e env, name, usage string, flags func
 	plan := flags(set)
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, usage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, usage, set)
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
@@ -287,8 +282,7 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	channels := set.String("channels", "", "the channels the printed registration binds, some of "+strings.Join(scaffold.ResourceChannels, ","))
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
-		_, _ = io.WriteString(e.stderr, makeResourceUsage)
-		set.PrintDefaults()
+		writeUsage(e.stderr, makeResourceUsage, set)
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
