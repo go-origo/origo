@@ -3,6 +3,7 @@ package origo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -35,6 +36,7 @@ var counterModule = Register(Module[counterConfig, *counter]{
 		}
 		return &counter{c}, nil
 	},
+	Describe: func(c *counter) string { return fmt.Sprintf("step %d", c.cfg.Step) },
 })
 
 func readCounter(ctx context.Context, _ core.NoInput) (counterConfig, core.NoErrors) {

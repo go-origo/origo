@@ -207,6 +207,28 @@ func TestBuiltinAbout(t *testing.T) {
 	}
 }
 
+func TestBuiltinAboutModules(t *testing.T) {
+	o := inspectOptions(fullConfig())
+	o.Env = NewEnv(map[string]string{"COUNTER_STEP": "3"})
+	_, code, out, errOut := runBuiltin(t, o, "about")
+	if code != 0 || !strings.Contains(out, "counter (step 3)") || !strings.Contains(out, "lifea, lifeb") {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+	_, _, out, _ = runBuiltin(t, o, "about", "--json")
+	var got struct {
+		ModuleInfo []moduleAbout `json:"moduleInfo"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if i := slices.IndexFunc(got.ModuleInfo, func(m moduleAbout) bool { return m.Name == "counter" }); i < 0 || got.ModuleInfo[i].About != "step 3" {
+		t.Fatalf("moduleInfo = %+v", got.ModuleInfo)
+	}
+	if !slices.IsSortedFunc(got.ModuleInfo, func(a, b moduleAbout) int { return strings.Compare(a.Name, b.Name) }) {
+		t.Fatalf("moduleInfo is not sorted: %+v", got.ModuleInfo)
+	}
+}
+
 func TestBuiltinIgnoresOtherCommands(t *testing.T) {
 	for _, args := range [][]string{nil, {"item", "list"}, {"help"}} {
 		if handled, _, _, _ := runBuiltin(t, inspectOptions(fullConfig()), args...); handled {

@@ -83,8 +83,9 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // missing or invalid variable the configuration reads (with its source but never its
 // value) even when the app cannot start, and compares them with .env.example. It
 // exits with status 1 when a required variable is missing, a value that Env or a
-// built-in channel setting reads is invalid, or the configuration fails. A value
-// that only a module's Start checks, such as a pool size of 0, is not checked.
+// built-in channel setting reads is invalid, the configuration fails, or a module's
+// Validate rejects its configuration, such as a pool size of 0. A value that only a
+// module's Start checks is not checked.
 func Builtin[S any, P interface {
 	*S
 	Build() error
@@ -108,9 +109,16 @@ func Builtin[S any, P interface {
 		err = scheduleList[S, P](o, args[1:], stdout)
 	case "schedule:run":
 		err = scheduleRun[S, P](o, args[1:], stdout)
+	case "about":
+		err = about(args[1:], stdout, func() (m *manifest.Manifest, mods []moduleAbout, err error) {
+			err = withAppModules[S, P](o, func(_ *S, _ *core.Built, got *manifest.Manifest, started []moduleAbout) error {
+				m, mods = got, started
+				return nil
+			})
+			return m, mods, err
+		})
 	default:
 		run := map[string]func([]string, io.Writer, func() (*manifest.Manifest, error)) error{
-			"about":         about,
 			"event:list":    eventList,
 			"manifest:dump": dumpManifest,
 			"route:list":    routeList,
@@ -157,7 +165,17 @@ func inspect[S any, P interface {
 func withApp[S any, P interface {
 	*S
 	Build() error
-}](o Options[S], f func(a *S, built *core.Built, m *manifest.Manifest) error) (err error) {
+}](o Options[S], f func(a *S, built *core.Built, m *manifest.Manifest) error) error {
+	return withAppModules[S, P](o, func(a *S, built *core.Built, m *manifest.Manifest, _ []moduleAbout) error {
+		return f(a, built, m)
+	})
+}
+
+// withAppModules is withApp that also passes the started modules as about shows them.
+func withAppModules[S any, P interface {
+	*S
+	Build() error
+}](o Options[S], f func(a *S, built *core.Built, m *manifest.Manifest, modules []moduleAbout) error) (err error) {
 	a, c, err := create[S, P](o)
 	if err != nil {
 		return err
@@ -179,7 +197,7 @@ func withApp[S any, P interface {
 		App:     manifest.App{Name: c.app.Name, Version: c.app.Version},
 		Modules: modules,
 		Built:   built,
-	}))
+	}), c.modules)
 }
 
 // builtApp reaches Core.BuiltApp, which an app type hides when it declares or
@@ -332,7 +350,7 @@ func dumpManifest(args []string, w io.Writer, load func() (*manifest.Manifest, e
 	return errors.Join(m.Encode(f), f.Close())
 }
 
-func about(args []string, w io.Writer, load func() (*manifest.Manifest, error)) error {
+func about(args []string, w io.Writer, load func() (*manifest.Manifest, []moduleAbout, error)) error {
 	fs := flags("about")
 	asJSON := fs.Bool("json", false, "print JSON")
 	pos, err := parse(fs, args, w)
@@ -342,9 +360,13 @@ func about(args []string, w io.Writer, load func() (*manifest.Manifest, error)) 
 	if len(pos) > 0 {
 		return usage("takes no arguments, got %q", pos[0])
 	}
-	m, err := load()
+	m, mods, err := load()
 	if err != nil {
 		return err
+	}
+	mods = slices.SortedFunc(slices.Values(mods), func(a, b moduleAbout) int { return cmp.Compare(a.Name, b.Name) })
+	if mods == nil {
+		mods = []moduleAbout{}
 	}
 	info := struct {
 		App      manifest.App `json:"app"`
@@ -352,9 +374,11 @@ func about(args []string, w io.Writer, load func() (*manifest.Manifest, error)) 
 		Go       string       `json:"go"`
 		Channels []string     `json:"channels"`
 		Modules  []string     `json:"modules"`
-		Commands int          `json:"commands"`
-		Events   int          `json:"events"`
-	}{m.App, m.Origo, runtime.Version(), m.Channels, m.Modules, len(m.Commands), len(m.Events)}
+		// ModuleInfo has each started module with what its Describe says.
+		ModuleInfo []moduleAbout `json:"moduleInfo"`
+		Commands   int           `json:"commands"`
+		Events     int           `json:"events"`
+	}{m.App, m.Origo, runtime.Version(), m.Channels, m.Modules, mods, len(m.Commands), len(m.Events)}
 	if *asJSON {
 		b, err := channel.MarshalJSON(info)
 		if err != nil {
@@ -369,7 +393,16 @@ func about(args []string, w io.Writer, load func() (*manifest.Manifest, error)) 
 	_, _ = fmt.Fprintf(tw, "Origo\t%s\n", term.Sanitize(m.Origo))
 	_, _ = fmt.Fprintf(tw, "Go\t%s\n", info.Go)
 	_, _ = fmt.Fprintf(tw, "Channels\t%s\n", term.Sanitize(cmp.Or(strings.Join(m.Channels, ", "), "-")))
-	_, _ = fmt.Fprintf(tw, "Modules\t%s\n", term.Sanitize(cmp.Or(strings.Join(m.Modules, ", "), "-")))
+	var names []string
+	for _, mod := range mods {
+		if mod.About != "" {
+			names = append(names, mod.Name+" ("+mod.About+")")
+		} else {
+			names = append(names, mod.Name)
+		}
+	}
+	// A module's description can carry a host from the environment: sanitize it.
+	_, _ = fmt.Fprintf(tw, "Modules\t%s\n", term.Sanitize(cmp.Or(strings.Join(names, ", "), "-")))
 	_, _ = fmt.Fprintf(tw, "Commands\t%d\n", info.Commands)
 	_, _ = fmt.Fprintf(tw, "Events\t%d\n", info.Events)
 	return tw.Flush()

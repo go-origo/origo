@@ -180,3 +180,50 @@ func TestClosedApp(t *testing.T) {
 		t.Fatalf("after Close = %v", err)
 	}
 }
+
+func TestEnvCheckReportsWhatStartRejects(t *testing.T) {
+	connects := 0
+	drv := fakeDriver(&recorder{})
+	connect := drv.Connect
+	drv.Connect = func(url string) (driver.Connector, error) {
+		connects++
+		return connect(url)
+	}
+	var out, errOut strings.Builder
+	_, code := origo.Builtin[core.App](origo.Options[core.App]{
+		Env: origo.NewEnv(map[string]string{"DATABASE_URL": "fake://u:hunter2@h/d", "DATABASE_MAX_CONNECTIONS": "0"}),
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[db.Config](cfg).Drivers = []db.Driver{drv}
+		},
+	}, []string{"env:check", "--example="}, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "origo: database: MaxConnections must be at least 1") {
+		t.Fatalf("exit %d: %s%s", code, &out, &errOut)
+	}
+	if connects != 0 || strings.Contains(out.String(), "hunter2") {
+		t.Fatalf("env:check connected %d times or leaked the URL: %s", connects, &out)
+	}
+}
+
+func TestAboutNamesDriverWithoutSecrets(t *testing.T) {
+	for env, want := range map[string]string{
+		"fake://user:hunter2@host:5432/app?password=hunter2": "database (fake, fake://host:5432/app)",
+		"": "database (not configured)",
+	} {
+		vars := map[string]string{}
+		if env != "" {
+			vars["DATABASE_URL"] = env
+		}
+		var out, errOut strings.Builder
+		_, code := origo.Builtin[core.App](origo.Options[core.App]{
+			Env: origo.NewEnv(vars),
+			Configure: func(cfg *origo.Config, _ *origo.Env) {
+				if env != "" {
+					origo.Section[db.Config](cfg).Drivers = []db.Driver{fakeDriver(&recorder{})}
+				}
+			},
+		}, []string{"about"}, &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "hunter2") {
+			t.Errorf("DATABASE_URL=%q: exit %d: %s%s", env, code, &out, &errOut)
+		}
+	}
+}

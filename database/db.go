@@ -31,6 +31,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"database/sql/driver"
@@ -121,8 +122,16 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.MaxLifetime = env.Duration("MAX_LIFETIME", c.MaxLifetime)
 		c.MaxIdleTime = env.Duration("MAX_IDLE_TIME", c.MaxIdleTime)
 	},
-	Start:  start,
-	Deploy: deploy,
+	Validate: validate,
+	Start:    start,
+	Deploy:   deploy,
+	Describe: func(st *state) string {
+		if st.pool == nil {
+			return "not configured"
+		}
+		// target has no credentials or options.
+		return st.driver.Name + ", " + st.target
+	},
 	Stop: func(_ context.Context, st *state) error {
 		if st.pool == nil {
 			return nil
@@ -166,7 +175,9 @@ func redact(rawURL string) string {
 	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
 }
 
-func start(cfg Config) (*state, error) {
+// validate checks cfg without connecting: Models, pool limits, page size and
+// the driver the URL selects. Its errors never quote the URL.
+func validate(cfg Config) error {
 	var errs []error
 	for i, m := range cfg.Models {
 		if m.Type() == nil {
@@ -186,33 +197,38 @@ func start(cfg Config) (*state, error) {
 	if cfg.MaxLifetime < 0 || cfg.MaxIdleTime < 0 {
 		errs = append(errs, errors.New("MaxLifetime and MaxIdleTime cannot be negative"))
 	}
-	switch {
-	case cfg.MaxPageSize == 0:
-		cfg.MaxPageSize = MaxPageSize
-	case cfg.MaxPageSize < 1 || cfg.MaxPageSize > MaxPageSize:
+	if cfg.MaxPageSize < 0 || cfg.MaxPageSize > MaxPageSize {
 		errs = append(errs, fmt.Errorf("MaxPageSize must be between 1 and %d", MaxPageSize))
 	}
-	st := &state{report: cfg.AfterCommitError, maxPage: cfg.MaxPageSize, now: cfg.Now}
-	if st.now == nil {
-		st.now = time.Now
-	}
-	var drv *Driver
 	switch {
 	case cfg.emptyURL && cfg.URL == "":
 		errs = append(errs, errors.New("the URL variable is set but empty"))
 	case cfg.URL == "" && len(cfg.Drivers) > 0:
 		errs = append(errs, errors.New("a driver is configured without a URL"))
 	case cfg.URL != "":
-		var err error
-		if drv, err = pick(cfg.URL, cfg.Drivers); err != nil {
+		if _, err := pick(cfg.URL, cfg.Drivers); err != nil {
 			errs = append(errs, err)
 		}
 	}
-	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+	return errors.Join(errs...)
+}
+
+// start opens the pool of a configuration validate accepted; it checks again,
+// since a test may call it directly.
+func start(cfg Config) (*state, error) {
+	if err := validate(cfg); err != nil {
+		return nil, err
 	}
-	if drv == nil {
+	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now}
+	if st.now == nil {
+		st.now = time.Now
+	}
+	if cfg.URL == "" {
 		return st, nil
+	}
+	drv, err := pick(cfg.URL, cfg.Drivers)
+	if err != nil {
+		return nil, err
 	}
 	conn, err := drv.Connect(cfg.URL)
 	if err != nil {

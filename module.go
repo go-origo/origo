@@ -46,8 +46,13 @@ type Module[C, T any] struct {
 	Default C
 	// Env reads the module's variables; names are relative to the module prefix. It may be nil.
 	Env func(cfg *C, env *Env)
-	// Start validates the final configuration and returns the state commands use.
-	// When it fails, it releases whatever it acquired itself.
+	// Validate checks the final configuration without side effects: no
+	// connection, file or goroutine. New and Run call it for every module before
+	// any Start, and env:check and deploy:check report its errors without
+	// starting anything. Its errors must never quote a value. It may be nil.
+	Validate func(cfg C) error
+	// Start returns the state commands use from the final configuration, which
+	// Validate accepted. When it fails, it releases whatever it acquired itself.
 	Start func(cfg C) (T, error)
 	// Stop releases the state Start returned. It may be nil. It runs once per app,
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
@@ -57,6 +62,10 @@ type Module[C, T any] struct {
 	// message each, for deploy:check: such as a database URL without TLS. It
 	// runs without Start, and its messages must never quote a value. It may be nil.
 	Deploy func(cfg C) []string
+	// Describe summarizes the started state in a few words for about, such as
+	// the database driver and host. It must never include a secret: no password,
+	// key or token. It may be nil.
+	Describe func(state T) string
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -104,6 +113,20 @@ func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
 	}
 }
 
+func (r *Registered[C, T]) validate(cfg any) error {
+	if r.m.Validate == nil {
+		return nil
+	}
+	return r.m.Validate(*cfg.(*C))
+}
+
+func (r *Registered[C, T]) describe(state any) string {
+	if r.m.Describe == nil {
+		return ""
+	}
+	return r.m.Describe(state.(T))
+}
+
 func (r *Registered[C, T]) deploy(cfg any) []string {
 	if r.m.Deploy == nil {
 		return nil
@@ -126,7 +149,9 @@ type module interface {
 	defaults(env *Env) any
 	start(cfg any) (any, error)
 	stopper(state any) func(context.Context) error
+	validate(cfg any) error
 	deploy(cfg any) []string
+	describe(state any) string
 }
 
 var registry struct {
@@ -204,6 +229,19 @@ func readModules(cfg *Config, env *Env) {
 	}
 }
 
+// validateModules runs every module's Validate on its final configuration.
+func validateModules(cfg *Config) error {
+	var errs []error
+	for _, m := range registered() {
+		if c, ok := cfg.sections[m.config()]; ok {
+			if err := m.validate(c); err != nil {
+				errs = append(errs, fmt.Errorf("origo: %s: %w", m.name(), err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // unreadModuleVars fails for each variable of the .env file that carries a
 // module's prefix but that nothing read: the module's Env or Configure.
 func unreadModuleVars(env *Env) error {
@@ -260,6 +298,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			continue
 		}
 		values[m] = v
+		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
 		}
@@ -274,6 +313,12 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	return values, c, nil
 }
 
+// moduleAbout is a started module as about shows it.
+type moduleAbout struct {
+	Name  string `json:"name"`
+	About string `json:"about,omitzero"`
+}
+
 // closer owns the Stop calls of one app. close runs them once, in reverse start
 // order, attempting every Stop even after a failure; later and concurrent callers
 // get the first result. A panicking Stop does not skip the others; once they all
@@ -281,7 +326,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 type closer struct {
 	// app is the final AppConfig, for the inspection commands: AppValue is not
 	// promoted to an app type that embeds several extensions.
-	app      AppConfig
+	app AppConfig
+	// modules describes the started modules, in start order, for about.
+	modules  []moduleAbout
 	once     sync.Once
 	stops    []func(context.Context) error
 	err      error

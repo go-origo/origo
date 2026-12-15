@@ -42,8 +42,8 @@ var errEnvCheck = errors.New("env:check found problems")
 // envCheck runs the configuration stage of o: the environment overrides, the
 // modules' configuration and Configure. It starts no module and registers no route,
 // so it reports every missing or invalid setting even when the app cannot build.
-// Variables that only Routes, a module's Start or a command read are not listed,
-// and a value a module rejects only in Start, such as a pool size of 0, shows as set.
+// Variables that only Routes, a module's Start or a command read are not listed.
+// A value a module's Validate rejects, such as a pool size of 0, is a problem.
 func envCheck[S any](o Options[S], args []string, w io.Writer) error {
 	fs := flags("env:check")
 	asJSON := fs.Bool("json", false, "print JSON")
