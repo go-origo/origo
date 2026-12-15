@@ -64,15 +64,17 @@ type Info struct {
 	runAny     func(*runCtx, source, *View) (any, error)
 	rawHTTP    http.Handler
 	eventNames []string
-	callJSON   func(context.Context, []byte, func(any) error) (any, error)
+	callJSON   func(context.Context, []byte, func(any) error, func(string) error) (any, error)
 }
 
 // CallJSON runs the command as Call does (Before hooks, middleware, resolvers
 // and validation of the Call view), with the input decoded from a JSON object
 // that may name only its fields; empty data is the zero input. A stream command
-// sends each item to item, which must be set for one; its result is nil. It is
-// for tools such as the command:call built-in, never a hot path.
-func (c *Info) CallJSON(_ channel.Key, ctx context.Context, data []byte, item func(any) error) (any, error) {
+// sends each item to item, which must be set for one; its result is nil. A
+// non-nil confirm runs where a channel's Request.Confirm does, with the prompt
+// the input's CLIConfirm method gives, if any. It is for tools such as the
+// command:call built-in, never a hot path.
+func (c *Info) CallJSON(_ channel.Key, ctx context.Context, data []byte, item func(any) error, confirm func(prompt string) error) (any, error) {
 	switch {
 	case c == nil:
 		return nil, errors.New("origo: CallJSON on a nil command")
@@ -84,7 +86,7 @@ func (c *Info) CallJSON(_ channel.Key, ctx context.Context, data []byte, item fu
 		return nil, fmt.Errorf("origo: %s: a stream command needs an item function", c.At)
 	}
 	// The local assignment preserves the interface identity on Go 1.27.4.
-	out, err := c.callJSON(ctx, data, item)
+	out, err := c.callJSON(ctx, data, item, confirm)
 	return out, err
 }
 

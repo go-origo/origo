@@ -38,7 +38,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 //	route:show    <command> [--channel=...] [--json]
 //	manifest:dump [-o file]
 //	about         [--json]
-//	command:call  <command> [--json '{...}' | --json @file | --json -] [--pretty]
+//	command:call  <command> [--json '{...}' | --json @file | --json -] [--pretty] [--yes]
 //	env:check     [--example=.env.example] [--json]
 //	deploy:check  [--env-file=file] [--strict] [--json]
 //	event:list    [--json]
@@ -54,8 +54,12 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // command:call runs one command now, as Call does from Go (Before hooks,
 // middleware, resolvers and the Call view's validation), with the modules
 // started, and prints its result as JSON, or each item of a stream as a line
-// of JSON. Like schedule:run, it runs the app's own code, and it exits with the
-// status of the command's error.
+// of JSON: the result alone, without the headers, cookies or status of its
+// output. Like schedule:run, it runs the app's own code, and it exits with the
+// status of the command's error. A command with cli.Confirm or a CLIConfirm
+// input asks on a terminal first, or needs --yes. The Call view has no header,
+// cookie or flag, so a resolver that reads one (such as authentication from a
+// token) sees none, as from a Call in Go.
 //
 // deploy:check stops after Configure too, and reports what the configuration
 // lacks for production, never quoting a value: errors for what env:check finds,
@@ -93,7 +97,7 @@ func Builtin[S any, P interface {
 	case "env:check":
 		err = envCheck(o, args[1:], stdout)
 	case "command:call":
-		err = commandCall[S, P](o, args[1:], stdout)
+		err = commandCall[S, P](o, args[1:], stdout, stderr)
 	case "deploy:check":
 		err = deployCheck(o, args[1:], stdout)
 	case "openapi:dump":
@@ -124,7 +128,8 @@ func Builtin[S any, P interface {
 		_, _ = fmt.Fprintf(stderr, "error: %s %v\n", args[0], err)
 		return true, 2
 	default:
-		_, _ = fmt.Fprintln(stderr, "error:", err)
+		// A command's error may carry stored data: never let it drive the terminal.
+		_, _ = fmt.Fprintln(stderr, "error:", term.Sanitize(err.Error()))
 		return true, core.ExitCode(err)
 	}
 }
