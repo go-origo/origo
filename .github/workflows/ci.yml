@@ -119,6 +119,11 @@ jobs:
           go vet ./...
           go test -race -shuffle=on -count=1 ./...
 
+      - name: Install fish for the shell completion tests
+        # bash and PowerShell come with the runner; cmd/origo's completion tests
+        # skip a shell that is missing.
+        run: sudo apt-get install -y --no-install-recommends fish && fish --version && pwsh --version && bash --version | head -1
+
       - name: Test gRPC, examples and database modules against local modules
         env:
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
