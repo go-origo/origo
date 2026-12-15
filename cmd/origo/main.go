@@ -42,7 +42,7 @@ import (
 func main() {
 	os.Exit(run(context.Background(), os.Args[1:], env{
 		stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
-		build: goBuild, start: runApp,
+		build: goBuild, start: runApp, cacheDir: appCacheDir,
 	}))
 }
 
@@ -61,6 +61,9 @@ type env struct {
 	clock func() time.Time
 	// dev replaces what origo dev watches and runs, when set.
 	dev *devHooks
+	// cacheDir returns the directory where origo keeps the app's binary and the
+	// manifest completion reads; nil keeps no manifest.
+	cacheDir func(dir, pkg string) (string, error)
 	// probe, when set, receives a command's flags once it defines them, and the
 	// command returns without parsing: completion reads the flags this way.
 	probe func(*flag.FlagSet)
@@ -248,7 +251,7 @@ func run(ctx context.Context, args []string, e env) int {
 		case cmd == "completion":
 			return completionCmd(args[1:], e)
 		case cmd == "__complete":
-			return completeCmd(ctx, dir, args[1:], e)
+			return completeCmd(ctx, dir, pkg, args[1:], e)
 		case ownCommands[cmd] != nil:
 			return ownCommands[cmd](ctx, dir, pkg, args[1:], e)
 		case cmd == "version":
@@ -330,12 +333,10 @@ func goBuild(ctx context.Context, dir, pkg string, stderr io.Writer) (string, fu
 	if err != nil {
 		return "", nil, err
 	}
-	cache, err := os.UserCacheDir()
+	out, err := appCacheDir(dir, pkg)
 	if err != nil {
-		return "", nil, fmt.Errorf("no cache directory for the app binary: %w", err)
+		return "", nil, err
 	}
-	sum := sha256.Sum256([]byte(abs + "\x00" + pkg))
-	out := filepath.Join(cache, "origo", "build", hex.EncodeToString(sum[:8]))
 	if err := os.MkdirAll(out, 0o700); err != nil { //nolint:gosec // G703: out is the user cache plus a hash
 		return "", nil, err
 	}
@@ -362,6 +363,21 @@ func goBuild(ctx context.Context, dir, pkg string, stderr io.Writer) (string, fu
 	}
 	cleanup()
 	return bin, nil, nil
+}
+
+// appCacheDir is the directory of the user cache where origo keeps the binary of
+// the app in dir and its manifest, one per app directory and package.
+func appCacheDir(dir, pkg string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("no cache directory for the app binary: %w", err)
+	}
+	sum := sha256.Sum256([]byte(abs + "\x00" + pkg))
+	return filepath.Join(cache, "origo", "build", hex.EncodeToString(sum[:8])), nil
 }
 
 func version() string {

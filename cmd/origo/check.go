@@ -130,6 +130,7 @@ func appManifest(ctx context.Context, dir, pkg string, e env) (*manifest.Manifes
 	if err != nil {
 		return nil, err
 	}
+	saveManifest(dir, pkg, e, out)
 	return manifest.Decode(bytes.NewReader(out))
 }
 

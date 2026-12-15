@@ -10,3 +10,6 @@ dist/
 /bench/results/
 
 .claude/worktrees
+
+# The binary "go build" writes in cmd/origo.
+/cmd/origo/origo

@@ -13,7 +13,7 @@ import (
 func completeLines(t *testing.T, dir string, words ...string) []string {
 	t.Helper()
 	var out bytes.Buffer
-	if code := completeCmd(t.Context(), dir, words, env{stdout: &out, stderr: &out}); code != 0 {
+	if code := completeCmd(t.Context(), dir, ".", words, env{stdout: &out, stderr: &out}); code != 0 {
 		t.Fatalf("__complete %q: status %d", words, code)
 	}
 	return strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
