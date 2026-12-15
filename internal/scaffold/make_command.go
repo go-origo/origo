@@ -1,0 +1,188 @@
+package scaffold
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+// CommandChannels are the values of make:command --with.
+var CommandChannels = []string{"http", "cli", "mcp", "ws", "grpc"}
+
+// MakeCommand describes the command origo make:command generates.
+type MakeCommand struct {
+	// Ref is <package dir>.<Func>, such as todos.Complete or internal/todos.Complete,
+	// with the directory relative to the module root.
+	Ref     string
+	With    []string
+	Summary string
+}
+
+// Module is the Go module a generator writes into.
+type Module struct {
+	Root string // the directory of go.mod
+	Path string // its module path
+}
+
+// FindModule finds the module that holds dir, looking up from it to go.mod.
+func FindModule(dir string) (Module, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return Module{}, err
+	}
+	for d := abs; ; d = filepath.Dir(d) {
+		data, err := os.ReadFile(filepath.Join(d, "go.mod")) //nolint:gosec // G304: the go.mod of the module the user runs origo in
+		if err == nil {
+			for line := range strings.Lines(string(data)) {
+				if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "module "); ok {
+					return Module{Root: d, Path: strings.Trim(strings.TrimSpace(rest), `"`)}, nil
+				}
+			}
+			return Module{}, fmt.Errorf("%s: no module line", filepath.Join(d, "go.mod"))
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return Module{}, err
+		}
+		if filepath.Dir(d) == d {
+			return Module{}, fmt.Errorf("%s is not inside a Go module", abs)
+		}
+	}
+}
+
+// NewCommand plans a command and its parity test in m, relative to m.Root, and
+// the registration to paste in routes.Register.
+func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
+	dir, name, ok := cutLast(mc.Ref, ".")
+	if !ok || dir == "" {
+		return nil, fmt.Errorf("%q: want <package>.<Name>, such as todos.Complete", mc.Ref)
+	}
+	if !token.IsIdentifier(name) || !token.IsExported(name) {
+		return nil, fmt.Errorf("%q: the command is an exported Go function, such as Complete", name)
+	}
+	if path.Clean(dir) != dir || path.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") || strings.Contains(dir, `\`) {
+		return nil, fmt.Errorf("%q: the package is a directory inside the module, such as todos or internal/todos", dir)
+	}
+	if dir == "." {
+		return nil, errors.New("the module root holds package main, which cannot be imported: put the command in a package, such as todos.Complete")
+	}
+	pkgName, declared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(dir)))
+	if err != nil {
+		return nil, err
+	}
+	base := path.Base(dir)
+	if pkgName == "" {
+		pkgName = strings.ToLower(strings.NewReplacer("-", "", ".", "").Replace(base))
+		if !token.IsIdentifier(pkgName) {
+			return nil, fmt.Errorf("%q: not a usable package name", base)
+		}
+	}
+	if pkgName == "main" {
+		return nil, fmt.Errorf("%s is package main, which cannot be imported", dir)
+	}
+	c := Command{
+		Package: pkgName, Import: m.Path + "/" + dir, Alias: pkgName != base,
+		Func: name, Input: name + "Input", Output: name + "Output",
+		Summary: mc.Summary, Example: true,
+	}
+	if c.Summary == "" {
+		c.Summary = "does " + strings.Join(words(name), " ")
+	}
+	var clash []string
+	for _, id := range []string{c.Func, c.Input, c.Output, "Test" + c.Func} {
+		if declared[id] {
+			clash = append(clash, id)
+		}
+	}
+	if len(clash) > 0 {
+		return nil, fmt.Errorf("%s already declares %s", dir, strings.Join(clash, ", "))
+	}
+	with := mc.With
+	if with == nil {
+		with = DefaultChannels
+	}
+	for _, ch := range with {
+		switch ch {
+		case "http":
+			c.HTTP = "POST /" + Kebab(base) + "/" + Kebab(name)
+		case "cli":
+			c.CLI = Kebab(base) + " " + Kebab(name)
+		case "mcp":
+			c.MCP = Snake(base) + "_" + Snake(name)
+		case "ws":
+			c.WS = Camel(base) + "." + Camel(name)
+		case "grpc":
+			c.GRPC = Snake(base) + ".v1." + Pascal(base) + "/" + name
+		default:
+			return nil, fmt.Errorf("--with: unknown %q, want some of %s", ch, strings.Join(CommandChannels, ","))
+		}
+	}
+	p := &Plan{}
+	if err := c.commandFiles(p, dir); err != nil {
+		return nil, err
+	}
+	p.Next = fmt.Sprintf("Register it in routes.Register, importing %q:\n\n\t%s\n", c.Import, c.Bind("a"))
+	return p, nil
+}
+
+func cutLast(s, sep string) (string, string, bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
+}
+
+// readPackage returns the package name of the Go files in dir, without its
+// tests, and every top-level name they and the tests declare. A missing dir has
+// no name and no declarations.
+func readPackage(dir string) (string, map[string]bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	name := ""
+	declared := map[string]bool{}
+	fset := token.NewFileSet()
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, filepath.Join(dir, e.Name()), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return "", nil, err
+		}
+		if !strings.HasSuffix(e.Name(), "_test.go") && name == "" {
+			name = f.Name.Name
+		}
+		for _, decl := range f.Decls {
+			switch d := decl.(type) {
+			case *ast.FuncDecl:
+				if d.Recv == nil {
+					declared[d.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch s := spec.(type) {
+					case *ast.TypeSpec:
+						declared[s.Name.Name] = true
+					case *ast.ValueSpec:
+						for _, n := range s.Names {
+							declared[n.Name] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return name, declared, nil
+}

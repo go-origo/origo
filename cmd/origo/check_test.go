@@ -17,6 +17,8 @@ import (
 
 func checkModule(t *testing.T, mainGo string) string {
 	t.Helper()
+	// A module of its own, outside any workspace the tests run in.
+	t.Setenv("GOWORK", "off")
 	dir := t.TempDir()
 	root, err := filepath.Abs("../..")
 	if err != nil {

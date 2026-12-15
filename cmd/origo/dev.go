@@ -1,0 +1,321 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/go-origo/origo/internal/check"
+	"github.com/go-origo/origo/internal/scaffold"
+)
+
+const devUsage = `usage: origo dev [flags] [-- app arguments]
+
+dev builds the app, runs it, and rebuilds and restarts it whenever a file of
+its module changes, as the system reports it (or, with --poll, as dev finds
+every 300ms): Go files, go.mod, go.sum, .env files, and files an app
+embeds (html, css, js, tmpl, sql, json, yaml, toml; --watch-ext adds others).
+Hidden directories, those starting with _, node_modules, testdata, vendor and
+those --exclude names are not watched. A build that fails
+leaves the running app as it was. A restart interrupts the app, as Ctrl-C
+does, and waits up to --grace for it to stop before killing it. After each
+build the origo analyzer runs in the background and prints what it finds.
+
+The app runs without arguments, so it serves; give others after --.
+
+Flags:
+`
+
+// listFlag is a flag of comma-separated values that can be repeated.
+type listFlag []string
+
+func (l *listFlag) String() string { return strings.Join(*l, ",") }
+
+func (l *listFlag) Set(v string) error {
+	*l = append(*l, split(v)...)
+	return nil
+}
+
+// devHooks are what dev needs besides env, so tests can drive it.
+type devHooks struct {
+	// watch sends on changed after each change under root, until ctx ends.
+	watch   func(ctx context.Context, root string, changed chan<- struct{}) error
+	spawn   func(dir, bin string, args []string, e env) (process, error)
+	analyze func(ctx context.Context, dir string) ([]check.Diagnostic, error)
+	quiet   time.Duration // without changes before a build
+}
+
+// process is a running app.
+type process interface {
+	// Interrupt asks the app to stop, as Ctrl-C does.
+	Interrupt()
+	Kill()
+	// Done is closed once the app has exited, with its status.
+	Done() <-chan struct{}
+	ExitCode() int
+}
+
+func defaultDevHooks() devHooks {
+	return devHooks{
+		spawn: spawnApp,
+		analyze: func(ctx context.Context, dir string) ([]check.Diagnostic, error) {
+			return check.Analyze(ctx, dir, "./...")
+		},
+		quiet: 200 * time.Millisecond,
+	}
+}
+
+func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
+	set := flag.NewFlagSet("origo dev", flag.ContinueOnError)
+	set.SetOutput(e.stderr)
+	grace := set.Duration("grace", 10*time.Second, "how long a restart waits for the app to stop before killing it")
+	noCheck := set.Bool("no-check", false, "do not run the analyzer after each build")
+	var exts, exclude listFlag
+	set.Var(&exts, "watch-ext", "also watch files with these comma-separated extensions, such as svg,png (repeatable)")
+	poll := set.Bool("poll", false, "look for changes every 300ms instead of being notified, for file systems that send no notifications such as some Docker volumes and NFS")
+	set.Var(&exclude, "exclude", "do not watch these comma-separated directories: a name such as tmp anywhere, a path such as web/dist from the module root (repeatable)")
+	set.Usage = func() {
+		_, _ = io.WriteString(e.stderr, devUsage)
+		set.PrintDefaults()
+	}
+	if err := set.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	w, err := newWatchSet(exts, exclude)
+	if err != nil {
+		_, _ = fmt.Fprintf(e.stderr, "origo dev: %v\n", err)
+		return 2
+	}
+	h := defaultDevHooks()
+	if e.dev != nil {
+		h = *e.dev
+	}
+	if h.watch == nil {
+		h.watch = w.notify
+		if *poll {
+			h.watch = w.poll(300 * time.Millisecond)
+		}
+	}
+	m, err := scaffold.FindModule(dir)
+	if err != nil {
+		_, _ = fmt.Fprintf(e.stderr, "origo dev: %v\n", err)
+		return 1
+	}
+	// Ctrl-C reaches the app too, since it shares the terminal: dev then stops
+	// it within grace and exits.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	d := &devLoop{dir: dir, pkg: pkg, root: m.Root, args: set.Args(), e: e, h: h, grace: *grace, check: !*noCheck}
+	return d.run(ctx)
+}
+
+type devLoop struct {
+	dir, pkg, root string
+	args           []string
+	e              env
+	h              devHooks
+	grace          time.Duration
+	check          bool
+
+	app         process
+	cleanup     func() // removes the running app's binary, when set
+	stopCheck   context.CancelFunc
+	checks      sync.WaitGroup
+	printMu     sync.Mutex
+	lastPrinted string
+}
+
+func (d *devLoop) logf(format string, args ...any) {
+	d.printMu.Lock()
+	defer d.printMu.Unlock()
+	_, _ = fmt.Fprintf(d.e.stderr, "origo dev: "+format+"\n", args...)
+}
+
+func (d *devLoop) run(ctx context.Context) int {
+	defer d.stop()
+	changed := make(chan struct{}, 1)
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	d.checks.Go(func() {
+		if err := d.h.watch(watchCtx, d.root, changed); err != nil && watchCtx.Err() == nil {
+			d.logf("watching %s: %v", d.root, err)
+			stopWatch()
+		}
+	})
+	d.rebuild(ctx)
+	for {
+		var exited <-chan struct{}
+		if d.app != nil {
+			exited = d.app.Done()
+		}
+		select {
+		case <-watchCtx.Done():
+			if ctx.Err() == nil {
+				return 1
+			}
+			return 0
+		case <-exited:
+			d.logf("the app exited with status %d; waiting for a change", d.app.ExitCode())
+			d.app = nil
+			d.dropBinary()
+		case <-changed:
+			// Wait until the files stop changing, so a save of many files or a
+			// formatter's rewrite builds once.
+			quiet := time.NewTimer(d.h.quiet)
+		settle:
+			for {
+				select {
+				case <-ctx.Done():
+					quiet.Stop()
+					return 0
+				case <-changed:
+					quiet.Reset(d.h.quiet)
+				case <-quiet.C:
+					break settle
+				}
+			}
+			d.rebuild(ctx)
+		}
+	}
+}
+
+// rebuild builds the app and, if that works, replaces the running one.
+func (d *devLoop) rebuild(ctx context.Context) {
+	bin, cleanup, err := d.e.build(ctx, d.dir, d.pkg, d.e.stderr)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if d.app != nil {
+			d.logf("build failed, the app keeps running: %v", err)
+		} else {
+			d.logf("build failed: %v", err)
+		}
+		return
+	}
+	d.stopApp()
+	app, err := d.h.spawn(d.dir, bin, d.args, d.e)
+	if err != nil {
+		if cleanup != nil {
+			cleanup()
+		}
+		d.logf("%v", err)
+		return
+	}
+	d.app, d.cleanup = app, cleanup
+	if d.check {
+		d.runCheck(ctx)
+	}
+}
+
+// runCheck runs the analyzer in the background, canceling the previous run.
+func (d *devLoop) runCheck(parent context.Context) {
+	if d.stopCheck != nil {
+		d.stopCheck()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	d.stopCheck = cancel
+	d.checks.Go(func() {
+		diags, err := d.h.analyze(ctx, d.root)
+		if ctx.Err() != nil {
+			return
+		}
+		var b strings.Builder
+		if err != nil {
+			fmt.Fprintf(&b, "origo check: %v\n", err)
+		}
+		for _, diag := range diags {
+			fmt.Fprintf(&b, "origo check: %s\n", diag)
+		}
+		d.printMu.Lock()
+		defer d.printMu.Unlock()
+		// The same findings after every save would drown the app's output.
+		if b.String() != d.lastPrinted {
+			d.lastPrinted = b.String()
+			if b.Len() == 0 {
+				b.WriteString("origo check: no findings\n")
+			}
+			_, _ = io.WriteString(d.e.stderr, b.String())
+		}
+	})
+}
+
+// stopApp interrupts the running app and waits for it, killing it after grace.
+func (d *devLoop) stopApp() {
+	if d.app == nil {
+		return
+	}
+	d.app.Interrupt()
+	select {
+	case <-d.app.Done():
+	case <-time.After(d.grace):
+		d.logf("the app did not stop within %s: killing it", d.grace)
+		d.app.Kill()
+		<-d.app.Done()
+	}
+	d.app = nil
+	d.dropBinary()
+}
+
+func (d *devLoop) dropBinary() {
+	if d.cleanup != nil {
+		d.cleanup()
+		d.cleanup = nil
+	}
+}
+
+func (d *devLoop) stop() {
+	if d.stopCheck != nil {
+		d.stopCheck()
+	}
+	d.stopApp()
+	d.checks.Wait()
+}
+
+// childProcess is an app started with os/exec.
+type childProcess struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+	code int
+}
+
+func spawnApp(dir, bin string, args []string, e env) (process, error) {
+	cmd := exec.Command(bin, args...) //nolint:gosec,noctx // G204: runs the app binary origo just built; it stops through Interrupt, not a context
+	cmd.Dir = dir
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = e.stdin, e.stdout, e.stderr
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &childProcess{cmd: cmd, done: make(chan struct{})}
+	go func() {
+		_ = cmd.Wait()
+		p.code = cmd.ProcessState.ExitCode()
+		close(p.done)
+	}()
+	return p, nil
+}
+
+func (p *childProcess) Interrupt() {
+	if runtime.GOOS == "windows" { // no interrupt to send to another process
+		p.Kill()
+		return
+	}
+	_ = p.cmd.Process.Signal(os.Interrupt)
+}
+
+func (p *childProcess) Kill()                 { _ = p.cmd.Process.Kill() }
+func (p *childProcess) Done() <-chan struct{} { return p.done }
+func (p *childProcess) ExitCode() int         { return p.code }

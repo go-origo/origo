@@ -1,0 +1,15 @@
+// Package routes registers the commands of the app on its channels. Add each new
+// command here: origo make:command prints the line.
+package routes
+
+import (
+	"github.com/go-origo/origo/core"
+
+	"{{.Module}}/app"
+	"{{.Module}}/hello"
+)
+
+// Register registers every command of the app.
+func Register(a *app.App) {
+	{{.Hello.Bind "a"}}
+}

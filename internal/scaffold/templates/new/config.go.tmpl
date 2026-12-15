@@ -1,0 +1,59 @@
+// Package config holds the settings of every channel. Environment variables
+// such as APP_NAME{{if .HTTP}} and HTTP_ADDR{{end}} override them: see .env.example.
+package config
+
+import (
+	"github.com/go-origo/origo"
+{{- if .CLI}}
+	"github.com/go-origo/origo/cli"
+{{- end}}
+{{- if .GRPC}}
+	"github.com/go-origo/origo/core"
+{{- end}}
+{{- if .Cron}}
+	"github.com/go-origo/origo/cron"
+{{- end}}
+{{- if .GRPC}}
+	"github.com/go-origo/origo/grpc"
+{{- end}}
+{{- if .MCP}}
+	"github.com/go-origo/origo/mcp"
+{{- end}}
+{{- if .HTTP}}
+	"github.com/go-origo/origo/web"
+{{- end}}
+{{- if .WS}}
+	"github.com/go-origo/origo/ws"
+{{- end}}
+)
+
+// Version is the app's version. Commands read it, after APP_VERSION, with
+// origo.AppOf(ctx).
+const Version = "0.1.0"
+
+// Origo configures every channel of the app. A nil channel is absent.
+func Origo() origo.Config {
+	return origo.Config{
+		App: origo.AppConfig{Name: {{printf "%q" .Name}}, Version: Version},
+{{- if .HTTP}}
+		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
+{{- end}}
+{{- if .CLI}}
+		CLI: &cli.Config{},
+{{- end}}
+{{- if .MCP}}
+		// MCP answers on stdio with "{{.Name}} mcp"{{if .HTTP}}, and on HTTP at /mcp{{end}}.
+		MCP: &mcp.Config{Name: {{printf "%q" .Name}}{{if .HTTP}}, Path: "/mcp"{{end}}},
+{{- end}}
+{{- if .WS}}
+		WS: &ws.Config{},
+{{- end}}
+{{- if .Cron}}
+		Cron: &cron.Config{},
+{{- end}}
+{{- if .GRPC}}
+		// gRPC lives in a module of its own, so it is added through Channels.
+		Channels: []core.Channel{grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})},
+{{- end}}
+	}
+}

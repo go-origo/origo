@@ -1,0 +1,38 @@
+package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+// {{.Input}} is the input of {{.Func}}.
+type {{.Input}} struct {
+	Name string `json:"name" validate:"max=100"{{if .GRPC}} grpc:"field=1"{{end}}`
+}
+
+// {{.Output}} is the result of {{.Func}}.
+type {{.Output}} struct {
+	Message string `json:"message"{{if .GRPC}} grpc:"field=1"{{end}}`
+}
+
+// {{.Func}} {{.Summary}}.
+{{- if .Example}}
+//
+// Its field, its result and its body are an example: replace them, and the
+// inputs of its test.
+{{- end}}
+//
+// To declare a failure callers can handle, define a type such as
+//
+//	type NotFound struct {
+//		core.NotFound[NotFound] `message:"not found"`
+//	}
+//
+// and return core.Err[NotFound] instead of core.NoErrors.
+func {{.Func}}(_ context.Context, in {{.Input}}) ({{.Output}}, core.NoErrors) {
+	if in.Name == "" {
+		in.Name = "world"
+	}
+	return {{.Output}}{Message: "Hello, " + in.Name + "!"}, nil
+}

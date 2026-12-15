@@ -57,9 +57,11 @@ Optional modules and tools:
 # Unary gRPC channel (separate module so grpc-go stays out of the root go.mod)
 go get github.com/go-origo/origo/grpc
 
-# Developer command: origo check, and the app's commands (origo route:list, ...)
+# Developer command: origo new, origo check, and the app's commands (origo route:list, ...)
 go install github.com/go-origo/origo/cmd/origo@latest
 ```
+
+`origo new myapp --with=http,cli,mcp` creates an app laid out like [`examples/todoapp`](examples/todoapp): `main.go`, `bootstrap`, `config`, `routes`, an example command with its parity test, `go.mod`, `.env.example`, a Justfile and a README. It never overwrites a file, and `--dry-run` lists what it would create. The other channels are `ws`, `cron`, `grpc` and `db` (PostgreSQL and migrations). Inside the app, `origo make:command todos.Complete` writes `todos/complete.go` with its parity test and prints the line to add to `routes.Register`; `origo make:model Post --migration --factory` and `origo make:migration add_title_to_posts_table` do the same for the database. `origo dev` rebuilds and restarts the app on every change the system reports (`--poll` for Docker volumes or NFS, `--watch-ext=svg` watches more files, `--exclude=web/dist` fewer), keeps the running app when the build fails, and runs the analyzer in the background.
 
 ## Quickstart
 

@@ -1,0 +1,231 @@
+package scaffold
+
+import (
+	"errors"
+	"fmt"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// migrationLayout is the time at the start of a migration name, as
+// database/migrate parses it.
+const migrationLayout = "2006_01_02_150405"
+
+// MakeMigration describes the migration origo make:migration generates.
+type MakeMigration struct {
+	Name string // lower snake case, such as create_posts_table
+	Dir  string // relative to the module root, database/migrations by default
+	// Create and Table name the table the migration creates or changes,
+	// instead of the one its name gives.
+	Create, Table string
+	Now           time.Time
+}
+
+var (
+	createTable = regexp.MustCompile(`^create_([a-z][a-z0-9_]*)_table$`)
+	changeTable = regexp.MustCompile(`^(?:add|remove|drop|rename|change|alter|update)_[a-z0-9_]*_(?:to|from|in|on)_([a-z][a-z0-9_]*)_table$`)
+)
+
+// NewMigration plans a migration file and prints the entry to add to the
+// package's All.
+func NewMigration(m Module, mm MakeMigration) (*Plan, error) {
+	p := &Plan{}
+	entry, err := mm.add(m, p)
+	if err != nil {
+		return nil, err
+	}
+	p.Next = entry
+	return p, nil
+}
+
+func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
+	if mm.Name == "" || mm.Name[0] < 'a' || mm.Name[0] > 'z' || strings.Trim(mm.Name, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+		return "", fmt.Errorf("%q: a migration name is lower snake case, such as create_posts_table", mm.Name)
+	}
+	if mm.Create != "" && mm.Table != "" {
+		return "", errors.New("--create and --table: give one")
+	}
+	if mm.Dir == "" {
+		mm.Dir = "database/migrations"
+	}
+	if err := relDir(mm.Dir); err != nil {
+		return "", err
+	}
+	data := struct {
+		Package, Func, Name, Table string
+		Create                     bool
+	}{Func: Camel(mm.Name), Name: mm.Name}
+	switch {
+	case mm.Create != "":
+		data.Table, data.Create = mm.Create, true
+	case mm.Table != "":
+		data.Table = mm.Table
+	default:
+		if g := createTable.FindStringSubmatch(mm.Name); g != nil {
+			data.Table, data.Create = g[1], true
+		} else if g := changeTable.FindStringSubmatch(mm.Name); g != nil {
+			data.Table = g[1]
+		}
+	}
+	pkg, declared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(mm.Dir)))
+	if err != nil {
+		return "", err
+	}
+	data.Package = packageName(pkg, mm.Dir)
+	if !token.IsIdentifier(data.Package) {
+		return "", fmt.Errorf("%q: not a usable package name", path.Base(mm.Dir))
+	}
+	if declared[data.Func] {
+		return "", fmt.Errorf("%s already declares %s: name the migration differently", mm.Dir, data.Func)
+	}
+	// The time is the version Goose records, so it must be unique in the
+	// directory: a migration made in the same second moves to the next free one.
+	used, err := usedStamps(filepath.Join(m.Root, filepath.FromSlash(mm.Dir)))
+	if err != nil {
+		return "", err
+	}
+	at := mm.Now.UTC().Truncate(time.Second)
+	for used[at.Format(migrationLayout)] {
+		at = at.Add(time.Second)
+	}
+	full := at.Format(migrationLayout) + "_" + mm.Name
+	body, err := render("db/migration.go.tmpl", data)
+	if err != nil {
+		return "", err
+	}
+	if err := p.Add(mm.Dir+"/"+full+".go", body); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t{Name: %s, Run: %s},\n", data.Package, mm.Dir, strconv.Quote(full), data.Func), nil
+}
+
+// MakeModel describes the model origo make:model generates.
+type MakeModel struct {
+	Name       string // an exported Go type, such as Post
+	Dir        string // models by default
+	Migration  bool
+	Factory    bool
+	FactoryDir string // database/factories by default
+	// MigrationDir is where --migration writes, database/migrations by default.
+	MigrationDir string
+	Now          time.Time
+}
+
+// NewModel plans a model, and with Migration and Factory its migration and
+// factory, as one plan: a collision in any of them writes none.
+func NewModel(m Module, mm MakeModel) (*Plan, error) {
+	if !token.IsIdentifier(mm.Name) || !token.IsExported(mm.Name) {
+		return nil, fmt.Errorf("%q: a model is an exported Go type, such as Post", mm.Name)
+	}
+	if mm.Dir == "" {
+		mm.Dir = "models"
+	}
+	if mm.FactoryDir == "" {
+		mm.FactoryDir = "database/factories"
+	}
+	for _, dir := range []string{mm.Dir, mm.FactoryDir} {
+		if err := relDir(dir); err != nil {
+			return nil, err
+		}
+	}
+	pkg, declared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(mm.Dir)))
+	if err != nil {
+		return nil, err
+	}
+	data := struct {
+		Package, Type, Table      string
+		ModelPackage, ModelImport string
+		ModelAlias                bool
+	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name)}
+	if pkg == "main" {
+		return nil, fmt.Errorf("%s is package main, which cannot be imported", mm.Dir)
+	}
+	if declared[mm.Name] {
+		return nil, fmt.Errorf("%s already declares %s", mm.Dir, mm.Name)
+	}
+	data.ModelPackage, data.ModelImport, data.ModelAlias = data.Package, m.Path+"/"+mm.Dir, data.Package != path.Base(mm.Dir)
+	p := &Plan{}
+	body, err := render("db/model.go.tmpl", data)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.Add(mm.Dir+"/"+Snake(mm.Name)+".go", body); err != nil {
+		return nil, err
+	}
+	var next strings.Builder
+	fmt.Fprintf(&next, "Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing %q and \"github.com/go-origo/origo/database/model\":\n\n\tmodel.Of[%s.%s](),\n", data.ModelImport, data.Package, mm.Name)
+	if mm.Migration {
+		entry, err := MakeMigration{Name: "create_" + data.Table + "_table", Dir: mm.MigrationDir, Now: mm.Now}.add(m, p)
+		if err != nil {
+			return nil, err
+		}
+		next.WriteString("\n" + entry)
+	}
+	if mm.Factory {
+		fpkg, fdeclared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(mm.FactoryDir)))
+		if err != nil {
+			return nil, err
+		}
+		if fdeclared[mm.Name] {
+			return nil, fmt.Errorf("%s already declares %s", mm.FactoryDir, mm.Name)
+		}
+		fdata := data
+		fdata.Package = packageName(fpkg, mm.FactoryDir)
+		if fdata.Package == data.ModelPackage {
+			return nil, fmt.Errorf("--factory-dir %s: the factories need a package other than the model's", mm.FactoryDir)
+		}
+		body, err := render("db/factory.go.tmpl", fdata)
+		if err != nil {
+			return nil, err
+		}
+		if err := p.Add(mm.FactoryDir+"/"+Snake(mm.Name)+".go", body); err != nil {
+			return nil, err
+		}
+	}
+	p.Next = next.String()
+	return p, nil
+}
+
+// usedStamps returns the times that start the names of the files in dir.
+func usedStamps(dir string) (map[string]bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	used := map[string]bool{}
+	for _, e := range entries {
+		if len(e.Name()) > len(migrationLayout) {
+			stamp := e.Name()[:len(migrationLayout)]
+			if _, err := time.Parse(migrationLayout, stamp); err == nil {
+				used[stamp] = true
+			}
+		}
+	}
+	return used, nil
+}
+
+func relDir(dir string) error {
+	if path.Clean(dir) != dir || path.IsAbs(dir) || dir == "." || dir == ".." || strings.HasPrefix(dir, "../") || strings.Contains(dir, `\`) {
+		return fmt.Errorf("%q: want a directory inside the module, such as database/migrations", dir)
+	}
+	return nil
+}
+
+// packageName is the name of the package in dir, or the one its last element
+// gives when it holds no Go file yet.
+func packageName(existing, dir string) string {
+	if existing != "" {
+		return existing
+	}
+	return strings.ToLower(strings.NewReplacer("-", "", ".", "").Replace(path.Base(dir)))
+}

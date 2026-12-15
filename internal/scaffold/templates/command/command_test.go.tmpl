@@ -1,0 +1,44 @@
+package {{.Package}}_test
+
+import (
+	"testing"
+
+	"github.com/go-origo/origo"
+{{- if .CLI}}
+	"github.com/go-origo/origo/cli"
+{{- end}}
+	"github.com/go-origo/origo/core"
+{{- if .MCP}}
+	"github.com/go-origo/origo/mcp"
+{{- end}}
+	origotest "github.com/go-origo/origo/testing"
+{{- if or .HTTP .MCP}}
+	"github.com/go-origo/origo/web"
+{{- end}}
+
+	{{if .Alias}}{{.Package}} {{end}}"{{.Import}}"
+)
+
+// Test{{.Func}} runs {{.Func}} through Call and every channel it is bound to,
+// and fails if a channel answers differently.
+func Test{{.Func}}(t *testing.T) {
+	var cmd *core.Command[{{.Package}}.{{.Input}}, {{.Package}}.{{.Output}}]
+	c := origotest.New(t, origo.Options[core.App]{
+		Config: origo.Config{
+{{- if or .HTTP .MCP}}
+			HTTP: &web.Config{},
+{{- end}}
+{{- if .CLI}}
+			CLI: &cli.Config{},
+{{- end}}
+{{- if .MCP}}
+			MCP: &mcp.Config{Path: "/mcp"},
+{{- end}}
+		},
+		Routes: func(a *core.App) {
+			cmd = {{.TestBind "a"}}
+		},
+	})
+	origotest.Parity(t, c, cmd, {{.Package}}.{{.Input}}{Name: "Ada"})
+	origotest.Parity(t, c, cmd, {{.Package}}.{{.Input}}{})
+}

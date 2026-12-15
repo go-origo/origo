@@ -3,7 +3,7 @@
 # release.yml requires:
 #
 #   1. tag vX.Y.Z on main (CI there must have passed);
-#   2. PR making grpc, database/postgres and database/migrate require vX.Y.Z,
+#   2. PR making grpc, database/postgres, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
 #   3. tag <module>/vX.Y.Z for all three on the merge commit, in one push;
 #   4. PR making examples require the new versions, merged once its checks
@@ -33,7 +33,7 @@ fi
 
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
-nested=(grpc database/postgres database/migrate)
+nested=(grpc database/postgres database/migrate cmd/origo)
 export GOWORK=off
 logs=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$logs"' EXIT

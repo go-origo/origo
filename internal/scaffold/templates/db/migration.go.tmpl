@@ -1,0 +1,26 @@
+package {{.Package}}
+
+import (
+	"context"
+{{- if .Table}}
+
+	"github.com/go-origo/origo/database/schema"
+{{- end}}
+)
+
+// {{.Func}} {{if .Create}}creates the {{.Table}} table{{else if .Table}}changes the {{.Table}} table{{else}}is the migration {{.Name}}{{end}}.
+func {{.Func}}({{if .Table}}ctx{{else}}_{{end}} context.Context) error {
+{{- if .Create}}
+	return schema.Create(ctx, {{printf "%q" .Table}}, func(t *schema.Blueprint) {
+		t.ID()
+		t.Timestamps()
+	})
+{{- else if .Table}}
+	return schema.Table(ctx, {{printf "%q" .Table}}, func(t *schema.Blueprint) {
+		// Add the changes, such as t.String("title").Nullable().
+	})
+{{- else}}
+	// Write the change with the schema, db and model packages on ctx.
+	return nil
+{{- end}}
+}
