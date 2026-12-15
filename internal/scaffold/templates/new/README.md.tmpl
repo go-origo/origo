@@ -4,10 +4,11 @@ An [origo](https://github.com/go-origo/origo) app on {{.ChannelList}}.
 
 ```sh
 go mod tidy
+origo dev               # serve, rebuilding and restarting on every change
 origo route:list        # the commands and their bindings
 origo hello --name Ada{{if not .CLI}}   # needs the CLI channel{{end}}
-origo                   # serve
 origo check             # find mistakes without running the app
+origo --                # serve once, without watching
 ```
 
 - `main.go` runs `bootstrap.Options()`.
