@@ -9,5 +9,9 @@ import (
 // {{.Type}} makes {{.ModelPackage}}.{{.Type}} records for tests and seeders: fill
 // its fields from f, such as f.Sentence(4) or f.Unique().Email().
 var {{.Type}} = factory.New(func(f *factory.Faker) {{.ModelPackage}}.{{.Type}} {
-	return {{.ModelPackage}}.{{.Type}}{}
+	return {{.ModelPackage}}.{{.Type}}{
+{{- range .Fields}}
+		{{.Name}}: {{.Fake}},
+{{- end}}
+	}
 })

@@ -1,0 +1,84 @@
+package {{.Package}}_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+{{- if .TestTime}}
+	"time"
+{{- end}}
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/database/dbtest"
+	"github.com/go-origo/origo/database/migrate"
+
+	"{{.Module}}/app"
+	"{{.Module}}/bootstrap"
+	"{{.Module}}/database/migrations"
+	"{{.Import}}"
+)
+
+// Test{{.Model}}Commands runs each command against the database of
+// DATABASE_URL, in a schema of its own that the migrations create; without
+// DATABASE_URL it is skipped.
+func Test{{.Model}}Commands(t *testing.T) {
+	var (
+		create *core.Command[{{.Package}}.CreateInput, {{.Package}}.{{.Model}}]
+		get    *core.Command[{{.Package}}.GetInput, {{.Package}}.{{.Model}}]
+		list   *core.Command[{{.Package}}.ListInput, {{.Package}}.Page]
+		update *core.Command[{{.Package}}.UpdateInput, {{.Package}}.{{.Model}}]
+		del    *core.Command[{{.Package}}.DeleteInput, core.NoOutput]
+	)
+	opts := bootstrap.Options()
+	opts.Routes = func(a *app.App) {
+		create = a.Command({{.Package}}.Create)
+		get = a.Command({{.Package}}.Get)
+		list = a.Command({{.Package}}.List)
+		update = a.Command({{.Package}}.Update)
+		del = a.Command({{.Package}}.Delete)
+	}
+	opts, d := dbtest.Isolate(t, opts)
+	a, err := origo.New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close(context.WithoutCancel(t.Context())) })
+	if err := d.Setup(func(ctx context.Context) error {
+		_, err := migrate.Up(ctx, migrate.Options{Migrations: migrations.All})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	in := {{.Package}}.CreateInput{
+{{- range .Fields}}
+		{{.Name}}: {{.Sample}},
+{{- end}}
+	}
+	created, err := create.Call(ctx, in)
+	if err != nil || created.ID == 0 {
+		t.Fatalf("Create = %+v, %v", created, err)
+	}
+	got, err := get.Call(ctx, {{.Package}}.GetInput{ID: created.ID})
+	if err != nil || got.ID != created.ID{{with .Check}} || got.{{.Name}} != created.{{.Name}}{{end}} {
+		t.Fatalf("Get = %+v, %v, want %+v", got, err, created)
+	}
+	page, err := list.Call(ctx, {{.Package}}.ListInput{})
+	if err != nil || page.Total != 1 || len(page.Data) != 1 || page.Data[0].ID != created.ID {
+		t.Fatalf("List = %+v, %v", page, err)
+	}
+{{- with .Check}}
+	updated, err := update.Call(ctx, {{$.Package}}.UpdateInput{ID: created.ID, {{.Name}}: core.Some({{.Other}})})
+	if err != nil || updated.{{.Name}} != {{.Other}} {
+		t.Fatalf("Update = %+v, %v", updated, err)
+	}
+{{- end}}
+	if _, err := del.Call(ctx, {{.Package}}.DeleteInput{ID: created.ID}); err != nil {
+		t.Fatalf("Delete = %v", err)
+	}
+	if _, err := get.Call(ctx, {{.Package}}.GetInput{ID: created.ID}); !errors.As(err, new({{.Package}}.NotFound)) {
+		t.Fatalf("Get after Delete = %v, want NotFound", err)
+	}
+}

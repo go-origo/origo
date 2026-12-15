@@ -203,3 +203,19 @@ func TestMakeMore(t *testing.T) {
 		t.Fatalf("no argument: exit %d %s", code, errOut)
 	}
 }
+
+func TestMakeResourceOutsideDBApp(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runOrigo(t, "-C", dir, "make:resource", "Post"); code != 1 || !strings.Contains(errOut, "origo new --with=db") {
+		t.Fatalf("exit %d %s", code, errOut)
+	}
+	if code, _, errOut := runOrigo(t, "-C", dir, "make:resource", "--with=seeds", "Post"); code != 1 || !strings.Contains(errOut, "--with: unknown") {
+		t.Fatalf("exit %d %s", code, errOut)
+	}
+	if code, _, errOut := runOrigo(t, "-C", dir, "make:resource"); code != 2 || !strings.Contains(errOut, "usage: origo make:resource") {
+		t.Fatalf("exit %d %s", code, errOut)
+	}
+}

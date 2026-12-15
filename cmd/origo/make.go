@@ -267,3 +267,48 @@ func makeModuleCmd(dir string, args []string, e env) int {
 		}
 	})
 }
+
+const makeResourceUsage = `usage: origo make:resource [flags] <Name>
+
+make:resource writes the model Name with its migration and factory (as
+--with asks), and a package of commands that create, read, list, change and
+delete its records (Post writes posts/posts.go), with a test that runs them
+against DATABASE_URL in a schema of its own. It then prints their
+registration, bound only to the channels --channels selects. It works in an
+app that "origo new --with=db" created, and never overwrites a file.
+
+Flags:
+`
+
+func makeResourceCmd(dir string, args []string, e env) int {
+	set := flag.NewFlagSet("origo make:resource", flag.ContinueOnError)
+	set.SetOutput(e.stderr)
+	with := set.String("with", strings.Join(scaffold.ResourceParts, ","), "what to generate besides the commands, some of "+strings.Join(scaffold.ResourceParts, ",")+"; without model, models.<Name> must exist")
+	channels := set.String("channels", "", "the channels the printed registration binds, some of "+strings.Join(scaffold.ResourceChannels, ","))
+	dryRun := set.Bool("dry-run", false, "list the files without writing them")
+	set.Usage = func() {
+		_, _ = io.WriteString(e.stderr, makeResourceUsage)
+		set.PrintDefaults()
+	}
+	rest, code := parseFlags(set, args)
+	if code >= 0 {
+		return code
+	}
+	if len(rest) != 1 {
+		set.Usage()
+		return 2
+	}
+	m, err := scaffold.FindModule(dir)
+	if err != nil {
+		return failMake(e, "make:resource", err)
+	}
+	w := split(*with)
+	if w == nil {
+		w = []string{}
+	}
+	p, err := scaffold.NewResource(m, scaffold.MakeResource{Name: rest[0], With: w, Channels: split(*channels), Now: e.now()})
+	if err != nil {
+		return failMake(e, "make:resource", err)
+	}
+	return writePlan(e, "make:resource", p, m.Root, *dryRun)
+}

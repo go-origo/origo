@@ -109,6 +109,7 @@ Commands of origo itself:
                  write middleware and its test
   make:job       write a scheduled command and its test (--schedule)
   make:module    write a package that registers an origo module
+  make:resource  write a model and its CRUD commands with their test
   model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
@@ -119,7 +120,7 @@ Commands of origo itself:
 `
 
 // generators are the make: commands, for suggestions.
-var generators = []string{"make:command", "make:event", "make:job", "make:middleware", "make:migration", "make:model", "make:module"}
+var generators = []string{"make:command", "make:event", "make:job", "make:middleware", "make:migration", "make:model", "make:module", "make:resource"}
 
 func suggestGenerator(cmd string) string {
 	best, dist := "", 4
@@ -221,6 +222,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return makeMiddlewareCmd(dir, args[1:], e)
 		case cmd == "make:job":
 			return makeJobCmd(dir, args[1:], e)
+		case cmd == "make:resource":
+			return makeResourceCmd(dir, args[1:], e)
 		case cmd == "make:module":
 			return makeModuleCmd(dir, args[1:], e)
 		case cmd == "model:show":

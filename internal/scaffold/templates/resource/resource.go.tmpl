@@ -1,0 +1,171 @@
+// Package {{.Package}} holds the commands that create, read, list, change and
+// delete {{.ModelPackage}}.{{.Model}} records. make:resource wrote them as a
+// starting point: change their inputs, outputs and rules as the app needs.
+package {{.Package}}
+
+import (
+	"context"
+	"errors"
+{{- if .Time}}
+	"time"
+{{- end}}
+
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+
+	{{if .ModelAlias}}{{.ModelPackage}} {{end}}"{{.ModelImport}}"
+)
+
+// {{.Model}} is a {{.Singular}} as clients see it.
+type {{.Model}} struct {
+	ID int64 `json:"id"`
+{{- range .Fields}}
+	{{.Name}} {{.Type}} `json:"{{.JSON}}"`
+{{- end}}
+{{- if .CreatedAt}}
+	CreatedAt time.Time `json:"created_at"`
+{{- end}}
+{{- if .UpdatedAt}}
+	UpdatedAt time.Time `json:"updated_at"`
+{{- end}}
+}
+
+func view(m {{.ModelPackage}}.{{.Model}}) {{.Model}} {
+	return {{.Model}}{
+		ID: m.ID,
+{{- range .Fields}}
+		{{.Name}}: m.{{.Name}},
+{{- end}}
+{{- if .CreatedAt}}
+		CreatedAt: m.CreatedAt,
+{{- end}}
+{{- if .UpdatedAt}}
+		UpdatedAt: m.UpdatedAt,
+{{- end}}
+	}
+}
+
+// NotFound is the failure of a {{.Singular}} id that names no record.
+type NotFound struct {
+	core.NotFound[NotFound] `message:"{{.Singular}} not found"`
+}
+
+// find returns the record of id, or NotFound.
+func find(ctx context.Context, id int64) ({{.ModelPackage}}.{{.Model}}, error) {
+	m, err := model.Find[{{.ModelPackage}}.{{.Model}}](ctx, id)
+	if errors.Is(err, db.ErrNotFound) {
+		return m, NotFound{}
+	}
+	return m, err
+}
+
+// CreateInput is the input of Create.
+type CreateInput struct {
+{{- range .Fields}}
+	{{.Name}} {{.Type}} `json:"{{.JSON}}"{{if .Validate}} validate:"{{.Validate}}"{{end}}`
+{{- end}}
+}
+
+// Create creates a {{.Singular}}.
+func Create(ctx context.Context, in CreateInput) ({{.Model}}, core.NoErrors) {
+	m := {{.ModelPackage}}.{{.Model}}{
+{{- range .Fields}}
+		{{.Name}}: in.{{.Name}},
+{{- end}}
+	}
+	if err := model.Create(ctx, &m); err != nil {
+		return {{.Model}}{}, err
+	}
+	return view(m), nil
+}
+
+// GetInput is the input of Get.
+type GetInput struct {
+	ID int64 `json:"id" validate:"min=1"`
+}
+
+// Get returns a {{.Singular}}.
+func Get(ctx context.Context, in GetInput) ({{.Model}}, core.Err[NotFound]) {
+	m, err := find(ctx, in.ID)
+	if err != nil {
+		return {{.Model}}{}, err
+	}
+	return view(m), nil
+}
+
+// ListInput is the input of List.
+type ListInput struct {
+	Page    int `json:"page" validate:"min=0"`
+	PerPage int `json:"per_page" validate:"min=0,max=100"`
+}
+
+// Page is one page of {{.Plural}}.
+type Page struct {
+	Data     []{{.Model}} `json:"data"`
+	Page     int          `json:"page"`
+	PerPage  int          `json:"per_page"`
+	Total    int64        `json:"total"`
+	LastPage int64        `json:"last_page"`
+}
+
+// List lists the {{.Plural}} by id, a page at a time: page 1 of 20 by default.
+func List(ctx context.Context, in ListInput) (Page, core.NoErrors) {
+	page, size := max(in.Page, 1), in.PerPage
+	if size == 0 {
+		size = 20
+	}
+	p, err := model.Query[{{.ModelPackage}}.{{.Model}}]().OrderBy("id").Paginate(ctx, db.Page(page, size))
+	if err != nil {
+		return Page{}, err
+	}
+	out := Page{Data: make([]{{.Model}}, len(p.Data)), Page: p.CurrentPage, PerPage: p.PerPage, Total: p.Total, LastPage: p.LastPage}
+	for i, m := range p.Data {
+		out.Data[i] = view(m)
+	}
+	return out, nil
+}
+
+// UpdateInput is the input of Update: a field it omits keeps its value.
+type UpdateInput struct {
+	ID int64 `json:"id" validate:"min=1"`
+{{- range .Fields}}
+	{{.Name}} core.Sometimes[{{.Type}}] `json:"{{.JSON}}"`
+{{- end}}
+}
+
+// patch names the columns Update writes.
+type patch struct {
+{{- range .Fields}}
+	{{.Name}} core.Sometimes[{{.Type}}] `db:"{{.Column}}"`
+{{- end}}
+}
+
+// Update changes the fields of a {{.Singular}} that the input gives.
+func Update(ctx context.Context, in UpdateInput) ({{.Model}}, core.Err[NotFound]) {
+	m, err := find(ctx, in.ID)
+	if err != nil {
+		return {{.Model}}{}, err
+	}
+	if err := model.Patch(ctx, &m, patch{ {{- range $i, $f := .Fields}}{{if $i}}, {{end}}{{$f.Name}}: in.{{$f.Name}}{{end -}} }); err != nil {
+		return {{.Model}}{}, err
+	}
+	return view(m), nil
+}
+
+// DeleteInput is the input of Delete.
+type DeleteInput struct {
+	ID int64 `json:"id" validate:"min=1"`
+}
+
+// Delete deletes a {{.Singular}}.
+func Delete(ctx context.Context, in DeleteInput) (core.NoOutput, core.Err[NotFound]) {
+	m, err := find(ctx, in.ID)
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	if err := model.Delete(ctx, &m); err != nil {
+		return core.NoOutput{}, err
+	}
+	return core.NoOutput{}, nil
+}
