@@ -22,26 +22,29 @@ changelog:
       - "^Merge branch"
   groups:
     - title: Features
-      regexp: '^.*?feat(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?\bfeat(\([^)]+\))?!?:.+$'
       order: 0
     - title: Bug Fixes
-      regexp: '^.*?fix(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?\bfix(\([^)]+\))?!?:.+$'
       order: 1
     - title: Performance
-      regexp: '^.*?perf(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?\bperf(\([^)]+\))?!?:.+$'
       order: 2
     - title: Documentation
-      regexp: '^.*?docs(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?\bdocs(\([^)]+\))?!?:.+$'
       order: 3
     - title: Tests
-      regexp: '^.*?test(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?\btest(\([^)]+\))?!?:.+$'
       order: 4
     - title: Refactoring
-      regexp: '^.*?refactor(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?\brefactor(\([^)]+\))?!?:.+$'
       order: 5
     - title: Chores & Maintenance
-      regexp: '^.*?chore(\([[:word:]]+\))??!?:.+$'
+      regexp: '^.*?\bchore(\([^)]+\))?!?:.+$'
       order: 6
+    - title: CI & Build
+      regexp: '^.*?\b(ci|build)(\([^)]+\))?!?:.+$'
+      order: 7
     - title: Other Changes
       order: 999
 
