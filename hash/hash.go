@@ -81,13 +81,8 @@ var ErrNoKey = errors.New("hash: HASH_KEY is not set")
 var ErrDecrypt = errors.New("hash: the value can't be decrypted")
 
 var module = origo.Register(origo.Module[Config, *hasher]{
-	Name: "hash",
-	Default: Config{
-		Driver: Argon2id,
-		// The second recommended option of RFC 9106.
-		Argon2: Argon2Config{Memory: 64 * 1024, Time: 3, Threads: 4},
-		Bcrypt: BcryptConfig{Cost: 12},
-	},
+	Name:    "hash",
+	Default: defaults,
 	Env: func(c *Config, env *origo.Env) {
 		c.Driver = Driver(env.String("DRIVER", string(c.Driver)))
 		c.Argon2.Memory = env.Int("ARGON2_MEMORY", c.Argon2.Memory)
@@ -99,8 +94,39 @@ var module = origo.Register(origo.Module[Config, *hasher]{
 			c.PreviousKeys = keys
 		}
 	},
-	Start: newHasher,
+	Start:  newHasher,
+	Deploy: deploy,
 })
+
+// defaults is the module's default configuration. deploy compares with it:
+// cheaper costs are fine in tests but weaken stored hashes in production.
+var defaults = Config{
+	Driver: Argon2id,
+	// The second recommended option of RFC 9106.
+	Argon2: Argon2Config{Memory: 64 * 1024, Time: 3, Threads: 4},
+	Bcrypt: BcryptConfig{Cost: 12},
+}
+
+// deploy reports costs below the defaults for the driver in use. Its messages
+// name the defaults, never the configured values.
+func deploy(c Config) []string {
+	var warns []string
+	switch c.Driver {
+	case Argon2id:
+		d := defaults.Argon2
+		if c.Argon2.Memory < d.Memory {
+			warns = append(warns, fmt.Sprintf("HASH_ARGON2_MEMORY is below the default of %d KiB (RFC 9106): password hashes are cheaper to crack", d.Memory))
+		}
+		if c.Argon2.Time < d.Time {
+			warns = append(warns, fmt.Sprintf("HASH_ARGON2_TIME is below the default of %d: password hashes are cheaper to crack", d.Time))
+		}
+	case Bcrypt:
+		if c.Bcrypt.Cost < defaults.Bcrypt.Cost {
+			warns = append(warns, fmt.Sprintf("HASH_BCRYPT_COST is below the default of %d: password hashes are cheaper to crack", defaults.Bcrypt.Cost))
+		}
+	}
+	return warns
+}
 
 // Make hashes password with the configured driver.
 func Make(ctx context.Context, password string) (string, error) {
