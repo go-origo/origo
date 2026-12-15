@@ -88,7 +88,8 @@ Commands every app has:
   env:check      check the environment the configuration reads
   event:list     list the events, who may subscribe and who listens
   openapi:dump   write the HTTP OpenAPI document (-o file); with --ts file origo
-                 also writes its TypeScript types through bunx openapi-typescript
+                 also writes its TypeScript types with openapi-typescript, through
+                 bunx, pnpm dlx or npx
   proto:dump     write the gRPC .proto files (-o dir)
   schedule:list  list the cron jobs and their next run
   schedule:run   run one cron job now, with the modules started

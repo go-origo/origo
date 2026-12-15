@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -33,8 +34,9 @@ func takeFlag(args []string, name string) (value string, found bool, rest []stri
 }
 
 // openapiTS runs "openapi:dump --ts file": the app writes its OpenAPI document,
-// then openapi-typescript, through bunx, turns it into TypeScript types. handled
-// is false without --ts, for the app to answer.
+// then openapi-typescript turns it into TypeScript types, through the first of
+// bunx, pnpm dlx and npx that is installed and works. handled is false without
+// --ts, for the app to answer.
 func openapiTS(ctx context.Context, dir, pkg string, args []string, e env) (code int, handled bool) {
 	ts, found, rest := takeFlag(args, "ts")
 	if !found {
@@ -43,9 +45,9 @@ func openapiTS(ctx context.Context, dir, pkg string, args []string, e env) (code
 	if ts == "" {
 		return failOpenAPI(e, "--ts needs a file, such as --ts web/src/api.d.ts"), true
 	}
-	bunx, err := exec.LookPath("bunx")
-	if err != nil {
-		return failOpenAPI(e, "--ts runs bunx openapi-typescript, and bunx is not in PATH: install bun from https://bun.sh"), true
+	runners := tsRunners()
+	if len(runners) == 0 {
+		return failOpenAPI(e, "--ts runs openapi-typescript through bunx, pnpm dlx or npx, and none is in PATH: install Bun, pnpm or Node.js"), true
 	}
 	spec, _, _ := takeFlag(rest, "o")
 	if spec == "" {
@@ -68,13 +70,42 @@ func openapiTS(ctx context.Context, dir, pkg string, args []string, e env) (code
 	if code := runChild(ctx, dir, bin, append([]string{"openapi:dump"}, rest...), e); code != 0 {
 		return code, true
 	}
-	cmd := exec.CommandContext(ctx, bunx, "openapi-typescript", joinDir(dir, spec), "-o", joinDir(dir, ts)) //nolint:gosec // G204: bunx from PATH on the paths the user gave
-	cmd.Dir = dir
-	cmd.Stdout, cmd.Stderr = e.stderr, e.stderr
-	if err := cmd.Run(); err != nil {
-		return failOpenAPI(e, "bunx openapi-typescript: %v", err), true
+	var failed []string
+	for _, r := range runners {
+		args := slices.Concat(r.args[1:], []string{"openapi-typescript", joinDir(dir, spec), "-o", joinDir(dir, ts)})
+		cmd := exec.CommandContext(ctx, r.path, args...) //nolint:gosec // G204: a package runner from PATH on the paths the user gave
+		cmd.Dir = dir
+		cmd.Stdout, cmd.Stderr = e.stderr, e.stderr
+		err := cmd.Run()
+		if err == nil {
+			return 0, true
+		}
+		if ctx.Err() != nil {
+			return failOpenAPI(e, "%v", ctx.Err()), true
+		}
+		failed = append(failed, fmt.Sprintf("%s: %v", strings.Join(r.args, " "), err))
+		if len(failed) < len(runners) {
+			_, _ = fmt.Fprintf(e.stderr, "origo openapi:dump: %s openapi-typescript failed (%v); trying the next runner\n", strings.Join(r.args, " "), err)
+		}
 	}
-	return 0, true
+	return failOpenAPI(e, "openapi-typescript failed with every runner: %s", strings.Join(failed, "; ")), true
+}
+
+// tsRunner runs a package from the npm registry without installing it.
+type tsRunner struct {
+	path string
+	args []string // as shown, the program first
+}
+
+// tsRunners lists the package runners in PATH, in the order --ts tries them.
+func tsRunners() []tsRunner {
+	var out []tsRunner
+	for _, args := range [][]string{{"bunx"}, {"pnpm", "dlx"}, {"npx", "--yes"}} {
+		if p, err := exec.LookPath(args[0]); err == nil {
+			out = append(out, tsRunner{path: p, args: args})
+		}
+	}
+	return out
 }
 
 func failOpenAPI(e env, format string, args ...any) int {
