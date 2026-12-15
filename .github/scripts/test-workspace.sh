@@ -53,6 +53,12 @@ done
 
 go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
 
+# examples/blogapp reads DATABASE_URL like any app; give it the test DSN
+# here only, since an empty DATABASE_URL fails startup closed.
+if [ -n "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
+	DATABASE_URL="$ORIGO_TEST_POSTGRES_DSN" go test -race -shuffle=on -count=1 ./examples/blogapp/...
+fi
+
 # Projects generated with --with=db or grpc download pgx, goose and grpc-go.
 # They are modules of their own, outside this workspace.
 GOWORK=off ORIGO_TEST_GENERATED_DEPS=1 go test -count=1 -run 'Builds' ./internal/scaffold/...
