@@ -86,6 +86,21 @@ type Input struct {
 	// one, such as "query", "path=id" or "field=3"; a field without is in the
 	// channel's default place, such as the HTTP body.
 	Locations map[string]string `json:"locations,omitzero"`
+	// Steps is what runs around the command on this channel, in order: Before
+	// hooks, middleware and timeouts, then the resolvers its ext fields use.
+	// diff ignores them: they change no client's contract.
+	Steps []Step `json:"steps,omitzero"`
+}
+
+// Step is one Before hook, middleware, timeout or resolver of a view.
+type Step struct {
+	Kind string `json:"kind"`
+	// Func is the Go function, empty for a function literal; a timeout's duration.
+	Func    string `json:"func,omitzero"`
+	At      string `json:"at"`
+	Channel string `json:"channel,omitzero"`
+	Ext     string `json:"ext,omitzero"`
+	Type    string `json:"type,omitzero"`
 }
 
 // Outside is an input a channel reads from a header, cookie or flag.
@@ -220,6 +235,9 @@ func command(info *core.Info, schemas *core.Schemas, ids *idSet) *Command {
 				}
 				in.Locations[f.Name] = strings.TrimSuffix(kind+"="+value, "=")
 			}
+		}
+		for _, s := range v.Steps() {
+			in.Steps = append(in.Steps, Step{Kind: string(s.Kind), Func: s.Func, At: s.At, Channel: s.Channel, Ext: s.Ext, Type: s.Type})
 		}
 		for _, o := range v.Outside {
 			if o.Channel == ch {

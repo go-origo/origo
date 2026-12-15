@@ -134,7 +134,34 @@ func viewBody(in *Input, errs []*Error) string {
 	for _, e := range errs {
 		fmt.Fprintf(&b, "    error: %s %s\n", term.Sanitize(e.Category), term.Sanitize(e.Code))
 	}
+	for _, s := range in.Steps {
+		name := cmp.Or(s.Func, "func literal")
+		switch s.Kind {
+		case "timeout":
+			name = s.Func
+		case "resolver":
+			name = "ext:" + s.Ext + " " + s.Type
+			if s.Func != "" {
+				name += " from " + s.Func
+			}
+		}
+		if s.Channel != "" {
+			name += " (" + s.Channel + " only)"
+		}
+		fmt.Fprintf(&b, "    %-9s %s  %s\n", term.Sanitize(s.Kind)+":", term.Sanitize(shortFunc(name)), term.Sanitize(s.At))
+	}
 	return b.String()
+}
+
+// shortFunc drops the package directories of the function names in s.
+func shortFunc(s string) string {
+	fields := strings.Fields(s)
+	for i, f := range fields {
+		if j := strings.LastIndex(f, "/"); j >= 0 && !strings.HasPrefix(f, "(") {
+			fields[i] = f[j+1:]
+		}
+	}
+	return strings.Join(fields, " ")
 }
 
 // ShortID is c's ID for display: an ID made from the function drops the package
