@@ -298,7 +298,10 @@ check-commands:
     set -euo pipefail
     tmpdir=$(mktemp -d)
     trap 'rm -rf "$tmpdir"' EXIT
-    go build -o "$tmpdir/origo" ./cmd/origo
+    # cmd/origo is a module of its own (fsnotify) that requires the internal
+    # packages of this checkout: build it in a workspace with the root.
+    GOWORK=off go -C "$tmpdir" work init "$PWD" "$PWD/cmd/origo"
+    GOWORK="$tmpdir/go.work" go build -o "$tmpdir/origo" ./cmd/origo
     # go vet runs on its own in the vet recipe.
     "$tmpdir/origo" check --no-vet ./...
     "$tmpdir/origo" -C examples check --no-vet ./...

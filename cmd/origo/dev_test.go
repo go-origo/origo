@@ -48,7 +48,7 @@ func (a *devApp) ExitCode() int         { return 3 }
 // builds fail when the test says.
 type devRig struct {
 	mu        sync.Mutex
-	files     int
+	changes   chan struct{}
 	failBuild bool
 	builds    int
 	cleaned   int
@@ -74,11 +74,7 @@ func (s *syncBuffer) String() string {
 	return s.b.String()
 }
 
-func (r *devRig) change() {
-	r.mu.Lock()
-	r.files++
-	r.mu.Unlock()
-}
+func (r *devRig) change() { r.changes <- struct{}{} }
 
 func (r *devRig) set(f func()) {
 	r.mu.Lock()
@@ -109,10 +105,15 @@ func (r *devRig) env(t *testing.T) env {
 			}, nil
 		},
 		dev: &devHooks{
-			scan: func(string) (string, error) {
-				r.mu.Lock()
-				defer r.mu.Unlock()
-				return string(rune('a' + r.files)), nil
+			watch: func(ctx context.Context, _ string, changed chan<- struct{}) error {
+				for {
+					select {
+					case <-ctx.Done():
+						return nil
+					case <-r.changes:
+						changed <- struct{}{}
+					}
+				}
 			},
 			spawn: func(_, bin string, args []string, _ env) (process, error) {
 				r.mu.Lock()
@@ -127,7 +128,7 @@ func (r *devRig) env(t *testing.T) env {
 			analyze: func(context.Context, string) ([]check.Diagnostic, error) {
 				return []check.Diagnostic{{File: "x.go", Line: 1, Message: "unregistered origo command X"}}, nil
 			},
-			interval: time.Millisecond, quiet: 20 * time.Millisecond,
+			quiet: 20 * time.Millisecond,
 		},
 	}
 }
@@ -148,7 +149,7 @@ func TestDev(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := &devRig{}
+	r := &devRig{changes: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	code := make(chan int, 1)
 	go func() { code <- run(ctx, []string{"-C", dir, "dev", "--grace=50ms", "--", "serve"}, r.env(t)) }()
@@ -284,6 +285,8 @@ func TestDevRealApp(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds and runs an app")
 	}
+	// A module of its own, outside any workspace the tests run in.
+	t.Setenv("GOWORK", "off")
 	dir := t.TempDir()
 	write := func(body string) {
 		t.Helper()
@@ -316,7 +319,7 @@ func main() {
 	var errOut syncBuffer
 	e := env{stdin: strings.NewReader(""), stdout: &out, stderr: &errOut, build: goBuild}
 	h := defaultDevHooks()
-	h.interval, h.quiet = 20*time.Millisecond, 50*time.Millisecond
+	h.quiet = 50 * time.Millisecond
 	e.dev = &h
 	ctx, cancel := context.WithCancel(context.Background())
 	code := make(chan int, 1)
@@ -342,5 +345,86 @@ func main() {
 	cancel()
 	if c := <-code; c != 0 || !strings.Contains(out.String(), "down v2\n") {
 		t.Fatalf("exit %d:\n%s%s", c, out.String(), errOut.String())
+	}
+}
+
+// watchEvents runs watch on root and returns a function that reports whether
+// a change arrived within wait.
+func watchEvents(t *testing.T, root string, watch func(context.Context, string, chan<- struct{}) error) func(wait time.Duration) bool {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	changed := make(chan struct{}, 1)
+	errs := make(chan error, 1)
+	go func() { errs <- watch(ctx, root, changed) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-errs; err != nil {
+			t.Errorf("watch: %v", err)
+		}
+	})
+	return func(wait time.Duration) bool {
+		select {
+		case <-changed:
+			return true
+		case <-time.After(wait):
+			return false
+		}
+	}
+}
+
+func TestDevWatchers(t *testing.T) {
+	w, err := newWatchSet([]string{"svg"}, []string{"tmp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, watch := range map[string]func(context.Context, string, chan<- struct{}) error{
+		"notify": w.notify,
+		"poll":   w.poll(10 * time.Millisecond),
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write := func(rel string) {
+				t.Helper()
+				full := filepath.Join(root, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(rel+time.Now().String()), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("go.mod")
+			write("old/keep.go")
+			changed := watchEvents(t, root, watch)
+			time.Sleep(50 * time.Millisecond) // the watcher is in place
+			// Files dev ignores send nothing.
+			for _, rel := range []string{"app.log", "tmp/x.go", ".git/x.go", "icon.gif"} {
+				write(rel)
+			}
+			if changed(150 * time.Millisecond) {
+				t.Fatal("an ignored file counted as a change")
+			}
+			for _, rel := range []string{"main.go", "logo.svg", "new/dir/x.go", ".env"} {
+				write(rel)
+				if !changed(2 * time.Second) {
+					t.Fatalf("%s: no change", rel)
+				}
+				for changed(50 * time.Millisecond) { // drain the rest of this write
+				}
+			}
+			// A file in a directory created since the watch started.
+			write("new/dir/y.go")
+			if !changed(2 * time.Second) {
+				t.Fatal("new/dir/y.go: no change")
+			}
+			for changed(50 * time.Millisecond) {
+			}
+			if err := os.RemoveAll(filepath.Join(root, "old")); err != nil {
+				t.Fatal(err)
+			}
+			if !changed(2 * time.Second) {
+				t.Fatal("removing old/: no change")
+			}
+		})
 	}
 }

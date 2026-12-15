@@ -2,18 +2,13 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
-	"path"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -27,7 +22,8 @@ import (
 const devUsage = `usage: origo dev [flags] [-- app arguments]
 
 dev builds the app, runs it, and rebuilds and restarts it whenever a file of
-its module changes: Go files, go.mod, go.sum, .env files, and files an app
+its module changes, as the system reports it (or, with --poll, as dev finds
+every 300ms): Go files, go.mod, go.sum, .env files, and files an app
 embeds (html, css, js, tmpl, sql, json, yaml, toml; --watch-ext adds others).
 Hidden directories, those starting with _, node_modules, testdata, vendor and
 those --exclude names are not watched. A build that fails
@@ -52,11 +48,11 @@ func (l *listFlag) Set(v string) error {
 
 // devHooks are what dev needs besides env, so tests can drive it.
 type devHooks struct {
-	scan     func(root string) (string, error)
-	spawn    func(dir, bin string, args []string, e env) (process, error)
-	analyze  func(ctx context.Context, dir string) ([]check.Diagnostic, error)
-	interval time.Duration // between scans
-	quiet    time.Duration // without changes before a build
+	// watch sends on changed after each change under root, until ctx ends.
+	watch   func(ctx context.Context, root string, changed chan<- struct{}) error
+	spawn   func(dir, bin string, args []string, e env) (process, error)
+	analyze func(ctx context.Context, dir string) ([]check.Diagnostic, error)
+	quiet   time.Duration // without changes before a build
 }
 
 // process is a running app.
@@ -75,7 +71,7 @@ func defaultDevHooks() devHooks {
 		analyze: func(ctx context.Context, dir string) ([]check.Diagnostic, error) {
 			return check.Analyze(ctx, dir, "./...")
 		},
-		interval: 300 * time.Millisecond, quiet: 200 * time.Millisecond,
+		quiet: 200 * time.Millisecond,
 	}
 }
 
@@ -86,6 +82,7 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	noCheck := set.Bool("no-check", false, "do not run the analyzer after each build")
 	var exts, exclude listFlag
 	set.Var(&exts, "watch-ext", "also watch files with these comma-separated extensions, such as svg,png (repeatable)")
+	poll := set.Bool("poll", false, "look for changes every 300ms instead of being notified, for file systems that send no notifications such as some Docker volumes and NFS")
 	set.Var(&exclude, "exclude", "do not watch these comma-separated directories: a name such as tmp anywhere, a path such as web/dist from the module root (repeatable)")
 	set.Usage = func() {
 		_, _ = io.WriteString(e.stderr, devUsage)
@@ -106,8 +103,11 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	if e.dev != nil {
 		h = *e.dev
 	}
-	if h.scan == nil {
-		h.scan = w.scan
+	if h.watch == nil {
+		h.watch = w.notify
+		if *poll {
+			h.watch = w.poll(300 * time.Millisecond)
+		}
 	}
 	m, err := scaffold.FindModule(dir)
 	if err != nil {
@@ -146,50 +146,47 @@ func (d *devLoop) logf(format string, args ...any) {
 
 func (d *devLoop) run(ctx context.Context) int {
 	defer d.stop()
-	seen, err := d.h.scan(d.root)
-	if err != nil {
-		d.logf("%v", err)
-		return 1
-	}
+	changed := make(chan struct{}, 1)
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	d.checks.Go(func() {
+		if err := d.h.watch(watchCtx, d.root, changed); err != nil && watchCtx.Err() == nil {
+			d.logf("watching %s: %v", d.root, err)
+			stopWatch()
+		}
+	})
 	d.rebuild(ctx)
-	tick := time.NewTicker(d.h.interval)
-	defer tick.Stop()
 	for {
 		var exited <-chan struct{}
 		if d.app != nil {
 			exited = d.app.Done()
 		}
 		select {
-		case <-ctx.Done():
+		case <-watchCtx.Done():
+			if ctx.Err() == nil {
+				return 1
+			}
 			return 0
 		case <-exited:
 			d.logf("the app exited with status %d; waiting for a change", d.app.ExitCode())
 			d.app = nil
 			d.dropBinary()
-		case <-tick.C:
-			now, err := d.h.scan(d.root)
-			if err != nil {
-				d.logf("%v", err)
-				continue
-			}
-			if now == seen {
-				continue
-			}
+		case <-changed:
 			// Wait until the files stop changing, so a save of many files or a
 			// formatter's rewrite builds once.
+			quiet := time.NewTimer(d.h.quiet)
+		settle:
 			for {
 				select {
 				case <-ctx.Done():
+					quiet.Stop()
 					return 0
-				case <-time.After(d.h.quiet):
+				case <-changed:
+					quiet.Reset(d.h.quiet)
+				case <-quiet.C:
+					break settle
 				}
-				settled, err := d.h.scan(d.root)
-				if err != nil || settled == now {
-					break
-				}
-				now = settled
 			}
-			seen = now
 			d.rebuild(ctx)
 		}
 	}
@@ -286,103 +283,6 @@ func (d *devLoop) stop() {
 	}
 	d.stopApp()
 	d.checks.Wait()
-}
-
-// defaultExts are the extensions dev watches besides go.mod, go.sum and .env
-// files: Go and the files an app usually embeds.
-var defaultExts = []string{".go", ".html", ".gohtml", ".tmpl", ".css", ".js", ".sql", ".json", ".yaml", ".yml", ".toml"}
-
-// skippedDirs are never walked, wherever they are.
-var skippedDirs = []string{"node_modules", "testdata", "vendor"}
-
-// watchSet is what dev watches: files by extension, under every directory but
-// the excluded ones.
-type watchSet struct {
-	exts  map[string]bool
-	names map[string]bool // excluded directory names, anywhere
-	paths map[string]bool // excluded directories, slash-separated from the root
-}
-
-// newWatchSet adds extensions (with or without the dot) to the defaults, and
-// excludes directories: a name such as tmp anywhere, a path such as web/dist
-// from the module root.
-func newWatchSet(exts, exclude []string) (watchSet, error) {
-	w := watchSet{exts: map[string]bool{}, names: map[string]bool{}, paths: map[string]bool{}}
-	for _, ext := range defaultExts {
-		w.exts[ext] = true
-	}
-	for _, name := range skippedDirs {
-		w.names[name] = true
-	}
-	for _, ext := range exts {
-		ext = "." + strings.ToLower(strings.TrimPrefix(ext, "."))
-		if ext == "." || strings.ContainsAny(ext[1:], `./\*?`) {
-			return watchSet{}, fmt.Errorf("--watch-ext %q: want an extension, such as svg", ext[1:])
-		}
-		w.exts[ext] = true
-	}
-	for _, dir := range exclude {
-		dir = strings.TrimSuffix(filepath.ToSlash(dir), "/")
-		if dir == "" || dir == "." || path.IsAbs(dir) || path.Clean(dir) != dir || dir == ".." || strings.HasPrefix(dir, "../") {
-			return watchSet{}, fmt.Errorf("--exclude %q: want a directory inside the module, such as tmp or web/dist", dir)
-		}
-		if strings.Contains(dir, "/") {
-			w.paths[dir] = true
-		} else {
-			w.names[dir] = true
-		}
-	}
-	return w, nil
-}
-
-// watched reports whether a change to the file restarts the app.
-func (w watchSet) watched(name string) bool {
-	if name == "go.mod" || name == "go.sum" || name == ".env" || strings.HasPrefix(name, ".env.") {
-		return true
-	}
-	return w.exts[strings.ToLower(filepath.Ext(name))]
-}
-
-// skipped reports whether dev walks past the directory rel, relative to the root.
-func (w watchSet) skipped(rel, name string) bool {
-	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || w.names[name] || w.paths[rel]
-}
-
-// scan fingerprints the watched files under root by path, size and
-// modification time.
-func (w watchSet) scan(root string) (string, error) {
-	h := sha256.New()
-	err := filepath.WalkDir(root, func(p string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) { // removed while walking
-				return nil
-			}
-			return err
-		}
-		name := entry.Name()
-		if entry.IsDir() {
-			if p != root {
-				rel, _ := filepath.Rel(root, p)
-				if w.skipped(filepath.ToSlash(rel), name) {
-					return filepath.SkipDir
-				}
-			}
-			return nil
-		}
-		if !entry.Type().IsRegular() || !w.watched(name) {
-			return nil
-		}
-		info, err := entry.Info()
-		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil
-			}
-			return err
-		}
-		_, _ = fmt.Fprintf(h, "%s\x00%d\x00%d\n", p, info.Size(), info.ModTime().UnixNano())
-		return nil
-	})
-	return hex.EncodeToString(h.Sum(nil)), err
 }
 
 // childProcess is an app started with os/exec.

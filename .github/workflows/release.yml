@@ -4,10 +4,11 @@ name: Release
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
-#   2. In grpc/, database/postgres/ and database/migrate/ run
+#   2. In grpc/, database/postgres/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
-#   3. Tag grpc/vX.Y.Z, database/postgres/vX.Y.Z and database/migrate/vX.Y.Z
+#   3. Tag grpc/vX.Y.Z, database/postgres/vX.Y.Z, database/migrate/vX.Y.Z and
+#      cmd/origo/vX.Y.Z
 #      on that commit. The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.
@@ -19,6 +20,7 @@ on:
       - "grpc/v*"
       - "database/postgres/v*"
       - "database/migrate/v*"
+      - "cmd/origo/v*"
 
 permissions:
   contents: read
@@ -76,7 +78,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
