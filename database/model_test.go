@@ -302,3 +302,30 @@ func TestSameCommandAcrossChannels(t *testing.T) {
 		}
 	}
 }
+
+func TestTimestampsFollowTheAppClock(t *testing.T) {
+	frozen := time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC)
+	fixed := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		configure func(*db.Config)
+		want      time.Time
+	}{
+		"app clock": {nil, frozen},
+		// An explicit db.Config.Now wins over the app's clock.
+		"config now": {func(c *db.Config) { c.Now = func() time.Time { return fixed } }, fixed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{query: func(string, []driver.Value) ([]string, [][]driver.Value, error) {
+				return postCols, [][]driver.Value{postRow(42, "returned")}, nil
+			}}
+			h := newHarnessWith(t, rec, origo.Config{Clock: func() time.Time { return frozen }}, tc.configure)
+			p := Post{UserID: 1, Title: "hello"}
+			if err := h.run(func(ctx context.Context) error { return model.Create(ctx, &p) }); err != nil {
+				t.Fatal(err)
+			}
+			if args := rec.lastArgs(); !args[0].(time.Time).Equal(tc.want) || !args[3].(time.Time).Equal(tc.want) {
+				t.Fatalf("timestamps = %v, want %v", args, tc.want)
+			}
+		})
+	}
+}

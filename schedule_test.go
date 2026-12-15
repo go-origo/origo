@@ -162,3 +162,12 @@ func TestBuiltinEventList(t *testing.T) {
 		t.Fatalf("event:list without events = %q", out)
 	}
 }
+
+func TestBuiltinScheduleUsesAppClock(t *testing.T) {
+	o := scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}})
+	o.Config.Clock = func() time.Time { return time.Date(2030, 6, 1, 12, 0, 0, 0, time.UTC) }
+	_, code, out, errOut := runBuiltin(t, o, "schedule:list", "--json")
+	if code != 0 || !strings.Contains(out, `"next":"2030-06-02T03:00:00+02:00"`) {
+		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+}

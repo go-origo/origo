@@ -107,6 +107,10 @@ type Config struct {
 	// The channels above are configured only through their own field: passing one here,
 	// such as web.New, makes the app fail to build.
 	Channels []core.Channel
+	// Clock is the time core.Now returns in the app's invocations, and the time
+	// schedule:list computes next runs from. Nil uses time.Now. Tests set it with
+	// origotest.FreezeTime; it must be safe for concurrent use.
+	Clock func() time.Time
 
 	// sections holds each registered Module's configuration, by type, for Section.
 	sections map[reflect.Type]any

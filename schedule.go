@@ -44,13 +44,16 @@ func scheduleList[S any, P interface {
 		return usage("takes no arguments, got %q", pos[0])
 	}
 	var rows []scheduledJob
-	err = withApp[S, P](o, func(a *S, built *core.Built, m *manifest.Manifest) error {
+	err = withAppCloser[S, P](o, func(a *S, built *core.Built, m *manifest.Manifest, c *closer) error {
 		jobs, err := appJobs(a, built)
 		if err != nil {
 			return err
 		}
 		ids := manifest.IDs(built)
 		now := scheduleNow()
+		if c.clock != nil {
+			now = c.clock()
+		}
 		for _, j := range jobs {
 			r := scheduledJob{ID: shortID(m, ids[j.Command]), Schedule: j.Schedule.String(), Overlap: j.Overlap}
 			if loc := j.Schedule.Location(); loc != nil {

@@ -208,9 +208,16 @@ type harness struct {
 
 func newHarness(t testing.TB, rec *recorder, configure func(*db.Config)) *harness {
 	t.Helper()
+	return newHarnessWith(t, rec, origo.Config{}, configure)
+}
+
+// newHarnessWith is newHarness on an app with cfg, such as a Clock.
+func newHarnessWith(t testing.TB, rec *recorder, cfg origo.Config, configure func(*db.Config)) *harness {
+	t.Helper()
 	h := &harness{t: t, rec: rec}
 	app, err := origo.New(origo.Options[core.App]{
-		Env: origo.NewEnv(map[string]string{"DATABASE_URL": "fake://user:hunter2@host/db"}),
+		Config: cfg,
+		Env:    origo.NewEnv(map[string]string{"DATABASE_URL": "fake://user:hunter2@host/db"}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
 			c.Drivers = []db.Driver{fakeDriver(rec)}

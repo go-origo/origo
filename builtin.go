@@ -111,8 +111,8 @@ func Builtin[S any, P interface {
 		err = scheduleRun[S, P](o, args[1:], stdout)
 	case "about":
 		err = about(args[1:], stdout, func() (m *manifest.Manifest, mods []moduleAbout, err error) {
-			err = withAppModules[S, P](o, func(_ *S, _ *core.Built, got *manifest.Manifest, started []moduleAbout) error {
-				m, mods = got, started
+			err = withAppCloser[S, P](o, func(_ *S, _ *core.Built, got *manifest.Manifest, c *closer) error {
+				m, mods = got, c.modules
 				return nil
 			})
 			return m, mods, err
@@ -166,16 +166,18 @@ func withApp[S any, P interface {
 	*S
 	Build() error
 }](o Options[S], f func(a *S, built *core.Built, m *manifest.Manifest) error) error {
-	return withAppModules[S, P](o, func(a *S, built *core.Built, m *manifest.Manifest, _ []moduleAbout) error {
+	return withAppCloser[S, P](o, func(a *S, built *core.Built, m *manifest.Manifest, _ *closer) error {
 		return f(a, built, m)
 	})
 }
 
-// withAppModules is withApp that also passes the started modules as about shows them.
-func withAppModules[S any, P interface {
+// withAppCloser is withApp that also passes the app's closer, which holds what
+// the app values do not show through an app type: the started modules as about
+// shows them and the clock.
+func withAppCloser[S any, P interface {
 	*S
 	Build() error
-}](o Options[S], f func(a *S, built *core.Built, m *manifest.Manifest, modules []moduleAbout) error) (err error) {
+}](o Options[S], f func(a *S, built *core.Built, m *manifest.Manifest, c *closer) error) (err error) {
 	a, c, err := create[S, P](o)
 	if err != nil {
 		return err
@@ -197,7 +199,7 @@ func withAppModules[S any, P interface {
 		App:     manifest.App{Name: c.app.Name, Version: c.app.Version},
 		Modules: modules,
 		Built:   built,
-	}), c.modules)
+	}), c)
 }
 
 // builtApp reaches Core.BuiltApp, which an app type hides when it declares or
