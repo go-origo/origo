@@ -21,9 +21,12 @@ func todoManifest() *Manifest {
 				"http": {Method: "POST", Address: "/todos"},
 				"cli":  {Address: "todo create"},
 				"cron": {Address: "@every 1h"},
+				"grpc": {Address: "todo.v1.Todos/Create"},
 			},
 			Inputs: map[string]*Input{
-				"http": {Schema: obj([]string{"title"}, map[string]*Schema{"title": str(), "tags": {Type: "array", Items: str()}})},
+				"http": {Schema: obj([]string{"title"}, map[string]*Schema{"title": str(), "tags": {Type: "array", Items: str()},
+					"address": {OneOf: []*Schema{obj([]string{"street"}, map[string]*Schema{"street": str()}), {Type: "null"}}}}), Outside: []Outside{{Kind: "header", Name: "X-Source"}}},
+				"grpc": {Schema: obj([]string{"title"}, map[string]*Schema{"title": str()}), Locations: map[string]string{"title": "field=1"}},
 				"cli":  {Schema: obj([]string{"title"}, map[string]*Schema{"title": str()}), Outside: []Outside{{Kind: "flag", Name: "dry-run"}}},
 				"call": {Schema: obj(nil, nil)},
 			},
@@ -106,13 +109,48 @@ func TestDiff(t *testing.T) {
 		{"events", func(m *Manifest) {
 			m.Events[0].Name = "todo.added"
 		}, []string{"breaking event todo.created: removed", "compatible event todo.added: added"}},
+		{"a renamed recursive $def", func(m *Manifest) {
+			m.Defs["Item"] = m.Defs["Todo"]
+			delete(m.Defs, "Todo")
+			m.Defs["Item"].Properties["parent"] = &Schema{Ref: "#/$defs/Item"}
+			cmd(m).Output.Schema.Ref = "#/$defs/Item"
+			m.Events[0].Payload = &Schema{Ref: "#/$defs/Item"}
+		}, nil},
 		{"recursive types", func(m *Manifest) {
 			m.Defs["Todo"].Properties["parent"] = &Schema{Ref: "#/$defs/Todo"}
 		}, []string{"compatible http POST /todos: output.parent: added"}},
 		{"schemaVersion", func(m *Manifest) { m.SchemaVersion = 2 }, []string{"unsupported schemaVersion 1 and 2"}},
+		{"inside a nullable field", func(m *Manifest) {
+			s := cmd(m).Inputs["http"].Schema
+			s.Properties["address"] = &Schema{OneOf: []*Schema{obj([]string{"street", "zip"}, map[string]*Schema{"street": str(), "zip": str()}), {Type: "null"}}}
+		}, []string{"breaking http POST /todos: input.address.zip: new required input"}},
+		{"nullable field becomes another union", func(m *Manifest) {
+			cmd(m).Inputs["http"].Schema.Properties["address"] = &Schema{OneOf: []*Schema{str()}}
+		}, []string{"unsupported http POST /todos: input.address: oneOf changed from 2 to 1"}},
+		{"new required header", func(m *Manifest) {
+			in := cmd(m).Inputs["http"]
+			in.Outside = append(in.Outside, Outside{Kind: "header", Name: "X-Token", Required: true}, Outside{Kind: "header", Name: "X-Trace"})
+		}, []string{`breaking http POST /todos: input: new required header "X-Token"`, `compatible http POST /todos: input: now also reads header "X-Trace"`}},
+		{"header now required, renamed in case only", func(m *Manifest) {
+			cmd(m).Inputs["http"].Outside = []Outside{{Kind: "header", Name: "x-source", Required: true}}
+		}, []string{`breaking http POST /todos: input: header "x-source" is now required`}},
+		{"removed header", func(m *Manifest) {
+			cmd(m).Inputs["http"].Outside = nil
+		}, []string{`compatible http POST /todos: input: no longer reads header "X-Source"`}},
+		{"moved input", func(m *Manifest) {
+			cmd(m).Inputs["http"].Locations = map[string]string{"title": "query"}
+			cmd(m).Inputs["grpc"].Locations = map[string]string{"title": "field=3"}
+		}, []string{
+			"breaking http POST /todos: input.title: read from query instead of the default place",
+			"breaking grpc todo.v1.Todos/Create: input.title: read from field=3 instead of field=1",
+		}},
+		{"a $ref to a missing $def", func(m *Manifest) { delete(m.Defs, "Todo") }, []string{"unsupported http POST /todos: output: #/$defs/Todo names no $def"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			old, cur := todoManifest(), todoManifest()
+			if tc.name == "a renamed recursive $def" {
+				old.Defs["Todo"].Properties["parent"] = &Schema{Ref: "#/$defs/Todo"}
+			}
 			if tc.name == "recursive types" {
 				old.Defs["Todo"].Properties["parent"] = &Schema{Ref: "#/$defs/Todo"}
 				delete(cur.Defs["Todo"].Properties, "parent")
@@ -138,5 +176,16 @@ func TestDiff(t *testing.T) {
 				t.Error("changes are not sorted")
 			}
 		})
+	}
+}
+
+func TestDecodeRejectsNullEntries(t *testing.T) {
+	for _, doc := range []string{
+		`{"schemaVersion": 1, "commands": [null]}`,
+		`{"schemaVersion": 1, "events": [null]}`,
+	} {
+		if _, err := Decode(strings.NewReader(doc)); err == nil || !strings.Contains(err.Error(), "null") {
+			t.Errorf("Decode(%s) = %v", doc, err)
+		}
 	}
 }
