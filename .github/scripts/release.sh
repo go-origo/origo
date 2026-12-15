@@ -220,9 +220,16 @@ if ((${#tags[@]} > 0)); then
 fi
 
 # 4. Examples require the released modules; prepared while the nested Release runs go.
-if ! requires examples "$root" "$version" || ! requires examples "$root/grpc" "$version"; then
-	wait_proxy "$root/grpc" "$version"
-	url=$(open_bump "release/$version-examples" "require origo $version in examples" examples "$root@$version" "$root/grpc@$version")
+example_modules=("$root" "$root/grpc" "$root/database/postgres" "$root/database/migrate")
+example_bump=()
+for module in "${example_modules[@]}"; do
+	requires examples "$module" "$version" || example_bump+=("$module@$version")
+done
+if ((${#example_bump[@]} > 0)); then
+	for module in "${example_modules[@]:1}"; do
+		wait_proxy "$module" "$version"
+	done
+	url=$(open_bump "release/$version-examples" "require origo $version in examples" examples "${example_bump[@]}")
 	echo "PR: $url"
 	wait_checks "$url"
 	join
