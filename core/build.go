@@ -353,3 +353,28 @@ func (s *shared) build() error {
 	s.listeners = nil
 	return nil
 }
+
+// EventDecl is an event the app declares: one a command listens to, one
+// clients may subscribe to, or one Config.Broadcast publishes.
+type EventDecl struct {
+	Name      string
+	Keyed     bool
+	Broadcast bool
+	Payload   reflect.Type
+	// At is where it was first declared.
+	At string
+}
+
+// Events returns the events the app declares, sorted by name.
+func (b *Built) Events() []EventDecl {
+	ev := b.s.events
+	if ev == nil {
+		return nil
+	}
+	out := make([]EventDecl, 0, len(ev.definitions))
+	for name, d := range ev.definitions {
+		out = append(out, EventDecl{Name: name, Keyed: d.keyed, Broadcast: d.broadcast, Payload: d.payload, At: d.at})
+	}
+	slices.SortFunc(out, func(a, b EventDecl) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
