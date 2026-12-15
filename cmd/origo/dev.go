@@ -220,6 +220,8 @@ func (d *devLoop) rebuild(ctx context.Context) {
 		return
 	}
 	d.app, d.cleanup = app, cleanup
+	// The manifest completion reads follows the code the app runs.
+	d.checks.Go(func() { refreshManifest(ctx, d.dir, d.pkg, bin, d.e) })
 	if d.check {
 		d.runCheck(ctx)
 	}

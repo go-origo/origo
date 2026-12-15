@@ -6,11 +6,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/go-origo/origo/internal/manifest"
 	"github.com/go-origo/origo/internal/scaffold"
 	"github.com/go-origo/origo/internal/term"
 )
@@ -28,7 +30,9 @@ file:
               in $PROFILE
 
 Each completion runs "origo __complete" with the words typed so far: it never
-builds nor runs the app.
+builds nor runs the app. The app's own commands and their flags complete from
+the last manifest origo saw, which origo dev refreshes after every build (as do
+check --app, diff and event:list --dispatches); before that they complete files.
 `
 
 //go:embed completions
@@ -81,11 +85,11 @@ const (
 
 // completeCmd prints the completion of args, the words after "origo" whose last
 // is the one being typed, possibly empty.
-func completeCmd(ctx context.Context, dir string, args []string, e env) int {
+func completeCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	if len(args) == 0 {
 		args = []string{""}
 	}
-	c := complete(ctx, dir, args[:len(args)-1], args[len(args)-1])
+	c := complete(ctx, dir, pkg, args[:len(args)-1], args[len(args)-1], e)
 	var b strings.Builder
 	for _, cand := range c.candidates {
 		if !strings.HasPrefix(cand.value, args[len(args)-1]) || strings.ContainsAny(cand.value, "\t\n") {
@@ -102,13 +106,14 @@ func completeCmd(ctx context.Context, dir string, args []string, e env) int {
 	return 0
 }
 
-func complete(ctx context.Context, dir string, words []string, cur string) completion {
+func complete(ctx context.Context, dir, pkg string, words []string, cur string, e env) completion {
 	// origo's own flags come before the command.
 	i := 0
 	for ; i < len(words) && strings.HasPrefix(words[i], "-"); i++ {
 		switch flagName, value, hasValue := strings.Cut(words[i], "="); flagName {
 		case "--":
-			return completion{directive: directiveFiles}
+			// The words after -- are the app's.
+			return appCompletion(loadManifest(dir, pkg, e), words[i+1:], cur, nil)
 		case "-C", "--C", "-p", "--p":
 			if !hasValue && i+1 < len(words) {
 				i++
@@ -116,6 +121,8 @@ func complete(ctx context.Context, dir string, words []string, cur string) compl
 			}
 			if strings.TrimLeft(flagName, "-") == "C" {
 				dir = value
+			} else {
+				pkg = value
 			}
 		}
 	}
@@ -131,7 +138,9 @@ func complete(ctx context.Context, dir string, words []string, cur string) compl
 				{"--help", "show the help"},
 			}}
 		}
-		return completion{directive: directiveSpace, candidates: commandCandidates()}
+		own := commandCandidates()
+		app := appCompletion(loadManifest(dir, pkg, e), nil, cur, own)
+		return completion{directive: directiveSpace, candidates: append(own, app.candidates...)}
 	}
 	cmd, rest := words[i], words[i+1:]
 	if slices.Contains(rest, "--") {
@@ -149,8 +158,8 @@ func complete(ctx context.Context, dir string, words []string, cur string) compl
 	}
 	fs := commandFlags(ctx, cmd)
 	if fs == nil {
-		// The app's command, whose arguments origo does not know.
-		return completion{directive: directiveFiles}
+		// The app's command, as the last manifest origo saw describes it.
+		return appCompletion(loadManifest(dir, pkg, e), words[i:], cur, nil)
 	}
 	if name, value, ok := strings.Cut(cur, "="); ok && strings.HasPrefix(cur, "-") {
 		if f := fs.Lookup(strings.TrimLeft(name, "-")); f != nil {
@@ -330,4 +339,79 @@ func last(words []string) string {
 		return ""
 	}
 	return words[len(words)-1]
+}
+
+// appCommand is a command of the app's CLI channel, from its manifest.
+type appCommand struct {
+	words   []string
+	summary string
+	flags   []candidate
+}
+
+func appCommands(m *manifest.Manifest) []appCommand {
+	var cmds []appCommand
+	for _, c := range m.Commands {
+		b, ok := c.Bindings["cli"]
+		words := strings.Fields(b.Address)
+		if !ok || len(words) == 0 {
+			continue
+		}
+		cmd := appCommand{words: words, summary: c.Summary}
+		if in := c.Inputs["cli"]; in != nil {
+			if in.Schema != nil {
+				for _, name := range slices.Sorted(maps.Keys(in.Schema.Properties)) {
+					desc := in.Schema.Properties[name].Description
+					if slices.Contains(in.Schema.Required, name) {
+						desc = strings.TrimSpace("(required) " + desc)
+					}
+					cmd.flags = append(cmd.flags, candidate{"--" + name, desc})
+				}
+			}
+			for _, o := range in.Outside {
+				cmd.flags = append(cmd.flags, candidate{value: "--" + o.Name})
+			}
+		}
+		cmd.flags = append(cmd.flags, candidate{"--help", "show the command's help"})
+		cmds = append(cmds, cmd)
+	}
+	return cmds
+}
+
+// appCompletion completes words, the app's command typed so far, from its
+// manifest m: the next word of a command, or the flags of the command they name.
+// Candidates that skip already offers are left out. Without a manifest, as
+// before origo has seen one, it completes files.
+func appCompletion(m *manifest.Manifest, words []string, cur string, skip []candidate) completion {
+	if m == nil {
+		return completion{directive: directiveFiles}
+	}
+	var next []candidate
+	var named *appCommand
+	cmds := appCommands(m)
+	for i := range cmds {
+		c := &cmds[i]
+		switch {
+		case len(words) < len(c.words) && slices.Equal(words, c.words[:len(words)]):
+			word := c.words[len(words)]
+			desc := "commands of the app"
+			if len(c.words) == len(words)+1 {
+				desc = c.summary
+			}
+			if !slices.ContainsFunc(next, func(n candidate) bool { return n.value == word }) &&
+				!slices.ContainsFunc(skip, func(n candidate) bool { return n.value == word }) {
+				next = append(next, candidate{word, desc})
+			}
+		case len(words) >= len(c.words) && slices.Equal(words[:len(c.words)], c.words):
+			if named == nil || len(c.words) > len(named.words) {
+				named = c
+			}
+		}
+	}
+	if named != nil && strings.HasPrefix(cur, "-") {
+		return completion{directive: directiveSpace, candidates: named.flags}
+	}
+	if len(next) > 0 && (named == nil || len(words) == len(named.words)) {
+		return completion{directive: directiveSpace, candidates: next}
+	}
+	return completion{directive: directiveFiles}
 }
