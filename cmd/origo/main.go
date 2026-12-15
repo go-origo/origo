@@ -85,6 +85,7 @@ Commands every app has:
   route:show     show one command's inputs, outputs and errors by channel
   manifest:dump  write the app's manifest as JSON
   about          show the app, Go and origo versions, channels and modules
+  command:call   run one command with a JSON input and print its result
   env:check      check the environment the configuration reads
   deploy:check   report what the configuration lacks for production
   event:list     list the events, who may subscribe and who listens

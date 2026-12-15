@@ -129,6 +129,25 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return runTyped(ctx, info, &cmd.callPool, src, v, execute)
 	}
 	setAnyRunners(info, execute)
+	info.callJSON = func(ctx context.Context, data []byte, item func(any) error) (any, error) {
+		var in I
+		if len(data) > 0 {
+			if err := channel.UnmarshalJSONStrict(data, &in); err != nil {
+				return nil, ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input is not valid JSON for this command: "+err.Error())
+			}
+		}
+		if item != nil {
+			ctx = context.WithValue(ctx, streamSinkKey{}, item)
+		}
+		out, err := cmd.Call(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		if item != nil {
+			return nil, nil // a stream sent its items
+		}
+		return out, nil
+	}
 	n.cmds = append(n.cmds, info)
 	if evs := n.allEvents(); len(evs) > 0 {
 		n.listeners = append(n.listeners, &pendingListener{

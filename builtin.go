@@ -22,7 +22,7 @@ import (
 
 // builtins are the commands every app answers before its own, even without a CLI
 // channel. A CLI command whose first word is one of them fails New and Run.
-var builtins = []string{"about", "deploy:check", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
+var builtins = []string{"about", "command:call", "deploy:check", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
 
 // Builtin answers the inspection commands every app has, for a main that calls New
 // instead of Run:
@@ -38,6 +38,7 @@ var builtins = []string{"about", "deploy:check", "env:check", "event:list", "man
 //	route:show    <command> [--channel=...] [--json]
 //	manifest:dump [-o file]
 //	about         [--json]
+//	command:call  <command> [--json '{...}' | --json @file | --json -] [--pretty]
 //	env:check     [--example=.env.example] [--json]
 //	deploy:check  [--env-file=file] [--strict] [--json]
 //	event:list    [--json]
@@ -49,6 +50,12 @@ var builtins = []string{"about", "deploy:check", "env:check", "event:list", "man
 // Inspecting runs project code: like New it reads the environment, runs Configure,
 // starts the registered modules, registers the routes and runs the OnBuild hooks. It
 // never serves a request, and it stops the modules before it returns.
+//
+// command:call runs one command now, as Call does from Go (Before hooks,
+// middleware, resolvers and the Call view's validation), with the modules
+// started, and prints its result as JSON, or each item of a stream as a line
+// of JSON. Like schedule:run, it runs the app's own code, and it exits with the
+// status of the command's error.
 //
 // deploy:check stops after Configure too, and reports what the configuration
 // lacks for production, never quoting a value: errors for what env:check finds,
@@ -85,6 +92,8 @@ func Builtin[S any, P interface {
 	switch args[0] {
 	case "env:check":
 		err = envCheck(o, args[1:], stdout)
+	case "command:call":
+		err = commandCall[S, P](o, args[1:], stdout)
 	case "deploy:check":
 		err = deployCheck(o, args[1:], stdout)
 	case "openapi:dump":
@@ -277,19 +286,10 @@ func routeShow(args []string, w io.Writer, load func() (*manifest.Manifest, erro
 	if err != nil {
 		return err
 	}
-	found := m.Find(pos[0])
-	switch len(found) {
-	case 0:
-		return core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_command", fmt.Sprintf("no command matches %q: see route:list", pos[0]))
-	case 1:
-	default:
-		ids := make([]string, len(found))
-		for i, c := range found {
-			ids[i] = manifest.ShortID(c)
-		}
-		return core.ChannelError(channel.Key{}, core.CategoryInvalid, "ambiguous_command", fmt.Sprintf("%q matches %d commands: %s", pos[0], len(found), strings.Join(ids, ", ")))
+	c, err := findCommand(m, pos[0])
+	if err != nil {
+		return err
 	}
-	c := found[0]
 	if *ch != "" {
 		bound := m.Filter(*ch).Find(c.ID)
 		if len(bound) != 1 || bound[0].ID != c.ID {
