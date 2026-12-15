@@ -84,9 +84,11 @@ type resource struct {
 	Model, ModelPackage, ModelImport string
 	ModelAlias                       bool
 	Singular, Plural                 string
-	Fields                           []field
-	CreatedAt, UpdatedAt, Time       bool
-	Module                           string
+	// A is the article before Singular in comments and summaries: a or an.
+	A                          string
+	Fields                     []field
+	CreatedAt, UpdatedAt, Time bool
+	Module                     string
 	// Check is the field the test changes with Update, if one is not a pointer.
 	Check *field
 	// TestTime is set when the test's samples use package time.
@@ -132,6 +134,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		Model: mr.Name, ModelPackage: "models", ModelImport: m.Path + "/models", Module: m.Path,
 		Singular: Snake(mr.Name), Plural: Table(mr.Name),
 	}
+	r.A = article(r.Singular)
 	r.Package = strings.ReplaceAll(r.Plural, "_", "")
 	r.Import = m.Path + "/" + r.Package
 	if pkg, _, err := readPackage(filepath.Join(m.Root, r.Package)); err != nil {
@@ -210,11 +213,11 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 	for _, c := range []struct {
 		fn, summary, method, path, verb string
 	}{
-		{"Create", "creates a " + words1(mr.Name), "POST", route, "create"},
-		{"Get", "returns a " + words1(mr.Name), "GET", route + "/{id}", "get"},
+		{"Create", "creates " + r.A + " " + words1(mr.Name), "POST", route, "create"},
+		{"Get", "returns " + r.A + " " + words1(mr.Name), "GET", route + "/{id}", "get"},
 		{"List", "lists the " + strings.Join(words(r.Plural), " "), "GET", route, "list"},
-		{"Update", "updates a " + words1(mr.Name), "PATCH", route + "/{id}", "update"},
-		{"Delete", "deletes a " + words1(mr.Name), "DELETE", route + "/{id}", "delete"},
+		{"Update", "updates " + r.A + " " + words1(mr.Name), "PATCH", route + "/{id}", "update"},
+		{"Delete", "deletes " + r.A + " " + words1(mr.Name), "DELETE", route + "/{id}", "delete"},
 	} {
 		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary}
 		for _, ch := range mr.Channels {
@@ -339,4 +342,14 @@ func exprString(e ast.Expr) string {
 		return exprString(x.X) + "." + x.Sel.Name
 	}
 	return ""
+}
+
+// article returns "an" before a word starting with a vowel sound the spelling
+// shows (a, e, i, o), and "a" otherwise: "a user" is more common than "an
+// umbrella" among model names.
+func article(word string) string {
+	if word != "" && strings.ContainsRune("aeio", rune(word[0])) {
+		return "an"
+	}
+	return "a"
 }

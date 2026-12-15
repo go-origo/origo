@@ -17,7 +17,7 @@ import (
 	{{if .ModelAlias}}{{.ModelPackage}} {{end}}"{{.ModelImport}}"
 )
 
-// {{.Model}} is a {{.Singular}} as clients see it.
+// {{.Model}} is {{.A}} {{.Singular}} as clients see it.
 type {{.Model}} struct {
 	ID int64 `json:"id"`
 {{- range .Fields}}
@@ -46,7 +46,7 @@ func view(m {{.ModelPackage}}.{{.Model}}) {{.Model}} {
 	}
 }
 
-// NotFound is the failure of a {{.Singular}} id that names no record.
+// NotFound is the failure of {{.A}} {{.Singular}} id that names no record.
 type NotFound struct {
 	core.NotFound[NotFound] `message:"{{.Singular}} not found"`
 }
@@ -67,7 +67,7 @@ type CreateInput struct {
 {{- end}}
 }
 
-// Create creates a {{.Singular}}.
+// Create creates {{.A}} {{.Singular}}.
 func Create(ctx context.Context, in CreateInput) ({{.Model}}, core.NoErrors) {
 	m := {{.ModelPackage}}.{{.Model}}{
 {{- range .Fields}}
@@ -85,7 +85,7 @@ type GetInput struct {
 	ID int64 `json:"id" validate:"min=1"`
 }
 
-// Get returns a {{.Singular}}.
+// Get returns {{.A}} {{.Singular}}.
 func Get(ctx context.Context, in GetInput) ({{.Model}}, core.Err[NotFound]) {
 	m, err := find(ctx, in.ID)
 	if err != nil {
@@ -141,7 +141,7 @@ type patch struct {
 {{- end}}
 }
 
-// Update changes the fields of a {{.Singular}} that the input gives.
+// Update changes the fields of {{.A}} {{.Singular}} that the input gives.
 func Update(ctx context.Context, in UpdateInput) ({{.Model}}, core.Err[NotFound]) {
 	m, err := find(ctx, in.ID)
 	if err != nil {
@@ -158,7 +158,7 @@ type DeleteInput struct {
 	ID int64 `json:"id" validate:"min=1"`
 }
 
-// Delete deletes a {{.Singular}}.
+// Delete deletes {{.A}} {{.Singular}}.
 func Delete(ctx context.Context, in DeleteInput) (core.NoOutput, core.Err[NotFound]) {
 	m, err := find(ctx, in.ID)
 	if err != nil {

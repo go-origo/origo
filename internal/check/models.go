@@ -97,7 +97,7 @@ func Models(ctx context.Context, dir string, patterns ...string) ([]Model, error
 		for _, obj := range cp.info.Defs {
 			if tn, ok := obj.(*types.TypeName); ok && !tn.IsAlias() && tn.Parent() == tn.Pkg().Scope() {
 				if n, ok := tn.Type().(*types.Named); ok && n.TypeParams().Len() == 0 && isStruct(n) &&
-					(tagged(n) || tn.Exported() && tn.Pkg().Name() == "models") {
+					(tagged(n) && !patchShape(n) || tn.Exported() && tn.Pkg().Name() == "models") {
 					add(n, true)
 				}
 			}
@@ -114,6 +114,23 @@ func Models(ctx context.Context, dir string, patterns ...string) ([]Model, error
 
 // modelPackages take models as type arguments.
 var modelPackages = map[string]bool{modelPkgPath: true, "github.com/go-origo/origo/database/factory": true}
+
+// patchShape reports whether every field of a struct type is a core.Sometimes,
+// as in the patch model.Patch takes: its db tags name columns of a model, but
+// it is not one.
+func patchShape(n *types.Named) bool {
+	st, ok := n.Underlying().(*types.Struct)
+	if !ok || st.NumFields() == 0 {
+		return false
+	}
+	for i := range st.NumFields() {
+		f, ok := types.Unalias(st.Field(i).Type()).(*types.Named)
+		if !ok || f.Obj().Pkg() == nil || f.Obj().Pkg().Path() != corePkgPath || f.Obj().Name() != "Sometimes" {
+			return false
+		}
+	}
+	return true
+}
 
 // tagged reports whether a struct type has a field with a db or model tag.
 func tagged(n *types.Named) bool {
