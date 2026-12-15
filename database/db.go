@@ -125,6 +125,13 @@ var module = origo.Register(origo.Module[Config, *state]{
 	Validate: validate,
 	Start:    start,
 	Deploy:   deploy,
+	Describe: func(st *state) string {
+		if st.pool == nil {
+			return "not configured"
+		}
+		// target has no credentials or options.
+		return st.driver.Name + ", " + st.target
+	},
 	Stop: func(_ context.Context, st *state) error {
 		if st.pool == nil {
 			return nil

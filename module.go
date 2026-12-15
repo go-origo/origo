@@ -62,6 +62,10 @@ type Module[C, T any] struct {
 	// message each, for deploy:check: such as a database URL without TLS. It
 	// runs without Start, and its messages must never quote a value. It may be nil.
 	Deploy func(cfg C) []string
+	// Describe summarizes the started state in a few words for about, such as
+	// the database driver and host. It must never include a secret: no password,
+	// key or token. It may be nil.
+	Describe func(state T) string
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -116,6 +120,13 @@ func (r *Registered[C, T]) validate(cfg any) error {
 	return r.m.Validate(*cfg.(*C))
 }
 
+func (r *Registered[C, T]) describe(state any) string {
+	if r.m.Describe == nil {
+		return ""
+	}
+	return r.m.Describe(state.(T))
+}
+
 func (r *Registered[C, T]) deploy(cfg any) []string {
 	if r.m.Deploy == nil {
 		return nil
@@ -140,6 +151,7 @@ type module interface {
 	stopper(state any) func(context.Context) error
 	validate(cfg any) error
 	deploy(cfg any) []string
+	describe(state any) string
 }
 
 var registry struct {
@@ -286,6 +298,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			continue
 		}
 		values[m] = v
+		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
 		}
@@ -300,6 +313,12 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	return values, c, nil
 }
 
+// moduleAbout is a started module as about shows it.
+type moduleAbout struct {
+	Name  string `json:"name"`
+	About string `json:"about,omitzero"`
+}
+
 // closer owns the Stop calls of one app. close runs them once, in reverse start
 // order, attempting every Stop even after a failure; later and concurrent callers
 // get the first result. A panicking Stop does not skip the others; once they all
@@ -307,7 +326,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 type closer struct {
 	// app is the final AppConfig, for the inspection commands: AppValue is not
 	// promoted to an app type that embeds several extensions.
-	app      AppConfig
+	app AppConfig
+	// modules describes the started modules, in start order, for about.
+	modules  []moduleAbout
 	once     sync.Once
 	stops    []func(context.Context) error
 	err      error

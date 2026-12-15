@@ -203,3 +203,27 @@ func TestEnvCheckReportsWhatStartRejects(t *testing.T) {
 		t.Fatalf("env:check connected %d times or leaked the URL: %s", connects, &out)
 	}
 }
+
+func TestAboutNamesDriverWithoutSecrets(t *testing.T) {
+	for env, want := range map[string]string{
+		"fake://user:hunter2@host:5432/app?password=hunter2": "database (fake, fake://host:5432/app)",
+		"": "database (not configured)",
+	} {
+		vars := map[string]string{}
+		if env != "" {
+			vars["DATABASE_URL"] = env
+		}
+		var out, errOut strings.Builder
+		_, code := origo.Builtin[core.App](origo.Options[core.App]{
+			Env: origo.NewEnv(vars),
+			Configure: func(cfg *origo.Config, _ *origo.Env) {
+				if env != "" {
+					origo.Section[db.Config](cfg).Drivers = []db.Driver{fakeDriver(&recorder{})}
+				}
+			},
+		}, []string{"about"}, &out, &errOut)
+		if code != 0 || !strings.Contains(out.String(), want) || strings.Contains(out.String(), "hunter2") {
+			t.Errorf("DATABASE_URL=%q: exit %d: %s%s", env, code, &out, &errOut)
+		}
+	}
+}
