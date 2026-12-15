@@ -31,6 +31,9 @@ func modelShowCmd(ctx context.Context, dir string, args []string, e env) int {
 	fs.Usage = func() {
 		writeUsage(e.stderr, modelShowUsage, fs)
 	}
+	if probed(fs, e) {
+		return 0
+	}
 	pos, code := parseFlags(fs, args)
 	if code >= 0 {
 		return code

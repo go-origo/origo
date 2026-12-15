@@ -53,6 +53,9 @@ func checkCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	fs.Usage = func() {
 		writeUsage(e.stderr, checkUsage, fs)
 	}
+	if probed(fs, e) {
+		return 0
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

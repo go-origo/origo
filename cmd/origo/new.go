@@ -36,6 +36,9 @@ func newCmd(dir string, args []string, e env) int {
 	set.Usage = func() {
 		writeUsage(e.stderr, newUsage, set)
 	}
+	if probed(set, e) {
+		return 0
+	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
 		return code

@@ -48,6 +48,9 @@ func eventsCmd(ctx context.Context, dir, pkg string, args []string, e env) (int,
 	fs.Usage = func() {
 		writeUsage(e.stderr, eventsUsage, fs)
 	}
+	if probed(fs, e) {
+		return 0, true
+	}
 	patterns, code := parseFlags(fs, args)
 	if code >= 0 {
 		return code, true

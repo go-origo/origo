@@ -28,6 +28,9 @@ func makeCommandCmd(dir string, args []string, e env) int {
 	set.Usage = func() {
 		writeUsage(e.stderr, makeCommandUsage, set)
 	}
+	if probed(set, e) {
+		return 0
+	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
 		return code
@@ -93,6 +96,9 @@ func makeMigrationCmd(dir string, args []string, e env) int {
 	set.Usage = func() {
 		writeUsage(e.stderr, makeMigrationUsage, set)
 	}
+	if probed(set, e) {
+		return 0
+	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
 		return code
@@ -134,6 +140,9 @@ func makeModelCmd(dir string, args []string, e env) int {
 	set.Usage = func() {
 		writeUsage(e.stderr, makeModelUsage, set)
 	}
+	if probed(set, e) {
+		return 0
+	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
 		return code
@@ -164,6 +173,9 @@ func makeRefCmd(dir string, args []string, e env, name, usage string, flags func
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
 		writeUsage(e.stderr, usage, set)
+	}
+	if probed(set, e) {
+		return 0
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
@@ -283,6 +295,9 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	set.Usage = func() {
 		writeUsage(e.stderr, makeResourceUsage, set)
+	}
+	if probed(set, e) {
+		return 0
 	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {

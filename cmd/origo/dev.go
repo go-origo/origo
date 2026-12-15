@@ -88,6 +88,9 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	set.Usage = func() {
 		writeUsage(e.stderr, devUsage, set)
 	}
+	if probed(set, e) {
+		return 0
+	}
 	if err := set.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

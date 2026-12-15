@@ -1,0 +1,32 @@
+# PowerShell completion for origo: in $PROFILE,
+#   origo completion powershell | Out-String | Invoke-Expression
+
+Register-ArgumentCompleter -Native -CommandName 'origo', 'origo.exe' -ScriptBlock {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $words = @()
+    foreach ($element in ($commandAst.CommandElements | Select-Object -Skip 1)) {
+        if ($element.Extent.StartOffset -ge $cursorPosition) { break }
+        $words += $element.Extent.Text
+    }
+    if ($wordToComplete -eq '') {
+        # Windows PowerShell and the Legacy argument passing drop an empty
+        # argument; "" reaches origo as one.
+        $v = $PSVersionTable.PSVersion
+        if ($v.Major -lt 7 -or ($v.Major -eq 7 -and $v.Minor -lt 3) -or $PSNativeCommandArgumentPassing -eq 'Legacy') {
+            $words += '""'
+        } else {
+            $words += ''
+        }
+    }
+    $out = @(& origo __complete @words 2>$null)
+    if ($out.Count -eq 0) { return }
+    # The last line says what else to complete: for :dirs and :files PowerShell
+    # completes paths when no candidate is returned.
+    $lines = if ($out.Count -gt 1) { $out[0..($out.Count - 2)] } else { @() }
+    foreach ($line in $lines) {
+        if ($line -eq '') { continue }
+        $value, $desc = $line -split "`t", 2
+        if (-not $desc) { $desc = $value }
+        [System.Management.Automation.CompletionResult]::new($value, $value, 'ParameterValue', $desc)
+    }
+}

@@ -44,6 +44,9 @@ func diffCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	set.Usage = func() {
 		writeUsage(e.stderr, diffUsage, set)
 	}
+	if probed(set, e) {
+		return 0
+	}
 	rest, code := parseFlags(set, args)
 	if code >= 0 {
 		return code
