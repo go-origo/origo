@@ -11,7 +11,8 @@ origo make:resource --channels=http,cli Post
 ```
 
 then wired as `make:resource` prints (the model in `bootstrap`, the migration
-in `migrations.All`, the commands in `routes`). It lives in the `examples`
+in `migrations.All`, the commands in `routes`), which `make:resource --register`
+now does itself. It lives in the `examples`
 module, so it has no `go.mod` of its own, and the generated `hello` command
 was removed.
 

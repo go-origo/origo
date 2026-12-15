@@ -106,7 +106,9 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err := p.Add(mm.Dir+"/"+full+".go", body); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t{Name: %s, Run: %s},\n", data.Package, mm.Dir, strconv.Quote(full), data.Func), nil
+	entry := fmt.Sprintf("{Name: %s, Run: %s}", strconv.Quote(full), data.Func)
+	p.Registrations = append(p.Registrations, Registration{Dir: mm.Dir, Anchor: MigrationsAll, Entry: entry})
+	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t%s,\n", data.Package, mm.Dir, entry), nil
 }
 
 // MakeModel describes the model origo make:model generates.
@@ -167,7 +169,15 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 		return nil, err
 	}
 	var next strings.Builder
-	fmt.Fprintf(&next, "Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing %q and \"github.com/go-origo/origo/database/model\":\n\n\tmodel.Of[%s.%s](),\n", data.ModelImport, data.Package, mm.Name)
+	entry := fmt.Sprintf("model.Of[%s.%s]()", data.Package, mm.Name)
+	fmt.Fprintf(&next, "Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing %q and \"github.com/go-origo/origo/database/model\":\n\n\t%s,\n", data.ModelImport, entry)
+	modelImport := Import{Path: data.ModelImport}
+	if data.ModelAlias {
+		modelImport.Name = data.Package
+	}
+	p.Registrations = append(p.Registrations, Registration{Dir: "bootstrap", Anchor: BootstrapModels, Entry: entry, Imports: []Import{
+		{Path: "github.com/go-origo/origo/database/model"}, modelImport,
+	}})
 	if mm.Migration {
 		entry, err := MakeMigration{Name: "create_" + data.Table + "_table", Dir: mm.MigrationDir, Now: mm.Now, fields: mm.fields}.add(m, p)
 		if err != nil {

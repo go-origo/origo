@@ -155,6 +155,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 			return nil, err
 		}
 		p.Files = append(p.Files, mp.Files...)
+		p.Registrations = append(p.Registrations, mp.Registrations...)
 		next.WriteString(mp.Next + "\n")
 	} else {
 		pkg, fields, stamps, err := readModel(filepath.Join(m.Root, "models"), mr.Name)
@@ -177,6 +178,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 			}
 			if sub != nil {
 				p.Files = append(p.Files, sub.Files...)
+				p.Registrations = append(p.Registrations, sub.Registrations...)
 				next.WriteString(sub.Next + "\n")
 			}
 		}
@@ -233,13 +235,17 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 			}
 		}
 		binds = append(binds, cmd.Bind("a"))
+		cmd.Import = r.Import
+		p.Registrations = append(p.Registrations, cmd.registration())
 	}
 	fmt.Fprintf(&next, "Register the commands in routes.Register, importing %q:\n\n\t%s\n", r.Import, strings.Join(binds, "\n\t"))
+	var after strings.Builder
 	if len(mr.Channels) == 0 {
-		fmt.Fprintf(&next, "\nThey are bound to no channel yet: --channels=%s adds the bindings.\n", strings.Join(ResourceChannels, ","))
+		fmt.Fprintf(&after, "\nThey are bound to no channel yet: --channels=%s adds the bindings.\n", strings.Join(ResourceChannels, ","))
 	}
-	fmt.Fprintf(&next, "\nIts test runs against DATABASE_URL, in a schema of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=postgres://... go test ./%s\n", r.Package)
-	p.Next = next.String()
+	fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in a schema of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=postgres://... go test ./%s\n", r.Package)
+	p.Next = next.String() + after.String()
+	p.After = strings.TrimPrefix(after.String(), "\n")
 	return p, nil
 }
 

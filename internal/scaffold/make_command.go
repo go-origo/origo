@@ -106,6 +106,7 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 		return nil, err
 	}
 	p.Next = fmt.Sprintf("Register it in routes.Register, importing %q:\n\n\t%s\n", c.Import, c.Bind("a"))
+	p.Registrations = []Registration{c.registration()}
 	return p, nil
 }
 

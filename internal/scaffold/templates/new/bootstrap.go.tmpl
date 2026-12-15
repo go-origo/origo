@@ -34,7 +34,8 @@ func Options() origo.Options[app.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 {{- if .DB}}
 			c := origo.Section[db.Config](cfg)
-			// Models lists every model: origo make:model prints the line to add.
+			// Models lists every model: origo make:model prints the line to add,
+			// or adds it with --register.
 			c.Models = []db.Model{}
 			// DATABASE_URL selects the database. Unset, the app starts and the
 			// database stays off; set but empty, the app fails to start.

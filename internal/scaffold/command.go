@@ -45,6 +45,17 @@ func (c Command) Bind(recv string) string {
 	return b.String()
 }
 
+// registration is the Bind line in routes.Register, with the imports it needs.
+func (c Command) registration() Registration {
+	im := Import{Path: c.Import}
+	if c.Alias {
+		im.Name = c.Package
+	}
+	return Registration{Dir: "routes", Anchor: RoutesRegister, Entry: c.Bind("a"), Imports: []Import{
+		{Path: "github.com/go-origo/origo/core"}, im,
+	}}
+}
+
 // TestBind is the registration in the generated test, which serves only the
 // channels origotest drives: Call, HTTP, CLI and MCP.
 func (c Command) TestBind(recv string) string {
