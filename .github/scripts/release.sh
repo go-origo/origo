@@ -5,9 +5,9 @@
 #   1. tag vX.Y.Z on main (CI there must have passed);
 #   2. PR making grpc, database/postgres, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
-#   3. tag <module>/vX.Y.Z for all three on the merge commit, in one push;
+#   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making examples require the new versions, merged once its checks
-#      and the three Release runs pass.
+#      and their Release runs pass.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -198,7 +198,8 @@ else
 	echo "Nested modules require $root $version."
 fi
 
-# 3. Nested tags, all on the main commit that has the bump, in one push.
+# 3. Nested tags, all on the main commit that has the bump, one push each:
+# GitHub starts no workflow for the tags of a push that carries more than three.
 git fetch -q origin main
 sha=$(git rev-parse origin/main)
 tags=()
@@ -212,8 +213,9 @@ for dir in "${nested[@]}"; do
 done
 if ((${#tags[@]} > 0)); then
 	say "Tagging ${tags[*]} on main ($(git log -1 --format=%h "$sha"))"
-	# shellcheck disable=SC2046 # one refspec per tag
-	git push -q origin $(printf 'refs/tags/%s ' "${tags[@]}")
+	for tag in "${tags[@]}"; do
+		git push -q origin "refs/tags/$tag"
+	done
 	watch_releases "${tags[@]}"
 fi
 

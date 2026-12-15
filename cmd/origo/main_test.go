@@ -160,17 +160,21 @@ func TestBuildFailure(t *testing.T) {
 	}
 }
 
-// realAppEnv points the app binary to a temporary cache and keeps Go's own build cache.
+// realAppEnv points the app binary to a temporary cache and keeps Go's own build and module caches.
 func realAppEnv(t *testing.T) {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("builds an app")
 	}
-	gocache, err := exec.Command("go", "env", "GOCACHE").Output()
-	if err != nil {
-		t.Fatal(err)
+	// HOME moves below, and with it the default module cache: keep the real
+	// one too, since a temporary directory cannot remove its read-only files.
+	for _, name := range []string{"GOCACHE", "GOMODCACHE"} {
+		value, err := exec.Command("go", "env", name).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(name, strings.TrimSpace(string(value)))
 	}
-	t.Setenv("GOCACHE", strings.TrimSpace(string(gocache)))
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("LocalAppData", t.TempDir())
