@@ -142,6 +142,19 @@ func TestBuiltinEventList(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"name":"todo.moved"`) || !strings.Contains(out, `"keyed":true`) {
 		t.Fatalf("event:list --json = %d %s", code, out)
 	}
+	// A keyed event only listened to, and one only broadcast, keep their declaration.
+	archived := core.KeyedEvent[greetIn]("todo.archived")
+	pinged := core.Event[greetIn]("todo.pinged")
+	_, code, out, _ = runBuiltin(t, Options[core.App]{
+		Env:    NewEnv(nil),
+		Config: Config{HTTP: &web.Config{}, Broker: core.NewMemoryBroker(), Broadcast: []core.EventSpec{pinged}},
+		Routes: func(a *core.App) {
+			a.On(archived).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		},
+	}, "event:list", "--json")
+	if code != 0 || !strings.Contains(out, `{"name":"todo.archived","keyed":true,"payload":`) || !strings.Contains(out, `{"name":"todo.pinged","broadcast":true,"payload":`) {
+		t.Fatalf("declarations = %d %s", code, out)
+	}
 	_, _, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
 		a.HTTP("GET /x").Command(greet)
 	}}, "event:list")

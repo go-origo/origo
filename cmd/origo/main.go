@@ -89,6 +89,7 @@ Commands every app has:
   env:check      check the environment the configuration reads
   deploy:check   report what the configuration lacks for production
   event:list     list the events, who may subscribe and who listens
+                 (--dispatches adds where the source dispatches them)
   openapi:dump   write the HTTP OpenAPI document (-o file); with --ts file origo
                  also writes its TypeScript types with openapi-typescript, through
                  bunx, pnpm dlx or npx
@@ -233,6 +234,10 @@ func run(ctx context.Context, args []string, e env) int {
 			return 0
 		case reserved(cmd):
 			return fail(e, "unknown generator %s%s", cmd, suggestGenerator(cmd))
+		case cmd == "event:list":
+			if code, ok := eventsCmd(ctx, dir, pkg, args[1:], e); ok {
+				return code
+			}
 		case cmd == "openapi:dump":
 			if code, ok := openapiTS(ctx, dir, pkg, args[1:], e); ok {
 				return code

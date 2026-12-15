@@ -127,6 +127,7 @@ type Error struct {
 type Event struct {
 	Name      string       `json:"name"`
 	Keyed     bool         `json:"keyed,omitzero"`
+	Broadcast bool         `json:"broadcast,omitzero"` // published to the broker when dispatched
 	Payload   *core.Schema `json:"payload,omitzero"`
 	Subscribe string       `json:"subscribe,omitzero"` // ID of the authorizer
 	Listeners []string     `json:"listeners,omitzero"`
@@ -184,6 +185,15 @@ func Build(src Source) *Manifest {
 		e.Keyed = sub.Keyed
 		e.Payload = schemas.Type(sub.Payload)
 		e.Subscribe = c.ID
+	}
+	// Listened and broadcast events carry their declaration too, not only
+	// the subscribable ones.
+	for _, d := range b.Events() {
+		e := event(d.Name)
+		e.Keyed, e.Broadcast = d.Keyed, d.Broadcast
+		if e.Payload == nil {
+			e.Payload = schemas.Type(d.Payload)
+		}
 	}
 	slices.SortFunc(m.Commands, func(a, b *Command) int { return strings.Compare(a.ID, b.ID) })
 	for _, name := range slices.Sorted(maps.Keys(events)) {
