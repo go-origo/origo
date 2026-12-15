@@ -4,10 +4,11 @@ on:
   push:
     branches:
       - main
-    tags:
-      - "v*"
-      - "grpc/v*"
   pull_request:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -136,9 +137,6 @@ jobs:
           GOWORK="$RUNNER_TEMP/go.work" go build -o "$RUNNER_TEMP/origo" ./cmd/origo
           "$RUNNER_TEMP/origo" check --no-vet ./...
           "$RUNNER_TEMP/origo" -C examples check --no-vet ./...
-
-      - name: Run tests
-        run: go test -shuffle=on -v ./...
 
       - name: Run race detector & coverage
         run: go test -race -shuffle=on -coverprofile=coverage.out -covermode=atomic ./...
