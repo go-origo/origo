@@ -189,7 +189,7 @@ func NewProject(p Project) (*Plan, error) {
 	if err := d.Hello.commandFiles(plan, "hello"); err != nil {
 		return nil, err
 	}
-	plan.Next = "go mod tidy\norigo route:list\n"
+	plan.Next = "go mod tidy\norigo dev\n"
 	return plan, nil
 }
 
