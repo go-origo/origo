@@ -128,8 +128,17 @@ func ProtoFiles(app App) (map[string][]byte, error) {
 		return nil, err
 	}
 	s, ok := ch.(*Server)
-	if !ok || s.server == nil {
+	if !ok {
 		return nil, errors.New("grpc: the app's grpc channel is not a *grpc.Server")
+	}
+	return s.ExportFiles(channel.Key{})
+}
+
+// ExportFiles returns one proto3 file per protobuf package of the built app, for
+// the proto:dump command every origo app has.
+func (s *Server) ExportFiles(channel.Key) (map[string][]byte, error) {
+	if s == nil || s.server == nil {
+		return nil, errors.New("grpc: the channel is not built")
 	}
 	files := make(map[string][]byte, len(s.files))
 	for name, data := range s.files {

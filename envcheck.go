@@ -56,47 +56,9 @@ func envCheck[S any](o Options[S], args []string, w io.Writer) error {
 		return usage("takes no arguments, got %q", pos[0])
 	}
 	_, env, cfgErr := configure(o)
-	r := envReport{Vars: []envVar{}, Problems: []string{}}
-	uses := env.seen.uses()
-	for _, name := range slices.Sorted(maps.Keys(uses)) {
-		u := uses[name]
-		v := envVar{Name: name, Required: u.required, Source: env.source(name), Status: "unset"}
-		val, set := env.vars[name]
-		switch {
-		case u.invalid:
-			v.Status = "invalid"
-		case set && val != "":
-			v.Status = "set"
-		case u.required:
-			v.Status = "missing"
-		case set:
-			v.Status = "empty"
-		}
-		if v.Status == "invalid" || v.Status == "missing" {
-			r.Problems = append(r.Problems, fmt.Sprintf("%s is %s", name, v.Status))
-		}
-		r.Vars = append(r.Vars, v)
-	}
-	for _, e := range leaves(cfgErr) {
-		if ve, ok := errors.AsType[*varError](e); ok {
-			// A row reports it, without the value its message quotes. An error recorded
-			// on Options.Env before origo read it has no row yet: add one.
-			if u, ok := uses[ve.Key]; ok && (u.invalid || u.required) {
-				continue
-			}
-			if _, ok := uses[ve.Key]; !ok {
-				uses[ve.Key] = varUse{}
-				r.Vars = append(r.Vars, envVar{Name: ve.Key, Status: ve.Status, Required: ve.Status == "missing", Source: env.source(ve.Key)})
-			}
-			r.Problems = append(r.Problems, fmt.Sprintf("%s is %s", ve.Key, ve.Status))
-			continue
-		}
-		if s, ok := errors.AsType[*dotEnvSyntaxError](e); ok {
-			r.Problems = append(r.Problems, fmt.Sprintf("%s:%d: invalid syntax", s.Source, s.Line))
-			continue
-		}
-		r.Problems = append(r.Problems, e.Error())
-	}
+	r := envReport{Problems: []string{}}
+	var uses map[string]varUse
+	r.Vars, uses, r.Problems = envVars(env, cfgErr)
 	var documented map[string]string
 	if *example != "" {
 		documented, err = loadDotEnv(*example, true)
@@ -135,6 +97,53 @@ func envCheck[S any](o Options[S], args []string, w io.Writer) error {
 		return errEnvCheck
 	}
 	return nil
+}
+
+// envVars reports each variable the configuration read, and the problems of the
+// environment and of the configuration, without any value.
+func envVars(env *Env, cfgErr error) (vars []envVar, uses map[string]varUse, problems []string) {
+	vars, problems = []envVar{}, []string{}
+	uses = env.seen.uses()
+	for _, name := range slices.Sorted(maps.Keys(uses)) {
+		u := uses[name]
+		v := envVar{Name: name, Required: u.required, Source: env.source(name), Status: "unset"}
+		val, set := env.vars[name]
+		switch {
+		case u.invalid:
+			v.Status = "invalid"
+		case set && val != "":
+			v.Status = "set"
+		case u.required:
+			v.Status = "missing"
+		case set:
+			v.Status = "empty"
+		}
+		if v.Status == "invalid" || v.Status == "missing" {
+			problems = append(problems, fmt.Sprintf("%s is %s", name, v.Status))
+		}
+		vars = append(vars, v)
+	}
+	for _, e := range leaves(cfgErr) {
+		if ve, ok := errors.AsType[*varError](e); ok {
+			// A row reports it, without the value its message quotes. An error recorded
+			// on Options.Env before origo read it has no row yet: add one.
+			if u, ok := uses[ve.Key]; ok && (u.invalid || u.required) {
+				continue
+			}
+			if _, ok := uses[ve.Key]; !ok {
+				uses[ve.Key] = varUse{}
+				vars = append(vars, envVar{Name: ve.Key, Status: ve.Status, Required: ve.Status == "missing", Source: env.source(ve.Key)})
+			}
+			problems = append(problems, fmt.Sprintf("%s is %s", ve.Key, ve.Status))
+			continue
+		}
+		if s, ok := errors.AsType[*dotEnvSyntaxError](e); ok {
+			problems = append(problems, fmt.Sprintf("%s:%d: invalid syntax", s.Source, s.Line))
+			continue
+		}
+		problems = append(problems, e.Error())
+	}
+	return vars, uses, problems
 }
 
 func writeEnvReport(w io.Writer, r envReport) error {

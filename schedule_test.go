@@ -1,0 +1,151 @@
+package origo
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/cron"
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/web"
+	"github.com/go-origo/origo/ws"
+)
+
+type purgeJob struct {
+	log  *lifeLog
+	fail bool
+}
+
+type purgeFailed struct{ core.Unavailable[purgeFailed] }
+
+func (purgeFailed) Error() string { return "database down" }
+
+func (p *purgeJob) Purge(context.Context, core.NoInput) (core.NoOutput, core.Err[purgeFailed]) {
+	p.log.add("purge")
+	if p.fail {
+		return core.NoOutput{}, purgeFailed{}
+	}
+	return core.NoOutput{}, nil
+}
+
+func (p *purgeJob) Report(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	return core.NoOutput{}, nil
+}
+
+func scheduleOptions(log *lifeLog, job *purgeJob) Options[core.App] {
+	o := lifeOptions(log, nil)
+	berlin, _ := time.LoadLocation("Europe/Berlin")
+	o.Config = Config{HTTP: &web.Config{}, Cron: &cron.Config{Location: time.UTC}}
+	o.Routes = func(a *core.App) {
+		a.HTTP("POST /purge").Cron("@every 1h").Command(job.Purge)
+		a.Cron("0 3 * * *", cron.Location(berlin)).Command(job.Report)
+		a.HTTP("GET /x").Command(greet)
+	}
+	return o
+}
+
+func TestBuiltinSchedule(t *testing.T) {
+	scheduleNow = func() time.Time { return time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { scheduleNow = time.Now })
+
+	log := &lifeLog{}
+	_, code, out, errOut := runBuiltin(t, scheduleOptions(log, &purgeJob{log: log}), "schedule:list")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{
+		"purgeJob.Purge", "@every 1h", "every 1h0m0s from start",
+		"purgeJob.Report", "0 3 * * *", "2026-12-16 03:00 CET",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("schedule:list misses %q:\n%s", want, out)
+		}
+	}
+	if got := log.get(); slices.Contains(got, "purge") || len(got) != 4 {
+		t.Errorf("schedule:list calls = %v, want the modules started and stopped, no job", got)
+	}
+
+	_, code, out, _ = runBuiltin(t, scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}}), "schedule:list", "--json")
+	if code != 0 || !strings.Contains(out, `"every":"1h0m0s"`) || !strings.Contains(out, `"next":"2026-12-16T03:00:00+01:00"`) {
+		t.Fatalf("schedule:list --json = %d %s", code, out)
+	}
+
+	_, code, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
+		a.HTTP("GET /x").Command(greet)
+	}}, "schedule:list")
+	if code != 0 || out != "no scheduled jobs\n" {
+		t.Fatalf("schedule:list without cron = %d %q", code, out)
+	}
+}
+
+func TestBuiltinScheduleRun(t *testing.T) {
+	log := &lifeLog{}
+	_, code, out, errOut := runBuiltin(t, scheduleOptions(log, &purgeJob{log: log}), "schedule:run", "purgeJob.Purge")
+	if code != 0 || !strings.Contains(out, "Purge: done in") {
+		t.Fatalf("schedule:run = %d\nstdout: %s\nstderr: %s", code, out, errOut)
+	}
+	want := []string{"start lifea", "start lifeb", "purge", "stop lifeb", "stop lifea"}
+	if got := log.get(); !slices.Equal(got, want) {
+		t.Fatalf("calls = %v, want %v", got, want)
+	}
+
+	// The job's failure is the exit status.
+	log = &lifeLog{}
+	_, code, _, errOut = runBuiltin(t, scheduleOptions(log, &purgeJob{log: log, fail: true}), "schedule:run", "POST /purge")
+	if wantCode := core.ExitCode(purgeFailed{}); code != wantCode || !strings.Contains(errOut, "database down") {
+		t.Fatalf("failed job: exit %d (want %d): %s", code, wantCode, errOut)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		code int
+		msg  string
+	}{
+		{[]string{"schedule:run", "Nope"}, core.ExitCode(core.ChannelError(channel.Key{}, core.CategoryNotFound, "", "")), "no scheduled job matches"},
+		{[]string{"schedule:run", "GET /x"}, core.ExitCode(core.ChannelError(channel.Key{}, core.CategoryNotFound, "", "")), "no scheduled job matches"},
+		{[]string{"schedule:run"}, 2, "takes one job"},
+	} {
+		log := &lifeLog{}
+		_, code, _, errOut := runBuiltin(t, scheduleOptions(log, &purgeJob{log: log}), tc.args...)
+		if code != tc.code || !strings.Contains(errOut, tc.msg) || slices.Contains(log.get(), "purge") {
+			t.Errorf("%v: exit %d (want %d), log %v: %s", tc.args, code, tc.code, log.get(), errOut)
+		}
+	}
+}
+
+func TestBuiltinEventList(t *testing.T) {
+	created := core.Event[greetIn]("todo.created")
+	moved := core.KeyedEvent[greetIn]("todo.moved")
+	o := Options[core.App]{
+		Env:    NewEnv(nil),
+		Config: Config{HTTP: &web.Config{}, WS: &ws.Config{}, Broker: core.NewMemoryBroker()},
+		Routes: func(a *core.App) {
+			a.On(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			a.HTTP("GET /x").Command(greet)
+			a.WS("todo.moved").Subscribe(moved, func(context.Context, core.NoInput) (string, core.NoErrors) { return "7", nil })
+		},
+	}
+	_, code, out, errOut := runBuiltin(t, o, "event:list")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "EVENT") ||
+		!strings.Contains(lines[1], "todo.created") || !strings.Contains(lines[1], "no") || !strings.Contains(lines[1], "schedule_test.go:") ||
+		!strings.Contains(lines[2], "todo.moved") || !strings.Contains(lines[2], "yes") || !strings.HasSuffix(lines[2], "-") {
+		t.Fatalf("event:list:\n%s", out)
+	}
+	_, code, out, _ = runBuiltin(t, o, "event:list", "--json")
+	if code != 0 || !strings.Contains(out, `"name":"todo.moved"`) || !strings.Contains(out, `"keyed":true`) {
+		t.Fatalf("event:list --json = %d %s", code, out)
+	}
+	_, _, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
+		a.HTTP("GET /x").Command(greet)
+	}}, "event:list")
+	if out != "no events\n" {
+		t.Fatalf("event:list without events = %q", out)
+	}
+}

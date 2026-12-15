@@ -53,6 +53,10 @@ type Module[C, T any] struct {
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
 	// when a later Start, Routes or Build fails during New.
 	Stop func(ctx context.Context, state T) error
+	// Deploy reports what the final configuration lacks for production, one
+	// message each, for deploy:check: such as a database URL without TLS. It
+	// runs without Start, and its messages must never quote a value. It may be nil.
+	Deploy func(cfg C) []string
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -100,6 +104,13 @@ func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
 	}
 }
 
+func (r *Registered[C, T]) deploy(cfg any) []string {
+	if r.m.Deploy == nil {
+		return nil
+	}
+	return r.m.Deploy(*cfg.(*C))
+}
+
 // defaults returns Default with the module's environment variables applied.
 func (r *Registered[C, T]) defaults(env *Env) any {
 	c := r.m.Default
@@ -115,6 +126,7 @@ type module interface {
 	defaults(env *Env) any
 	start(cfg any) (any, error)
 	stopper(state any) func(context.Context) error
+	deploy(cfg any) []string
 }
 
 var registry struct {

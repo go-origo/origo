@@ -219,6 +219,23 @@ func (s *Schedule) String() string {
 	return s.raw
 }
 
+// Every is the interval of an @every schedule, and 0 for any other.
+func (s *Schedule) Every() time.Duration {
+	if s == nil {
+		return 0
+	}
+	return s.every
+}
+
+// Location is the time zone the schedule runs in, or nil when it uses the
+// location of the time Next is given.
+func (s *Schedule) Location() *time.Location {
+	if s == nil {
+		return nil
+	}
+	return s.loc
+}
+
 // Next returns the next scheduled activation strictly after after, or the zero
 // time if the schedule cannot be satisfied.
 func (s *Schedule) Next(after time.Time) time.Time {

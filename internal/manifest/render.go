@@ -1,6 +1,7 @@
 package manifest
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
@@ -179,4 +180,39 @@ func describe(s *Schema) string {
 		return term.Sanitize(s.Type)
 	}
 	return "any"
+}
+
+// WriteEvents writes one row per event: whether it is keyed, the command that
+// authorizes a subscription ("-" for an event clients cannot subscribe to) and
+// the commands that listen to it.
+func WriteEvents(w io.Writer, m *Manifest) error {
+	if len(m.Events) == 0 {
+		_, err := fmt.Fprintln(w, "no events")
+		return err
+	}
+	short := func(id string) string {
+		for _, c := range m.Commands {
+			if c.ID == id {
+				return term.Sanitize(ShortID(c))
+			}
+		}
+		return term.Sanitize(id)
+	}
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	_, _ = fmt.Fprintln(tw, "EVENT\tKEYED\tSUBSCRIBE\tLISTENERS")
+	for _, e := range m.Events {
+		keyed, sub := "no", "-"
+		if e.Keyed {
+			keyed = "yes"
+		}
+		if e.Subscribe != "" {
+			sub = short(e.Subscribe)
+		}
+		listeners := make([]string, len(e.Listeners))
+		for i, id := range e.Listeners {
+			listeners[i] = short(id)
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", term.Sanitize(e.Name), keyed, sub, cmp.Or(strings.Join(listeners, ", "), "-"))
+	}
+	return tw.Flush()
 }

@@ -11,6 +11,7 @@ import (
 	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -81,12 +82,17 @@ func (b Binding) String() string { return strings.TrimSpace(b.Method + " " + b.A
 type Input struct {
 	Schema  *core.Schema `json:"schema"`
 	Outside []Outside    `json:"outside,omitzero"`
+	// Locations is where the channel reads each field of Schema whose tag names
+	// one, such as "query", "path=id" or "field=3"; a field without is in the
+	// channel's default place, such as the HTTP body.
+	Locations map[string]string `json:"locations,omitzero"`
 }
 
 // Outside is an input a channel reads from a header, cookie or flag.
 type Outside struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Required bool   `json:"required,omitzero"`
 }
 
 // Output is what a command returns, or each item a stream command sends.
@@ -207,9 +213,17 @@ func command(info *core.Info, schemas *core.Schemas, ids *idSet) *Command {
 			}
 		}
 		in := &Input{Schema: schemas.Object(fields)}
+		for _, f := range fields {
+			if kind, value, ok := channel.Tag(f.Tag, ch); ok && ch != "" && kind != "" && kind != "-" {
+				if in.Locations == nil {
+					in.Locations = map[string]string{}
+				}
+				in.Locations[f.Name] = strings.TrimSuffix(kind+"="+value, "=")
+			}
+		}
 		for _, o := range v.Outside {
 			if o.Channel == ch {
-				in.Outside = append(in.Outside, Outside{Kind: o.Kind, Name: o.Name})
+				in.Outside = append(in.Outside, Outside{Kind: o.Kind, Name: o.Name, Required: o.Field.Required})
 			}
 		}
 		if c.Inputs == nil {
@@ -251,6 +265,16 @@ func output(info *core.Info, schemas *core.Schemas) *Output {
 	}
 	if out.Schema == nil && out.Headers == nil && out.Statuses == nil {
 		return nil
+	}
+	return out
+}
+
+// IDs returns the ID Build gives each registered command of b.
+func IDs(b *core.Built) map[*core.Info]string {
+	ids := newIDs()
+	out := make(map[*core.Info]string, len(b.Commands))
+	for _, info := range b.Commands {
+		out[info] = ids.add(cmp.Or(info.Func, info.String()))
 	}
 	return out
 }
@@ -331,6 +355,9 @@ func Decode(r io.Reader) (*Manifest, error) {
 	m := &Manifest{}
 	if err := channel.UnmarshalJSON(data, m); err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
+	}
+	if slices.Contains(m.Commands, nil) || slices.Contains(m.Events, nil) {
+		return nil, errors.New("manifest: a command or event is null: regenerate it with manifest:dump")
 	}
 	return m, nil
 }

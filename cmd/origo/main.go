@@ -86,6 +86,14 @@ Commands every app has:
   manifest:dump  write the app's manifest as JSON
   about          show the app, Go and origo versions, channels and modules
   env:check      check the environment the configuration reads
+  deploy:check   report what the configuration lacks for production
+  event:list     list the events, who may subscribe and who listens
+  openapi:dump   write the HTTP OpenAPI document (-o file); with --ts file origo
+                 also writes its TypeScript types with openapi-typescript, through
+                 bunx, pnpm dlx or npx
+  proto:dump     write the gRPC .proto files (-o dir)
+  schedule:list  list the cron jobs and their next run
+  schedule:run   run one cron job now, with the modules started
 
 Any other command is the app's own, such as "origo migrate:status".
 
@@ -97,6 +105,8 @@ Commands of origo itself:
   make:model     write a model, with --migration and --factory (see "origo make:model -h")
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
+  diff           compare the app's contract with a saved manifest:dump, failing
+                 on breaking changes (see "origo diff -h")
   version        print the version of origo
   help           show this help
 `
@@ -150,6 +160,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return 0
 		case cmd == "check":
 			return checkCmd(ctx, dir, pkg, args[1:], e)
+		case cmd == "diff":
+			return diffCmd(ctx, dir, pkg, args[1:], e)
 		case cmd == "dev":
 			return devCmd(ctx, dir, pkg, args[1:], e)
 		case cmd == "new":
@@ -165,6 +177,10 @@ func run(ctx context.Context, args []string, e env) int {
 			return 0
 		case reserved(cmd):
 			return fail(e, "%s is not available yet", cmd)
+		case cmd == "openapi:dump":
+			if code, ok := openapiTS(ctx, dir, pkg, args[1:], e); ok {
+				return code
+			}
 		}
 	}
 	bin, cleanup, err := e.build(ctx, dir, pkg, e.stderr)

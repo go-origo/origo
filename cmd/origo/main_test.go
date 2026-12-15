@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,6 +41,19 @@ func fakeApp(args []string) {
 	case "manifest:dump":
 		fmt.Println(`{"schemaVersion": 1, "origo": "(devel)", "app": {}, "channels": ["http", "mcp"], "modules": [], "events": [],
 			"commands": [{"id": "x", "at": "routes.go:7", "bindings": {"mcp": {"address": "todo_create"}, "http": {"method": "POST", "address": "/todos"}}}]}`)
+	case "openapi:dump":
+		for i, a := range args {
+			if a == "-o" {
+				_ = os.WriteFile(args[i+1], []byte(`{"openapi": "3.1.0"}`), 0o600)
+			}
+		}
+	case "deploy:check":
+		if slices.Contains(args, "--env-file") {
+			fmt.Println(`{"ok": true, "env": "production", "findings": [{"code": "deploy-docs", "severity": "warning", "message": "the docs UI is enabled"}]}`)
+			os.Exit(0)
+		}
+		fmt.Println(`{"ok": false, "env": "", "findings": [{"code": "deploy-config", "severity": "error", "message": "API_SECRET is missing"}]}`)
+		os.Exit(1)
 	case "pwd":
 		wd, _ := os.Getwd()
 		fmt.Println(wd)
