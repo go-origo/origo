@@ -97,6 +97,8 @@ Commands of origo itself:
   make:model     write a model, with --migration and --factory (see "origo make:model -h")
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
+  diff           compare the app's contract with a saved manifest:dump, failing
+                 on breaking changes (see "origo diff -h")
   version        print the version of origo
   help           show this help
 `
@@ -150,6 +152,8 @@ func run(ctx context.Context, args []string, e env) int {
 			return 0
 		case cmd == "check":
 			return checkCmd(ctx, dir, pkg, args[1:], e)
+		case cmd == "diff":
+			return diffCmd(ctx, dir, pkg, args[1:], e)
 		case cmd == "dev":
 			return devCmd(ctx, dir, pkg, args[1:], e)
 		case cmd == "new":
