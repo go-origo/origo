@@ -1,4 +1,5 @@
-package {{.Package}}
+{{if .NewPackage}}// Package {{.Package}} lists the schema migrations of the app.
+{{end}}package {{.Package}}
 
 import (
 	"context"

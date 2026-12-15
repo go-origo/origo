@@ -36,8 +36,8 @@ func Options() origo.Options[app.App] {
 			c := origo.Section[db.Config](cfg)
 			// Models lists every model: origo make:model prints the line to add.
 			c.Models = []db.Model{}
-			// DATABASE_URL selects the database; without it the app starts and
-			// the database stays off.
+			// DATABASE_URL selects the database. Unset, the app starts and the
+			// database stays off; set but empty, the app fails to start.
 			if c.URL != "" {
 				c.Drivers = []db.Driver{postgres.Driver}
 			}

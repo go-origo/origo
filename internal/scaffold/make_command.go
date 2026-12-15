@@ -67,7 +67,7 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	c := Command{
 		Package: pkgName, Import: m.Path + "/" + dir, Alias: pkgName != base,
 		Func: name, Input: name + "Input", Output: name + "Output",
-		Summary: mc.Summary, Example: true,
+		Summary: mc.Summary, Example: true, NewPackage: t.isNew,
 	}
 	if c.Summary == "" {
 		c.Summary = "does " + strings.Join(words(name), " ")
@@ -121,6 +121,9 @@ func cutLast(s, sep string) (string, string, bool) {
 type ref struct {
 	dir, name, pkg string
 	declared       map[string]bool
+	// isNew is set when the directory holds no package yet: the generated file
+	// starts it and carries its package comment.
+	isNew bool
 }
 
 func (r ref) importPath(m Module) string { return m.Path + "/" + r.dir }
@@ -147,7 +150,8 @@ func resolveRef(m Module, arg, want, example string) (ref, error) {
 	if err != nil {
 		return ref{}, err
 	}
-	if pkgName == "" {
+	isNew := pkgName == ""
+	if isNew {
 		pkgName = strings.ToLower(strings.NewReplacer("-", "", ".", "").Replace(path.Base(dir)))
 		if !token.IsIdentifier(pkgName) {
 			return ref{}, fmt.Errorf("%q: not a usable package name", path.Base(dir))
@@ -156,7 +160,7 @@ func resolveRef(m Module, arg, want, example string) (ref, error) {
 	if pkgName == "main" {
 		return ref{}, fmt.Errorf("%s is package main, which cannot be imported", dir)
 	}
-	return ref{dir: dir, name: name, pkg: pkgName, declared: declared}, nil
+	return ref{dir: dir, name: name, pkg: pkgName, declared: declared, isNew: isNew}, nil
 }
 
 // clash fails when the package already declares one of names.

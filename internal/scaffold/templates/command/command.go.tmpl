@@ -1,4 +1,6 @@
-package {{.Package}}
+{{if .NewPackage}}// Package {{.Package}} holds commands of the app: plain functions that origo
+// binds to its channels in routes.Register.
+{{end}}package {{.Package}}
 
 import (
 	"context"

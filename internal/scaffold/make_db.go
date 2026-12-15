@@ -62,7 +62,7 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	}
 	data := struct {
 		Package, Func, Name, Table string
-		Create                     bool
+		Create, NewPackage         bool
 		Fields                     []field
 	}{Func: Camel(mm.Name), Name: mm.Name, Fields: mm.fields}
 	switch {
@@ -81,7 +81,7 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data.Package = packageName(pkg, mm.Dir)
+	data.Package, data.NewPackage = packageName(pkg, mm.Dir), pkg == ""
 	if !token.IsIdentifier(data.Package) {
 		return "", fmt.Errorf("%q: not a usable package name", path.Base(mm.Dir))
 	}
@@ -148,9 +148,9 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 	data := struct {
 		Package, Type, Table      string
 		ModelPackage, ModelImport string
-		ModelAlias                bool
+		ModelAlias, NewPackage    bool
 		Fields                    []field
-	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name), Fields: mm.fields}
+	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name), Fields: mm.fields, NewPackage: pkg == ""}
 	if pkg == "main" {
 		return nil, fmt.Errorf("%s is package main, which cannot be imported", mm.Dir)
 	}
@@ -184,7 +184,7 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 			return nil, fmt.Errorf("%s already declares %s", mm.FactoryDir, mm.Name)
 		}
 		fdata := data
-		fdata.Package = packageName(fpkg, mm.FactoryDir)
+		fdata.Package, fdata.NewPackage = packageName(fpkg, mm.FactoryDir), fpkg == ""
 		if fdata.Package == data.ModelPackage {
 			return nil, fmt.Errorf("--factory-dir %s: the factories need a package other than the model's", mm.FactoryDir)
 		}

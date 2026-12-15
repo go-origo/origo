@@ -1,4 +1,6 @@
-package {{.Package}}
+{{if .NewPackage}}// Package {{.Package}} holds the model factories, which make records for
+// tests and seeders.
+{{end}}package {{.Package}}
 
 import (
 	"github.com/go-origo/origo/database/factory"

@@ -21,6 +21,9 @@ type Command struct {
 	Alias bool
 	// Example marks the example body as one to replace.
 	Example bool
+	// NewPackage marks the command as the first file of its package, which
+	// then carries the package comment.
+	NewPackage bool
 
 	// Bindings, empty when the command is not bound to the channel.
 	HTTP, CLI, MCP, WS, GRPC string

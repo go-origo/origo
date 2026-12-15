@@ -1,4 +1,6 @@
-package {{.Package}}
+{{if .NewPackage}}// Package {{.Package}} holds middleware of the app, which wraps commands on
+// every channel.
+{{end}}package {{.Package}}
 
 import (
 	"context"
