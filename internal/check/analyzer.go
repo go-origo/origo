@@ -102,65 +102,11 @@ type candidate struct {
 // reports the origo mistakes it finds, sorted by position. Every finding of the
 // analyzer is an error. It runs go list, so use it on modules you trust.
 func Analyze(ctx context.Context, dir string, patterns ...string) ([]Diagnostic, error) {
-	targets, exports, all, err := loadPackages(ctx, dir, patterns)
-	if err != nil {
+	loaded, err := typeCheck(ctx, dir, patterns)
+	if err != nil || loaded == nil {
 		return nil, err
 	}
-	if len(targets) == 0 {
-		return nil, nil
-	}
-
-	baseDir := resolveBaseDir(dir)
-	fset := token.NewFileSet()
-	baseImp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-		exportPath, ok := exports[path]
-		if !ok || exportPath == "" {
-			return nil, fmt.Errorf("export data not found for %q", path)
-		}
-		return os.Open(exportPath) //nolint:gosec // G304: exportPath is emitted by go list -export
-	})
-	baseImpFrom, _ := baseImp.(types.ImporterFrom)
-	tctx := types.NewContext()
-	sizes := types.SizesFor("gc", runtime.GOARCH)
-
-	checked := make([]checkedPackage, 0, len(targets))
-	for _, pkg := range targets {
-		files := make([]*ast.File, 0, len(pkg.CompiledGoFiles))
-		for _, name := range pkg.CompiledGoFiles {
-			if strings.HasSuffix(name, "_test.go") {
-				continue
-			}
-			fullPath := name
-			if !filepath.IsAbs(fullPath) {
-				fullPath = filepath.Join(pkg.Dir, name)
-			}
-			f, err := parser.ParseFile(fset, fullPath, nil, parser.ParseComments)
-			if err != nil {
-				return nil, fmt.Errorf("parse %s: %w", fullPath, err)
-			}
-			files = append(files, f)
-		}
-		if len(files) == 0 {
-			continue
-		}
-
-		info := &types.Info{
-			Types:      make(map[ast.Expr]types.TypeAndValue),
-			Defs:       make(map[*ast.Ident]types.Object),
-			Uses:       make(map[*ast.Ident]types.Object),
-			Selections: make(map[*ast.SelectorExpr]*types.Selection),
-			Instances:  make(map[*ast.Ident]types.Instance),
-		}
-		cfg := types.Config{
-			Context:  tctx,
-			Importer: &pkgImporter{base: baseImp, baseFrom: baseImpFrom, importMap: pkg.ImportMap},
-			Sizes:    sizes,
-		}
-		if _, err := cfg.Check(pkg.ImportPath, fset, files, info); err != nil {
-			return nil, fmt.Errorf("type-check %s: %w", pkg.ImportPath, err)
-		}
-		checked = append(checked, checkedPackage{pkg: pkg, files: files, info: info})
-	}
+	fset, checked, all, baseDir := loaded.fset, loaded.checked, loaded.all, resolveBaseDir(dir)
 
 	registered := make(map[funcKey]bool)
 	chainParams := make(map[*types.Var]bool)
@@ -308,4 +254,72 @@ func Analyze(ctx context.Context, dir string, patterns ...string) ([]Diagnostic,
 		)
 	})
 	return diags, nil
+}
+
+// loadedPackages are the type-checked packages of a pattern list.
+type loadedPackages struct {
+	fset    *token.FileSet
+	checked []checkedPackage
+	all     map[string]listPackage
+}
+
+// typeCheck loads and type-checks the non-test files of the packages patterns
+// name in dir. It returns nil when they name none.
+func typeCheck(ctx context.Context, dir string, patterns []string) (*loadedPackages, error) {
+	targets, exports, all, err := loadPackages(ctx, dir, patterns)
+	if err != nil || len(targets) == 0 {
+		return nil, err
+	}
+
+	fset := token.NewFileSet()
+	baseImp := importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+		exportPath, ok := exports[path]
+		if !ok || exportPath == "" {
+			return nil, fmt.Errorf("export data not found for %q", path)
+		}
+		return os.Open(exportPath) //nolint:gosec // G304: exportPath is emitted by go list -export
+	})
+	baseImpFrom, _ := baseImp.(types.ImporterFrom)
+	tctx := types.NewContext()
+	sizes := types.SizesFor("gc", runtime.GOARCH)
+
+	checked := make([]checkedPackage, 0, len(targets))
+	for _, pkg := range targets {
+		files := make([]*ast.File, 0, len(pkg.CompiledGoFiles))
+		for _, name := range pkg.CompiledGoFiles {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			fullPath := name
+			if !filepath.IsAbs(fullPath) {
+				fullPath = filepath.Join(pkg.Dir, name)
+			}
+			f, err := parser.ParseFile(fset, fullPath, nil, parser.ParseComments)
+			if err != nil {
+				return nil, fmt.Errorf("parse %s: %w", fullPath, err)
+			}
+			files = append(files, f)
+		}
+		if len(files) == 0 {
+			continue
+		}
+
+		info := &types.Info{
+			Types:      make(map[ast.Expr]types.TypeAndValue),
+			Defs:       make(map[*ast.Ident]types.Object),
+			Uses:       make(map[*ast.Ident]types.Object),
+			Selections: make(map[*ast.SelectorExpr]*types.Selection),
+			Instances:  make(map[*ast.Ident]types.Instance),
+		}
+		cfg := types.Config{
+			Context:  tctx,
+			Importer: &pkgImporter{base: baseImp, baseFrom: baseImpFrom, importMap: pkg.ImportMap},
+			Sizes:    sizes,
+		}
+		if _, err := cfg.Check(pkg.ImportPath, fset, files, info); err != nil {
+			return nil, fmt.Errorf("type-check %s: %w", pkg.ImportPath, err)
+		}
+		checked = append(checked, checkedPackage{pkg: pkg, files: files, info: info})
+	}
+	return &loadedPackages{fset: fset, checked: checked, all: all}, nil
 }

@@ -13,6 +13,9 @@ func {{.Func}}({{if .Table}}ctx{{else}}_{{end}} context.Context) error {
 {{- if .Create}}
 	return schema.Create(ctx, {{printf "%q" .Table}}, func(t *schema.Blueprint) {
 		t.ID()
+{{- range .Fields}}
+		t.{{.Blueprint}}
+{{- end}}
 		t.Timestamps()
 	})
 {{- else if .Table}}

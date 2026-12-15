@@ -1,0 +1,71 @@
+// Package {{.Package}} is the {{.Name}} module: origo configures and starts it in
+// every app that imports the package, from Default, then the {{.Prefix}}_*
+// variables, then origo.Section[{{.Package}}.Config] in Configure.
+package {{.Package}}
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/go-origo/origo"
+)
+
+// Config configures the module. Its fields are an example: replace them, with
+// Env, Start and Deploy.
+type Config struct {
+	// URL is the service the module talks to ({{.Prefix}}_URL).
+	URL string
+	// Timeout bounds each request ({{.Prefix}}_TIMEOUT, such as 5s).
+	Timeout time.Duration
+}
+
+// State is what commands read with From: the clients, pools or caches the
+// module starts once per app.
+type State struct {
+	cfg Config
+}
+
+var module = origo.Register(origo.Module[Config, *State]{
+	Name:    "{{.Name}}",
+	Default: Config{Timeout: 5 * time.Second},
+	Env: func(c *Config, env *origo.Env) {
+		c.URL = env.String("URL", c.URL)
+		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
+	},
+	Start:  start,
+	Stop:   stop,
+	Deploy: deploy,
+})
+
+// start checks the final configuration and acquires the state. A failure
+// stops the app at startup, never at the first call.
+func start(c Config) (*State, error) {
+	if c.Timeout <= 0 {
+		return nil, errors.New("{{.Name}}: Timeout must be positive")
+	}
+	return &State{cfg: c}, nil
+}
+
+// stop releases what start acquired, once, when the app stops.
+func stop(context.Context, *State) error { return nil }
+
+// deploy reports what the configuration lacks for production, for
+// deploy:check. Its messages never quote a value.
+func deploy(c Config) []string {
+	if c.URL == "" {
+		return []string{"{{.Prefix}}_URL is not set"}
+	}
+	return nil
+}
+
+// From returns the module's state for the app running in ctx, the context of
+// a command.
+func From(ctx context.Context) (*State, error) {
+	// The local assignment keeps the error's identity.
+	s, err := module.From(ctx)
+	return s, err
+}
+
+// Timeout returns the configured timeout.
+func (s *State) Timeout() time.Duration { return s.cfg.Timeout }

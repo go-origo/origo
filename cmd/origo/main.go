@@ -85,6 +85,7 @@ Commands every app has:
   route:show     show one command's inputs, outputs and errors by channel
   manifest:dump  write the app's manifest as JSON
   about          show the app, Go and origo versions, channels and modules
+  command:call   run one command with a JSON input and print its result
   env:check      check the environment the configuration reads
   deploy:check   report what the configuration lacks for production
   event:list     list the events, who may subscribe and who listens
@@ -103,6 +104,13 @@ Commands of origo itself:
   make:command   write a command and its test (see "origo make:command -h")
   make:migration write a migration (see "origo make:migration -h")
   make:model     write a model, with --migration and --factory (see "origo make:model -h")
+  make:event     write a domain event and its test (see "origo make:event -h")
+  make:middleware
+                 write middleware and its test
+  make:job       write a scheduled command and its test (--schedule)
+  make:module    write a package that registers an origo module
+  make:resource  write a model and its CRUD commands with their test
+  model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
   diff           compare the app's contract with a saved manifest:dump, failing
@@ -110,6 +118,42 @@ Commands of origo itself:
   version        print the version of origo
   help           show this help
 `
+
+// generators are the make: commands, for suggestions.
+var generators = []string{"make:command", "make:event", "make:job", "make:middleware", "make:migration", "make:model", "make:module", "make:resource"}
+
+func suggestGenerator(cmd string) string {
+	best, dist := "", 4
+	for _, g := range generators {
+		if d := editDistance(cmd, g); d < dist {
+			best, dist = g, d
+		}
+	}
+	if best == "" {
+		return ": one of " + strings.Join(generators, ", ")
+	}
+	return " (did you mean " + best + "?)"
+}
+
+func editDistance(a, b string) int {
+	prev := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur := make([]int, len(b)+1)
+		cur[0] = i
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+		}
+		prev = cur
+	}
+	return prev[len(b)]
+}
 
 // reserved names commands that origo itself will run, so they are never forwarded.
 func reserved(cmd string) bool {
@@ -172,11 +216,23 @@ func run(ctx context.Context, args []string, e env) int {
 			return makeMigrationCmd(dir, args[1:], e)
 		case cmd == "make:model":
 			return makeModelCmd(dir, args[1:], e)
+		case cmd == "make:event":
+			return makeEventCmd(dir, args[1:], e)
+		case cmd == "make:middleware":
+			return makeMiddlewareCmd(dir, args[1:], e)
+		case cmd == "make:job":
+			return makeJobCmd(dir, args[1:], e)
+		case cmd == "make:resource":
+			return makeResourceCmd(dir, args[1:], e)
+		case cmd == "make:module":
+			return makeModuleCmd(dir, args[1:], e)
+		case cmd == "model:show":
+			return modelShowCmd(ctx, dir, args[1:], e)
 		case cmd == "version":
 			_, _ = fmt.Fprintf(e.stdout, "origo %s %s\n", version(), runtime.Version())
 			return 0
 		case reserved(cmd):
-			return fail(e, "%s is not available yet", cmd)
+			return fail(e, "unknown generator %s%s", cmd, suggestGenerator(cmd))
 		case cmd == "openapi:dump":
 			if code, ok := openapiTS(ctx, dir, pkg, args[1:], e); ok {
 				return code

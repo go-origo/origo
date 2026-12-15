@@ -5,6 +5,9 @@ import "time"
 // {{.Type}} is a row of the {{.Table}} table.
 type {{.Type}} struct {
 	ID        int64
+{{- range .Fields}}
+	{{.Name}} {{.Type}}
+{{- end}}
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }

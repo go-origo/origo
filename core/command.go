@@ -42,6 +42,28 @@ func (c *Command[I, O]) Call(ctx context.Context, in I) (out O, err error) {
 	return c.run(ctx, src, v)
 }
 
+// callConfirm is Call, with a confirmation step when confirm is set.
+func (c *Command[I, O]) callConfirm(ctx context.Context, in I, confirm func(string) error) (out O, err error) {
+	if confirm == nil {
+		// The local assignment preserves the interface identity on Go 1.27.4.
+		out, err = c.Call(ctx, in)
+		return out, err
+	}
+	if !c.info.s.done.Load() {
+		return out, fmt.Errorf("origo: %s: Call needs Build first", c.info.At)
+	}
+	if err := c.info.s.buildErr; err != nil {
+		return out, err
+	}
+	v, _ := c.info.viewPtr("")
+	src := source{origin: c.info, isCall: true, req: channel.Request{Confirm: confirm}}
+	if !c.info.input.onlyExt {
+		src.own = reflect.ValueOf(in)
+	}
+	out, err = c.run(ctx, src, v)
+	return out, err
+}
+
 func (c *Command[I, O]) callDirect(ctx context.Context, in I, v *View) (out O, err error) {
 	ctx = withRunContextNoGiven(ctx, c.info, v)
 	defer recoverCall(&err)
@@ -129,6 +151,25 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		return runTyped(ctx, info, &cmd.callPool, src, v, execute)
 	}
 	setAnyRunners(info, execute)
+	info.callJSON = func(ctx context.Context, data []byte, item func(any) error, confirm func(string) error) (any, error) {
+		var in I
+		if len(data) > 0 {
+			if err := channel.UnmarshalJSONStrict(data, &in); err != nil {
+				return nil, ChannelError(channel.Key{}, CategoryInvalid, "invalid_input", "the input is not valid JSON for this command: "+err.Error())
+			}
+		}
+		if item != nil {
+			ctx = context.WithValue(ctx, streamSinkKey{}, item)
+		}
+		out, err := cmd.callConfirm(ctx, in, confirm)
+		if err != nil {
+			return nil, err
+		}
+		if item != nil {
+			return nil, nil // a stream sent its items
+		}
+		return out, nil
+	}
 	n.cmds = append(n.cmds, info)
 	if evs := n.allEvents(); len(evs) > 0 {
 		n.listeners = append(n.listeners, &pendingListener{

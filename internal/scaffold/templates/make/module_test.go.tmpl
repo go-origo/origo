@@ -1,0 +1,41 @@
+package {{.Package}}_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	origotest "github.com/go-origo/origo/testing"
+
+	{{if .Alias}}{{.Package}} {{end}}"{{.Import}}"
+)
+
+// TestModule starts the module with a configuration from Configure and reads
+// its state from a command.
+func TestModule(t *testing.T) {
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	var timeout time.Duration
+	origotest.New(t, origo.Options[core.App]{
+		Configure: func(c *origo.Config, _ *origo.Env) {
+			origo.Section[{{.Package}}.Config](c).Timeout = time.Second
+		},
+		Routes: func(a *core.App) {
+			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				s, err := {{.Package}}.From(ctx)
+				if err != nil {
+					return core.NoOutput{}, err
+				}
+				timeout = s.Timeout()
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+	if timeout != time.Second {
+		t.Fatalf("Timeout = %v", timeout)
+	}
+}

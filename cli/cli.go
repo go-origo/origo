@@ -49,6 +49,12 @@ func NeedsConfirm(_ channel.Key, info *core.Info) bool {
 	return prompt != "" || info.In != nil && (info.In.Implements(cliConfirmerT) || reflect.PointerTo(info.In).Implements(cliConfirmerT))
 }
 
+// ConfirmPrompt is the prompt Confirm set on the command, or "".
+func ConfirmPrompt(_ channel.Key, info *core.Info) string {
+	prompt, _ := channel.Setting[string](info, confirmKey{})
+	return prompt
+}
+
 type cliConfirmer interface {
 	CLIConfirm(context.Context) string
 }

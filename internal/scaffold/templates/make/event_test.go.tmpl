@@ -1,0 +1,36 @@
+package {{.Package}}_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	origotest "github.com/go-origo/origo/testing"
+
+	{{if .Alias}}{{.Package}} {{end}}"{{.Import}}"
+)
+
+// Test{{.Name}} dispatches {{.Name}} from a command and checks that a listener
+// receives the payload.
+func Test{{.Name}}(t *testing.T) {
+	var got []{{.Package}}.{{.Payload}}
+	var dispatch *core.Command[{{.Package}}.{{.Payload}}, core.NoOutput]
+	origotest.New(t, origo.Options[core.App]{
+		Routes: func(a *core.App) {
+			a.On({{.Package}}.{{.Name}}).Command(func(_ context.Context, p {{.Package}}.{{.Payload}}) (core.NoOutput, core.NoErrors) {
+				got = append(got, p)
+				return core.NoOutput{}, nil
+			})
+			dispatch = a.Command(func(ctx context.Context, p {{.Package}}.{{.Payload}}) (core.NoOutput, core.NoErrors) {
+				return core.NoOutput{}, {{.Package}}.{{.Name}}.Dispatch(ctx, {{if .Keyed}}"key", {{end}}p)
+			})
+		},
+	})
+	if _, err := dispatch.Call(t.Context(), {{.Package}}.{{.Payload}}{ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != 1 {
+		t.Fatalf("listener received %v", got)
+	}
+}

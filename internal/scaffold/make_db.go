@@ -26,6 +26,8 @@ type MakeMigration struct {
 	// instead of the one its name gives.
 	Create, Table string
 	Now           time.Time
+	// fields are the columns a create migration adds besides id and the timestamps.
+	fields []field
 }
 
 var (
@@ -61,7 +63,8 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	data := struct {
 		Package, Func, Name, Table string
 		Create                     bool
-	}{Func: Camel(mm.Name), Name: mm.Name}
+		Fields                     []field
+	}{Func: Camel(mm.Name), Name: mm.Name, Fields: mm.fields}
 	switch {
 	case mm.Create != "":
 		data.Table, data.Create = mm.Create, true
@@ -116,6 +119,9 @@ type MakeModel struct {
 	// MigrationDir is where --migration writes, database/migrations by default.
 	MigrationDir string
 	Now          time.Time
+	// fields are the columns besides ID and the timestamps, in the model, its
+	// migration and its factory.
+	fields []field
 }
 
 // NewModel plans a model, and with Migration and Factory its migration and
@@ -143,7 +149,8 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 		Package, Type, Table      string
 		ModelPackage, ModelImport string
 		ModelAlias                bool
-	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name)}
+		Fields                    []field
+	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name), Fields: mm.fields}
 	if pkg == "main" {
 		return nil, fmt.Errorf("%s is package main, which cannot be imported", mm.Dir)
 	}
@@ -162,7 +169,7 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 	var next strings.Builder
 	fmt.Fprintf(&next, "Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing %q and \"github.com/go-origo/origo/database/model\":\n\n\tmodel.Of[%s.%s](),\n", data.ModelImport, data.Package, mm.Name)
 	if mm.Migration {
-		entry, err := MakeMigration{Name: "create_" + data.Table + "_table", Dir: mm.MigrationDir, Now: mm.Now}.add(m, p)
+		entry, err := MakeMigration{Name: "create_" + data.Table + "_table", Dir: mm.MigrationDir, Now: mm.Now, fields: mm.fields}.add(m, p)
 		if err != nil {
 			return nil, err
 		}

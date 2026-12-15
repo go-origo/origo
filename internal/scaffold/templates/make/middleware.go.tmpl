@@ -1,0 +1,22 @@
+package {{.Package}}
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/core"
+)
+
+// {{.Name}} is middleware that {{.Summary}}. Attach it to a chain with
+// With({{.Package}}.{{.Name}}), or to one channel with WithHTTP, WithCLI, ...
+//
+// It runs around every command of the chain: code before next runs before the
+// command, code after it once the command returned. Its input is
+// core.NoInput; to read the command's input, declare a struct of the fields it
+// needs instead, such as struct{ ID int64 `json:"id"` }. To fail, return a
+// typed failure declared in its result, such as core.Err[Forbidden], instead
+// of calling next.
+func {{.Name}}(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+	// The local assignment preserves the error's identity on Go 1.27.4.
+	err := next(ctx)
+	return err
+}

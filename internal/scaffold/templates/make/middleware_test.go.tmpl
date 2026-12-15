@@ -1,0 +1,29 @@
+package {{.Package}}_test
+
+import (
+	"context"
+	"testing"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	origotest "github.com/go-origo/origo/testing"
+
+	{{if .Alias}}{{.Package}} {{end}}"{{.Import}}"
+)
+
+// Test{{.Name}} runs a command behind {{.Name}} and checks that it still runs.
+func Test{{.Name}}(t *testing.T) {
+	ran := false
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	origotest.New(t, origo.Options[core.App]{
+		Routes: func(a *core.App) {
+			cmd = a.With({{.Package}}.{{.Name}}).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+				ran = true
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil || !ran {
+		t.Fatalf("Call = %v, command ran: %v", err, ran)
+	}
+}

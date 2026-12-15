@@ -159,3 +159,156 @@ func makeModelCmd(dir string, args []string, e env) int {
 	}
 	return writePlan(e, "make:model", plan, m.Root, *dryRun)
 }
+
+// makeRefCmd runs a generator that takes one <package>.<Name> argument.
+func makeRefCmd(dir string, args []string, e env, name, usage string, flags func(*flag.FlagSet) func(m scaffold.Module, ref string) (*scaffold.Plan, error)) int {
+	set := flag.NewFlagSet("origo "+name, flag.ContinueOnError)
+	set.SetOutput(e.stderr)
+	plan := flags(set)
+	dryRun := set.Bool("dry-run", false, "list the files without writing them")
+	set.Usage = func() {
+		_, _ = io.WriteString(e.stderr, usage)
+		set.PrintDefaults()
+	}
+	rest, code := parseFlags(set, args)
+	if code >= 0 {
+		return code
+	}
+	if len(rest) != 1 {
+		set.Usage()
+		return 2
+	}
+	m, err := scaffold.FindModule(dir)
+	if err != nil {
+		return failMake(e, name, err)
+	}
+	p, err := plan(m, rest[0])
+	if err != nil {
+		return failMake(e, name, err)
+	}
+	return writePlan(e, name, p, m.Root, *dryRun)
+}
+
+const makeEventUsage = `usage: origo make:event [flags] <package>.<Name>
+
+make:event writes a typed domain event, its payload type and a test that
+dispatches it to a listener (todos.Completed writes todos/completed.go and
+todos/completed_test.go), then prints how to dispatch it, listen to it and
+broadcast it. It never overwrites a file, nor reuses a name the package
+declares.
+
+Flags:
+`
+
+func makeEventCmd(dir string, args []string, e env) int {
+	return makeRefCmd(dir, args, e, "make:event", makeEventUsage, func(set *flag.FlagSet) func(scaffold.Module, string) (*scaffold.Plan, error) {
+		keyed := set.Bool("keyed", false, "a KeyedEvent, dispatched and subscribed per key, such as a todo's id")
+		summary := set.String("summary", "", `when it is dispatched, completing "dispatched when ...", such as "a todo is completed"`)
+		return func(m scaffold.Module, ref string) (*scaffold.Plan, error) {
+			return scaffold.NewEvent(m, scaffold.MakeEvent{Ref: ref, Keyed: *keyed, Summary: *summary})
+		}
+	})
+}
+
+const makeMiddlewareUsage = `usage: origo make:middleware [flags] <package>.<Name>
+
+make:middleware writes middleware and a test that runs a command behind it
+(auth.RequireAdmin writes auth/require_admin.go and its test), then prints
+how to attach it. It never overwrites a file, nor reuses a name the package
+declares.
+
+Flags:
+`
+
+func makeMiddlewareCmd(dir string, args []string, e env) int {
+	return makeRefCmd(dir, args, e, "make:middleware", makeMiddlewareUsage, func(set *flag.FlagSet) func(scaffold.Module, string) (*scaffold.Plan, error) {
+		summary := set.String("summary", "", `what it does, completing "middleware that ...", such as "requires an admin"`)
+		return func(m scaffold.Module, ref string) (*scaffold.Plan, error) {
+			return scaffold.NewMiddleware(m, scaffold.MakeMiddleware{Ref: ref, Summary: *summary})
+		}
+	})
+}
+
+const makeJobUsage = `usage: origo make:job [flags] <package>.<Name>
+
+make:job writes a command without input that runs on a schedule, and a test
+that runs it once (todos.PurgeExpired writes todos/purge_expired.go and its
+test), then prints its cron registration. It never overwrites a file, nor
+reuses a name the package declares.
+
+Flags:
+`
+
+func makeJobCmd(dir string, args []string, e env) int {
+	return makeRefCmd(dir, args, e, "make:job", makeJobUsage, func(set *flag.FlagSet) func(scaffold.Module, string) (*scaffold.Plan, error) {
+		schedule := set.String("schedule", "@every 1h", `when it runs: 5 cron fields, such as "0 3 * * *", or @every 15m, @daily, ...`)
+		summary := set.String("summary", "", `what it does, such as "deletes the expired todos"`)
+		return func(m scaffold.Module, ref string) (*scaffold.Plan, error) {
+			return scaffold.NewJob(m, scaffold.MakeJob{Ref: ref, Schedule: *schedule, Summary: *summary})
+		}
+	})
+}
+
+const makeModuleUsage = `usage: origo make:module [flags] <package dir>
+
+make:module writes a package that registers an origo module, with its Config,
+its environment variables, Start, Stop, Deploy and From, and a test that
+starts it (payments writes payments/payments.go and its test; the last
+element of the directory names the module and the PAYMENTS_* variables), then
+prints how to import and configure it. The directory must hold no package yet.
+
+Flags:
+`
+
+func makeModuleCmd(dir string, args []string, e env) int {
+	return makeRefCmd(dir, args, e, "make:module", makeModuleUsage, func(*flag.FlagSet) func(scaffold.Module, string) (*scaffold.Plan, error) {
+		return func(m scaffold.Module, d string) (*scaffold.Plan, error) {
+			return scaffold.NewModule(m, scaffold.MakeModule{Dir: d})
+		}
+	})
+}
+
+const makeResourceUsage = `usage: origo make:resource [flags] <Name>
+
+make:resource writes the model Name with its migration and factory (as
+--with asks), and a package of commands that create, read, list, change and
+delete its records (Post writes posts/posts.go), with a test that runs them
+against DATABASE_URL in a schema of its own. It then prints their
+registration, bound only to the channels --channels selects. It works in an
+app that "origo new --with=db" created, and never overwrites a file.
+
+Flags:
+`
+
+func makeResourceCmd(dir string, args []string, e env) int {
+	set := flag.NewFlagSet("origo make:resource", flag.ContinueOnError)
+	set.SetOutput(e.stderr)
+	with := set.String("with", strings.Join(scaffold.ResourceParts, ","), "what to generate besides the commands, some of "+strings.Join(scaffold.ResourceParts, ",")+"; without model, models.<Name> must exist")
+	channels := set.String("channels", "", "the channels the printed registration binds, some of "+strings.Join(scaffold.ResourceChannels, ","))
+	dryRun := set.Bool("dry-run", false, "list the files without writing them")
+	set.Usage = func() {
+		_, _ = io.WriteString(e.stderr, makeResourceUsage)
+		set.PrintDefaults()
+	}
+	rest, code := parseFlags(set, args)
+	if code >= 0 {
+		return code
+	}
+	if len(rest) != 1 {
+		set.Usage()
+		return 2
+	}
+	m, err := scaffold.FindModule(dir)
+	if err != nil {
+		return failMake(e, "make:resource", err)
+	}
+	w := split(*with)
+	if w == nil {
+		w = []string{}
+	}
+	p, err := scaffold.NewResource(m, scaffold.MakeResource{Name: rest[0], With: w, Channels: split(*channels), Now: e.now()})
+	if err != nil {
+		return failMake(e, "make:resource", err)
+	}
+	return writePlan(e, "make:resource", p, m.Root, *dryRun)
+}
