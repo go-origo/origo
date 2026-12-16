@@ -12,7 +12,7 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
 	exit 1
 fi
 
-GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/examples" \
+GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/examples" \
 	"$PWD/database/postgres" "$PWD/database/migrate" "$PWD/database/internal/pgparse" "$PWD/cmd/origo"
 # database/postgres and database/migrate build only here until a root
 # release ships the database packages they import. database/internal/pgparse
@@ -51,7 +51,7 @@ for module in "${db_modules[@]}"; do
 	fi
 done
 
-go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
 
 # examples/blogapp reads DATABASE_URL like any app; give it the test DSN
 # here only, since an empty DATABASE_URL fails startup closed.
