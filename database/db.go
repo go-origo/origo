@@ -44,6 +44,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/internal/plan"
 	"github.com/go-origo/origo/internal/commit"
 )
@@ -99,8 +100,9 @@ type Config struct {
 	// MaxPageSize caps the page size Paginate and the other pagination
 	// functions accept, at most and by default 1000.
 	MaxPageSize int
-	// Now is the clock of model timestamps, read once per write. Nil uses
-	// time.Now; tests set a fixed clock.
+	// Now is the clock of model timestamps, read once per write. Nil uses the
+	// app's clock, core.Now, which is time.Now unless origo.Config.Clock or
+	// origotest.FreezeTime sets one.
 	Now func() time.Time
 
 	emptyURL bool
@@ -220,9 +222,6 @@ func start(cfg Config) (*state, error) {
 		return nil, err
 	}
 	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now}
-	if st.now == nil {
-		st.now = time.Now
-	}
 	if cfg.URL == "" {
 		return st, nil
 	}
@@ -336,10 +335,10 @@ func (st *state) poolFor(ctx context.Context) *sql.DB {
 
 func init() {
 	plan.Now = func(ctx context.Context) time.Time {
-		if st, err := module.From(ctx); err == nil {
+		if st, err := module.From(ctx); err == nil && st.now != nil {
 			return st.now()
 		}
-		return time.Now()
+		return core.Now(ctx)
 	}
 	plan.Acquire = acquire
 	plan.OpenPool = openPool

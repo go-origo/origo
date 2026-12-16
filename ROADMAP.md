@@ -17,7 +17,7 @@ Ordered by implementation effort, quickest first.
 
 - **Validation labels and messages**: A `label:"..."` tag (and custom messages) for human-readable field names in errors, consistent with per-channel field remapping. Waits for a real case (forms or i18n): today's clients are APIs, CLIs and MCP, and a frontend maps the field to its own label.
 - **Per-connection WebSocket handle (`ws.Conn`)**: A handle to push messages to one connection, for per-connection state that topics ([#21](https://github.com/go-origo/origo/issues/21)) don't fit. To design: keeping domain packages free of `ws` (e.g. a transport-free interface injected via `ext`), and the lifecycle of goroutines that outlive the call (disconnect, shutdown, `Send` after close). Stream commands (`core.Stream[T]`) already cover a client following one feed for the length of a call; `ws.Conn` is only for pushes that outlive any call.
-- **Clock in context**: A `Now(ctx)` clock with freeze/travel helpers in the testing package so `cron` schedules and time-dependent commands can be tested without waiting.
+- **Clock in validation rules**: `core.Now(ctx)` (the app's clock, `origo.Config.Clock`, frozen and moved in tests with `origotest.FreezeTime`) is shipped; relative `before`/`after` rules still read the wall clock, because validation has no ctx and threading it through is a hot-path change to benchmark first. `cron` schedules are tested without waiting through `testing/synctest`.
 
 ## Ecosystem Modules
 

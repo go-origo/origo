@@ -94,6 +94,7 @@ type Server struct {
 	order       *list.List // front = most recently used, back = least recently used
 	maxSessions int
 	now         func() time.Time
+	clock       func() time.Time // of the app, for callbacks; nil for the wall clock
 }
 
 // New returns an MCP channel.
@@ -185,6 +186,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("mcp: channel already attached")
 	}
+	s.clock = b.Clock(channel.Key{})
 	s.tools = make(map[string]*tool, len(b.Commands))
 	infos := make([]toolInfo, 0, len(b.Commands))
 	for _, cmd := range b.Commands {

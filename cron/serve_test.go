@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-origo/origo/core"
@@ -299,4 +300,39 @@ func TestOnErrorPanicRecovered(t *testing.T) {
 	if out := buf.String(); !strings.Contains(out, "cron OnError panicked") || !strings.Contains(out, "boom") {
 		t.Fatalf("slog output = %q", out)
 	}
+}
+
+// A daily job runs at its time without waiting a day: testing/synctest fakes
+// time.Now and the timers of the scheduler inside the bubble, whose clock
+// starts at 2000-01-01 00:00 UTC.
+func TestServeInFakeTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var runs []time.Time
+		var mu sync.Mutex
+		app := boot.New(core.App{}, cron.New(cron.Config{Location: time.UTC}))
+		app.Cron("0 3 * * *").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			mu.Lock()
+			runs = append(runs, time.Now())
+			mu.Unlock()
+			return core.NoOutput{}, nil
+		})
+		done := make(chan error, 1)
+		go func() { done <- app.Exec(ctx) }()
+		time.Sleep(27*time.Hour + time.Minute)
+		synctest.Wait()
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatalf("Exec = %v", err)
+		}
+		want := []time.Time{
+			time.Date(2000, 1, 1, 3, 0, 0, 0, time.UTC),
+			time.Date(2000, 1, 2, 3, 0, 0, 0, time.UTC),
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if len(runs) != len(want) || !runs[0].Equal(want[0]) || !runs[1].Equal(want[1]) {
+			t.Fatalf("runs = %v, want %v", runs, want)
+		}
+	})
 }

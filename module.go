@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
@@ -308,8 +309,12 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		return nil, nil, errors.Join(append(errs, c.unwind())...)
 	}
 	values[channel.CloseKey{}] = c.close
+	if cfg.Clock != nil {
+		values[channel.ClockKey{}] = cfg.Clock
+	}
 	values[appConfigKey{}] = cfg.App
 	c.app = cfg.App
+	c.clock = cfg.Clock
 	return values, c, nil
 }
 
@@ -327,6 +332,8 @@ type closer struct {
 	// app is the final AppConfig, for the inspection commands: AppValue is not
 	// promoted to an app type that embeds several extensions.
 	app AppConfig
+	// clock is Config.Clock, nil for the wall clock.
+	clock func() time.Time
 	// modules describes the started modules, in start order, for about.
 	modules  []moduleAbout
 	once     sync.Once

@@ -165,7 +165,7 @@ func (s *Server) readResource(ctx context.Context, params jsontext.Value) (jsont
 		return nil, &rpcError{-32002, "unknown resource"}
 	}
 	items, failure := runCallback(ctx, "resources/read", res.URI, func() ([]ResourceContent, error) {
-		return res.Read(ctx)
+		return res.Read(s.withClock(ctx))
 	})
 	if failure != nil {
 		return nil, failure
@@ -222,7 +222,7 @@ func (s *Server) getPrompt(ctx context.Context, params jsontext.Value) (jsontext
 		args = map[string]string{}
 	}
 	res, failure := runCallback(ctx, "prompts/get", pr.Name, func() (*PromptResult, error) {
-		return pr.Get(ctx, args)
+		return pr.Get(s.withClock(ctx), args)
 	})
 	if failure != nil {
 		return nil, failure
@@ -241,6 +241,15 @@ func (s *Server) getPrompt(ctx context.Context, params jsontext.Value) (jsontext
 		return nil, &rpcError{-32603, "internal error"}
 	}
 	return encoded, nil
+}
+
+// withClock lets core.Now read the app's clock in a callback, whose ctx is not that
+// of an invocation.
+func (s *Server) withClock(ctx context.Context) context.Context {
+	if s.clock == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, channel.ClockKey{}, s.clock)
 }
 
 func runCallback[T any](ctx context.Context, method, name string, run func() (T, error)) (out T, failure *rpcError) {
