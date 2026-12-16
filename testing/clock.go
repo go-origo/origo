@@ -44,8 +44,12 @@ func (c *Clock) Travel(d time.Duration) time.Time {
 	return c.now
 }
 
-// WithClock makes c the app's clock (origo.Config.Clock).
+// WithClock makes c the app's clock (origo.Config.Clock), also when the app sets
+// one in Configure. It panics if c is nil.
 func WithClock(c *Clock) Option {
+	if c == nil {
+		panic("origotest: WithClock needs a clock: make one with FreezeTime")
+	}
 	return func(cfg *origo.Config) {
 		cfg.Clock = c.Now
 	}

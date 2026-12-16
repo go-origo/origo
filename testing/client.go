@@ -188,9 +188,21 @@ func New[S any, P interface {
 	t.Helper()
 
 	cfg := cloneConfig(o.Config)
+	appClock := cfg.Clock
+	cfg.Clock = nil
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&cfg)
+		}
+	}
+	if clock := cfg.Clock; clock == nil {
+		cfg.Clock = appClock
+	} else if configure := o.Configure; configure != nil {
+		// Configure runs after the options: a clock it sets would silently unfreeze
+		// the test's.
+		o.Configure = func(cfg *origo.Config, env *origo.Env) {
+			configure(cfg, env)
+			cfg.Clock = clock
 		}
 	}
 

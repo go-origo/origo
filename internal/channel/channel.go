@@ -97,5 +97,6 @@ type HTTPReceiver interface {
 type CloseKey struct{}
 
 // ClockKey is the app value under which origo stores the app's clock, a
-// func() time.Time, when origo.Config.Clock sets one. core.Now reads it.
+// func() time.Time, when origo.Config.Clock sets one. core.Now reads it,
+// also as a ctx value that a channel sets for callbacks outside an invocation.
 type ClockKey struct{}

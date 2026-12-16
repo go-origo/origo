@@ -2,6 +2,9 @@ package origotest_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -80,4 +83,83 @@ func TestClockConcurrentTravel(t *testing.T) {
 		wg.Go(func() { clock.Travel(time.Second) })
 	}
 	wg.Wait()
+}
+
+// The test's clock wins over one the app sets in Configure, which runs later.
+func TestWithClockWinsOverConfigure(t *testing.T) {
+	at := time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC)
+	appClock := func() time.Time { return at.AddDate(-1, 0, 0) }
+	for _, tc := range []struct {
+		name string
+		opts []origotest.Option
+		want time.Time
+	}{
+		{"WithClock", []origotest.Option{origotest.WithClock(origotest.FreezeTime(at))}, at},
+		{"no option", nil, appClock()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := origotest.New(t, origo.Options[core.App]{
+				Config:    origo.Config{HTTP: &web.Config{}, Clock: time.Now},
+				Configure: func(cfg *origo.Config, _ *origo.Env) { cfg.Clock = appClock },
+				Routes: func(a *core.App) {
+					a.HTTP("GET /now").Command(func(ctx context.Context, _ core.NoInput) (clockOut, core.NoErrors) {
+						return clockOut{Now: core.Now(ctx)}, nil
+					})
+				},
+			}, tc.opts...)
+			var got clockOut
+			c.HTTP("GET /now").OK().Decode(&got)
+			if !got.Now.Equal(tc.want) {
+				t.Errorf("now = %v, want %v", got.Now, tc.want)
+			}
+		})
+	}
+}
+
+func TestWithClockNil(t *testing.T) {
+	defer func() {
+		if p, _ := recover().(string); !strings.Contains(p, "FreezeTime") {
+			t.Errorf("WithClock(nil) panicked with %q, want it to name FreezeTime", p)
+		}
+	}()
+	origotest.WithClock(nil)
+}
+
+// Resources and prompts are not invocations, but read the app's clock too.
+func TestClockInMCPResourcesAndPrompts(t *testing.T) {
+	at := time.Date(2026, 12, 31, 23, 59, 0, 0, time.UTC)
+	app, err := origo.New(origo.Options[core.App]{
+		Config: origo.Config{
+			Clock: origotest.FreezeTime(at).Now,
+			MCP: &mcp.Config{
+				Resources: []mcp.Resource{{URI: "mem://now", Name: "now", Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
+					return []mcp.ResourceContent{{Text: core.Now(ctx).Format(time.RFC3339)}}, nil
+				}}},
+				Prompts: []mcp.Prompt{{Name: "now", Get: func(ctx context.Context, _ map[string]string) (*mcp.PromptResult, error) {
+					return &mcp.PromptResult{Description: core.Now(ctx).Format(time.RFC3339)}, nil
+				}}},
+			},
+		},
+		Routes: func(*core.App) {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := mcp.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range []string{
+		`"method":"resources/read","params":{"uri":"mem://now"}`,
+		`"method":"prompts/get","params":{"name":"now"}`,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,`+call+`}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if !strings.Contains(w.Body.String(), "2026-12-31T23:59:00Z") {
+			t.Errorf("%s = %s, want the frozen time", call, w.Body)
+		}
+	}
 }

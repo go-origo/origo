@@ -8,6 +8,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/openapi"
@@ -108,6 +109,13 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 // Broker returns the application broker for client transports.
 func (b *Built) Broker(_ channel.Key) Broker {
 	return b.s.events.broker
+}
+
+// Clock returns the app's clock, nil for the wall clock. A channel puts it, under
+// channel.ClockKey, in the ctx of callbacks that are not invocations.
+func (b *Built) Clock(_ channel.Key) func() time.Time {
+	clock, _ := b.s.values[channel.ClockKey{}].(func() time.Time)
+	return clock
 }
 
 // Build validates the app and attaches its channels once. Build hooks and
