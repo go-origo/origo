@@ -88,10 +88,11 @@ func TestOrigin(t *testing.T) {
 	h := httpServer(t, mcp.Config{AllowedHosts: []string{"api.example.com"}, AllowedOrigins: []string{"https://app.example.com", "http://Other.Example:8080"}})
 	for origin, want := range map[string]int{
 		"":                               200,
-		"http://localhost:3000":          200,
-		"https://localhost":              200,
-		"http://127.0.0.1:8080":          200,
-		"http://[::1]:8080":              200,
+		"http://localhost:8080":          200,
+		"http://localhost:3000":          403,
+		"https://localhost":              403,
+		"http://127.0.0.1:8080":          403,
+		"http://[::1]:8080":              403,
 		"https://app.example.com":        200,
 		"HTTPS://APP.EXAMPLE.COM":        200,
 		"http://other.example:8080":      200,

@@ -8,8 +8,10 @@
 //	ok, err := hash.Check(ctx, in.Password, user.PasswordHash)
 //
 // Passwords use argon2id by default, or bcrypt. The defaults are strong (RFC 9106
-// argon2id with 64 MiB, bcrypt cost 12). Any value the algorithm supports is accepted,
-// so tests can use cheap settings; New only rejects values it can't run. Check accepts both formats, and
+// argon2id with 64 MiB, bcrypt cost 12). Cheap values are accepted, so tests can use
+// them. Costs are capped, in the configuration and in stored hashes, so that no hash
+// can keep Check busy for hours: argon2id takes at most 4 GiB of memory, 64 passes
+// and 16 GiB of memory times passes, and bcrypt cost 18. Check accepts both formats, and
 // NeedsRehash reports hashes made with another driver or other parameters, so
 // stored hashes can be upgraded at the next successful login.
 //
@@ -62,7 +64,8 @@ type Config struct {
 type Argon2Config struct {
 	// Memory in KiB, at least 8 per thread, at most 4 GiB (HASH_ARGON2_MEMORY).
 	Memory int
-	// Time is the number of passes, at least 1 (HASH_ARGON2_TIME).
+	// Time is the number of passes, 1 to 64 (HASH_ARGON2_TIME). Memory times Time
+	// is at most 16 GiB.
 	Time int
 	// Threads is the parallelism, 1 to 255 (HASH_ARGON2_THREADS).
 	Threads int
@@ -70,7 +73,7 @@ type Argon2Config struct {
 
 // BcryptConfig holds the bcrypt cost parameter.
 type BcryptConfig struct {
-	// Cost is the work factor, 4 to 31 (HASH_BCRYPT_COST).
+	// Cost is the work factor, 4 to 18 (HASH_BCRYPT_COST).
 	Cost int
 }
 
@@ -192,18 +195,21 @@ func newHasher(cfg Config) (*hasher, error) {
 	if cfg.Driver != Argon2id && cfg.Driver != Bcrypt {
 		errs = append(errs, fmt.Errorf("HASH_DRIVER is %q: use argon2id or bcrypt", cfg.Driver))
 	}
-	if c := cfg.Bcrypt.Cost; c < bcrypt.MinCost || c > bcrypt.MaxCost {
-		errs = append(errs, fmt.Errorf("HASH_BCRYPT_COST is %d: use %d to %d", c, bcrypt.MinCost, bcrypt.MaxCost))
+	if c := cfg.Bcrypt.Cost; c < bcrypt.MinCost || c > maxBcryptCost {
+		errs = append(errs, fmt.Errorf("HASH_BCRYPT_COST is %d: use %d to %d", c, bcrypt.MinCost, maxBcryptCost))
 	}
 	a := cfg.Argon2
 	if a.Threads < 1 || a.Threads > 255 {
 		errs = append(errs, fmt.Errorf("HASH_ARGON2_THREADS is %d: use 1 to 255", a.Threads))
 	}
-	if a.Time < 1 || int64(a.Time) > 1<<32-1 {
-		errs = append(errs, fmt.Errorf("HASH_ARGON2_TIME is %d: use at least 1", a.Time))
+	if a.Time < 1 || a.Time > maxArgon2Time {
+		errs = append(errs, fmt.Errorf("HASH_ARGON2_TIME is %d: use 1 to %d", a.Time, maxArgon2Time))
 	}
 	if minMemory := 8 * max(a.Threads, 1); a.Memory < minMemory || a.Memory > maxArgon2Memory {
 		errs = append(errs, fmt.Errorf("HASH_ARGON2_MEMORY is %d KiB: use %d to %d", a.Memory, minMemory, maxArgon2Memory))
+	}
+	if a.Time >= 1 && a.Memory > maxArgon2Work/a.Time {
+		errs = append(errs, fmt.Errorf("HASH_ARGON2_MEMORY times HASH_ARGON2_TIME is above %d KiB: lower one of them", maxArgon2Work))
 	}
 	h := &hasher{cfg: cfg}
 	if cfg.Key != "" {
@@ -256,7 +262,14 @@ func (h *hasher) make(password string) (string, error) {
 
 func check(password, hashed string) (bool, error) {
 	if isBcrypt(hashed) {
-		err := bcrypt.CompareHashAndPassword([]byte(hashed), []byte(password))
+		cost, err := bcrypt.Cost([]byte(hashed))
+		if err != nil {
+			return false, err
+		}
+		if cost > maxBcryptCost {
+			return false, errFormat
+		}
+		err = bcrypt.CompareHashAndPassword([]byte(hashed), []byte(password))
 		if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
 			return false, nil
 		}
@@ -291,8 +304,14 @@ func isBcrypt(hashed string) bool {
 
 var errFormat = errors.New("hash: unknown hash format")
 
-// maxArgon2Memory caps the memory a stored hash can make Check use (4 GiB).
-const maxArgon2Memory = 4 << 20
+// The costs a stored hash can make Check spend. Check ignores ctx, so without them
+// one hash could hold a CPU long after the client left.
+const (
+	maxArgon2Memory = 4 << 20             // KiB: 4 GiB
+	maxArgon2Time   = 64                  // passes
+	maxArgon2Work   = 4 * maxArgon2Memory // KiB of memory times passes
+	maxBcryptCost   = 18                  // each step doubles the time
+)
 
 // parseArgon2 reads the PHC string $argon2id$v=19$m=..,t=..,p=..$salt$key.
 func parseArgon2(hashed string) (argon2Params, []byte, []byte, error) {
@@ -306,7 +325,8 @@ func parseArgon2(hashed string) (argon2Params, []byte, []byte, error) {
 		return p, nil, nil, errFormat
 	}
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &p.memory, &p.time, &p.threads); err != nil ||
-		p.time == 0 || p.threads == 0 || p.memory < 8*uint32(p.threads) || p.memory > maxArgon2Memory {
+		p.time == 0 || p.time > maxArgon2Time || p.threads == 0 ||
+		p.memory < 8*uint32(p.threads) || p.memory > maxArgon2Memory || p.memory > maxArgon2Work/p.time {
 		return p, nil, nil, errFormat
 	}
 	salt, err := base64.RawStdEncoding.DecodeString(parts[4])

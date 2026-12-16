@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -321,5 +322,32 @@ func BenchmarkHit(b *testing.B) {
 	}
 	if _, err := cmd.Call(b.Context(), core.NoInput{}); err != nil {
 		b.Fatal(err)
+	}
+}
+
+// Clients choose the keys of a limit: they must not choose how much memory the
+// memory store takes, nor reset a count by filling it.
+func TestHitMemoryStoreIsBounded(t *testing.T) {
+	err := run(t, map[string]string{"CACHE_MAX_ENTRIES": "2"}, nil, func(ctx context.Context) {
+		limit := cache.Limit{Max: 1, Per: time.Hour}
+		hit := func(key string) error { return cache.Hit(ctx, "login", key, limit) }
+		if err := errors.Join(hit("victim"), hit("a")); err != nil {
+			t.Fatal(err)
+		}
+		for i := range 50 {
+			if err := hit(strconv.Itoa(i)); !errors.Is(err, cache.ErrFull) {
+				t.Fatalf("Hit of a new key in a full store = %v, want ErrFull", err)
+			}
+		}
+		if err := hit("victim"); !errors.As(err, new(cache.TooManyAttempts)) {
+			t.Fatalf("Hit of the victim after the flood = %v, want TooManyAttempts", err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = run(t, map[string]string{"CACHE_MAX_ENTRIES": "-1"}, nil, func(context.Context) {})
+	if err == nil || !strings.Contains(err.Error(), "CACHE_MAX_ENTRIES") {
+		t.Fatalf("New with a negative bound = %v, want a startup error", err)
 	}
 }

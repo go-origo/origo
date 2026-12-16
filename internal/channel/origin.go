@@ -9,6 +9,12 @@ import (
 )
 
 // BrowserRequestAllowed checks the request authority before considering its Origin.
+//
+// An Origin is allowed when its host and port are those of the request, or when
+// origins lists it. Loopback gets no exception: any local server or dev tool can
+// serve a page on another port, and browsers send it the cookies of localhost.
+// The scheme is not compared, since a proxy may end TLS before the request gets
+// here, except that a TLS request refuses a plain http page.
 func BrowserRequestAllowed(r *http.Request, hosts, origins []string) bool {
 	authority, err := url.Parse("http://" + r.Host)
 	if err != nil || authority.Host == "" || authority.Host != r.Host {
@@ -31,7 +37,7 @@ func BrowserRequestAllowed(r *http.Request, hosts, origins []string) bool {
 		(u.Path != "" && u.Path != "/") || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	return strings.EqualFold(u.Host, r.Host) || local && loopbackHost(u.Hostname()) ||
+	return strings.EqualFold(u.Host, r.Host) && (r.TLS == nil || u.Scheme == "https") ||
 		slices.ContainsFunc(origins, func(allowed string) bool {
 			return strings.EqualFold(strings.TrimSuffix(allowed, "/"), strings.TrimSuffix(origin, "/"))
 		})

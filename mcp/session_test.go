@@ -16,8 +16,7 @@ import (
 func newSessionTestServer(t *testing.T, ttl time.Duration, capLimit int) (*Server, http.Handler, *time.Time) {
 	t.Helper()
 	now := time.Unix(1_700_000_000, 0).UTC()
-	srv := New(Config{SessionTTL: ttl})
-	srv.maxSessions = capLimit
+	srv := New(Config{SessionTTL: ttl, MaxSessions: capLimit})
 	srv.now = func() time.Time { return now }
 	app := boot.New(core.App{}, srv)
 	app.MCP("ping_cmd").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
@@ -80,8 +79,11 @@ func TestSessionTTLExpirationAndSlidingRefresh(t *testing.T) {
 	}
 }
 
-func TestSessionLRUEvictionAtCap(t *testing.T) {
-	srv, h, now := newSessionTestServer(t, 30*time.Minute, 3)
+// A flood of initialize requests must never cost a live session, whether it comes
+// from one address or from many.
+func TestSessionFloodKeepsLiveSessions(t *testing.T) {
+	srv, h, now := newSessionTestServer(t, 30*time.Minute, 4)
+	srv.cfg.MaxSessionsPerClient = 2
 	srv.now = func() time.Time {
 		if srv.mu.TryLock() {
 			srv.mu.Unlock()
@@ -91,30 +93,69 @@ func TestSessionLRUEvictionAtCap(t *testing.T) {
 	}
 	initBody := `{"jsonrpc":"2.0","id":1,"method":"initialize"}`
 	pingBody := `{"jsonrpc":"2.0","id":2,"method":"ping"}`
-
-	init := func() string {
-		*now = now.Add(time.Second)
-		w := doSessionRequest(h, http.MethodPost, "", initBody)
-		if w.Code != http.StatusOK {
-			t.Fatalf("initialize = %d (%s)", w.Code, w.Body)
+	initialize := func(remote string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(initBody))
+		r.Header.Set("Content-Type", "application/json")
+		r.RemoteAddr = remote
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	issued := func(remote string) string {
+		t.Helper()
+		w := initialize(remote)
+		if w.Code != http.StatusOK || w.Header().Get(sessionHeader) == "" {
+			t.Fatalf("initialize from %s = %d (%s)", remote, w.Code, w.Body)
 		}
 		return w.Header().Get(sessionHeader)
 	}
-
-	s1, s2, s3 := init(), init(), init()
-	// Touch s1 so s2 becomes the least recently used session.
-	*now = now.Add(time.Second)
-	if w := doSessionRequest(h, http.MethodPost, s1, pingBody); w.Code != http.StatusOK {
-		t.Fatalf("ping s1 = %d", w.Code)
+	refused := func(remote string, status int) {
+		t.Helper()
+		w := initialize(remote)
+		if w.Code != status || w.Header().Get(sessionHeader) != "" || w.Header().Get("Retry-After") == "" {
+			t.Fatalf("initialize from %s = %d %v, want %d without a session", remote, w.Code, w.Header(), status)
+		}
 	}
 
-	s4 := init()
-	if w := doSessionRequest(h, http.MethodPost, s2, pingBody); w.Code != http.StatusNotFound {
-		t.Fatalf("evicted s2 status = %d, want 404", w.Code)
+	victim := issued("192.0.2.1:1000")
+	flood := issued("198.51.100.1:1")
+	issued("198.51.100.1:2")
+	for range 10 {
+		refused("198.51.100.1:3", http.StatusTooManyRequests)
 	}
-	for name, sid := range map[string]string{"s1": s1, "s3": s3, "s4": s4} {
-		if w := doSessionRequest(h, http.MethodPost, sid, pingBody); w.Code != http.StatusOK {
-			t.Fatalf("active %s status = %d, want 200", name, w.Code)
+	issued("[2001:db8::1]:1")
+	refused("203.0.113.9:1", http.StatusServiceUnavailable)
+	if w := doSessionRequest(h, http.MethodPost, victim, pingBody); w.Code != http.StatusOK {
+		t.Fatalf("victim after the flood = %d, want 200", w.Code)
+	}
+
+	// A closed session frees its place, for its client too.
+	if w := doSessionRequest(h, http.MethodDelete, flood, ""); w.Code != http.StatusNoContent {
+		t.Fatalf("DELETE = %d", w.Code)
+	}
+	issued("198.51.100.1:4")
+
+	// So do expired ones.
+	*now = now.Add(30 * time.Minute)
+	issued("198.51.100.1:5")
+	issued("198.51.100.1:6")
+	if len(srv.perClient) != 1 || len(srv.sessions) != 2 {
+		t.Fatalf("%d clients and %d sessions after expiry, want 1 and 2", len(srv.perClient), len(srv.sessions))
+	}
+}
+
+func TestClientKey(t *testing.T) {
+	for remote, want := range map[string]string{
+		"192.0.2.1:80":           "192.0.2.1",
+		"192.0.2.1":              "192.0.2.1",
+		"[::ffff:192.0.2.1]:80":  "192.0.2.1",
+		"[2001:db8::1]:80":       "2001:db8::/64",
+		"[2001:db8::ffff:2]:443": "2001:db8::/64",
+		"[fe80::1%eth0]:80":      "fe80::/64",
+		"@":                      "@",
+	} {
+		if got := clientKey(remote); got != want {
+			t.Errorf("clientKey(%q) = %q, want %q", remote, got, want)
 		}
 	}
 }

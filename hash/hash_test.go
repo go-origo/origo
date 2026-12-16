@@ -125,6 +125,30 @@ func TestCheckRejectsMalformedHashes(t *testing.T) {
 	}
 }
 
+// A stored hash must not choose how long Check keeps a CPU busy. Without the
+// bounds these would run for minutes to days.
+func TestCheckRejectsExpensiveHashes(t *testing.T) {
+	if err := run(t, nil, func(ctx context.Context) {
+		for _, h := range []string{
+			"$argon2id$v=19$m=8,t=4000000,p=1$c2FsdA$a2V5",
+			"$argon2id$v=19$m=8,t=65,p=1$c2FsdA$a2V5",
+			"$argon2id$v=19$m=4194304,t=5,p=1$c2FsdA$a2V5", // above the memory times passes budget
+			"$2a$19$abcdefghijklmnopqrstuuJ6M6vZ1pD6c1o3v8x8eGQf7oM3uQ1zW",
+			"$2a$31$abcdefghijklmnopqrstuuJ6M6vZ1pD6c1o3v8x8eGQf7oM3uQ1zW",
+		} {
+			if ok, err := hash.Check(ctx, "pw", h); ok || err == nil {
+				t.Errorf("Check(%q) = %v, %v; want an error", h, ok, err)
+			}
+		}
+		// The bound itself is accepted: a mismatch, not an error.
+		if ok, err := hash.Check(ctx, "pw", "$argon2id$v=19$m=8,t=64,p=1$c2FsdA$a2V5"); ok || err != nil {
+			t.Errorf("Check with t=64 = %v, %v; want a mismatch", ok, err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEncryptWithKeyRotation(t *testing.T) {
 	oldKey, newKey := newKey(t), newKey(t)
 	var sealed []byte
@@ -170,6 +194,9 @@ func TestBadConfigFailsAtStartup(t *testing.T) {
 		"driver":         {"HASH_DRIVER": "md5"},
 		"bcrypt cost":    {"HASH_BCRYPT_COST": "3"},
 		"argon2 time":    {"HASH_ARGON2_TIME": "0"},
+		"argon2 passes":  {"HASH_ARGON2_TIME": "65"},
+		"argon2 work":    {"HASH_ARGON2_MEMORY": "4194304", "HASH_ARGON2_TIME": "5"},
+		"bcrypt too big": {"HASH_BCRYPT_COST": "19"},
 		"argon2 threads": {"HASH_ARGON2_THREADS": "0"},
 		"argon2 memory":  {"HASH_ARGON2_MEMORY": "7"},
 		"memory/thread":  {"HASH_ARGON2_THREADS": "4", "HASH_ARGON2_MEMORY": "31"},

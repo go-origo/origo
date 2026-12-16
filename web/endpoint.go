@@ -21,6 +21,7 @@ type endpoint struct {
 	method, path, pattern string
 	params                []param
 	source                map[string]param
+	pathNames             []string // the wildcards of path, in order: the trie's captures
 	body                  []core.Field
 	bodySet               *core.FieldSet
 	maxBody               int64
@@ -70,6 +71,7 @@ func newEndpoint(cmd *core.Info, maxBody int64) (*endpoint, error) {
 	for seg := range strings.SplitSeq(e.path, "/") {
 		if name, _, ok := channel.PathParam(seg); ok {
 			pathPos[name] = len(pathPos)
+			e.pathNames = append(e.pathNames, name)
 		}
 	}
 	var errs []error
@@ -213,6 +215,10 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (e *endpoint) serveMatched(w http.ResponseWriter, r *http.Request, fastParams []string) {
 	e.applyDeadlines(w)
 	r.Pattern = e.pattern
+	// As ServeMux would, so that middleware sees the same request on both paths.
+	for i, v := range fastParams {
+		r.SetPathValue(e.pathNames[i], v)
+	}
 	var req channel.Request
 	if e.needsReq {
 		q := getRequest(e, w, r)

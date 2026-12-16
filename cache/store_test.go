@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,7 +13,7 @@ import (
 // expire in.
 func TestMemorySweep(t *testing.T) {
 	now := time.Unix(0, 0)
-	m := newMemory(func() time.Time { return now })
+	m := newMemory(func() time.Time { return now }, DefaultMaxEntries)
 	ctx := t.Context()
 	for i := range 1000 {
 		_ = m.Put(ctx, "old"+strconv.Itoa(i), nil, time.Duration(1+i*7919%1000)*time.Millisecond)
@@ -22,8 +23,8 @@ func TestMemorySweep(t *testing.T) {
 	for i := range 250 {
 		_ = m.Put(ctx, "new", nil, time.Duration(i+1)*time.Minute)
 	}
-	if len(m.entries) != 2 || len(m.expiry) != 2 {
-		t.Errorf("%d entries, %d in the heap: want keep and new", len(m.entries), len(m.expiry))
+	if n := len(m.expiry[kept]) + len(m.expiry[puts]); len(m.entries) != 2 || n != 2 {
+		t.Errorf("%d entries, %d in the heaps: want keep and new", len(m.entries), n)
 	}
 	if _, ok, _ := m.Get(ctx, "keep"); !ok {
 		t.Error("the sweep dropped a live entry")
@@ -33,7 +34,7 @@ func TestMemorySweep(t *testing.T) {
 // The heap and the map must agree after any mix of writes and removals.
 func TestMemoryIndexes(t *testing.T) {
 	now := time.Unix(0, 0)
-	m := newMemory(func() time.Time { return now })
+	m := newMemory(func() time.Time { return now }, DefaultMaxEntries)
 	ctx := t.Context()
 	for i := range 5000 {
 		key := strconv.Itoa(i * 31 % 97)
@@ -44,16 +45,20 @@ func TestMemoryIndexes(t *testing.T) {
 			_, _ = m.Increment(ctx, key, 1, time.Duration(i%13+1)*time.Second)
 		case 2:
 			_, _ = m.ForgetIf(ctx, key, []byte("1"))
+		case 3:
+			_, _ = m.CompareAndSwap(ctx, key, nil, []byte("1"), time.Duration(i%11+1)*time.Second)
 		default:
 			_ = m.Put(ctx, key, []byte("1"), time.Duration(i%17+1)*time.Second)
 		}
 		now = now.Add(100 * time.Millisecond)
-		if len(m.entries) != len(m.expiry) {
-			t.Fatalf("step %d: %d entries, %d in the heap", i, len(m.entries), len(m.expiry))
+		if n := len(m.expiry[kept]) + len(m.expiry[puts]); len(m.entries) != n {
+			t.Fatalf("step %d: %d entries, %d in the heaps", i, len(m.entries), n)
 		}
-		for j, e := range m.expiry {
-			if e.index != j || m.entries[e.key] != e || (j > 0 && m.expiry.Less(j, (j-1)/2)) {
-				t.Fatalf("step %d: entry %q is misplaced at %d", i, e.key, j)
+		for kind, h := range m.expiry {
+			for j, e := range h {
+				if e.kind != kind || e.index != j || m.entries[e.key] != e || (j > 0 && h.Less(j, (j-1)/2)) {
+					t.Fatalf("step %d: entry %q is misplaced at %d", i, e.key, j)
+				}
 			}
 		}
 	}
@@ -69,7 +74,7 @@ func TestDeploy(t *testing.T) {
 		{Config{Driver: Memory, URL: "redis://s3cret"}, true},
 		{Config{Driver: Memory, Drivers: redis}, true},
 		{Config{Driver: "redis", Drivers: redis, URL: "redis://s3cret"}, false},
-		{Config{Driver: Memory, Drivers: redis, Store: newMemory(time.Now)}, false},
+		{Config{Driver: Memory, Drivers: redis, Store: newMemory(time.Now, DefaultMaxEntries)}, false},
 	} {
 		got := deploy(tc.cfg)
 		if (len(got) > 0) != tc.warn || strings.Contains(strings.Join(got, ""), "s3cret") {
@@ -80,7 +85,7 @@ func TestDeploy(t *testing.T) {
 
 func TestMemoryCompareAndSwap(t *testing.T) {
 	now := time.Unix(0, 0)
-	m := newMemory(func() time.Time { return now })
+	m := newMemory(func() time.Time { return now }, DefaultMaxEntries)
 	for i, step := range []struct {
 		old, value string // an empty old means a missing key
 		want       bool
@@ -105,7 +110,7 @@ func TestMemoryCompareAndSwap(t *testing.T) {
 }
 
 func BenchmarkMemory(b *testing.B) {
-	m := newMemory(time.Now)
+	m := newMemory(time.Now, DefaultMaxEntries)
 	ctx := b.Context()
 	keys := make([]string, 10_000)
 	for i := range keys {
@@ -124,4 +129,62 @@ func BenchmarkMemory(b *testing.B) {
 			_, _ = m.Increment(ctx, keys[i%len(keys)], 1, time.Hour)
 		}
 	})
+}
+
+// A full store drops plain values to make room, never a count or a lock, and
+// never holds more than its limit.
+func TestMemoryLimit(t *testing.T) {
+	now := time.Unix(0, 0)
+	m := newMemory(func() time.Time { return now }, 3)
+	ctx := t.Context()
+	_, _ = m.CompareAndSwap(ctx, "limit", nil, []byte("1"), time.Minute)
+	_ = m.Put(ctx, "soon", []byte("1"), time.Minute)
+	_ = m.Put(ctx, "late", []byte("1"), time.Hour)
+
+	// The Put value that expires first goes, not the count that expires with it.
+	if ok, err := m.CompareAndSwap(ctx, "lock", nil, []byte("1"), time.Hour); !ok || err != nil {
+		t.Fatalf("CompareAndSwap on a full store with values = %v, %v", ok, err)
+	}
+	if _, ok, _ := m.Get(ctx, "soon"); ok {
+		t.Error("the value that expires first was not dropped")
+	}
+	if _, err := m.Increment(ctx, "counter", 1, time.Hour); err != nil { // drops late
+		t.Fatal(err)
+	}
+
+	for i := range 100 {
+		key := "flood" + strconv.Itoa(i)
+		if _, err := m.CompareAndSwap(ctx, key, nil, []byte("1"), time.Hour); !errors.Is(err, ErrFull) {
+			t.Fatalf("CompareAndSwap = %v, want ErrFull", err)
+		}
+		if _, err := m.Increment(ctx, key, 1, time.Hour); !errors.Is(err, ErrFull) {
+			t.Fatalf("Increment = %v, want ErrFull", err)
+		}
+		if err := m.Put(ctx, key, nil, time.Hour); !errors.Is(err, ErrFull) {
+			t.Fatalf("Put = %v, want ErrFull", err)
+		}
+	}
+	if len(m.entries) != 3 {
+		t.Fatalf("%d entries, want 3", len(m.entries))
+	}
+	// Keys already there still change.
+	if ok, err := m.CompareAndSwap(ctx, "limit", []byte("1"), []byte("2"), time.Minute); !ok || err != nil {
+		t.Errorf("CompareAndSwap of a held key = %v, %v", ok, err)
+	}
+	// Expiry makes room again.
+	now = now.Add(time.Minute)
+	if ok, err := m.CompareAndSwap(ctx, "new", nil, []byte("1"), time.Hour); !ok || err != nil {
+		t.Errorf("CompareAndSwap after an expiry = %v, %v", ok, err)
+	}
+}
+
+// A counter that Put started is not dropped either.
+func TestMemoryLimitKeepsIncrementedValues(t *testing.T) {
+	m := newMemory(time.Now, 1)
+	ctx := t.Context()
+	_ = m.Put(ctx, "n", []byte("1"), time.Hour)
+	_, _ = m.Increment(ctx, "n", 1, time.Hour)
+	if err := m.Put(ctx, "other", nil, time.Hour); !errors.Is(err, ErrFull) {
+		t.Fatalf("Put = %v, want ErrFull", err)
+	}
 }

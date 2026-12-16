@@ -69,7 +69,7 @@ type Config struct {
 	AllowedHosts     []string      // exact HTTP Host values beyond loopback, including port when present
 	DisableMethods   bool          // disables the reserved $methods and $topics discovery calls
 	Path             string        // route on the web server; default "/ws", "-" mounts nothing
-	AllowedOrigins   []string      // additional permitted HTTP origins
+	AllowedOrigins   []string      // origins permitted besides the same host and port
 	MaxMessageBytes  int64         // default 1 MiB, across fragments; negative is rejected
 	MaxInFlight      int           // concurrent calls per connection; default 16, negative is rejected
 	IdleTimeout      time.Duration // closes a silent connection; default 60s, pings every half; NoTimeout disables both, other negatives are rejected
