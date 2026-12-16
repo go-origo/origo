@@ -26,9 +26,6 @@ GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cac
 # (fsnotify) builds only here too, until a root release ships the internal
 # packages it imports.
 export GOWORK="$workspace/go.work"
-# cache/redis requires the first release of cache, which is tagged only after both
-# are merged; until then Go must not look that version up.
-go work edit -replace "github.com/go-origo/origo/cache@v0.3.0=$PWD/cache"
 workspace_modules=(database/postgres database/migrate database/internal/pgparse cmd/origo cache/redis)
 go vet ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/... ./cache/redis/...
 GOOS=windows go vet ./cmd/origo/...
