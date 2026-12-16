@@ -198,6 +198,8 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 		"MCP_ALLOWED_ORIGINS":          "https://app.example.com",
 		"MCP_SESSION_TTL":              "15m",
 		"MCP_REQUIRE_INITIALIZE":       "true",
+		"MCP_MAX_SESSIONS":             "100",
+		"MCP_MAX_SESSIONS_PER_CLIENT":  "10",
 		"WS_PATH":                      "/live",
 		"WS_ALLOWED_HOSTS":             "ws.example.com",
 		"WS_ALLOWED_ORIGINS":           "https://ws.example.com",
@@ -230,7 +232,8 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 	}
 	if cfg.MCP.Path != "/ai" || !slices.Equal(cfg.MCP.AllowedHosts, []string{"api.example.com", "internal.local:8080"}) ||
 		!slices.Equal(cfg.MCP.AllowedOrigins, []string{"https://app.example.com"}) ||
-		cfg.MCP.SessionTTL != 15*time.Minute || !cfg.MCP.RequireInitialize {
+		cfg.MCP.SessionTTL != 15*time.Minute || !cfg.MCP.RequireInitialize ||
+		cfg.MCP.MaxSessions != 100 || cfg.MCP.MaxSessionsPerClient != 10 {
 		t.Errorf("MCP = %+v", cfg.MCP)
 	}
 	if cfg.WS.Path != "/live" || !slices.Equal(cfg.WS.AllowedHosts, []string{"ws.example.com"}) ||

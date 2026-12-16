@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -313,5 +314,65 @@ func TestFragmentDeadlineAndIdlePong(t *testing.T) {
 			t.Fatalf("unfinished message stayed open, opcode %d", op)
 		}
 		c.send(t, true, opPong, nil)
+	}
+}
+
+// stoppedConn reports conn.stop instead of letting it end the read loop, so a
+// test can send a message the server reads after it began to stop.
+type stoppedConn struct {
+	net.Conn
+	stopped chan struct{}
+}
+
+func (c stoppedConn) SetReadDeadline(time.Time) error {
+	select {
+	case c.stopped <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// $unsubscribe is accepted while draining. Once the connection was already idle,
+// its end must not close the idle channel again, which panicked the process.
+func TestUnsubscribeWhileDraining(t *testing.T) {
+	events, err := core.NewEvents(core.NewMemoryBroker())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := New(Config{})
+	app := boot.NewWithEvents(core.App{}, events, ch)
+	app.WS("todo.created").Subscribe(todoCreatedEvent,
+		func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+	if _, err := Handler(app); err != nil {
+		t.Fatal(err)
+	}
+
+	server, peer := net.Pipe()
+	defer peer.Close()
+	_ = peer.SetDeadline(time.Now().Add(5 * time.Second))
+	stopped := make(chan struct{}, 1)
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		ch.serve(httptest.NewRequest(http.MethodGet, "http://localhost/ws", nil), &conn{
+			nc: stoppedConn{server, stopped}, br: bufio.NewReader(server),
+			maxMessage: 1 << 10, writeTimeout: 5 * time.Second,
+		})
+	}()
+	ch.DrainHTTP(channel.Key{})
+	<-stopped // no call is running: idle is closed
+
+	c := &client{nc: peer, br: bufio.NewReader(peer)}
+	for id := range 2 {
+		got := c.call(t, fmt.Sprintf(`{"id":%d,"method":"$unsubscribe","input":{"topic":"todo.created"}}`, id+1))
+		if got["error"] != nil {
+			t.Fatalf("$unsubscribe while draining: %v", got)
+		}
+	}
+	_ = peer.Close()
+	select {
+	case <-served:
+	case <-time.After(5 * time.Second):
+		t.Fatal("serve did not return")
 	}
 }

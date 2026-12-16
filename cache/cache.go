@@ -12,8 +12,8 @@
 //
 //	a.With(cache.Throttle("search", byUser, cache.Limit{Max: 60, Per: time.Minute}))
 //
-// The memory driver keeps everything in the process: each app, and so each
-// test, starts empty, and several instances of an app do not share values, locks
+// The memory driver keeps everything in the process, up to Config.MaxEntries
+// entries: each app, and so each test, starts empty, and several instances of an app do not share values, locks
 // or limits. origo/cache/redis is a driver that shares them.
 package cache
 
@@ -61,6 +61,14 @@ type Config struct {
 	URL string
 	// Prefix starts every key (CACHE_PREFIX), to keep apps that share a store apart.
 	Prefix string
+	// MaxEntries bounds the memory driver (CACHE_MAX_ENTRIES): values, locks and
+	// limit counts together. 0 selects DefaultMaxEntries. When it is full, a new
+	// key drops the value stored by Put or Remember that expires first. Locks,
+	// limits, counters and what Add stored are never dropped: once they fill the
+	// store, a new key fails with ErrFull until one of them expires. So a client
+	// that chooses the keys of a limit can make other new keys fail, but can never
+	// reset a count. Other drivers ignore it.
+	MaxEntries int
 	// Store replaces Driver with a store of your own. Whoever sets it closes it.
 	Store Store
 	// Now is the clock of the memory driver's expiry and of limits, unless the
@@ -76,6 +84,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.Driver = env.String("DRIVER", c.Driver)
 		c.URL = env.String("URL", c.URL)
 		c.Prefix = env.String("PREFIX", c.Prefix)
+		c.MaxEntries = env.Int("MAX_ENTRIES", c.MaxEntries)
 	},
 	Start:  start,
 	Stop:   stop,
@@ -101,7 +110,13 @@ func start(cfg Config) (*state, error) {
 		return s, nil
 	}
 	if cfg.Driver == Memory {
-		s.store = newMemory(s.now)
+		if cfg.MaxEntries < 0 {
+			return nil, fmt.Errorf("CACHE_MAX_ENTRIES is %d: use a positive number, or 0 for the default", cfg.MaxEntries)
+		}
+		if cfg.MaxEntries == 0 {
+			cfg.MaxEntries = DefaultMaxEntries
+		}
+		s.store = newMemory(s.now, cfg.MaxEntries)
 		return s, nil
 	}
 	names := Memory

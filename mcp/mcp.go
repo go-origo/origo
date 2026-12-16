@@ -39,6 +39,7 @@ const (
 	maxBatchSize       = 64
 	defaultSessionTTL  = 30 * time.Minute
 	defaultMaxSessions = 1 << 16
+	defaultMaxPerIP    = 1 << 10
 	defaultStreamItems = 1000
 )
 
@@ -56,13 +57,25 @@ type Config struct {
 	Name, Version string
 	// AllowedHosts lists exact HTTP Host values beyond loopback, including port when present.
 	AllowedHosts []string
-	// AllowedOrigins lists additional permitted HTTP origins.
+	// AllowedOrigins lists the HTTP origins permitted besides the request's own
+	// host and port.
 	AllowedOrigins []string
 	// RequireInitialize rejects tools/list, tools/call, resources/*, and prompts/* until initialize has completed.
 	RequireInitialize bool
 	// SessionTTL sets idle session expiration for HTTP sessions (default: 30m).
 	// It cannot be disabled; a negative value makes Build fail.
 	SessionTTL time.Duration
+	// MaxSessions caps the live HTTP sessions (default: 65536). At the cap,
+	// initialize fails with 503 and Retry-After: a live session is never dropped
+	// to make room for a new one. A negative value makes Build fail.
+	MaxSessions int
+	// MaxSessionsPerClient caps the live sessions of one client address (default:
+	// 1024), so that one client can't take all of MaxSessions; past it, initialize
+	// fails with 429. The address is the IP of Request.RemoteAddr, the /64 network
+	// for IPv6. Behind a reverse proxy every client has the proxy's address: restore
+	// the real one with web/middleware.RealIP, or raise this to MaxSessions. A
+	// negative value makes Build fail.
+	MaxSessionsPerClient int
 	// Resources lists MCP resources exposed via resources/list and resources/read.
 	Resources []Resource
 	// Prompts lists MCP prompt templates exposed via prompts/list and prompts/get.
@@ -75,6 +88,7 @@ type Config struct {
 
 type session struct {
 	id       string
+	client   string // see clientKey
 	lastUsed time.Time
 }
 
@@ -89,12 +103,12 @@ type Server struct {
 	prompts       map[string]Prompt
 	promptsList   cachedList
 
-	mu          sync.Mutex
-	sessions    map[string]*list.Element
-	order       *list.List // front = most recently used, back = least recently used
-	maxSessions int
-	now         func() time.Time
-	clock       func() time.Time // of the app, for callbacks; nil for the wall clock
+	mu        sync.Mutex
+	sessions  map[string]*list.Element
+	order     *list.List     // front = most recently used, back = least recently used
+	perClient map[string]int // live sessions of each client
+	now       func() time.Time
+	clock     func() time.Time // of the app, for callbacks; nil for the wall clock
 }
 
 // New returns an MCP channel.
@@ -117,14 +131,20 @@ func New(cfg Config) *Server {
 	if cfg.MaxStreamItems == 0 {
 		cfg.MaxStreamItems = defaultStreamItems
 	}
+	if cfg.MaxSessions == 0 {
+		cfg.MaxSessions = defaultMaxSessions
+	}
+	if cfg.MaxSessionsPerClient == 0 {
+		cfg.MaxSessionsPerClient = defaultMaxPerIP
+	}
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	return &Server{
-		cfg:         cfg,
-		sessions:    map[string]*list.Element{},
-		order:       list.New(),
-		maxSessions: defaultMaxSessions,
-		now:         time.Now,
+		cfg:       cfg,
+		sessions:  map[string]*list.Element{},
+		order:     list.New(),
+		perClient: map[string]int{},
+		now:       time.Now,
 	}
 }
 
@@ -179,6 +199,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	if s.cfg.SessionTTL < 0 {
 		return errors.New("mcp: SessionTTL must be nonnegative")
+	}
+	if s.cfg.MaxSessions < 0 || s.cfg.MaxSessionsPerClient < 0 {
+		return errors.New("mcp: MaxSessions and MaxSessionsPerClient must be nonnegative")
 	}
 	if s.cfg.MaxStreamItems < 0 {
 		return errors.New("mcp: MaxStreamItems must be nonnegative")

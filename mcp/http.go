@@ -2,11 +2,13 @@ package mcp
 
 import (
 	"bytes"
+	"container/list"
 	"crypto/rand"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -34,13 +36,21 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) evictExpiredLocked(now time.Time) {
 	for elem := s.order.Back(); elem != nil; {
 		prev := elem.Prev()
-		sess := elem.Value.(*session)
-		if now.Sub(sess.lastUsed) < s.cfg.SessionTTL {
+		if now.Sub(elem.Value.(*session).lastUsed) < s.cfg.SessionTTL {
 			break
 		}
-		delete(s.sessions, sess.id)
-		s.order.Remove(elem)
+		s.removeLocked(elem)
 		elem = prev
+	}
+}
+
+func (s *Server) removeLocked(elem *list.Element) {
+	sess := elem.Value.(*session)
+	delete(s.sessions, sess.id)
+	s.order.Remove(elem)
+	s.perClient[sess.client]--
+	if s.perClient[sess.client] == 0 {
+		delete(s.perClient, sess.client)
 	}
 }
 
@@ -54,8 +64,7 @@ func (s *Server) hasSession(id string) bool {
 	}
 	sess := elem.Value.(*session)
 	if now.Sub(sess.lastUsed) >= s.cfg.SessionTTL {
-		delete(s.sessions, id)
-		s.order.Remove(elem)
+		s.removeLocked(elem)
 		s.evictExpiredLocked(now)
 		return false
 	}
@@ -64,22 +73,42 @@ func (s *Server) hasSession(id string) bool {
 	return true
 }
 
-func (s *Server) issueSession(w http.ResponseWriter) {
-	id := rand.Text()
+// issueSession adds a session and sets its header, or returns the HTTP status
+// that refuses it. initialize needs no authentication, so a full table rejects
+// the newcomer: dropping a live session would let anyone log the others out.
+func (s *Server) issueSession(w http.ResponseWriter, r *http.Request) (refused int) {
+	id, client := rand.Text(), clientKey(r.RemoteAddr)
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	now := s.now()
 	s.evictExpiredLocked(now)
-	for s.order.Len() >= s.maxSessions {
-		tail := s.order.Back()
-		if tail == nil {
-			break
-		}
-		delete(s.sessions, tail.Value.(*session).id)
-		s.order.Remove(tail)
+	switch {
+	case s.perClient[client] >= s.cfg.MaxSessionsPerClient:
+		return http.StatusTooManyRequests
+	case s.order.Len() >= s.cfg.MaxSessions:
+		return http.StatusServiceUnavailable
 	}
-	s.sessions[id] = s.order.PushFront(&session{id: id, lastUsed: now})
-	s.mu.Unlock()
+	s.sessions[id] = s.order.PushFront(&session{id: id, client: client, lastUsed: now})
+	s.perClient[client]++
 	w.Header().Set(sessionHeader, id)
+	return 0
+}
+
+// clientKey groups the addresses one client can use at will: the ports of an
+// IPv4 address, or a whole IPv6 /64.
+func clientKey(remoteAddr string) string {
+	ap, err := netip.ParseAddrPort(remoteAddr)
+	addr := ap.Addr()
+	if err != nil {
+		if addr, err = netip.ParseAddr(remoteAddr); err != nil { // RealIP sets no port
+			return remoteAddr
+		}
+	}
+	if addr = addr.Unmap(); addr.Is6() {
+		p, _ := addr.WithZone("").Prefix(64)
+		return p.String()
+	}
+	return addr.String()
 }
 
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +153,11 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, initialized := s.reply(r.Context(), req, r.Header.Values, sid != "")
 	if initialized {
-		s.issueSession(w)
+		if status := s.issueSession(w, r); status != 0 {
+			w.Header().Set("Retry-After", "60")
+			http.Error(w, "too many sessions", status)
+			return
+		}
 	}
 	if resp == nil {
 		w.WriteHeader(http.StatusAccepted)
@@ -144,8 +177,7 @@ func (s *Server) closeSession(w http.ResponseWriter, r *http.Request) {
 	elem, ok := s.sessions[sid]
 	if ok {
 		sess := elem.Value.(*session)
-		delete(s.sessions, sid)
-		s.order.Remove(elem)
+		s.removeLocked(elem)
 		if now.Sub(sess.lastUsed) >= s.cfg.SessionTTL {
 			ok = false
 		}

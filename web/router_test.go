@@ -395,3 +395,52 @@ func TestFastPathRequestPattern(t *testing.T) {
 		t.Errorf("wildcard pattern = %q (mw=%q), want %q", req.Pattern, observedPattern, "GET /files/{rest...}")
 	}
 }
+
+// Middleware must see the same PathValue whether the trie or ServeMux routed
+// the request, so both are compared with a plain ServeMux.
+func TestPathValueMatchesServeMux(t *testing.T) {
+	type repository struct {
+		Org  string `json:"org"`
+		Repo string `json:"repo"`
+	}
+	values := func(r *http.Request) string {
+		return r.PathValue("org") + "|" + r.PathValue("repo")
+	}
+	var seen string
+	app, srv := build(t, Config{Middleware: []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r)
+			seen = values(r)
+		})
+	}}}, func(app *API) {
+		app.HTTP("GET /orgs/{org}/repos/{repo}").Command(func(_ context.Context, in repository) (string, core.NoErrors) {
+			return in.Org + "|" + in.Repo, nil
+		})
+	})
+	if srv.paramRoutes[0] == nil || srv.disableParam[0] {
+		t.Fatal("GET parameter router is inactive")
+	}
+	var want string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orgs/{org}/repos/{repo}", func(_ http.ResponseWriter, r *http.Request) { want = values(r) })
+	h := handler(t, app)
+	for _, path := range []string{
+		"/orgs/acme/repos/origo",
+		"/orgs/a.b/repos/c+d",
+		"/orgs/caf%C3%A9/repos/%41",
+		"/orgs/a%2Fb/repos/c%20d",
+		"/orgs/a%252F/repos/x",
+		"/%6Frgs/acme/repos/origo",
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			seen, want = "", ""
+			mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, path, nil))
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+			wantStatus(t, rec, http.StatusOK)
+			if seen != want || want == "" {
+				t.Errorf("%s %s: PathValue = %q, ServeMux has %q", method, path, seen, want)
+			}
+		}
+	}
+}

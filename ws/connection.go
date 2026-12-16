@@ -22,6 +22,8 @@ func (s *Server) serve(r *http.Request, c *conn) {
 		idle     = make(chan struct{})
 		calls    = map[string]inflight{} // calls with an id, for $cancel
 	)
+	// $unsubscribe still runs while draining, so active can reach 0 more than once.
+	closeIdle := sync.OnceFunc(func() { close(idle) })
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -35,7 +37,7 @@ func (s *Server) serve(r *http.Request, c *conn) {
 				}
 			}
 			if active == 0 {
-				close(idle)
+				closeIdle()
 			}
 			mu.Unlock()
 			select {
@@ -222,7 +224,7 @@ loop:
 			<-sem
 			active--
 			if draining && active == 0 {
-				close(idle)
+				closeIdle()
 			}
 			mu.Unlock()
 		})

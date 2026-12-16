@@ -99,7 +99,8 @@ func TestHandshakeRejections(t *testing.T) {
 		want         int
 	}{
 		{"api.example.com", "http://localhost:3000", http.StatusForbidden},
-		{"localhost:8080", "http://localhost:3000", http.StatusSwitchingProtocols},
+		{"localhost:8080", "http://localhost:3000", http.StatusForbidden},
+		{"localhost:8080", "http://localhost:8080", http.StatusSwitchingProtocols},
 		{"api.example.com", "https://API.EXAMPLE.COM", http.StatusSwitchingProtocols},
 	} {
 		req, err := http.NewRequest(http.MethodGet, srv.URL, nil)

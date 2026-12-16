@@ -450,6 +450,8 @@ func applyEnv(cfg *Config, e *Env) {
 			cfg.MCP.AllowedOrigins = origins
 		}
 		cfg.MCP.SessionTTL = envPositiveDuration(e, "MCP_SESSION_TTL", cfg.MCP.SessionTTL)
+		cfg.MCP.MaxSessions = envPositiveInt(e, "MCP_MAX_SESSIONS", cfg.MCP.MaxSessions)
+		cfg.MCP.MaxSessionsPerClient = envPositiveInt(e, "MCP_MAX_SESSIONS_PER_CLIENT", cfg.MCP.MaxSessionsPerClient)
 		cfg.MCP.RequireInitialize = e.Bool("MCP_REQUIRE_INITIALIZE", cfg.MCP.RequireInitialize)
 	}
 

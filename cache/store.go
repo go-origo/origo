@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/heap"
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -43,29 +44,51 @@ type Limiter interface {
 	Take(ctx context.Context, key string, limits []Limit) (time.Duration, error)
 }
 
+// DefaultMaxEntries is how many entries the memory driver holds unless
+// Config.MaxEntries says otherwise.
+const DefaultMaxEntries = 100_000
+
+// ErrFull is returned for a new key when the memory driver holds Config.MaxEntries
+// entries and none of them may be dropped.
+var ErrFull = errors.New("cache: the memory store is full: raise CACHE_MAX_ENTRIES or use a shared store")
+
 // memory is the Memory driver. It has no goroutine: each write also drops a few
 // expired entries, soonest expiry first, so they can't pile up.
+//
+// It holds at most limit entries, since clients often choose the keys. When full,
+// a new key takes the place of the value written by Put that expires first: a
+// cache may forget a value. Locks, limits, counters and what Add stored are never
+// dropped, or filling the store would lift them: with nothing else left to drop,
+// a new key fails with ErrFull.
 type memory struct {
-	now func() time.Time
+	now   func() time.Time
+	limit int
 
 	mu      sync.Mutex
 	entries map[string]*entry
-	expiry  expiryHeap
+	expiry  [2]expiryHeap // indexed by kept, then puts
 }
+
+// The heaps of memory.expiry.
+const (
+	kept = iota // written by CompareAndSwap or Increment
+	puts        // written by Put: may be dropped to make room
+)
 
 type entry struct {
 	key     string
 	value   []byte
 	expires time.Time
-	index   int // in memory.expiry
+	kind    int // kept or puts
+	index   int // in memory.expiry[kind]
 }
 
 // sweepPerWrite must exceed the one entry a write can add, or a backlog of
 // expired entries would never shrink.
 const sweepPerWrite = 4
 
-func newMemory(now func() time.Time) *memory {
-	return &memory{now: now, entries: map[string]*entry{}}
+func newMemory(now func() time.Time, limit int) *memory {
+	return &memory{now: now, limit: limit, entries: map[string]*entry{}}
 }
 
 // live returns the entry of key unless it expired. m.mu is held.
@@ -78,28 +101,51 @@ func (m *memory) live(key string, now time.Time) *entry {
 }
 
 // set replaces the entry of key. m.mu is held.
-func (m *memory) set(key string, value []byte, now time.Time, ttl time.Duration) {
-	for range sweepPerWrite {
-		if len(m.expiry) == 0 || now.Before(m.expiry[0].expires) {
-			break
-		}
-		m.remove(m.expiry[0])
-	}
+func (m *memory) set(key string, value []byte, now time.Time, ttl time.Duration, kind int) error {
+	m.sweep(now)
 	// Forever needs no case of its own: it is 292 years.
 	expires := now.Add(ttl)
 	if e := m.entries[key]; e != nil {
 		e.value, e.expires = value, expires
-		heap.Fix(&m.expiry, e.index)
-		return
+		if e.kind == kind {
+			heap.Fix(&m.expiry[kind], e.index)
+		} else {
+			heap.Remove(&m.expiry[e.kind], e.index)
+			e.kind = kind
+			heap.Push(&m.expiry[kind], e)
+		}
+		return nil
 	}
-	e := &entry{key: key, value: value, expires: expires}
+	if len(m.entries) >= m.limit {
+		// The sweep stops early, so an expired entry may be left in either heap.
+		switch {
+		case len(m.expiry[kept]) > 0 && !now.Before(m.expiry[kept][0].expires):
+			m.remove(m.expiry[kept][0])
+		case len(m.expiry[puts]) > 0:
+			m.remove(m.expiry[puts][0])
+		default:
+			return ErrFull
+		}
+	}
+	e := &entry{key: key, value: value, expires: expires, kind: kind}
 	m.entries[key] = e
-	heap.Push(&m.expiry, e)
+	heap.Push(&m.expiry[kind], e)
+	return nil
+}
+
+// sweep drops up to sweepPerWrite expired entries. m.mu is held.
+func (m *memory) sweep(now time.Time) {
+	left := sweepPerWrite
+	for _, h := range []*expiryHeap{&m.expiry[kept], &m.expiry[puts]} {
+		for ; left > 0 && len(*h) > 0 && !now.Before((*h)[0].expires); left-- {
+			m.remove((*h)[0])
+		}
+	}
 }
 
 // remove drops e. m.mu is held.
 func (m *memory) remove(e *entry) {
-	heap.Remove(&m.expiry, e.index)
+	heap.Remove(&m.expiry[e.kind], e.index)
 	delete(m.entries, e.key)
 }
 
@@ -115,8 +161,7 @@ func (m *memory) Get(_ context.Context, key string) ([]byte, bool, error) {
 func (m *memory) Put(_ context.Context, key string, value []byte, ttl time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.set(key, value, m.now(), ttl)
-	return nil
+	return m.set(key, value, m.now(), ttl, puts)
 }
 
 func (m *memory) CompareAndSwap(_ context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
@@ -127,7 +172,9 @@ func (m *memory) CompareAndSwap(_ context.Context, key string, old, value []byte
 	if (e == nil) != (old == nil) || (e != nil && !bytes.Equal(e.value, old)) {
 		return false, nil
 	}
-	m.set(key, value, now, ttl)
+	if err := m.set(key, value, now, ttl, kept); err != nil {
+		return false, err
+	}
 	return true, nil
 }
 
@@ -137,7 +184,9 @@ func (m *memory) Increment(_ context.Context, key string, by int64, ttl time.Dur
 	now := m.now()
 	e := m.live(key, now)
 	if e == nil {
-		m.set(key, strconv.AppendInt(nil, by, 10), now, ttl)
+		if err := m.set(key, strconv.AppendInt(nil, by, 10), now, ttl, kept); err != nil {
+			return 0, err
+		}
 		return by, nil
 	}
 	n, err := add(e.value, by)
@@ -146,6 +195,11 @@ func (m *memory) Increment(_ context.Context, key string, by int64, ttl time.Dur
 	}
 	// A new slice: Get may have handed out the old one.
 	e.value = strconv.AppendInt(nil, n, 10)
+	if e.kind != kept { // a counter from now on, even if Put started it
+		heap.Remove(&m.expiry[e.kind], e.index)
+		e.kind = kept
+		heap.Push(&m.expiry[kept], e)
+	}
 	return n, nil
 }
 
