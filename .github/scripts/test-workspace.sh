@@ -11,8 +11,12 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
 	echo "ORIGO_TEST_POSTGRES_DSN is required in CI" >&2
 	exit 1
 fi
+if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_REDIS_URL:-}" ]; then
+	echo "ORIGO_TEST_REDIS_URL is required in CI" >&2
+	exit 1
+fi
 
-GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/examples" \
+GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/examples" \
 	"$PWD/database/postgres" "$PWD/database/migrate" "$PWD/database/internal/pgparse" "$PWD/cmd/origo"
 # database/postgres and database/migrate build only here until a root
 # release ships the database packages they import. database/internal/pgparse
@@ -22,12 +26,14 @@ GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/exa
 # (fsnotify) builds only here too, until a root release ships the internal
 # packages it imports.
 export GOWORK="$workspace/go.work"
-db_modules=(database/postgres database/migrate database/internal/pgparse cmd/origo)
-go vet ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
+# cache/redis requires the first release of cache, which is tagged only after both
+# are merged; until then Go must not look that version up.
+go work edit -replace "github.com/go-origo/origo/cache@v0.3.0=$PWD/cache"
+workspace_modules=(database/postgres database/migrate database/internal/pgparse cmd/origo cache/redis)
+go vet ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/... ./cache/redis/...
 GOOS=windows go vet ./cmd/origo/...
 
-# The database modules are the only ones with third-party dependencies
-# besides grpc: lint them and check them for vulnerabilities here too. CI
+# These modules have third-party dependencies, as grpc and hash do: lint them and check them for vulnerabilities here too. CI
 # installs every tool; locally a missing linter is reported and skipped.
 run_tool() {
 	local tool=$1
@@ -41,7 +47,7 @@ run_tool() {
 		echo "skipping $tool $* (not installed)" >&2
 	fi
 }
-for module in "${db_modules[@]}"; do
+for module in "${workspace_modules[@]}"; do
 	(cd "$module" && run_tool staticcheck ./...)
 	(cd "$module" && run_tool golangci-lint run ./...)
 	if command -v govulncheck >/dev/null 2>&1; then
@@ -51,7 +57,7 @@ for module in "${db_modules[@]}"; do
 	fi
 done
 
-go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
 
 # examples/blogapp reads DATABASE_URL like any app; give it the test DSN
 # here only, since an empty DATABASE_URL fails startup closed.

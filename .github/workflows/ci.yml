@@ -35,6 +35,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Disposable server for the cache/redis tests, which read only
+      # ORIGO_TEST_REDIS_URL.
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,6 +58,8 @@ jobs:
           cache-dependency-path: |
             grpc/go.sum
             hash/go.sum
+            cache/go.sum
+            cache/redis/go.sum
             examples/go.sum
             database/postgres/go.sum
             database/migrate/go.sum
@@ -105,6 +118,20 @@ jobs:
           go vet ./...
           go test -race -shuffle=on -count=1 ./...
 
+      - name: Run golangci-lint for cache
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: cache
+
+      - name: Test cache
+        working-directory: cache
+        run: |
+          staticcheck ./...
+          govulncheck ./...
+          go vet ./...
+          go test -race -shuffle=on -count=1 ./...
+
       - name: Run golangci-lint for the gRPC example
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -124,9 +151,10 @@ jobs:
         # skip a shell that is missing.
         run: sudo apt-get install -y --no-install-recommends fish && fish --version && pwsh --version && bash --version | head -1
 
-      - name: Test gRPC, examples and database modules against local modules
+      - name: Test gRPC, examples, database and Redis modules against local modules
         env:
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
+          ORIGO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: bash .github/scripts/test-workspace.sh
 
       - name: Verify golangci-lint config
@@ -163,4 +191,5 @@ jobs:
           go build ./...
           go -C grpc build ./...
           go -C hash build ./...
+          go -C cache build ./...
           go -C examples build -o /dev/null ./...
