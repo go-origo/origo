@@ -101,7 +101,11 @@ func Throttle[In any](name string, key func(context.Context, In) string, limits 
 //
 // A key keeps what it used when its limit changes. Limits that Throttle would
 // reject, none included, fail the call: forgetting a case never lifts the limit.
+// It panics if limit is nil, which fails the app at startup.
 func ThrottleFunc[In any](name string, limit func(context.Context, In) (key string, limits []Limit)) func(context.Context, In, core.Next) core.Err[TooManyAttempts] {
+	if limit == nil {
+		panic(fmt.Sprintf("cache: %q has no function that returns its limits", name))
+	}
 	return func(ctx context.Context, in In, next core.Next) core.Err[TooManyAttempts] {
 		key, limits := limit(ctx, in)
 		if err := Hit(ctx, name, key, limits...); err != nil {
@@ -224,11 +228,15 @@ func Clear(ctx context.Context, name, key string) error {
 // such as an email, and must not choose how much memory it takes.
 const maxLimitKey = 128
 
-// limitKey quotes name, so that no other name and key give the same result.
+// limitKey quotes name, so that no other name and key give the same result. What
+// follows the name tells a hash from a key, or a client could send the hash of
+// someone's long key and use up their limit.
 func (s *state) limitKey(name, key string) string {
 	if len(key) > maxLimitKey {
 		sum := sha256.Sum256([]byte(key))
-		key = "sha256:" + hex.EncodeToString(sum[:])
+		key = "#" + hex.EncodeToString(sum[:])
+	} else {
+		key = ":" + key
 	}
-	return s.prefix + "limit:" + strconv.Quote(name) + ":" + key
+	return s.prefix + "limit:" + strconv.Quote(name) + key
 }

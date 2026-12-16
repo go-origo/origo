@@ -2,6 +2,8 @@ package cache_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -122,6 +124,15 @@ func TestThrottleBadLimit(t *testing.T) {
 	}
 }
 
+func TestThrottleFuncNil(t *testing.T) {
+	defer func() {
+		if p, _ := recover().(string); !strings.Contains(p, `"x"`) {
+			t.Errorf("ThrottleFunc without a function panicked with %q, want the limit named", p)
+		}
+	}()
+	cache.ThrottleFunc[core.NoInput]("x", nil)
+}
+
 // A plan changes the limit of each call, and an upgrade keeps what was used.
 func TestThrottleFunc(t *testing.T) {
 	var cmd *core.Command[caller, greeting]
@@ -190,6 +201,11 @@ func TestHitAndClear(t *testing.T) {
 		long := strings.Repeat("x", 1<<16)
 		if full("login", long) || !full("login", long) || full("login", long+"y") {
 			t.Error("long keys are not told apart")
+		}
+		// A client can't use up the count of a long key by sending its hash.
+		sum := sha256.Sum256([]byte(long))
+		if full("login", "sha256:"+hex.EncodeToString(sum[:])) {
+			t.Error("a short key shares the count of a long one")
 		}
 	})
 }
