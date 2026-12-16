@@ -92,7 +92,7 @@ jobs:
           go test -race -shuffle=on -count=1 ./...
 
       - name: Run golangci-lint for hash
-        uses: golangci/golangci-lint-action@v7
+        uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
           working-directory: hash
