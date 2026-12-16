@@ -19,12 +19,13 @@ type Store interface {
 	Get(ctx context.Context, key string) ([]byte, bool, error)
 	// Put sets key to value for ttl.
 	Put(ctx context.Context, key string, value []byte, ttl time.Duration) error
-	// Add sets key to value for ttl if key is missing, and reports whether it did.
-	Add(ctx context.Context, key string, value []byte, ttl time.Duration) (bool, error)
-	// Increment adds by to the decimal integer in key and returns the result and
-	// how long key still lives. A missing key counts as 0 and gets ttl; an existing
-	// one keeps its expiry. It returns ErrNotInteger when it can't add.
-	Increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, time.Duration, error)
+	// CompareAndSwap sets key to value for ttl only if key holds old, or only if key
+	// is missing when old is nil, and reports whether it did.
+	CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error)
+	// Increment adds by to the decimal integer in key and returns the result. A
+	// missing key counts as 0 and gets ttl; an existing one keeps its expiry. It
+	// returns ErrNotInteger when it can't add.
+	Increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error)
 	// Forget removes key, if present.
 	Forget(ctx context.Context, key string) error
 	// ForgetIf removes key only if it holds value, and reports whether it did.
@@ -107,33 +108,34 @@ func (m *memory) Put(_ context.Context, key string, value []byte, ttl time.Durat
 	return nil
 }
 
-func (m *memory) Add(_ context.Context, key string, value []byte, ttl time.Duration) (bool, error) {
+func (m *memory) CompareAndSwap(_ context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	if m.live(key, now) != nil {
+	e := m.live(key, now)
+	if (e == nil) != (old == nil) || (e != nil && !bytes.Equal(e.value, old)) {
 		return false, nil
 	}
 	m.set(key, value, now, ttl)
 	return true, nil
 }
 
-func (m *memory) Increment(_ context.Context, key string, by int64, ttl time.Duration) (int64, time.Duration, error) {
+func (m *memory) Increment(_ context.Context, key string, by int64, ttl time.Duration) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
 	e := m.live(key, now)
 	if e == nil {
 		m.set(key, strconv.AppendInt(nil, by, 10), now, ttl)
-		return by, ttl, nil
+		return by, nil
 	}
 	n, err := add(e.value, by)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	// A new slice: Get may have handed out the old one.
 	e.value = strconv.AppendInt(nil, n, 10)
-	return n, e.expires.Sub(now), nil
+	return n, nil
 }
 
 func (m *memory) Forget(_ context.Context, key string) error {

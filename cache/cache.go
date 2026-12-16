@@ -10,7 +10,7 @@
 // Values are stored as JSON, so a value read back is always a copy. A limit on a
 // command is middleware, the same on every channel:
 //
-//	a.With(cache.Throttle("search", cache.Limit{Max: 60, Per: time.Minute}, byUser))
+//	a.With(cache.Throttle("search", byUser, cache.Limit{Max: 60, Per: time.Minute}))
 //
 // The memory driver keeps everything in the process: each app, and so each
 // test, starts empty, and several instances of an app do not share values, locks
@@ -48,8 +48,9 @@ type Config struct {
 	Prefix string
 	// Store replaces Driver with a store of your own. Whoever sets it closes it.
 	Store Store
-	// Now is the clock the memory driver expires values with. Nil uses time.Now.
-	// It must be safe for concurrent use.
+	// Now is the clock of limits and of the memory driver's expiry. Nil uses
+	// time.Now. It must be safe for concurrent use. Instances that share a store
+	// need clocks that agree, or their limits drift by the difference.
 	Now func() time.Time
 }
 
@@ -66,24 +67,24 @@ var module = origo.Register(origo.Module[Config, *state]{
 type state struct {
 	store  Store
 	prefix string
+	now    func() time.Time
 
 	mu      sync.Mutex
 	flights map[string]*flight
 }
 
 func start(cfg Config) (*state, error) {
-	s := &state{store: cfg.Store, prefix: cfg.Prefix, flights: map[string]*flight{}}
+	s := &state{store: cfg.Store, prefix: cfg.Prefix, now: cfg.Now, flights: map[string]*flight{}}
+	if s.now == nil {
+		s.now = time.Now
+	}
 	if s.store != nil {
 		return s, nil
 	}
 	if cfg.Driver != Memory {
 		return nil, fmt.Errorf("CACHE_DRIVER is %q: use memory", cfg.Driver)
 	}
-	now := cfg.Now
-	if now == nil {
-		now = time.Now
-	}
-	s.store = newMemory(now)
+	s.store = newMemory(s.now)
 	return s, nil
 }
 
@@ -131,7 +132,7 @@ func Add[T any](ctx context.Context, key string, value T, ttl time.Duration) (bo
 	if err != nil {
 		return false, err
 	}
-	return s.store.Add(ctx, s.valueKey(key), raw, ttl)
+	return s.store.CompareAndSwap(ctx, s.valueKey(key), nil, raw, ttl)
 }
 
 // Forget removes the value stored under key, if any.
@@ -154,13 +155,13 @@ func Increment(ctx context.Context, key string, by int64, ttl time.Duration) (in
 	if err := checkTTL(ttl); err != nil {
 		return 0, err
 	}
-	n, _, err := s.store.Increment(ctx, s.valueKey(key), by, ttl)
-	return n, err
+	return s.store.Increment(ctx, s.valueKey(key), by, ttl)
 }
 
 // Remember returns the value stored under key or, when there is none, calls load,
 // stores its result for ttl and returns it. An error of load is returned and not
-// stored.
+// stored. A stored value that does not decode into T counts as none, so a deploy
+// that changes T loads again instead of failing until the ttl ends.
 //
 // Concurrent calls for the same key in one process share one load, which runs
 // with the ctx of the first; if that ctx is canceled, a waiting call loads
@@ -175,19 +176,36 @@ func Remember[T any](ctx context.Context, key string, ttl time.Duration, load fu
 	if err := checkTTL(ttl); err != nil {
 		return zero, err
 	}
-	// Every caller decodes the stored bytes, the one that loaded included: the
-	// result is the same on a hit and on a miss, and no caller shares memory.
-	raw, err := s.remember(ctx, s.valueKey(key), ttl, func() ([]byte, error) {
-		v, err := load(ctx)
+	for {
+		raw, ok, err := s.store.Get(ctx, s.valueKey(key))
 		if err != nil {
-			return nil, err
+			return zero, err
 		}
-		return encode(key, v)
-	})
-	if err != nil {
-		return zero, err
+		if ok {
+			if v, err := decode[T](key, raw); err == nil {
+				return v, nil
+			}
+		}
+		f, leader := s.join(key)
+		if leader {
+			lead(ctx, s, f, key, ttl, load)
+		} else {
+			select {
+			case <-ctx.Done():
+				return zero, ctx.Err()
+			case <-f.done:
+			}
+			if f.retry {
+				continue
+			}
+		}
+		if f.err != nil {
+			return zero, f.err
+		}
+		// Every caller decodes the stored bytes, the leader included: the result is
+		// the same on a hit and on a miss, and no caller shares memory.
+		return decode[T](key, f.raw)
 	}
-	return decode[T](key, raw)
 }
 
 // flight is a load in progress. raw, err and retry are set before done closes.
@@ -198,53 +216,51 @@ type flight struct {
 	retry bool // the load did not finish for a reason of its own caller
 }
 
-func (s *state) remember(ctx context.Context, key string, ttl time.Duration, load func() ([]byte, error)) ([]byte, error) {
-	for {
-		if raw, ok, err := s.store.Get(ctx, key); err != nil || ok {
-			return raw, err
-		}
-		s.mu.Lock()
-		f, waiting := s.flights[key]
-		if !waiting {
-			f = &flight{done: make(chan struct{}), retry: true}
-			s.flights[key] = f
-		}
-		s.mu.Unlock()
-		if !waiting {
-			return s.lead(ctx, f, key, ttl, load)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-f.done:
-		}
-		if !f.retry {
-			return f.raw, f.err
-		}
+// join returns the flight of key, and whether the caller started it and so must
+// lead it.
+func (s *state) join(key string) (f *flight, leader bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f, ok := s.flights[key]; ok {
+		return f, false
 	}
+	f = &flight{done: make(chan struct{}), retry: true}
+	s.flights[key] = f
+	return f, true
 }
 
 // lead runs the load the other callers of key wait for. A panic of load leaves
 // f.retry set, so they do not wait forever or take it for a result.
-func (s *state) lead(ctx context.Context, f *flight, key string, ttl time.Duration, load func() ([]byte, error)) ([]byte, error) {
+func lead[T any](ctx context.Context, s *state, f *flight, key string, ttl time.Duration, load func(context.Context) (T, error)) {
 	defer func() {
 		s.mu.Lock()
 		delete(s.flights, key)
 		s.mu.Unlock()
 		close(f.done)
 	}()
+	raw, err := loadOnce(ctx, s, key, ttl, load)
+	f.raw, f.err, f.retry = raw, err, err != nil && ctx.Err() != nil
+}
+
+func loadOnce[T any](ctx context.Context, s *state, key string, ttl time.Duration, load func(context.Context) (T, error)) ([]byte, error) {
 	// An earlier flight may have stored the value since the caller looked.
-	raw, ok, err := s.store.Get(ctx, key)
-	if err == nil && !ok {
-		if raw, err = load(); err == nil {
-			err = s.store.Put(ctx, key, raw, ttl)
+	raw, ok, err := s.store.Get(ctx, s.valueKey(key))
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		if _, err := decode[T](key, raw); err == nil {
+			return raw, nil
 		}
 	}
+	v, err := load(ctx)
 	if err != nil {
-		raw = nil
+		return nil, err
 	}
-	f.raw, f.err, f.retry = raw, err, err != nil && ctx.Err() != nil
-	return raw, err
+	if raw, err = encode(key, v); err != nil {
+		return nil, err
+	}
+	return raw, s.store.Put(ctx, s.valueKey(key), raw, ttl)
 }
 
 func prepare[T any](ctx context.Context, key string, value T, ttl time.Duration) (*state, []byte, error) {

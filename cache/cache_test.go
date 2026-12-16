@@ -187,6 +187,18 @@ func TestRemember(t *testing.T) {
 			t.Errorf("loads after expiry = %d, want 2", loads)
 		}
 
+		// A deploy changed the type of a field: load again, don't fail until the ttl.
+		type oldPost struct {
+			Title int `json:"title"`
+		}
+		_ = cache.Put(ctx, "p", oldPost{Title: 1}, time.Minute)
+		if p, err := cache.Remember(ctx, "p", time.Minute, load); p.Title != "a" || err != nil || loads != 3 {
+			t.Errorf("Remember over an unreadable value = %+v, %v after %d loads", p, err, loads)
+		}
+		if p, ok, err := cache.Get[post](ctx, "p"); p.Title != "a" || !ok || err != nil {
+			t.Errorf("Get after Remember = %+v, %v, %v: the unreadable value is still there", p, ok, err)
+		}
+
 		boom := errors.New("boom")
 		if _, err := cache.Remember(ctx, "bad", time.Minute, func(context.Context) (int, error) { return 0, boom }); !errors.Is(err, boom) {
 			t.Errorf("Remember(failing) = %v", err)
@@ -377,12 +389,8 @@ func (s *downStore) Get(_ context.Context, key string) ([]byte, bool, error) {
 	return nil, false, s.fail(key)
 }
 
-func (s *downStore) Add(_ context.Context, key string, _ []byte, _ time.Duration) (bool, error) {
+func (s *downStore) CompareAndSwap(_ context.Context, key string, _, _ []byte, _ time.Duration) (bool, error) {
 	return false, s.fail(key)
-}
-
-func (s *downStore) Increment(_ context.Context, key string, _ int64, _ time.Duration) (int64, time.Duration, error) {
-	return 0, 0, s.fail(key)
 }
 
 func TestCustomStore(t *testing.T) {
@@ -391,7 +399,7 @@ func TestCustomStore(t *testing.T) {
 		_, _, getErr := cache.Get[int](ctx, "k")
 		_, remErr := cache.Remember(ctx, "k", time.Minute, func(context.Context) (int, error) { return 1, nil })
 		_, lockErr := cache.Lock(ctx, "k", time.Minute)
-		hitErr := cache.Hit(ctx, "login", cache.Limit{Max: 1, Per: time.Minute}, "k")
+		hitErr := cache.Hit(ctx, "login", "k", cache.Limit{Max: 1, Per: time.Minute})
 		for name, err := range map[string]error{"Get": getErr, "Remember": remErr, "Lock": lockErr, "Hit": hitErr} {
 			if !errors.Is(err, store.err) {
 				t.Errorf("%s = %v, want the store's error", name, err)

@@ -40,7 +40,7 @@ func TestMemoryIndexes(t *testing.T) {
 		case 0:
 			_ = m.Forget(ctx, key)
 		case 1:
-			_, _, _ = m.Increment(ctx, key, 1, time.Duration(i%13+1)*time.Second)
+			_, _ = m.Increment(ctx, key, 1, time.Duration(i%13+1)*time.Second)
 		case 2:
 			_, _ = m.ForgetIf(ctx, key, []byte("1"))
 		default:
@@ -55,6 +55,32 @@ func TestMemoryIndexes(t *testing.T) {
 				t.Fatalf("step %d: entry %q is misplaced at %d", i, e.key, j)
 			}
 		}
+	}
+}
+
+func TestMemoryCompareAndSwap(t *testing.T) {
+	now := time.Unix(0, 0)
+	m := newMemory(func() time.Time { return now })
+	for i, step := range []struct {
+		old, value string // an empty old means a missing key
+		want       bool
+	}{
+		{"x", "a", false}, {"", "a", true}, {"", "b", false}, {"x", "b", false}, {"a", "b", true}, {"a", "c", false}, {"b", "c", true},
+	} {
+		var old []byte
+		if step.old != "" {
+			old = []byte(step.old)
+		}
+		if ok, err := m.CompareAndSwap(t.Context(), "k", old, []byte(step.value), time.Minute); ok != step.want || err != nil {
+			t.Errorf("step %d: swap %q for %q = %v, %v, want %v", i, step.old, step.value, ok, err, step.want)
+		}
+	}
+	now = now.Add(time.Minute)
+	if ok, _ := m.CompareAndSwap(t.Context(), "k", []byte("c"), []byte("d"), time.Minute); ok {
+		t.Error("an expired value was swapped")
+	}
+	if ok, _ := m.CompareAndSwap(t.Context(), "k", nil, []byte("d"), time.Minute); !ok {
+		t.Error("an expired value still counts as present")
 	}
 }
 
@@ -75,7 +101,7 @@ func BenchmarkMemory(b *testing.B) {
 	b.Run("Increment", func(b *testing.B) {
 		b.ReportAllocs()
 		for i := 0; b.Loop(); i++ {
-			_, _, _ = m.Increment(ctx, keys[i%len(keys)], 1, time.Hour)
+			_, _ = m.Increment(ctx, keys[i%len(keys)], 1, time.Hour)
 		}
 	})
 }

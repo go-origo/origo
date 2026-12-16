@@ -41,7 +41,7 @@ func Lock(ctx context.Context, key string, ttl time.Duration) (*Held, error) {
 		return nil, err
 	}
 	h := &Held{store: s.store, key: s.lockKey(key), owner: []byte(rand.Text())}
-	ok, err := s.store.Add(ctx, h.key, h.owner, ttl)
+	ok, err := s.store.CompareAndSwap(ctx, h.key, nil, h.owner, ttl)
 	if err != nil || !ok {
 		return nil, err
 	}

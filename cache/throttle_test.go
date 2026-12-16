@@ -31,7 +31,7 @@ func greet(_ context.Context, in caller) (greeting, core.NoErrors) {
 	return greeting{Text: "hi " + in.Email}, nil
 }
 
-func throttled(t *testing.T, c *clock, limit cache.Limit) (*origotest.Client, *core.Command[caller, greeting]) {
+func throttled(t *testing.T, c *clock, limits ...cache.Limit) (*origotest.Client, *core.Command[caller, greeting]) {
 	t.Helper()
 	var cmd *core.Command[caller, greeting]
 	client := origotest.New(t, origo.Options[core.App]{
@@ -41,7 +41,7 @@ func throttled(t *testing.T, c *clock, limit cache.Limit) (*origotest.Client, *c
 		},
 		Routes: func(a *core.App) {
 			byEmail := func(_ context.Context, in caller) string { return in.Email }
-			cmd = a.HTTP("POST /greet").CLI("greet").MCP("greet").WS("greet").With(cache.Throttle("greet", limit, byEmail)).Command(greet)
+			cmd = a.HTTP("POST /greet").CLI("greet").MCP("greet").WS("greet").With(cache.Throttle("greet", byEmail, limits...)).Command(greet)
 		},
 	})
 	return client, cmd
@@ -55,7 +55,7 @@ func TestThrottle(t *testing.T) {
 	if _, err := cmd.Call(t.Context(), caller{"ada"}); err != nil {
 		t.Fatal(err)
 	}
-	c.travel(30*time.Second + time.Millisecond)
+	c.travel(time.Millisecond)
 	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).Status(429).Category(core.CategoryLimited).Header("Retry-After", "30")
 	const wait = "too many attempts: retry in 30s"
 	// MCP errors are text: origotest can't tell the category of a message that varies.
@@ -71,8 +71,10 @@ func TestThrottle(t *testing.T) {
 	}
 	client.HTTP("POST /greet", origotest.JSON(caller{"bob"})).OK()
 
+	// One call comes back every 30s, not all of them at once.
 	c.travel(30 * time.Second)
 	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).OK()
+	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).Status(429)
 }
 
 func TestThrottleParity(t *testing.T) {
@@ -99,15 +101,65 @@ func TestThrottleConcurrent(t *testing.T) {
 }
 
 func TestThrottleBadLimit(t *testing.T) {
-	for _, limit := range []cache.Limit{{}, {Max: 1}, {Per: time.Minute}, {Max: -1, Per: time.Minute}} {
+	minute := cache.Limit{Max: 1, Per: time.Minute}
+	for _, limits := range [][]cache.Limit{
+		nil, {{}}, {{Max: 1}}, {{Per: time.Minute}}, {{Max: -1, Per: time.Minute}}, {{Max: 2, Per: 1}},
+		{{Max: 1, Per: cache.Forever}}, {minute, {Max: 5, Per: time.Minute}}, {minute, {}},
+	} {
 		func() {
 			defer func() {
 				if p, _ := recover().(string); !strings.Contains(p, `"x"`) {
-					t.Errorf("Throttle(%+v) panicked with %q, want the limit named", limit, p)
+					t.Errorf("Throttle(%+v) panicked with %q, want the limit named", limits, p)
 				}
 			}()
-			cache.Throttle[core.NoInput]("x", limit, nil)
+			cache.Throttle[core.NoInput]("x", nil, limits...)
 		}()
+		withClock(t, func(ctx context.Context, _ *clock) {
+			if err := cache.Hit(ctx, "x", "", limits...); err == nil || errors.As(err, new(cache.TooManyAttempts)) {
+				t.Errorf("Hit(%+v) = %v, want a configuration error", limits, err)
+			}
+		})
+	}
+}
+
+// A plan changes the limit of each call, and an upgrade keeps what was used.
+func TestThrottleFunc(t *testing.T) {
+	var cmd *core.Command[caller, greeting]
+	perMinute := map[string]int{"free": 2, "pro": 4}
+	origotest.New(t, origo.Options[core.App]{
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[cache.Config](cfg).Now = newClock().Now
+		},
+		Routes: func(a *core.App) {
+			cmd = a.With(cache.ThrottleFunc("plan", func(_ context.Context, in caller) (string, []cache.Limit) {
+				max, ok := perMinute[in.Email]
+				if !ok {
+					return in.Email, nil
+				}
+				return in.Email, []cache.Limit{{Max: max, Per: time.Minute}}
+			})).Command(greet)
+		},
+	})
+	passed := func(email string) int {
+		for n := range 10 {
+			if _, err := cmd.Call(t.Context(), caller{email}); err != nil {
+				if !errors.As(err, new(cache.TooManyAttempts)) {
+					t.Fatalf("%s: %v", email, err)
+				}
+				return n
+			}
+		}
+		return 10
+	}
+	if free, pro := passed("free"), passed("pro"); free != 2 || pro != 4 {
+		t.Errorf("passed free = %d, pro = %d, want 2 and 4", free, pro)
+	}
+	perMinute["pro"] = 8
+	if more := passed("pro"); more != 0 {
+		t.Errorf("a full limit that doubled let %d calls through, want its use carried over", more)
+	}
+	if _, err := cmd.Call(t.Context(), caller{"unknown"}); err == nil || errors.As(err, new(cache.TooManyAttempts)) {
+		t.Errorf("no limits = %v, want a configuration error, not a free pass", err)
 	}
 }
 
@@ -116,7 +168,7 @@ func TestHitAndClear(t *testing.T) {
 		limit := cache.Limit{Max: 1, Per: time.Minute}
 		full := func(name, key string) bool {
 			t.Helper()
-			err := cache.Hit(ctx, name, limit, key)
+			err := cache.Hit(ctx, name, key, limit)
 			if err != nil && !errors.Is(err, cache.TooManyAttempts{RetryAfter: 60}) {
 				t.Fatalf("Hit = %v", err)
 			}
@@ -139,8 +191,88 @@ func TestHitAndClear(t *testing.T) {
 		if full("login", long) || !full("login", long) || full("login", long+"y") {
 			t.Error("long keys are not told apart")
 		}
-		if err := cache.Hit(ctx, "login", cache.Limit{}, "ada"); err == nil || errors.As(err, new(cache.TooManyAttempts)) {
-			t.Errorf("Hit(zero limit) = %v, want a configuration error", err)
+	})
+}
+
+// Calls that collide on one key must all be counted, not fail for losing races.
+func TestHitUnderContention(t *testing.T) {
+	withClock(t, func(ctx context.Context, _ *clock) {
+		limit := cache.Limit{Max: 2000, Per: time.Hour}
+		var wg sync.WaitGroup
+		for range limit.Max {
+			wg.Go(func() {
+				if err := cache.Hit(ctx, "global", "", limit); err != nil {
+					t.Errorf("Hit = %v", err)
+				}
+			})
+		}
+		wg.Wait()
+		if err := cache.Hit(ctx, "global", "", limit); !errors.As(err, new(cache.TooManyAttempts)) {
+			t.Errorf("Hit over the limit = %v: some call was not counted", err)
+		}
+	})
+}
+
+// wait returns the seconds Hit asks to wait, or 0 when it lets the call through.
+func wait(t *testing.T, ctx context.Context, limits ...cache.Limit) int {
+	t.Helper()
+	err := cache.Hit(ctx, "x", "k", limits...)
+	if over, ok := errors.AsType[cache.TooManyAttempts](err); ok {
+		return over.RetryAfter
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return 0
+}
+
+func TestLimitGivesCallsBackOneByOne(t *testing.T) {
+	withClock(t, func(ctx context.Context, c *clock) {
+		limit := cache.Limit{Max: 6, Per: time.Minute}
+		for i := range 6 {
+			if w := wait(t, ctx, limit); w != 0 {
+				t.Fatalf("call %d of the burst waits %ds", i, w)
+			}
+		}
+		// Refused calls cost nothing: the wait only follows the clock.
+		for range 50 {
+			if w := wait(t, ctx, limit); w != 10 {
+				t.Fatalf("wait = %ds, want 10", w)
+			}
+		}
+		c.travel(9 * time.Second)
+		if w := wait(t, ctx, limit); w != 1 {
+			t.Errorf("wait = %ds, want 1", w)
+		}
+		c.travel(time.Second)
+		if first, second := wait(t, ctx, limit), wait(t, ctx, limit); first != 0 || second != 10 {
+			t.Errorf("after 10s: %d then %d, want one call and 10s", first, second)
+		}
+		// A long rest gives back Max calls, never more.
+		c.travel(time.Hour)
+		passed := 0
+		for wait(t, ctx, limit) == 0 {
+			passed++
+		}
+		if passed != 6 {
+			t.Errorf("after an hour %d calls passed, want 6", passed)
+		}
+	})
+}
+
+func TestSeveralLimits(t *testing.T) {
+	withClock(t, func(ctx context.Context, c *clock) {
+		minute, hour := cache.Limit{Max: 2, Per: time.Minute}, cache.Limit{Max: 3, Per: time.Hour}
+		if a, b, over := wait(t, ctx, minute, hour), wait(t, ctx, minute, hour), wait(t, ctx, minute, hour); a != 0 || b != 0 || over != 30 {
+			t.Errorf("waits = %d, %d, %d, want the minute to stop the third for 30s", a, b, over)
+		}
+		// The refused call did not use the hour: one is left there.
+		c.travel(time.Minute)
+		if w := wait(t, ctx, hour, minute); w != 0 {
+			t.Errorf("wait = %ds: a call refused by one limit used the other", w)
+		}
+		if w := wait(t, ctx, minute, hour); w != 19*60 {
+			t.Errorf("wait = %ds, want the longest, 19m for the hour", w)
 		}
 	})
 }
@@ -152,5 +284,26 @@ func TestErrorIdentity(t *testing.T) {
 	_, err := cmd.Call(t.Context(), caller{"ada"})
 	if !errors.Is(err, cache.TooManyAttempts{RetryAfter: 60}) {
 		t.Errorf("err = %#v, want TooManyAttempts", err)
+	}
+}
+
+func BenchmarkHit(b *testing.B) {
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	_, err := origo.New(origo.Options[core.App]{Routes: func(a *core.App) {
+		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := cache.Hit(ctx, "bench", "k", cache.Limit{Max: 1_000_000_000, Per: time.Hour}); err != nil {
+					return core.NoOutput{}, err
+				}
+			}
+			return core.NoOutput{}, nil
+		})
+	}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := cmd.Call(b.Context(), core.NoInput{}); err != nil {
+		b.Fatal(err)
 	}
 }
