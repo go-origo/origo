@@ -57,7 +57,14 @@ func TestThrottle(t *testing.T) {
 	}
 	c.travel(30*time.Second + time.Millisecond)
 	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).Status(429).Category(core.CategoryLimited).Header("Retry-After", "30")
-	client.MCP("greet", caller{"ada"}).Category(core.CategoryLimited)
+	const wait = "too many attempts: retry in 30s"
+	// MCP errors are text: origotest can't tell the category of a message that varies.
+	if r := client.MCP("greet", caller{"ada"}); r.Err == nil || !strings.Contains(string(r.Body), wait) {
+		t.Errorf("MCP = %s, want %q", r.Body, wait)
+	}
+	if r := client.CLI("greet", "--email", "ada").Category(core.CategoryLimited); r.Err == nil || r.Err.Error() != wait {
+		t.Errorf("CLI = %v, want %q", r.Err, wait)
+	}
 	_, err := cmd.Call(t.Context(), caller{"ada"})
 	if e, ok := errors.AsType[cache.TooManyAttempts](err); !ok || e.RetryAfter != 30 {
 		t.Errorf("Call over the limit = %#v", err)

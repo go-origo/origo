@@ -26,11 +26,16 @@ func (l Limit) check(name string) error {
 }
 
 // TooManyAttempts is returned when a limit is used up. HTTP answers 429 with a
-// Retry-After header; the other channels report the failure without the wait.
+// Retry-After header; on every channel the message says how long to wait.
 type TooManyAttempts struct {
 	core.Limited[TooManyAttempts]
 	// RetryAfter is the seconds until the window ends, rounded up.
 	RetryAfter int `http:"header=Retry-After"`
+}
+
+// Error is the message clients see, such as "too many attempts: retry in 30s".
+func (e TooManyAttempts) Error() string {
+	return fmt.Sprintf("too many attempts: retry in %s", time.Duration(e.RetryAfter)*time.Second)
 }
 
 // Throttle returns middleware that lets limit.Max calls through in each
