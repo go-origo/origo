@@ -1,0 +1,5 @@
+module github.com/go-origo/origo/cache
+
+go 1.27
+
+require github.com/go-origo/origo v0.3.0

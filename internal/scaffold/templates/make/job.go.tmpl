@@ -1,4 +1,5 @@
-package {{.Package}}
+{{if .NewPackage}}// Package {{.Package}} holds scheduled jobs of the app.
+{{end}}package {{.Package}}
 
 import (
 	"context"

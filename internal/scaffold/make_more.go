@@ -44,10 +44,13 @@ type generated struct {
 	Keyed                          bool
 	Output                         string
 	Prefix                         string
+	// NewPackage marks the file as the first of its package, which then
+	// carries the package comment.
+	NewPackage bool
 }
 
 func (r ref) generated(m Module) generated {
-	return generated{Package: r.pkg, Import: r.importPath(m), Alias: r.alias(), Name: r.name}
+	return generated{Package: r.pkg, Import: r.importPath(m), Alias: r.alias(), Name: r.name, NewPackage: r.isNew}
 }
 
 // addPair adds the source file and the test of a generator, named after name.

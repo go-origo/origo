@@ -21,6 +21,9 @@ type Command struct {
 	Alias bool
 	// Example marks the example body as one to replace.
 	Example bool
+	// NewPackage marks the command as the first file of its package, which
+	// then carries the package comment.
+	NewPackage bool
 
 	// Bindings, empty when the command is not bound to the channel.
 	HTTP, CLI, MCP, WS, GRPC string
@@ -40,6 +43,17 @@ func (c Command) Bind(recv string) string {
 	}
 	fmt.Fprintf(&b, ".\n\t\tDoc(core.Doc{Summary: %s}).\n\t\tCommand(%s.%s)", strconv.Quote(sentence(c.Summary)), c.Package, c.Func)
 	return b.String()
+}
+
+// registration is the Bind line in routes.Register, with the imports it needs.
+func (c Command) registration() Registration {
+	im := Import{Path: c.Import}
+	if c.Alias {
+		im.Name = c.Package
+	}
+	return Registration{Dir: "routes", Anchor: RoutesRegister, Entry: c.Bind("a"), Imports: []Import{
+		{Path: "github.com/go-origo/origo/core"}, im,
+	}}
 }
 
 // TestBind is the registration in the generated test, which serves only the

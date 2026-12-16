@@ -62,7 +62,7 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	}
 	data := struct {
 		Package, Func, Name, Table string
-		Create                     bool
+		Create, NewPackage         bool
 		Fields                     []field
 	}{Func: Camel(mm.Name), Name: mm.Name, Fields: mm.fields}
 	switch {
@@ -81,7 +81,7 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data.Package = packageName(pkg, mm.Dir)
+	data.Package, data.NewPackage = packageName(pkg, mm.Dir), pkg == ""
 	if !token.IsIdentifier(data.Package) {
 		return "", fmt.Errorf("%q: not a usable package name", path.Base(mm.Dir))
 	}
@@ -106,7 +106,9 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err := p.Add(mm.Dir+"/"+full+".go", body); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t{Name: %s, Run: %s},\n", data.Package, mm.Dir, strconv.Quote(full), data.Func), nil
+	entry := fmt.Sprintf("{Name: %s, Run: %s}", strconv.Quote(full), data.Func)
+	p.Registrations = append(p.Registrations, Registration{Dir: mm.Dir, Anchor: MigrationsAll, Entry: entry})
+	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t%s,\n", data.Package, mm.Dir, entry), nil
 }
 
 // MakeModel describes the model origo make:model generates.
@@ -148,9 +150,9 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 	data := struct {
 		Package, Type, Table      string
 		ModelPackage, ModelImport string
-		ModelAlias                bool
+		ModelAlias, NewPackage    bool
 		Fields                    []field
-	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name), Fields: mm.fields}
+	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name), Fields: mm.fields, NewPackage: pkg == ""}
 	if pkg == "main" {
 		return nil, fmt.Errorf("%s is package main, which cannot be imported", mm.Dir)
 	}
@@ -167,7 +169,15 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 		return nil, err
 	}
 	var next strings.Builder
-	fmt.Fprintf(&next, "Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing %q and \"github.com/go-origo/origo/database/model\":\n\n\tmodel.Of[%s.%s](),\n", data.ModelImport, data.Package, mm.Name)
+	entry := fmt.Sprintf("model.Of[%s.%s]()", data.Package, mm.Name)
+	fmt.Fprintf(&next, "Add it to db.Config.Models (c.Models in bootstrap/bootstrap.go), importing %q and \"github.com/go-origo/origo/database/model\":\n\n\t%s,\n", data.ModelImport, entry)
+	modelImport := Import{Path: data.ModelImport}
+	if data.ModelAlias {
+		modelImport.Name = data.Package
+	}
+	p.Registrations = append(p.Registrations, Registration{Dir: "bootstrap", Anchor: BootstrapModels, Entry: entry, Imports: []Import{
+		{Path: "github.com/go-origo/origo/database/model"}, modelImport,
+	}})
 	if mm.Migration {
 		entry, err := MakeMigration{Name: "create_" + data.Table + "_table", Dir: mm.MigrationDir, Now: mm.Now, fields: mm.fields}.add(m, p)
 		if err != nil {
@@ -184,7 +194,7 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 			return nil, fmt.Errorf("%s already declares %s", mm.FactoryDir, mm.Name)
 		}
 		fdata := data
-		fdata.Package = packageName(fpkg, mm.FactoryDir)
+		fdata.Package, fdata.NewPackage = packageName(fpkg, mm.FactoryDir), fpkg == ""
 		if fdata.Package == data.ModelPackage {
 			return nil, fmt.Errorf("--factory-dir %s: the factories need a package other than the model's", mm.FactoryDir)
 		}

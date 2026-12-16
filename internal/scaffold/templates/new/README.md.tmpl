@@ -13,9 +13,9 @@ origo --                # serve once, without watching
 
 - `main.go` runs `bootstrap.Options()`.
 - `config/` holds the channel settings, `routes/` registers the commands.
-- `hello/` is an example command with its test; `origo make:command <pkg>.<Name>`
-  generates the next one.
+- `hello/` is an example command with its test; `origo make:command --register <pkg>.<Name>`
+  generates the next one and registers it in `routes/`.
 {{- if .DB}}
-- `database/migrations/` lists the migrations: `origo make:migration create_posts_table`
-  writes one, `origo migrate` runs them against `DATABASE_URL`.
+- `database/migrations/` lists the migrations: `origo make:migration --register create_posts_table`
+  writes one and adds it to `All`, `origo migrate` runs them against `DATABASE_URL`.
 {{- end}}

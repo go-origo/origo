@@ -5,9 +5,17 @@
 // one already exists or leaves the root, then creates each file exclusively, so
 // a generator never overwrites a file, and removes what it created if a later
 // file fails. Print is the --dry-run: it lists the files and writes none.
+//
+// Only Register edits existing files, for --register: it plans the
+// registrations a generator prints as its next step, such as the line in
+// routes.Register, as edits of the files that hold them. Write applies them
+// after the creates, each through a temporary file renamed into place, refuses
+// a file that changed since it was planned, and restores every edited file if
+// a later step fails.
 package scaffold
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/format"
@@ -31,6 +39,14 @@ type Plan struct {
 	Files []File
 	// Next is printed once the files exist, such as the code to register.
 	Next string
+	// Registrations are the entries Next asks to add to existing files; Register
+	// turns them into Edits.
+	Registrations []Registration
+	// Edits are the existing files Write rewrites, planned by Register.
+	Edits []Edit
+	// After is the part of Next that still applies once Register added the
+	// registrations, such as how to run the generated test.
+	After string
 }
 
 // Add adds a file. A .go body is formatted with go/format, so a template that
@@ -67,7 +83,53 @@ func (p *Plan) Check(root string) error {
 			errs = append(errs, err)
 		}
 	}
+	for _, e := range p.Edits {
+		if err := validPath(e.Path); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if seen[e.Path] {
+			errs = append(errs, fmt.Errorf("%s: generated and edited", e.Path))
+			continue
+		}
+		seen[e.Path] = true
+		if err := editable(root, e); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// editable reports whether e can be applied under root: every directory on the
+// way is a real directory and the file a regular one, never a link, whose
+// content is still the one e was planned from.
+func editable(root string, e Edit) error {
+	dir := root
+	for part := range strings.SplitSeq(e.Path, "/") {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("%s: %w", e.Path, err)
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("%s: %s is a link", e.Path, filepath.ToSlash(rel(root, dir)))
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s: not a regular file", e.Path)
+	}
+	b, err := os.ReadFile(dir) //nolint:gosec // G304: a source file of the user's project, under the module root
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(b, e.Before) {
+		return fmt.Errorf("%s: changed since the registration was planned", e.Path)
+	}
+	return nil
 }
 
 func validPath(name string) error {
@@ -117,6 +179,14 @@ func (p *Plan) Print(w io.Writer) {
 	for _, f := range p.sorted() {
 		_, _ = fmt.Fprintf(w, "create %s\n", f.Path)
 	}
+	for _, e := range p.Edits {
+		_, _ = fmt.Fprintf(w, "update %s\n", e.Path)
+		for _, l := range e.Lines {
+			for line := range strings.Lines(l) {
+				_, _ = fmt.Fprintf(w, "    %s\n", strings.TrimSpace(line))
+			}
+		}
+	}
 }
 
 // Write creates the files of p under root, which it creates if needed. Nothing is
@@ -145,7 +215,50 @@ func (p *Plan) Write(root string) error {
 		}
 		created = append(created, full)
 	}
+	var edited []Edit
+	for _, e := range p.Edits {
+		err := editable(root, e)
+		if err == nil {
+			err = replace(filepath.Join(root, filepath.FromSlash(e.Path)), e.After)
+		}
+		if err != nil {
+			for _, done := range slices.Backward(edited) {
+				_ = replace(filepath.Join(root, filepath.FromSlash(done.Path)), done.Before)
+			}
+			undo()
+			return fmt.Errorf("%s: %w", e.Path, err)
+		}
+		edited = append(edited, e)
+	}
 	return nil
+}
+
+// replace writes body over name through a temporary file in its directory,
+// renamed into place, so a failure leaves name as it was. It keeps the mode.
+func replace(name string, body []byte) error {
+	info, err := os.Stat(name)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(name), "."+filepath.Base(name)+".*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	err = writeFile(f, body)
+	if err == nil {
+		err = f.Chmod(info.Mode().Perm())
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, name)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
 }
 
 // mkdirs creates dir and the parents it lacks, and returns those it created.

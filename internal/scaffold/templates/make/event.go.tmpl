@@ -1,4 +1,5 @@
-package {{.Package}}
+{{if .NewPackage}}// Package {{.Package}} declares events of the app and their payloads.
+{{end}}package {{.Package}}
 
 import "github.com/go-origo/origo/core"
 

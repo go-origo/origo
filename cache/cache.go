@@ -1,0 +1,360 @@
+// Package cache stores short-lived values, takes locks and limits call rates for
+// origo apps.
+//
+// Importing the package registers it as an origo module: New and Run configure
+// it from the CACHE_* environment variables and fail at startup on a bad value.
+// Commands then call the package functions with their ctx:
+//
+//	stats, err := cache.Remember(ctx, "stats", time.Minute, loadStats)
+//
+// Values are stored as JSON, so a value read back is always a copy. A limit on a
+// command is middleware, the same on every channel:
+//
+//	a.With(cache.Throttle("search", byUser, cache.Limit{Max: 60, Per: time.Minute}))
+//
+// The memory driver keeps everything in the process: each app, and so each
+// test, starts empty, and several instances of an app do not share values, locks
+// or limits. origo/cache/redis is a driver that shares them.
+package cache
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/internal/channel"
+)
+
+// Memory is the name of the built-in driver, which stores values in the process.
+const Memory = "memory"
+
+// Driver opens the store of an app. Driver packages, such as origo/cache/redis,
+// export one; applications list it in Config.Drivers.
+type Driver struct {
+	// Name is the CACHE_DRIVER value that selects the driver.
+	Name string
+	// Open returns the store at url, without connecting: inspection commands such
+	// as route:list open it too. Its error must not quote url. A Store that is also
+	// an io.Closer is closed with the app.
+	Open func(url string) (Store, error)
+}
+
+// Forever is the ttl of a value that does not expire.
+const Forever time.Duration = math.MaxInt64
+
+// Config is the cache module configuration. Override it in bootstrap with
+// origo.Section[cache.Config](cfg).
+type Config struct {
+	// Driver is where values are stored (CACHE_DRIVER): Memory, the default, or the
+	// name of one of Drivers.
+	Driver string
+	// Drivers are the drivers Driver may name besides Memory.
+	Drivers []Driver
+	// URL is the address Drivers connect to (CACHE_URL), such as
+	// redis://localhost:6379/1. Memory ignores it.
+	URL string
+	// Prefix starts every key (CACHE_PREFIX), to keep apps that share a store apart.
+	Prefix string
+	// Store replaces Driver with a store of your own. Whoever sets it closes it.
+	Store Store
+	// Now is the clock of the memory driver's expiry and of limits, unless the
+	// store is a Limiter, which counts on its own clock. Nil uses time.Now. It must
+	// be safe for concurrent use.
+	Now func() time.Time
+}
+
+var module = origo.Register(origo.Module[Config, *state]{
+	Name:    "cache",
+	Default: Config{Driver: Memory},
+	Env: func(c *Config, env *origo.Env) {
+		c.Driver = env.String("DRIVER", c.Driver)
+		c.URL = env.String("URL", c.URL)
+		c.Prefix = env.String("PREFIX", c.Prefix)
+	},
+	Start:  start,
+	Stop:   stop,
+	Deploy: deploy,
+})
+
+type state struct {
+	store  Store
+	closer io.Closer // a store that a driver opened
+	prefix string
+	now    func() time.Time
+
+	mu      sync.Mutex
+	flights map[string]*flight
+}
+
+func start(cfg Config) (*state, error) {
+	s := &state{store: cfg.Store, prefix: cfg.Prefix, now: cfg.Now, flights: map[string]*flight{}}
+	if s.now == nil {
+		s.now = time.Now
+	}
+	if s.store != nil {
+		return s, nil
+	}
+	if cfg.Driver == Memory {
+		s.store = newMemory(s.now)
+		return s, nil
+	}
+	names := Memory
+	for _, d := range cfg.Drivers {
+		if d.Name != cfg.Driver {
+			names += ", " + d.Name
+			continue
+		}
+		if cfg.URL == "" {
+			return nil, fmt.Errorf("CACHE_DRIVER is %s but CACHE_URL is not set", d.Name)
+		}
+		store, err := d.Open(cfg.URL)
+		if err != nil {
+			return nil, fmt.Errorf("CACHE_URL: %w", err)
+		}
+		s.store = store
+		s.closer, _ = store.(io.Closer)
+		return s, nil
+	}
+	return nil, fmt.Errorf("CACHE_DRIVER is %q: use one of %s, or add its driver to Config.Drivers", cfg.Driver, names)
+}
+
+func stop(_ context.Context, s *state) error {
+	if s.closer == nil {
+		return nil
+	}
+	return s.closer.Close()
+}
+
+// deploy reports a store that was configured but is not the one in use.
+func deploy(cfg Config) []string {
+	if cfg.Store == nil && cfg.Driver == Memory && (cfg.URL != "" || len(cfg.Drivers) > 0) {
+		return []string{"CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits"}
+	}
+	return nil
+}
+
+// Values, locks and limits have key spaces of their own, so that no key of the
+// app can reach a lock or a limit.
+func (s *state) valueKey(key string) string { return s.prefix + "value:" + key }
+func (s *state) lockKey(key string) string  { return s.prefix + "lock:" + key }
+
+func checkTTL(ttl time.Duration) error {
+	if ttl <= 0 {
+		return fmt.Errorf("cache: the ttl is %s: use a positive duration or cache.Forever", ttl)
+	}
+	return nil
+}
+
+// Get returns the value stored under key and whether there is one. It fails when
+// the value does not decode into T.
+func Get[T any](ctx context.Context, key string) (T, bool, error) {
+	var zero T
+	s, err := module.From(ctx)
+	if err != nil {
+		return zero, false, err
+	}
+	raw, ok, err := s.store.Get(ctx, s.valueKey(key))
+	if err != nil || !ok {
+		return zero, false, err
+	}
+	v, err := decode[T](key, raw)
+	return v, err == nil, err
+}
+
+// Put stores value under key for ttl, replacing what was there.
+func Put[T any](ctx context.Context, key string, value T, ttl time.Duration) error {
+	s, raw, err := prepare(ctx, key, value, ttl)
+	if err != nil {
+		return err
+	}
+	return s.store.Put(ctx, s.valueKey(key), raw, ttl)
+}
+
+// Add stores value under key for ttl only if key holds no value, and reports
+// whether it did. Of several concurrent calls, one succeeds.
+func Add[T any](ctx context.Context, key string, value T, ttl time.Duration) (bool, error) {
+	s, raw, err := prepare(ctx, key, value, ttl)
+	if err != nil {
+		return false, err
+	}
+	return s.store.CompareAndSwap(ctx, s.valueKey(key), nil, raw, ttl)
+}
+
+// Forget removes the value stored under key, if any.
+func Forget(ctx context.Context, key string) error {
+	s, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	return s.store.Forget(ctx, s.valueKey(key))
+}
+
+// Increment adds by, which may be negative, to the integer stored under key and
+// returns the result. A missing key counts as 0 and gets ttl; an existing one
+// keeps its expiry. Get[int64] reads the counter.
+func Increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error) {
+	s, err := module.From(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if err := checkTTL(ttl); err != nil {
+		return 0, err
+	}
+	return s.store.Increment(ctx, s.valueKey(key), by, ttl)
+}
+
+// Remember returns the value stored under key or, when there is none, calls load,
+// stores its result for ttl and returns it. An error of load is returned and not
+// stored. A stored value that does not decode into T counts as none, so a deploy
+// that changes T loads again instead of failing until the ttl ends.
+//
+// Concurrent calls for the same key in one process share one load, which runs
+// with the ctx of the first; if that ctx is canceled, a waiting call loads
+// instead. load must not call Remember with the same key: it would wait for
+// itself.
+func Remember[T any](ctx context.Context, key string, ttl time.Duration, load func(context.Context) (T, error)) (T, error) {
+	var zero T
+	s, err := module.From(ctx)
+	if err != nil {
+		return zero, err
+	}
+	if err := checkTTL(ttl); err != nil {
+		return zero, err
+	}
+	for {
+		raw, ok, err := s.store.Get(ctx, s.valueKey(key))
+		if err != nil {
+			return zero, err
+		}
+		if ok {
+			if v, err := decode[T](key, raw); err == nil {
+				return v, nil
+			}
+		}
+		f, leader := s.join(key)
+		if leader {
+			lead(ctx, s, f, key, ttl, load)
+		} else {
+			select {
+			case <-ctx.Done():
+				return zero, ctx.Err()
+			case <-f.done:
+			}
+			if f.retry {
+				continue
+			}
+		}
+		if f.err != nil {
+			return zero, f.err
+		}
+		// Every caller decodes the stored bytes, the leader included: the result is
+		// the same on a hit and on a miss, and no caller shares memory.
+		return decode[T](key, f.raw)
+	}
+}
+
+// flight is a load in progress. raw, err and retry are set before done closes.
+type flight struct {
+	done  chan struct{}
+	raw   []byte
+	err   error
+	retry bool // the load did not finish for a reason of its own caller
+}
+
+// join returns the flight of key, and whether the caller started it and so must
+// lead it.
+func (s *state) join(key string) (f *flight, leader bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if f, ok := s.flights[key]; ok {
+		return f, false
+	}
+	f = &flight{done: make(chan struct{}), retry: true}
+	s.flights[key] = f
+	return f, true
+}
+
+// lead runs the load the other callers of key wait for. A panic of load leaves
+// f.retry set, so they do not wait forever or take it for a result.
+func lead[T any](ctx context.Context, s *state, f *flight, key string, ttl time.Duration, load func(context.Context) (T, error)) {
+	defer func() {
+		s.mu.Lock()
+		delete(s.flights, key)
+		s.mu.Unlock()
+		close(f.done)
+	}()
+	raw, err := loadOnce(ctx, s, key, ttl, load)
+	f.raw, f.err, f.retry = raw, err, err != nil && ctx.Err() != nil
+}
+
+func loadOnce[T any](ctx context.Context, s *state, key string, ttl time.Duration, load func(context.Context) (T, error)) ([]byte, error) {
+	// An earlier flight may have stored the value since the caller looked.
+	raw, ok, err := s.store.Get(ctx, s.valueKey(key))
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		if _, err := decode[T](key, raw); err == nil {
+			return raw, nil
+		}
+	}
+	v, err := load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if raw, err = encode(key, v); err != nil {
+		return nil, err
+	}
+	return raw, s.store.Put(ctx, s.valueKey(key), raw, ttl)
+}
+
+func prepare[T any](ctx context.Context, key string, value T, ttl time.Duration) (*state, []byte, error) {
+	s, err := module.From(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkTTL(ttl); err != nil {
+		return nil, nil, err
+	}
+	raw, err := encode(key, value)
+	return s, raw, err
+}
+
+func encode(key string, v any) ([]byte, error) {
+	raw, err := channel.MarshalJSON(v)
+	if err != nil {
+		return nil, fmt.Errorf("cache: encode %q: %w", key, err)
+	}
+	return raw, nil
+}
+
+func decode[T any](key string, raw []byte) (T, error) {
+	var v T
+	if err := channel.UnmarshalJSON(raw, &v); err != nil {
+		var zero T
+		return zero, fmt.Errorf("cache: decode %q: %w", key, err)
+	}
+	return v, nil
+}
+
+// ErrNotInteger is returned by Increment for a key that holds something else
+// than an integer, or whose result does not fit in an int64.
+var ErrNotInteger = errors.New("cache: the value is not an integer that can be incremented")
+
+func add(raw []byte, by int64) (int64, error) {
+	n, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil {
+		return 0, ErrNotInteger
+	}
+	sum := n + by
+	if (sum > n) != (by > 0) && by != 0 {
+		return 0, ErrNotInteger
+	}
+	return sum, nil
+}

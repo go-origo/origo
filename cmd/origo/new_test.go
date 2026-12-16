@@ -219,3 +219,33 @@ func TestMakeResourceOutsideDBApp(t *testing.T) {
 		t.Fatalf("exit %d %s", code, errOut)
 	}
 }
+
+func TestMakeCommandRegister(t *testing.T) {
+	dir := t.TempDir()
+	routes := filepath.Join(dir, "routes")
+	if err := os.MkdirAll(routes, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	src := "package routes\n\nimport (\n\t\"github.com/go-origo/origo/core\"\n)\n\nvar _ core.Doc\n\n// Register registers every command.\nfunc Register(a any) {\n}\n"
+	if err := os.WriteFile(filepath.Join(routes, "routes.go"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runOrigo(t, "-C", dir, "make:command", "--register", "--dry-run", "--with=cli", "todos.Complete")
+	if code != 0 || !strings.Contains(out, "update routes/routes.go\n") || !strings.Contains(out, "Command(todos.Complete)") {
+		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if b, _ := os.ReadFile(filepath.Join(routes, "routes.go")); string(b) != src {
+		t.Fatal("--dry-run edited routes.go")
+	}
+	code, out, errOut = runOrigo(t, "-C", dir, "make:command", "--register", "--with=cli", "todos.Complete")
+	if code != 0 || strings.Contains(out, "Register it in routes.Register") {
+		t.Fatalf("make: exit %d:\n%s%s", code, out, errOut)
+	}
+	b, err := os.ReadFile(filepath.Join(routes, "routes.go"))
+	if err != nil || !strings.Contains(string(b), `"example.com/x/todos"`) || !strings.Contains(string(b), "Command(todos.Complete)") {
+		t.Fatalf("routes.go: %v\n%s", err, b)
+	}
+}
