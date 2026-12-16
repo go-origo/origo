@@ -3,6 +3,7 @@ package cache
 import (
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,6 +55,25 @@ func TestMemoryIndexes(t *testing.T) {
 			if e.index != j || m.entries[e.key] != e || (j > 0 && m.expiry.Less(j, (j-1)/2)) {
 				t.Fatalf("step %d: entry %q is misplaced at %d", i, e.key, j)
 			}
+		}
+	}
+}
+
+func TestDeploy(t *testing.T) {
+	redis := []Driver{{Name: "redis"}}
+	for _, tc := range []struct {
+		cfg  Config
+		warn bool
+	}{
+		{Config{Driver: Memory}, false},
+		{Config{Driver: Memory, URL: "redis://s3cret"}, true},
+		{Config{Driver: Memory, Drivers: redis}, true},
+		{Config{Driver: "redis", Drivers: redis, URL: "redis://s3cret"}, false},
+		{Config{Driver: Memory, Drivers: redis, Store: newMemory(time.Now)}, false},
+	} {
+		got := deploy(tc.cfg)
+		if (len(got) > 0) != tc.warn || strings.Contains(strings.Join(got, ""), "s3cret") {
+			t.Errorf("deploy(%+v) = %q, want a warning: %v", tc.cfg, got, tc.warn)
 		}
 	}
 }

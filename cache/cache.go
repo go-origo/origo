@@ -14,13 +14,14 @@
 //
 // The memory driver keeps everything in the process: each app, and so each
 // test, starts empty, and several instances of an app do not share values, locks
-// or limits. Set Config.Store to share them.
+// or limits. origo/cache/redis is a driver that shares them.
 package cache
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"strconv"
 	"sync"
@@ -30,11 +31,19 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// Driver names where values are stored.
-type Driver string
+// Memory is the name of the built-in driver, which stores values in the process.
+const Memory = "memory"
 
-// Memory stores values in the process. It is the only driver so far.
-const Memory Driver = "memory"
+// Driver opens the store of an app. Driver packages, such as origo/cache/redis,
+// export one; applications list it in Config.Drivers.
+type Driver struct {
+	// Name is the CACHE_DRIVER value that selects the driver.
+	Name string
+	// Open returns the store at url, without connecting: inspection commands such
+	// as route:list open it too. Its error must not quote url. A Store that is also
+	// an io.Closer is closed with the app.
+	Open func(url string) (Store, error)
+}
 
 // Forever is the ttl of a value that does not expire.
 const Forever time.Duration = math.MaxInt64
@@ -42,15 +51,21 @@ const Forever time.Duration = math.MaxInt64
 // Config is the cache module configuration. Override it in bootstrap with
 // origo.Section[cache.Config](cfg).
 type Config struct {
-	// Driver is where values are stored (CACHE_DRIVER). Default Memory.
-	Driver Driver
+	// Driver is where values are stored (CACHE_DRIVER): Memory, the default, or the
+	// name of one of Drivers.
+	Driver string
+	// Drivers are the drivers Driver may name besides Memory.
+	Drivers []Driver
+	// URL is the address Drivers connect to (CACHE_URL), such as
+	// redis://localhost:6379/1. Memory ignores it.
+	URL string
 	// Prefix starts every key (CACHE_PREFIX), to keep apps that share a store apart.
 	Prefix string
 	// Store replaces Driver with a store of your own. Whoever sets it closes it.
 	Store Store
-	// Now is the clock of limits and of the memory driver's expiry. Nil uses
-	// time.Now. It must be safe for concurrent use. Instances that share a store
-	// need clocks that agree, or their limits drift by the difference.
+	// Now is the clock of the memory driver's expiry and of limits, unless the
+	// store is a Limiter, which counts on its own clock. Nil uses time.Now. It must
+	// be safe for concurrent use.
 	Now func() time.Time
 }
 
@@ -58,14 +73,18 @@ var module = origo.Register(origo.Module[Config, *state]{
 	Name:    "cache",
 	Default: Config{Driver: Memory},
 	Env: func(c *Config, env *origo.Env) {
-		c.Driver = Driver(env.String("DRIVER", string(c.Driver)))
+		c.Driver = env.String("DRIVER", c.Driver)
+		c.URL = env.String("URL", c.URL)
 		c.Prefix = env.String("PREFIX", c.Prefix)
 	},
-	Start: start,
+	Start:  start,
+	Stop:   stop,
+	Deploy: deploy,
 })
 
 type state struct {
 	store  Store
+	closer io.Closer // a store that a driver opened
 	prefix string
 	now    func() time.Time
 
@@ -81,11 +100,43 @@ func start(cfg Config) (*state, error) {
 	if s.store != nil {
 		return s, nil
 	}
-	if cfg.Driver != Memory {
-		return nil, fmt.Errorf("CACHE_DRIVER is %q: use memory", cfg.Driver)
+	if cfg.Driver == Memory {
+		s.store = newMemory(s.now)
+		return s, nil
 	}
-	s.store = newMemory(s.now)
-	return s, nil
+	names := Memory
+	for _, d := range cfg.Drivers {
+		if d.Name != cfg.Driver {
+			names += ", " + d.Name
+			continue
+		}
+		if cfg.URL == "" {
+			return nil, fmt.Errorf("CACHE_DRIVER is %s but CACHE_URL is not set", d.Name)
+		}
+		store, err := d.Open(cfg.URL)
+		if err != nil {
+			return nil, fmt.Errorf("CACHE_URL: %w", err)
+		}
+		s.store = store
+		s.closer, _ = store.(io.Closer)
+		return s, nil
+	}
+	return nil, fmt.Errorf("CACHE_DRIVER is %q: use one of %s, or add its driver to Config.Drivers", cfg.Driver, names)
+}
+
+func stop(_ context.Context, s *state) error {
+	if s.closer == nil {
+		return nil
+	}
+	return s.closer.Close()
+}
+
+// deploy reports a store that was configured but is not the one in use.
+func deploy(cfg Config) []string {
+	if cfg.Store == nil && cfg.Driver == Memory && (cfg.URL != "" || len(cfg.Drivers) > 0) {
+		return []string{"CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits"}
+	}
+	return nil
 }
 
 // Values, locks and limits have key spaces of their own, so that no key of the

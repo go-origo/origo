@@ -58,6 +58,10 @@ func (e TooManyAttempts) Error() string {
 	return fmt.Sprintf("too many attempts: retry in %s", time.Duration(e.RetryAfter)*time.Second)
 }
 
+func tooMany(wait time.Duration) TooManyAttempts {
+	return TooManyAttempts{RetryAfter: int((wait + time.Second - 1) / time.Second)}
+}
+
 // Throttle returns middleware that lets a call through only within every one of
 // limits for its key, and answers the others with TooManyAttempts. A call counts
 // against all the limits or, when one refuses it, against none.
@@ -134,6 +138,13 @@ func Hit(ctx context.Context, name, key string, limits ...Limit) error {
 		return err
 	}
 	storeKey := s.limitKey(name, key)
+	if l, ok := s.store.(Limiter); ok {
+		wait, err := l.Take(ctx, storeKey, limits)
+		if err != nil || wait <= 0 {
+			return err
+		}
+		return tooMany(wait)
+	}
 	for lost := range hitTries {
 		old, ok, err := s.store.Get(ctx, storeKey)
 		if err != nil {
@@ -148,7 +159,7 @@ func Hit(ctx context.Context, name, key string, limits ...Limit) error {
 		now := s.now().UnixNano()
 		buckets, wait := take(buckets, limits, now)
 		if wait > 0 {
-			return TooManyAttempts{RetryAfter: int((wait + time.Second - 1) / time.Second)}
+			return tooMany(wait)
 		}
 		value, err := channel.MarshalJSON(buckets)
 		if err != nil {

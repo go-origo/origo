@@ -32,6 +32,17 @@ type Store interface {
 	ForgetIf(ctx context.Context, key string, value []byte) (bool, error)
 }
 
+// Limiter is a Store that counts limits by itself, in one step and on a clock its
+// users share. Without it, Hit reads the count and swaps it, and tries again when
+// another call got in first.
+type Limiter interface {
+	Store
+	// Take counts one call for key in every one of limits and returns 0 or, when
+	// some limit refuses it, counts nothing and returns the longest wait. Limits are
+	// valid and have distinct durations. Forget removes the count.
+	Take(ctx context.Context, key string, limits []Limit) (time.Duration, error)
+}
+
 // memory is the Memory driver. It has no goroutine: each write also drops a few
 // expired entries, soonest expiry first, so they can't pile up.
 type memory struct {

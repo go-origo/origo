@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cache"
+	"github.com/go-origo/origo/cache/cachetest"
 	"github.com/go-origo/origo/core"
 )
 
@@ -364,6 +365,26 @@ func TestConfiguration(t *testing.T) {
 		t.Error("Get outside an invocation succeeded")
 	}
 
+	open := func(string) (cache.Store, error) { return nil, errors.New("no such host") }
+	for _, tc := range []struct {
+		url, want string
+		drivers   []cache.Driver
+	}{
+		{"redis://x", "Config.Drivers", nil},
+		{"redis://x", "one of memory, other", []cache.Driver{{Name: "other", Open: open}}},
+		{"", "CACHE_URL is not set", []cache.Driver{{Name: "redis", Open: open}}},
+		{"redis://x", "CACHE_URL: no such host", []cache.Driver{{Name: "redis", Open: open}}},
+	} {
+		env := map[string]string{"CACHE_DRIVER": "redis"}
+		if tc.url != "" {
+			env["CACHE_URL"] = tc.url
+		}
+		err := run(t, env, func(c *cache.Config) { c.Drivers = tc.drivers }, func(context.Context) {})
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "redis://x") {
+			t.Errorf("drivers %v = %v, want an error with %q and no URL", tc.drivers, err, tc.want)
+		}
+	}
+
 	// Each app has a memory store of its own.
 	for range 2 {
 		if err := run(t, nil, nil, func(ctx context.Context) {
@@ -372,6 +393,48 @@ func TestConfiguration(t *testing.T) {
 			}
 		}); err != nil {
 			t.Error(err)
+		}
+	}
+}
+
+func TestMemoryContract(t *testing.T) {
+	cachetest.Run(t, func(*testing.T) cache.Store { return cache.NewMemory(time.Now) })
+}
+
+// closer is a store that a driver opens and the app closes.
+type closer struct {
+	cache.Store
+	closed int
+}
+
+func (c *closer) Close() error { c.closed++; return nil }
+
+func TestDriverLifecycle(t *testing.T) {
+	for _, byDriver := range []bool{true, false} {
+		store := &closer{Store: cache.NewMemory(time.Now)}
+		var opened string
+		app, err := origo.New(origo.Options[core.App]{
+			Env: origo.NewEnv(map[string]string{"CACHE_DRIVER": "mine", "CACHE_URL": "mine://x"}),
+			Configure: func(cfg *origo.Config, _ *origo.Env) {
+				c := origo.Section[cache.Config](cfg)
+				if !byDriver {
+					c.Store = store
+				}
+				c.Drivers = []cache.Driver{{Name: "mine", Open: func(url string) (cache.Store, error) { opened = url; return store, nil }}}
+			},
+			Routes: func(*core.App) {},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if byDriver && (opened != "mine://x" || store.closed != 1) {
+			t.Errorf("opened %q, closed %d times, want the URL and once", opened, store.closed)
+		}
+		if !byDriver && (opened != "" || store.closed != 0) {
+			t.Errorf("Config.Store: opened %q, closed %d times, want neither", opened, store.closed)
 		}
 	}
 }
