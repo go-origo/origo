@@ -14,7 +14,8 @@
 //
 // The memory driver keeps everything in the process, up to Config.MaxEntries
 // entries: each app, and so each test, starts empty, and several instances of an app do not share values, locks
-// or limits. origo/cache/redis is a driver that shares them.
+// or limits. origo/cache/redis and origo/cache/database are drivers that share
+// them.
 package cache
 
 import (
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
 )
 
@@ -72,8 +74,9 @@ type Config struct {
 	// Store replaces Driver with a store of your own. Whoever sets it closes it.
 	Store Store
 	// Now is the clock of the memory driver's expiry and of limits, unless the
-	// store is a Limiter, which counts on its own clock. Nil uses time.Now. It must
-	// be safe for concurrent use.
+	// store is a Limiter, which counts on its own clock. Nil uses core.Now: the
+	// app's clock (origo.Config.Clock, origotest.FreezeTime). It must be safe for
+	// concurrent use.
 	Now func() time.Time
 }
 
@@ -86,41 +89,50 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.Prefix = env.String("PREFIX", c.Prefix)
 		c.MaxEntries = env.Int("MAX_ENTRIES", c.MaxEntries)
 	},
-	Start:  start,
-	Stop:   stop,
-	Deploy: deploy,
+	Validate: validate,
+	Start:    start,
+	Stop:     stop,
+	Deploy:   deploy,
 })
 
 type state struct {
 	store  Store
 	closer io.Closer // a store that a driver opened
 	prefix string
-	now    func() time.Time
+	now    func(context.Context) time.Time
 
 	mu      sync.Mutex
 	flights map[string]*flight
 }
 
-func start(cfg Config) (*state, error) {
-	s := &state{store: cfg.Store, prefix: cfg.Prefix, now: cfg.Now, flights: map[string]*flight{}}
-	if s.now == nil {
-		s.now = time.Now
+// clockOf turns Config.Now into the clock of a call: nil is the app's, core.Now.
+func clockOf(now func() time.Time) func(context.Context) time.Time {
+	if now == nil {
+		return core.Now
 	}
-	if s.store != nil {
-		return s, nil
+	return func(context.Context) time.Time { return now() }
+}
+
+// validate checks the driver without opening it, so env:check and deploy:check
+// report a bad CACHE_* value too.
+func validate(cfg Config) error {
+	_, err := pick(cfg)
+	return err
+}
+
+// pick returns the driver cfg selects: nil for the memory driver or Config.Store.
+func pick(cfg Config) (*Driver, error) {
+	if cfg.Store != nil {
+		return nil, nil
 	}
 	if cfg.Driver == Memory {
 		if cfg.MaxEntries < 0 {
 			return nil, fmt.Errorf("CACHE_MAX_ENTRIES is %d: use a positive number, or 0 for the default", cfg.MaxEntries)
 		}
-		if cfg.MaxEntries == 0 {
-			cfg.MaxEntries = DefaultMaxEntries
-		}
-		s.store = newMemory(s.now, cfg.MaxEntries)
-		return s, nil
+		return nil, nil
 	}
 	names := Memory
-	for _, d := range cfg.Drivers {
+	for i, d := range cfg.Drivers {
 		if d.Name != cfg.Driver {
 			names += ", " + d.Name
 			continue
@@ -128,15 +140,32 @@ func start(cfg Config) (*state, error) {
 		if cfg.URL == "" {
 			return nil, fmt.Errorf("CACHE_DRIVER is %s but CACHE_URL is not set", d.Name)
 		}
+		return &cfg.Drivers[i], nil
+	}
+	return nil, fmt.Errorf("CACHE_DRIVER is %q: use one of %s, or add its driver to Config.Drivers", cfg.Driver, names)
+}
+
+func start(cfg Config) (*state, error) {
+	s := &state{store: cfg.Store, prefix: cfg.Prefix, now: clockOf(cfg.Now), flights: map[string]*flight{}}
+	d, err := pick(cfg)
+	switch {
+	case err != nil:
+		return nil, err
+	case s.store != nil:
+	case d == nil:
+		if cfg.MaxEntries == 0 {
+			cfg.MaxEntries = DefaultMaxEntries
+		}
+		s.store = newMemory(s.now, cfg.MaxEntries)
+	default:
 		store, err := d.Open(cfg.URL)
 		if err != nil {
 			return nil, fmt.Errorf("CACHE_URL: %w", err)
 		}
 		s.store = store
 		s.closer, _ = store.(io.Closer)
-		return s, nil
 	}
-	return nil, fmt.Errorf("CACHE_DRIVER is %q: use one of %s, or add its driver to Config.Drivers", cfg.Driver, names)
+	return s, nil
 }
 
 func stop(_ context.Context, s *state) error {

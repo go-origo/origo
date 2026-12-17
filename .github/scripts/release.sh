@@ -33,8 +33,8 @@ fi
 
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
-# cache/redis is not here: it requires the cache release that this script tags, so
-# bump and tag it by hand afterwards (see release.yml).
+# cache/redis and cache/database are not here: they require the cache release that this script tags, so
+# bump and tag them by hand afterwards (see release.yml).
 nested=(grpc hash cache broker/redis broker/postgres database/postgres database/migrate cmd/origo)
 export GOWORK=off
 logs=$(mktemp -d)

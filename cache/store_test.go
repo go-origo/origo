@@ -13,7 +13,7 @@ import (
 // expire in.
 func TestMemorySweep(t *testing.T) {
 	now := time.Unix(0, 0)
-	m := newMemory(func() time.Time { return now }, DefaultMaxEntries)
+	m := newMemory(clockOf(func() time.Time { return now }), DefaultMaxEntries)
 	ctx := t.Context()
 	for i := range 1000 {
 		_ = m.Put(ctx, "old"+strconv.Itoa(i), nil, time.Duration(1+i*7919%1000)*time.Millisecond)
@@ -34,7 +34,7 @@ func TestMemorySweep(t *testing.T) {
 // The heap and the map must agree after any mix of writes and removals.
 func TestMemoryIndexes(t *testing.T) {
 	now := time.Unix(0, 0)
-	m := newMemory(func() time.Time { return now }, DefaultMaxEntries)
+	m := newMemory(clockOf(func() time.Time { return now }), DefaultMaxEntries)
 	ctx := t.Context()
 	for i := range 5000 {
 		key := strconv.Itoa(i * 31 % 97)
@@ -74,7 +74,7 @@ func TestDeploy(t *testing.T) {
 		{Config{Driver: Memory, URL: "redis://s3cret"}, true},
 		{Config{Driver: Memory, Drivers: redis}, true},
 		{Config{Driver: "redis", Drivers: redis, URL: "redis://s3cret"}, false},
-		{Config{Driver: Memory, Drivers: redis, Store: newMemory(time.Now, DefaultMaxEntries)}, false},
+		{Config{Driver: Memory, Drivers: redis, Store: newMemory(clockOf(time.Now), DefaultMaxEntries)}, false},
 	} {
 		got := deploy(tc.cfg)
 		if (len(got) > 0) != tc.warn || strings.Contains(strings.Join(got, ""), "s3cret") {
@@ -85,7 +85,7 @@ func TestDeploy(t *testing.T) {
 
 func TestMemoryCompareAndSwap(t *testing.T) {
 	now := time.Unix(0, 0)
-	m := newMemory(func() time.Time { return now }, DefaultMaxEntries)
+	m := newMemory(clockOf(func() time.Time { return now }), DefaultMaxEntries)
 	for i, step := range []struct {
 		old, value string // an empty old means a missing key
 		want       bool
@@ -110,7 +110,7 @@ func TestMemoryCompareAndSwap(t *testing.T) {
 }
 
 func BenchmarkMemory(b *testing.B) {
-	m := newMemory(time.Now, DefaultMaxEntries)
+	m := newMemory(clockOf(time.Now), DefaultMaxEntries)
 	ctx := b.Context()
 	keys := make([]string, 10_000)
 	for i := range keys {
@@ -135,7 +135,7 @@ func BenchmarkMemory(b *testing.B) {
 // never holds more than its limit.
 func TestMemoryLimit(t *testing.T) {
 	now := time.Unix(0, 0)
-	m := newMemory(func() time.Time { return now }, 3)
+	m := newMemory(clockOf(func() time.Time { return now }), 3)
 	ctx := t.Context()
 	_, _ = m.CompareAndSwap(ctx, "limit", nil, []byte("1"), time.Minute)
 	_ = m.Put(ctx, "soon", []byte("1"), time.Minute)
@@ -180,11 +180,35 @@ func TestMemoryLimit(t *testing.T) {
 
 // A counter that Put started is not dropped either.
 func TestMemoryLimitKeepsIncrementedValues(t *testing.T) {
-	m := newMemory(time.Now, 1)
+	m := newMemory(clockOf(time.Now), 1)
 	ctx := t.Context()
 	_ = m.Put(ctx, "n", []byte("1"), time.Hour)
 	_, _ = m.Increment(ctx, "n", 1, time.Hour)
 	if err := m.Put(ctx, "other", nil, time.Hour); !errors.Is(err, ErrFull) {
 		t.Fatalf("Put = %v, want ErrFull", err)
+	}
+}
+
+func TestValidate(t *testing.T) {
+	opened := false
+	open := func(string) (Store, error) { opened = true; return nil, nil }
+	for _, tc := range []struct {
+		cfg  Config
+		want string
+	}{
+		{Config{Driver: Memory}, ""},
+		{Config{Driver: Memory, MaxEntries: -1}, "CACHE_MAX_ENTRIES"},
+		{Config{Driver: "redis"}, "Config.Drivers"},
+		{Config{Driver: "redis", Drivers: []Driver{{Name: "redis", Open: open}}}, "CACHE_URL is not set"},
+		{Config{Driver: "redis", Drivers: []Driver{{Name: "redis", Open: open}}, URL: "redis://x"}, ""},
+		{Config{Driver: "bogus", Store: newMemory(clockOf(time.Now), 1)}, ""},
+	} {
+		err := validate(tc.cfg)
+		if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("validate(%+v) = %v, want %q", tc.cfg, err, tc.want)
+		}
+	}
+	if opened {
+		t.Error("validate opened a driver")
 	}
 }

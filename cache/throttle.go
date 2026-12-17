@@ -156,7 +156,7 @@ func Hit(ctx context.Context, name, key string, limits ...Limit) error {
 		} else if err := channel.UnmarshalJSON(old, &buckets); err != nil {
 			return fmt.Errorf("cache: decode the count of %q: %w", name, err)
 		}
-		now := s.now().UnixNano()
+		now := s.now(ctx).UnixNano()
 		buckets, wait := take(buckets, limits, now)
 		if wait > 0 {
 			return tooMany(wait)
