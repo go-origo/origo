@@ -61,7 +61,7 @@ var ErrFull = errors.New("cache: the memory store is full: raise CACHE_MAX_ENTRI
 // dropped, or filling the store would lift them: with nothing else left to drop,
 // a new key fails with ErrFull.
 type memory struct {
-	now   func() time.Time
+	now   func(context.Context) time.Time
 	limit int
 
 	mu      sync.Mutex
@@ -87,7 +87,7 @@ type entry struct {
 // expired entries would never shrink.
 const sweepPerWrite = 4
 
-func newMemory(now func() time.Time, limit int) *memory {
+func newMemory(now func(context.Context) time.Time, limit int) *memory {
 	return &memory{now: now, limit: limit, entries: map[string]*entry{}}
 }
 
@@ -149,25 +149,25 @@ func (m *memory) remove(e *entry) {
 	delete(m.entries, e.key)
 }
 
-func (m *memory) Get(_ context.Context, key string) ([]byte, bool, error) {
+func (m *memory) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if e := m.live(key, m.now()); e != nil {
+	if e := m.live(key, m.now(ctx)); e != nil {
 		return e.value, true, nil
 	}
 	return nil, false, nil
 }
 
-func (m *memory) Put(_ context.Context, key string, value []byte, ttl time.Duration) error {
+func (m *memory) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.set(key, value, m.now(), ttl, puts)
+	return m.set(key, value, m.now(ctx), ttl, puts)
 }
 
-func (m *memory) CompareAndSwap(_ context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
+func (m *memory) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
+	now := m.now(ctx)
 	e := m.live(key, now)
 	if (e == nil) != (old == nil) || (e != nil && !bytes.Equal(e.value, old)) {
 		return false, nil
@@ -178,10 +178,10 @@ func (m *memory) CompareAndSwap(_ context.Context, key string, old, value []byte
 	return true, nil
 }
 
-func (m *memory) Increment(_ context.Context, key string, by int64, ttl time.Duration) (int64, error) {
+func (m *memory) Increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
+	now := m.now(ctx)
 	e := m.live(key, now)
 	if e == nil {
 		if err := m.set(key, strconv.AppendInt(nil, by, 10), now, ttl, kept); err != nil {
@@ -212,10 +212,10 @@ func (m *memory) Forget(_ context.Context, key string) error {
 	return nil
 }
 
-func (m *memory) ForgetIf(_ context.Context, key string, value []byte) (bool, error) {
+func (m *memory) ForgetIf(ctx context.Context, key string, value []byte) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	e := m.live(key, m.now())
+	e := m.live(key, m.now(ctx))
 	if e == nil || !bytes.Equal(e.value, value) {
 		return false, nil
 	}

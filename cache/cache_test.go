@@ -397,6 +397,52 @@ func TestConfiguration(t *testing.T) {
 	}
 }
 
+// Without Config.Now, expiry and limits follow the app's clock.
+func TestAppClock(t *testing.T) {
+	c := newClock()
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	var f func(ctx context.Context)
+	_, err := origo.New(origo.Options[core.App]{
+		Configure: func(cfg *origo.Config, _ *origo.Env) { cfg.Clock = c.Now },
+		Routes: func(app *core.App) {
+			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				f(ctx)
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(body func(ctx context.Context)) {
+		f = body
+		if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	limit := cache.Limit{Max: 1, Per: time.Hour}
+	call(func(ctx context.Context) {
+		if err := cache.Put(ctx, "k", 1, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		if err := cache.Hit(ctx, "l", "k", limit); err != nil {
+			t.Fatal(err)
+		}
+		if err := cache.Hit(ctx, "l", "k", limit); err == nil {
+			t.Error("second Hit passed")
+		}
+	})
+	c.travel(time.Hour)
+	call(func(ctx context.Context) {
+		if _, ok, _ := cache.Get[int](ctx, "k"); ok {
+			t.Error("value outlived the app clock")
+		}
+		if err := cache.Hit(ctx, "l", "k", limit); err != nil {
+			t.Errorf("Hit after the app clock moved an hour = %v", err)
+		}
+	})
+}
+
 func TestMemoryContract(t *testing.T) {
 	cachetest.Run(t, func(*testing.T) cache.Store { return cache.NewMemory(time.Now) })
 }

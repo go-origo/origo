@@ -1,2 +1,4 @@
 github.com/go-origo/origo v0.3.0 h1:qdMwqRrnNREU+zZFqCAGc4BQcWc3JNXOCUEWZP+ydbg=
 github.com/go-origo/origo v0.3.0/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97 h1:dLkasRfiulZDmwlCt+z39PHrzbtp+bmfBlxZkF+09O4=
+github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
