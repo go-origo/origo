@@ -214,6 +214,8 @@ func flagValues(cmd string, f *flag.Flag, prefix, value string) completion {
 		choices = scaffold.ResourceParts
 	case f.Name == "channels" && cmd == "make:resource":
 		choices = scaffold.ResourceChannels
+	case f.Name == "channels" && cmd == "make:test":
+		choices = scaffold.TestChannels
 	case prefix != "":
 		// Paths after "--flag=" are the program's to complete: the shells
 		// complete only whole words.
@@ -247,10 +249,18 @@ func positional(dir, cmd, cur string) completion {
 	switch cmd {
 	case "new", "make:module":
 		return completion{directive: directiveDirs}
-	case "make:command", "make:event", "make:middleware", "make:job":
+	case "make:command", "make:event", "make:middleware", "make:job", "make:test":
 		return completion{directive: directiveNoSpace, candidates: packageDirs(dir, cur)}
 	case "diff":
 		return completion{directive: directiveFiles + " json"}
+	case "add":
+		var c []candidate
+		for _, f := range scaffold.Features {
+			if strings.HasPrefix(f, cur) {
+				c = append(c, candidate{value: f})
+			}
+		}
+		return completion{directive: directiveSpace, candidates: c}
 	case "check", "model:show", "event:list":
 		return completion{directive: directiveDirs, candidates: []candidate{{"./...", "every package of the module"}}}
 	}

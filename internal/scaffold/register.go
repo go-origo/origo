@@ -28,6 +28,8 @@ const (
 	MigrationsAll
 	// BootstrapModels is the literal assigned to <cfg>.Models, in the bootstrap package.
 	BootstrapModels
+	// ConfigOrigo is the origo.Config{...} literal, in the config package.
+	ConfigOrigo
 )
 
 func (a Anchor) String() string {
@@ -38,6 +40,8 @@ func (a Anchor) String() string {
 		return "var All"
 	case BootstrapModels:
 		return "the c.Models = []db.Model{...} assignment"
+	case ConfigOrigo:
+		return "an origo.Config{...} literal"
 	}
 	return "unknown anchor"
 }
@@ -176,6 +180,13 @@ func anchorNodes(f *ast.File, anchor Anchor) (int, token.Pos) {
 				}
 			}
 		}
+	case ConfigOrigo:
+		ast.Inspect(f, func(node ast.Node) bool {
+			if lit := configLit(node); lit != nil {
+				n, rbrace = n+1, lit.Rbrace
+			}
+			return true
+		})
 	case BootstrapModels:
 		ast.Inspect(f, func(node ast.Node) bool {
 			as, ok := node.(*ast.AssignStmt)
@@ -193,6 +204,22 @@ func anchorNodes(f *ast.File, anchor Anchor) (int, token.Pos) {
 		})
 	}
 	return n, rbrace
+}
+
+// configLit returns node when it is an origo.Config{...} literal.
+func configLit(node ast.Node) *ast.CompositeLit {
+	lit, ok := node.(*ast.CompositeLit)
+	if !ok {
+		return nil
+	}
+	sel, ok := lit.Type.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Config" {
+		return nil
+	}
+	if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "origo" {
+		return nil
+	}
+	return lit
 }
 
 // insert adds regs to src, the file name: each entry before the closing brace

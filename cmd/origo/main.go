@@ -128,6 +128,9 @@ Commands of origo itself:
   make:job       write a scheduled command and its test (--schedule)
   make:module    write a package that registers an origo module
   make:resource  write a model and its CRUD commands with their test
+  make:test      write a parity test for an existing command (--channels)
+  add            add channels or features to an app: http, cli, mcp, ws, cron,
+                 db, grpc, hash, cache (see "origo add -h")
   model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
@@ -160,13 +163,15 @@ var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []s
 	"make:job":      func(_ context.Context, dir, _ string, args []string, e env) int { return makeJobCmd(dir, args, e) },
 	"make:resource": func(_ context.Context, dir, _ string, args []string, e env) int { return makeResourceCmd(dir, args, e) },
 	"make:module":   func(_ context.Context, dir, _ string, args []string, e env) int { return makeModuleCmd(dir, args, e) },
+	"make:test":     func(_ context.Context, dir, _ string, args []string, e env) int { return makeTestCmd(dir, args, e) },
+	"add":           func(_ context.Context, dir, _ string, args []string, e env) int { return addCmd(dir, args, e) },
 	"model:show": func(ctx context.Context, dir, _ string, args []string, e env) int {
 		return modelShowCmd(ctx, dir, args, e)
 	},
 }
 
 // generators are the make: commands, for suggestions.
-var generators = []string{"make:command", "make:event", "make:job", "make:middleware", "make:migration", "make:model", "make:module", "make:resource"}
+var generators = []string{"make:command", "make:event", "make:job", "make:middleware", "make:migration", "make:model", "make:module", "make:resource", "make:test"}
 
 func suggestGenerator(cmd string) string {
 	best, dist := "", 4
