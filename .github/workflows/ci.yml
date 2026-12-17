@@ -60,6 +60,7 @@ jobs:
             hash/go.sum
             cache/go.sum
             cache/redis/go.sum
+            broker/redis/go.sum
             examples/go.sum
             database/postgres/go.sum
             database/migrate/go.sum
