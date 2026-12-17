@@ -249,3 +249,104 @@ func TestMakeCommandRegister(t *testing.T) {
 		t.Fatalf("routes.go: %v\n%s", err, b)
 	}
 }
+
+func TestMakeTest(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runOrigo(t, "-C", dir, "make:command", "todos.Complete"); code != 0 {
+		t.Fatalf("make:command: exit %d %s", code, errOut)
+	}
+	if err := os.Remove(filepath.Join(dir, "todos", "complete_test.go")); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runOrigo(t, "-C", dir, "make:test", "--dry-run", "--channels=cli", "todos.Complete")
+	if code != 0 || out != "create todos/complete_test.go\n" {
+		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "todos", "complete_test.go")); err == nil {
+		t.Fatal("--dry-run wrote files")
+	}
+	code, out, errOut = runOrigo(t, "-C", dir, "make:test", "--channels=cli", "todos.Complete")
+	if code != 0 || !strings.Contains(out, "go test ./todos -run TestComplete") {
+		t.Fatalf("make:test: exit %d:\n%s%s", code, out, errOut)
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "todos", "complete_test.go"))
+	if err != nil || !strings.Contains(string(body), `a.CLI("todos complete")`) || strings.Contains(string(body), "web.Config") {
+		t.Fatalf("complete_test.go: %v\n%s", err, body)
+	}
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"make:test", "todos.Complete"}, 1, "already declares TestComplete"},
+		{[]string{"make:test", "todos.Missing"}, 1, "declares no func Missing"},
+		{[]string{"make:test", "--channels=ws", "todos.Complete"}, 1, `unknown "ws"`},
+		{[]string{"make:test"}, 2, "usage: origo make:test"},
+	} {
+		code, _, errOut := runOrigo(t, append([]string{"-C", dir}, c.args...)...)
+		if code != c.code || !strings.Contains(errOut, c.want) {
+			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
+		}
+	}
+}
+
+func TestAdd(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	if code, _, errOut := runOrigo(t, "-C", parent, "new", "--with=cli", "--module=example.com/demo", "--replace", root, "demo"); code != 0 {
+		t.Fatalf("new: exit %d %s", code, errOut)
+	}
+	dir := filepath.Join(parent, "demo")
+	cfg := filepath.Join(dir, "config", "origo.go")
+	before, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out, errOut := runOrigo(t, "-C", dir, "add", "--dry-run", "ws")
+	if code != 0 || !strings.Contains(out, "update config/origo.go\n") || !strings.Contains(out, "WS: &ws.Config{}") || !strings.Contains(out, "HTTP: &web.Config{") {
+		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	}
+	if b, _ := os.ReadFile(cfg); string(b) != string(before) {
+		t.Fatal("--dry-run edited config/origo.go")
+	}
+	code, out, errOut = runOrigo(t, "-C", dir, "add", "ws", "db")
+	if code != 0 || !strings.Contains(out, "create database/migrations/migrations.go\n") || !strings.Contains(out, "migrate.Commands[App]") {
+		t.Fatalf("add: exit %d:\n%s%s", code, out, errOut)
+	}
+	if b, _ := os.ReadFile(cfg); !strings.Contains(string(b), `"github.com/go-origo/origo/ws"`) {
+		t.Fatalf("config/origo.go:\n%s", b)
+	}
+	after, _ := os.ReadFile(cfg)
+	code, out, errOut = runOrigo(t, "-C", dir, "add", "ws", "db")
+	if code != 0 || strings.Contains(out, "update ") || !strings.Contains(out, "ws: already in config/origo.go.") {
+		t.Fatalf("again: exit %d:\n%s%s", code, out, errOut)
+	}
+	if b, _ := os.ReadFile(cfg); string(b) != string(after) {
+		t.Fatal("running add again changed config/origo.go")
+	}
+	for _, c := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{[]string{"add"}, 2, "usage: origo add"},
+		{[]string{"add", "smtp"}, 1, `unknown feature "smtp"`},
+	} {
+		code, _, errOut := runOrigo(t, append([]string{"-C", dir}, c.args...)...)
+		if code != c.code || !strings.Contains(errOut, c.want) {
+			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(parent, "go.mod"), []byte("module example.com/plain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := runOrigo(t, "-C", parent, "add", "http"); code != 1 || !strings.Contains(errOut, "laid out by origo new") {
+		t.Errorf("outside an app: exit %d %s", code, errOut)
+	}
+}

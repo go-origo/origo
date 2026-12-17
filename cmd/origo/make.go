@@ -338,3 +338,70 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	}
 	return writePlan(e, "make:resource", p, m.Root, *dryRun, *register)
 }
+
+const makeTestUsage = `usage: origo make:test [flags] <package>.<Name>
+
+make:test writes a parity test for a command or stream command the package
+already declares (todos.Complete writes todos/complete_test.go): it binds the
+command to the channels --channels selects, which origotest drives besides
+Call, and fails if one answers differently. It never overwrites a file, nor
+reuses a name the package declares.
+
+Flags:
+`
+
+func makeTestCmd(dir string, args []string, e env) int {
+	return makeRefCmd(dir, args, e, "make:test", makeTestUsage, func(set *flag.FlagSet) func(scaffold.Module, string) (*scaffold.Plan, error) {
+		channels := set.String("channels", strings.Join(scaffold.TestChannels, ","), "the channels the test binds it to besides Call, some of "+strings.Join(scaffold.TestChannels, ","))
+		return func(m scaffold.Module, ref string) (*scaffold.Plan, error) {
+			ch := split(*channels)
+			if ch == nil {
+				ch = []string{}
+			}
+			return scaffold.NewTest(m, scaffold.MakeTest{Ref: ref, Channels: ch})
+		}
+	})
+}
+
+var addUsage = `usage: origo add [flags] <feature>...
+
+add adds features to an app laid out by origo new: a channel (http, cli, mcp,
+ws, cron, grpc) becomes a field of origo.Config in config/origo.go, with its
+import; db writes database/migrations; hash and cache are modules a command
+uses by importing them. It then prints what is left, such as the go get of a
+module or the code to paste in bootstrap. A feature the app already has is
+skipped, so running it twice changes nothing; it never overwrites a file.
+
+Features: ` + strings.Join(scaffold.Features, ", ") + `
+
+Flags:
+`
+
+func addCmd(dir string, args []string, e env) int {
+	set := flag.NewFlagSet("origo add", flag.ContinueOnError)
+	set.SetOutput(e.stderr)
+	dryRun := set.Bool("dry-run", false, "list the files and changes without writing them")
+	set.Usage = func() {
+		writeUsage(e.stderr, addUsage, set)
+	}
+	if probed(set, e) {
+		return 0
+	}
+	rest, code := parseFlags(set, args)
+	if code >= 0 {
+		return code
+	}
+	if len(rest) == 0 {
+		set.Usage()
+		return 2
+	}
+	m, err := scaffold.FindModule(dir)
+	if err != nil {
+		return failMake(e, "add", err)
+	}
+	plan, err := scaffold.NewAdd(m, rest)
+	if err != nil {
+		return failMake(e, "add", err)
+	}
+	return writePlan(e, "add", plan, m.Root, *dryRun, true)
+}
