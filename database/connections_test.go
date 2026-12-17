@@ -1,0 +1,106 @@
+package db_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+)
+
+// twoConns is an app whose default connection records in def and whose
+// "analytics" connection, configured from the environment, in other.
+func twoConns(t *testing.T) (h *harness, def, other *recorder) {
+	t.Helper()
+	def, other = &recorder{}, &recorder{}
+	h = &harness{t: t, rec: def}
+	second := fakeDriver(other)
+	second.Name, second.Schemes = "fake2", []string{"fake2"}
+	app, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(map[string]string{
+			"DATABASE_URL":           "fake://h/main",
+			"DATABASE_CONNECTIONS":   "analytics",
+			"DATABASE_ANALYTICS_URL": "fake2://user:hunter2@h2/stats",
+		}),
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[db.Config](cfg).Drivers = []db.Driver{fakeDriver(def), second}
+		},
+		Routes: func(a *core.App) {
+			h.cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				h.err = h.body(ctx)
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app = app
+	t.Cleanup(func() { _ = app.Close(context.Background()) })
+	return h, def, other
+}
+
+func TestNamedConnections(t *testing.T) {
+	h, def, other := twoConns(t)
+	err := h.run(func(ctx context.Context) error {
+		stats := db.Connection(ctx, "analytics")
+		if _, err := db.Exec(stats, "SELECT 1"); err != nil {
+			return err
+		}
+		if _, err := db.Exec(db.Connection(ctx, "nope"), "SELECT 1"); !errors.Is(err, db.ErrUnknownConnection) {
+			t.Errorf("unknown connection: %v", err)
+		}
+		return db.Transaction(ctx, func(tx context.Context) error {
+			if _, err := db.Exec(tx, "INSERT main"); err != nil {
+				return err
+			}
+			// Another connection runs outside the default transaction, and
+			// its own transaction commits on its own.
+			if _, err := db.Exec(db.Connection(tx, "analytics"), "INSERT pool"); err != nil {
+				return err
+			}
+			return db.Transaction(db.Connection(tx, "analytics"), func(tx2 context.Context) error {
+				_, err := db.Exec(tx2, "INSERT stats")
+				return err
+			})
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := def.statements(), []string{"BEGIN", "INSERT main", "COMMIT"}; !slices.Equal(got, want) {
+		t.Errorf("default = %q, want %q", got, want)
+	}
+	if got, want := other.statements(), []string{"SELECT 1", "INSERT pool", "BEGIN", "INSERT stats", "COMMIT"}; !slices.Equal(got, want) {
+		t.Errorf("analytics = %q, want %q", got, want)
+	}
+}
+
+func TestNamedConnectionValidation(t *testing.T) {
+	for name, conns := range map[string]map[string]string{
+		"bad name":   {"Bad-Name": "fake://h/d"},
+		"empty URL":  {"stats": ""},
+		"bad scheme": {"stats": "nope://h/d"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := origo.New(origo.Options[core.App]{
+				Env: origo.NewEnv(nil),
+				Configure: func(cfg *origo.Config, _ *origo.Env) {
+					c := origo.Section[db.Config](cfg)
+					c.Drivers = []db.Driver{fakeDriver(&recorder{})}
+					c.Connections = conns
+				},
+			})
+			if err == nil {
+				t.Fatal("New succeeded")
+			}
+			if strings.Contains(err.Error(), "fake://") {
+				t.Errorf("error quotes the URL: %v", err)
+			}
+		})
+	}
+}

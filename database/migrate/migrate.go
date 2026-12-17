@@ -74,6 +74,36 @@ type Options struct {
 	// LockTimeout bounds the wait for the migration lock other runners
 	// hold (default 1 minute).
 	LockTimeout time.Duration
+	// OnFailure receives each failure of Up, Fresh and Seed, and so of the
+	// commands, before it is returned, to forward it to an error tracker or
+	// metrics. Nil reports nothing beyond the returned error.
+	OnFailure func(ctx context.Context, f Failure)
+}
+
+// Failure describes a failed Up, Fresh or Seed for Options.OnFailure.
+type Failure struct {
+	// Op is "migrate", "migrate:fresh" or "db:seed".
+	Op string
+	// Name is the migration or seeder that failed, or "" when the failure
+	// came before or outside any of them, such as the lock.
+	Name string
+	// Target names the database as scheme://host/path, without credentials.
+	Target string
+	// Applied are the migrations applied before the failure, which stay.
+	Applied []Applied
+	// Err is the error returned. Errors of package db never quote values or
+	// URLs; those of Run functions are the app's own.
+	Err error
+}
+
+// report calls OnFailure for a failed op, with a context that outlives a
+// cancellation, which may be the failure.
+func (o Options) report(ctx context.Context, op, name string, applied []Applied, err error) {
+	if err == nil || o.OnFailure == nil {
+		return
+	}
+	target, _ := plan.Target(ctx)
+	o.OnFailure(context.WithoutCancel(ctx), Failure{Op: op, Name: name, Target: target, Applied: applied, Err: err})
 }
 
 // table is the Goose version table, in the schema of the search path.
@@ -252,16 +282,23 @@ type Applied struct {
 // ones stay applied. A pending migration older than an applied one fails
 // before any work.
 func Up(ctx context.Context, o Options) ([]Applied, error) {
+	out, failed, err := up(ctx, o)
+	o.report(ctx, "migrate", failed, out, err)
+	return out, err
+}
+
+// up is Up, also returning the name of the migration that failed.
+func up(ctx context.Context, o Options) ([]Applied, string, error) {
 	ms, err := o.check()
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(ms) == 0 {
-		return nil, nil
+		return nil, "", nil
 	}
 	p, err := provider(ctx, o, ms)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer p.Close()
 	results, err := p.Up(ctx)
@@ -282,11 +319,11 @@ func Up(ctx context.Context, o Options) ([]Applied, error) {
 	if err != nil {
 		if partial != nil && partial.Failed != nil {
 			v := partial.Failed.Source.Version
-			return out, fmt.Errorf("migration %s failed: %w", names[v], partial.Err)
+			return out, names[v], fmt.Errorf("migration %s failed: %w", names[v], partial.Err)
 		}
-		return out, err
+		return out, "", err
 	}
-	return out, nil
+	return out, "", nil
 }
 
 // State is the state of one version.
@@ -372,24 +409,32 @@ func readApplied(ctx context.Context, pool *sql.DB, applied map[int64]*time.Time
 // Seed runs the seeders named, or all of them, in their declared order in
 // one transaction: a failure leaves none of their writes.
 func Seed(ctx context.Context, o Options, names ...string) ([]string, error) {
+	done, failed, err := seed(ctx, o, names)
+	o.report(ctx, "db:seed", failed, nil, err)
+	return done, err
+}
+
+// seed is Seed, also returning the name of the seeder that failed.
+func seed(ctx context.Context, o Options, names []string) (done []string, failed string, err error) {
 	if _, err := o.check(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	run := o.Seeders
 	if len(names) > 0 {
 		want := map[string]bool{}
 		for _, n := range names {
 			if !slices.ContainsFunc(o.Seeders, func(s Seeder) bool { return s.Name == n }) {
-				return nil, fmt.Errorf("unknown seeder %q", n)
+				return nil, "", fmt.Errorf("unknown seeder %q", n)
 			}
 			want[n] = true
 		}
 		run = slices.DeleteFunc(slices.Clone(run), func(s Seeder) bool { return !want[s.Name] })
 	}
-	done := make([]string, 0, len(run))
-	err := db.Transaction(ctx, func(ctx context.Context) error {
+	done = make([]string, 0, len(run))
+	err = db.Transaction(ctx, func(ctx context.Context) error {
 		for _, s := range run {
 			if err := s.Run(ctx); err != nil {
+				failed = s.Name
 				return fmt.Errorf("seeder %s failed: %w", s.Name, err)
 			}
 			done = append(done, s.Name)
@@ -397,32 +442,38 @@ func Seed(ctx context.Context, o Options, names ...string) ([]string, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, failed, err
 	}
-	return done, nil
+	return done, "", nil
 }
 
 // Fresh drops Options.FreshSchema with everything in it, recreates it and
 // applies every migration. It refuses an environment not listed in
 // Options.Disposable, and an empty or "production" one in any case.
 func Fresh(ctx context.Context, o Options) ([]Applied, error) {
+	out, failed, err := fresh(ctx, o)
+	o.report(ctx, "migrate:fresh", failed, out, err)
+	return out, err
+}
+
+func fresh(ctx context.Context, o Options) ([]Applied, string, error) {
 	if _, err := o.check(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := o.disposable(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	schema, _ := quote(o.FreshSchema)
 	if err := freshHoldsEverything(ctx, o.FreshSchema, schema); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if _, err := db.Exec(db.Outside(ctx), "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if _, err := db.Exec(db.Outside(ctx), "CREATE SCHEMA "+schema); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return Up(ctx, o)
+	return up(ctx, o)
 }
 
 // freshHoldsEverything refuses migrate:fresh unless FreshSchema is the

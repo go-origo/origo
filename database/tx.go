@@ -112,7 +112,7 @@ func errBorrowed() error {
 // never when this frame or an enclosing one rolls back. A ctx of another
 // app fails, as its statements would.
 func (f *frame) Defer(ctx context.Context, fn func(context.Context) error) error {
-	if st, err := module.From(ctx); err != nil || st != f.st {
+	if st, err := module.From(ctx); err != nil || st != f.st.app {
 		return plan.Fail(ErrTransactionEnded, "", "", "the transaction belongs to another app")
 	}
 	f.root.mu.Lock()

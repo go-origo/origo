@@ -23,6 +23,7 @@ func (k *kind) Unwrap() error { return k.wrap }
 // Error categories. Match them with errors.Is.
 var (
 	ErrNotConfigured     error = &kind{msg: "database not configured"}
+	ErrUnknownConnection error = &kind{msg: "unknown connection"}
 	ErrClosed            error = &kind{msg: "database closed"}
 	ErrInvalidModel      error = &kind{msg: "invalid model"}
 	ErrUnknownColumn     error = &kind{msg: "unknown column"}
