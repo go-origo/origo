@@ -9,6 +9,7 @@ import "github.com/go-origo/origo/database/internal/plan"
 // commands declare the failures their clients may see.
 var (
 	ErrNotConfigured     = plan.ErrNotConfigured
+	ErrUnknownConnection = plan.ErrUnknownConnection
 	ErrClosed            = plan.ErrClosed
 	ErrInvalidModel      = plan.ErrInvalidModel
 	ErrUnknownColumn     = plan.ErrUnknownColumn

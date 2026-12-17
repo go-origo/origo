@@ -38,7 +38,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -75,11 +77,18 @@ type Model = plan.Model
 
 // Config configures the database module of one app. Its environment variables,
 // relative to the module prefix DATABASE_ (after Options.EnvPrefix), are URL,
-// MAX_CONNECTIONS, MAX_IDLE_CONNECTIONS, MAX_LIFETIME and MAX_IDLE_TIME.
+// MAX_CONNECTIONS, MAX_IDLE_CONNECTIONS, MAX_LIFETIME, MAX_IDLE_TIME,
+// CONNECTIONS and <NAME>_URL for each name CONNECTIONS lists.
 type Config struct {
 	// URL selects the database and, by its scheme, the driver. Empty keeps the
-	// module dormant unless Drivers is set, which fails.
+	// default connection dormant; Drivers without a URL or Connections fails.
 	URL string
+	// Connections are named databases besides the default one, name to URL,
+	// that Connection selects. They share Drivers and the pool limits, each
+	// with a pool of its own. A name is lower case letters, digits and _,
+	// starting with a letter, at most 32 bytes. DATABASE_CONNECTIONS=a,b
+	// adds a and b with the URLs of DATABASE_A_URL and DATABASE_B_URL.
+	Connections map[string]string
 	// Drivers are the drivers the URL may use.
 	Drivers []Driver
 	// MaxConnections bounds open connections. Default 10.
@@ -123,30 +132,39 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.MaxIdleConnections = env.Int("MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
 		c.MaxLifetime = env.Duration("MAX_LIFETIME", c.MaxLifetime)
 		c.MaxIdleTime = env.Duration("MAX_IDLE_TIME", c.MaxIdleTime)
+		for _, name := range env.List("CONNECTIONS") {
+			if c.Connections == nil {
+				c.Connections = map[string]string{}
+			}
+			// An invalid name fails in validate.
+			c.Connections[name] = env.Require(strings.ToUpper(name) + "_URL")
+		}
 	},
 	Validate: validate,
 	Start:    start,
 	Deploy:   deploy,
 	Describe: func(st *state) string {
-		if st.pool == nil {
-			return "not configured"
-		}
 		// target has no credentials or options.
-		return st.driver.Name + ", " + st.target
-	},
-	Stop: func(_ context.Context, st *state) error {
-		if st.pool == nil {
-			return nil
+		out := "not configured"
+		if st.pool != nil {
+			out = st.driver.Name + ", " + st.target
 		}
-		st.closed.Store(true)
-		// ponytail: sql.DB.Close takes no context; it waits for in-use
-		// connections to be returned, so Close after work has drained.
-		return st.pool.Close()
+		for _, name := range slices.Sorted(maps.Keys(st.named)) {
+			n := st.named[name]
+			out += "; " + name + ": " + n.driver.Name + ", " + n.target
+		}
+		return out
 	},
+	Stop: func(_ context.Context, st *state) error { return st.close() },
 })
 
-// state is the module state of one app.
+// state is the module state of one app, which is its default connection, or
+// of one of its named connections.
 type state struct {
+	// app is the default connection, which holds the named ones; it is the
+	// state itself for the default connection.
+	app    *state
+	named  map[string]*state
 	pool   *sql.DB // nil when dormant
 	conn   driver.Connector
 	driver Driver
@@ -157,6 +175,21 @@ type state struct {
 	closed  atomic.Bool
 	// target names the database without credentials or options.
 	target string
+}
+
+// close closes the pools of the app's connections.
+func (st *state) close() error {
+	var errs []error
+	for _, s := range append([]*state{st}, slices.Collect(maps.Values(st.named))...) {
+		if s.pool == nil {
+			continue
+		}
+		s.closed.Store(true)
+		// ponytail: sql.DB.Close takes no context; it waits for in-use
+		// connections to be returned, so Close after work has drained.
+		errs = append(errs, s.pool.Close())
+	}
+	return errors.Join(errs...)
 }
 
 // redact returns scheme://host/path of rawURL, without user, password,
@@ -205,14 +238,31 @@ func validate(cfg Config) error {
 	switch {
 	case cfg.emptyURL && cfg.URL == "":
 		errs = append(errs, errors.New("the URL variable is set but empty"))
-	case cfg.URL == "" && len(cfg.Drivers) > 0:
+	case cfg.URL == "" && len(cfg.Drivers) > 0 && len(cfg.Connections) == 0:
 		errs = append(errs, errors.New("a driver is configured without a URL"))
 	case cfg.URL != "":
 		if _, err := pick(cfg.URL, cfg.Drivers); err != nil {
 			errs = append(errs, err)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		switch u := cfg.Connections[name]; {
+		case !validName(name):
+			errs = append(errs, fmt.Errorf("connection name %s must be lower case letters, digits and _, starting with a letter, at most 32 bytes", plan.Quote(name)))
+		case u == "":
+			errs = append(errs, fmt.Errorf("connection %s has no URL", name))
+		default:
+			if _, err := pick(u, cfg.Drivers); err != nil {
+				errs = append(errs, fmt.Errorf("connection %s: %w", name, err))
+			}
+		}
+	}
 	return errors.Join(errs...)
+}
+
+func validName(name string) bool {
+	return name != "" && len(name) <= 32 && name[0] >= 'a' && name[0] <= 'z' &&
+		strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
 }
 
 // start opens the pool of a configuration validate accepted; it checks again,
@@ -222,25 +272,63 @@ func start(cfg Config) (*state, error) {
 		return nil, err
 	}
 	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now}
-	if cfg.URL == "" {
-		return st, nil
-	}
-	drv, err := pick(cfg.URL, cfg.Drivers)
-	if err != nil {
+	st.app = st
+	if err := st.open(cfg, cfg.URL); err != nil {
 		return nil, err
 	}
-	conn, err := drv.Connect(cfg.URL)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		n := &state{app: st, report: st.report, maxPage: st.maxPage, now: st.now}
+		if err := n.open(cfg, cfg.Connections[name]); err != nil {
+			_ = st.close()
+			return nil, fmt.Errorf("connection %s: %w", name, err)
+		}
+		if st.named == nil {
+			st.named = map[string]*state{}
+		}
+		st.named[name] = n
+	}
+	return st, nil
+}
+
+// open opens the pool of rawURL, which connects lazily, and leaves st
+// dormant when rawURL is empty.
+func (st *state) open(cfg Config, rawURL string) error {
+	if rawURL == "" {
+		return nil
+	}
+	drv, err := pick(rawURL, cfg.Drivers)
+	if err != nil {
+		return err
+	}
+	conn, err := drv.Connect(rawURL)
 	if err != nil {
 		// The driver error can quote the URL, so it is dropped.
-		return nil, fmt.Errorf("invalid URL for driver %s", drv.Name)
+		return fmt.Errorf("invalid URL for driver %s", drv.Name)
 	}
-	st.driver, st.conn, st.target = *drv, conn, redact(cfg.URL)
+	st.driver, st.conn, st.target = *drv, conn, redact(rawURL)
 	st.pool = sql.OpenDB(conn)
 	st.pool.SetMaxOpenConns(cfg.MaxConnections)
 	st.pool.SetMaxIdleConns(cfg.MaxIdleConnections)
 	st.pool.SetConnMaxLifetime(cfg.MaxLifetime)
 	st.pool.SetConnMaxIdleTime(cfg.MaxIdleTime)
-	return st, nil
+	return nil
+}
+
+// connKey selects a named connection in a context.
+type connKey struct{}
+
+// Connection returns ctx with its statements, table and model queries,
+// transactions, migrations and Ping directed to the named connection of
+// Config.Connections; "" selects the default one. An unknown name fails
+// each of them with ErrUnknownConnection.
+//
+// A context carries at most one transaction. Inside a transaction of
+// another connection, statements run on the pool of the named one and
+// Transaction starts a transaction there, independent of the first: each
+// commits or rolls back on its own. AfterCommit and event dispatch wait for
+// the transaction of the context, the innermost one.
+func Connection(ctx context.Context, name string) context.Context {
+	return context.WithValue(ctx, connKey{}, name)
 }
 
 // pick returns the one driver accepting the scheme of url.
@@ -278,9 +366,15 @@ func resolve(ctx context.Context) (*state, *frame, error) {
 	if ctx == nil {
 		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "nil context")
 	}
-	st, err := module.From(ctx)
+	app, err := module.From(ctx)
 	if err != nil {
 		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "ctx is not from a command of an origo app")
+	}
+	st := app
+	if name, _ := ctx.Value(connKey{}).(string); name != "" {
+		if st = app.named[name]; st == nil {
+			return nil, nil, plan.Fail(ErrUnknownConnection, "", name, "add it to Config.Connections")
+		}
 	}
 	if st.pool == nil {
 		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "set Config.Drivers and DATABASE_URL")
@@ -289,11 +383,15 @@ func resolve(ctx context.Context) (*state, *frame, error) {
 		return nil, nil, plan.Fail(ErrClosed, "", "", "")
 	}
 	f, _ := commit.From(ctx).(*frame)
-	if f != nil && f.st != st {
+	if f != nil && f.st.app != app {
 		return nil, nil, plan.Fail(ErrTransactionEnded, "", "", "the transaction belongs to another app")
 	}
+	if f != nil && f.st != st {
+		// The transaction is another connection's: run on this one's pool.
+		f = nil
+	}
 	if b, _ := ctx.Value(poolKey{}).(*boundPool); b != nil {
-		if b.st != st {
+		if b.st.app != app {
 			return nil, nil, plan.Fail(ErrTransactionEnded, "", "", "the pool belongs to another app")
 		}
 		if b.ended.Load() {
@@ -316,7 +414,7 @@ type boundPool struct {
 // wait for, and running the work now would dispatch early. A ctx of another
 // app fails as in frame.Defer.
 func (b *boundPool) Defer(ctx context.Context, _ func(context.Context) error) error {
-	if st, err := module.From(ctx); err != nil || st != b.st {
+	if st, err := module.From(ctx); err != nil || st != b.st.app {
 		return plan.Fail(ErrTransactionEnded, "", "", "the pool belongs to another app")
 	}
 	if b.ended.Load() {
@@ -327,7 +425,7 @@ func (b *boundPool) Defer(ctx context.Context, _ func(context.Context) error) er
 
 // poolFor returns the pool statements of ctx use outside a transaction.
 func (st *state) poolFor(ctx context.Context) *sql.DB {
-	if b, _ := ctx.Value(poolKey{}).(*boundPool); b != nil {
+	if b, _ := ctx.Value(poolKey{}).(*boundPool); b != nil && b.st == st {
 		return b.pool
 	}
 	return st.pool
@@ -472,18 +570,31 @@ func Ping(ctx context.Context) error {
 // deploy reports a PostgreSQL URL that turns TLS off or leaves it optional.
 // It names the setting, never the URL, which holds the password.
 func deploy(c Config) []string {
-	u, err := url.Parse(c.URL)
-	if err != nil || c.URL == "" {
-		return nil
+	var out []string
+	if w := sslWarning("DATABASE_URL", c.URL); w != "" {
+		out = append(out, w)
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Connections)) {
+		if w := sslWarning("DATABASE_"+strings.ToUpper(name)+"_URL", c.Connections[name]); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+func sslWarning(variable, rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || rawURL == "" {
+		return ""
 	}
 	if u.Scheme != "postgres" && u.Scheme != "postgresql" {
-		return nil
+		return ""
 	}
 	switch mode := u.Query().Get("sslmode"); mode {
 	case "":
-		return []string{"DATABASE_URL sets no sslmode, which defaults to prefer: connections may go unencrypted; add sslmode=require, verify-ca or verify-full"}
+		return variable + " sets no sslmode, which defaults to prefer: connections may go unencrypted; add sslmode=require, verify-ca or verify-full"
 	case "disable", "allow", "prefer":
-		return []string{"DATABASE_URL has sslmode=" + mode + ": connections may go unencrypted; use require, verify-ca or verify-full"}
+		return variable + " has sslmode=" + mode + ": connections may go unencrypted; use require, verify-ca or verify-full"
 	}
-	return nil
+	return ""
 }
