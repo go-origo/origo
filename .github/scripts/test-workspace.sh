@@ -16,7 +16,7 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_REDIS_URL:-}" ]; then
 	exit 1
 fi
 
-GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/broker/redis" "$PWD/examples" \
+GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/broker/redis" "$PWD/broker/postgres" "$PWD/examples" \
 	"$PWD/database/postgres" "$PWD/database/migrate" "$PWD/database/internal/pgparse" "$PWD/cmd/origo"
 # database/postgres and database/migrate build only here until a root
 # release ships the database packages they import. database/internal/pgparse
@@ -26,8 +26,8 @@ GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cac
 # (fsnotify) builds only here too, until a root release ships the internal
 # packages it imports.
 export GOWORK="$workspace/go.work"
-workspace_modules=(database/postgres database/migrate database/internal/pgparse cmd/origo cache/redis broker/redis)
-go vet ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/... ./cache/redis/... ./broker/redis/...
+workspace_modules=(database/postgres database/migrate database/internal/pgparse cmd/origo cache/redis broker/redis broker/postgres)
+go vet ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/... ./cache/redis/... ./broker/redis/... ./broker/postgres/...
 GOOS=windows go vet ./cmd/origo/...
 
 # These modules have third-party dependencies, as grpc and hash do: lint them and check them for vulnerabilities here too. CI
@@ -54,7 +54,7 @@ for module in "${workspace_modules[@]}"; do
 	fi
 done
 
-go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./broker/redis/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./broker/redis/... ./broker/postgres/... ./examples/... ./database/postgres/... ./database/migrate/... ./database/internal/pgparse/... ./cmd/origo/...
 
 # examples/blogapp reads DATABASE_URL like any app; give it the test DSN
 # here only, since an empty DATABASE_URL fails startup closed.

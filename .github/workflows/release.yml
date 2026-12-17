@@ -4,10 +4,10 @@ name: Release
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
-#   2. In grpc/, hash/, cache/, broker/redis/, database/postgres/, database/migrate/ and cmd/origo/ run
+#   2. In grpc/, hash/, cache/, broker/redis/, broker/postgres/, database/postgres/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
-#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, broker/redis/vX.Y.Z, database/postgres/vX.Y.Z,
+#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
 #      database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit. cache/redis also requires cache, so it comes after, by hand:
 #      go get both at vX.Y.Z, merge, tag cache/redis/vX.Y.Z. The verify job below rejects a nested tag whose go.mod
@@ -23,6 +23,7 @@ on:
       - "cache/v*"
       - "cache/redis/v*"
       - "broker/redis/v*"
+      - "broker/postgres/v*"
       - "database/postgres/v*"
       - "database/migrate/v*"
       - "cmd/origo/v*"
@@ -35,8 +36,8 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     services:
-      # Disposable database for the database/postgres and database/migrate
-      # integration tests, which fail instead of skipping in CI without it.
+      # Disposable database for the database/postgres, database/migrate and
+      # broker/postgres integration tests, which fail instead of skipping in CI without it.
       postgres:
         image: postgres:16-alpine
         env:
