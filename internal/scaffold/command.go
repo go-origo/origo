@@ -24,6 +24,8 @@ type Command struct {
 	// NewPackage marks the command as the first file of its package, which
 	// then carries the package comment.
 	NewPackage bool
+	// Stream marks a stream command, bound with Stream instead of Command.
+	Stream bool
 
 	// Bindings, empty when the command is not bound to the channel.
 	HTTP, CLI, MCP, WS, GRPC string
@@ -41,7 +43,11 @@ func (c Command) Bind(recv string) string {
 			fmt.Fprintf(&b, ".%s(%s)", x.method, strconv.Quote(x.address))
 		}
 	}
-	fmt.Fprintf(&b, ".\n\t\tDoc(core.Doc{Summary: %s}).\n\t\tCommand(%s.%s)", strconv.Quote(sentence(c.Summary)), c.Package, c.Func)
+	method := "Command"
+	if c.Stream {
+		method = "Stream"
+	}
+	fmt.Fprintf(&b, ".\n\t\tDoc(core.Doc{Summary: %s}).\n\t\t%s(%s.%s)", strconv.Quote(sentence(c.Summary)), method, c.Package, c.Func)
 	return b.String()
 }
 
@@ -59,7 +65,7 @@ func (c Command) registration() Registration {
 // TestBind is the registration in the generated test, which serves only the
 // channels origotest drives: Call, HTTP, CLI and MCP.
 func (c Command) TestBind(recv string) string {
-	test := Command{Package: c.Package, Func: c.Func, Summary: c.Summary, HTTP: c.HTTP, CLI: c.CLI, MCP: c.MCP}
+	test := Command{Package: c.Package, Func: c.Func, Summary: c.Summary, Stream: c.Stream, HTTP: c.HTTP, CLI: c.CLI, MCP: c.MCP}
 	return test.Bind(recv)
 }
 

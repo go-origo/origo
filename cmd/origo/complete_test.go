@@ -59,6 +59,8 @@ func TestComplete(t *testing.T) {
 		{[]string{"make:resource", "--channels", "w"}, []string{"ws"}, ":nospace"},
 		{[]string{"make:model", "--migration-dir", ""}, nil, ":dirs"},
 		{[]string{"make:job", "--sch"}, []string{"--schedule"}, ":space"},
+		{[]string{"make:test", "--channels", "c"}, []string{"cli"}, ":nospace"},
+		{[]string{"add", "c"}, []string{"cli", "cron", "cache"}, ":space"},
 		{[]string{"make:command", ""}, []string{"app/", "todos."}, ":nospace"},
 		{[]string{"make:command", "app/"}, []string{"app/users."}, ":nospace"},
 		{[]string{"make:command", "todos.Do"}, nil, ":nospace"},
