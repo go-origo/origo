@@ -98,7 +98,7 @@ func TestInstances(t *testing.T) {
 	inB.want(t, `{"text":"hi"}`)
 	inOther.none(t)
 
-	if err := a.Publish(t.Context(), "t", make([]byte, 8000)); !errors.Is(err, postgres.ErrPayloadTooLarge) {
+	if err := a.Publish(t.Context(), "t", []byte(strings.Repeat("x", 8000))); !errors.Is(err, postgres.ErrPayloadTooLarge) {
 		t.Fatal(err)
 	}
 	// The largest payload PostgreSQL accepts.
