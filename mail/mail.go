@@ -77,6 +77,10 @@ type Driver struct {
 	// deploy:check report a bad MAIL_URL before any Start. Its error must never
 	// quote url. Nil only requires a non-empty url.
 	Validate func(url string) error
+	// Deploy returns deploy:check warnings for a valid url, such as a
+	// clear-text endpoint; each follows the mailer's label ("MAIL_DRIVER: ").
+	// Its warnings must never quote url. Nil warns about nothing.
+	Deploy func(url string) []string
 }
 
 // MailerConfig configures one named mailer in Config.Mailers.
@@ -498,6 +502,12 @@ func deploy(cfg Config) []string {
 		case SMTP:
 			if w := smtpDeployWarning(label, rawURL); w != "" {
 				warns = append(warns, w)
+			}
+		default:
+			if d, ok := findDriver(driver, cfg.Drivers); ok && d.Deploy != nil {
+				for _, w := range d.Deploy(rawURL) {
+					warns = append(warns, label+": "+w)
+				}
 			}
 		}
 	}

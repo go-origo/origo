@@ -316,6 +316,20 @@ func TestModuleInspectionAndStop(t *testing.T) {
 			t.Errorf("deploy: %d %s", code, out)
 		}
 	}
+	var out2, errOut2 bytes.Buffer
+	_, code = origo.Builtin(origo.Options[core.App]{
+		Env: origo.NewEnv(map[string]string{"MAIL_MAILERS": "api", "MAIL_API_DRIVER": "probe", "MAIL_API_URL": "probe://supersecret"}),
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[mail.Config](cfg).Drivers = []mail.Driver{{
+				Name:   "probe",
+				Open:   func(string) (mail.Transport, error) { return mailtest.New(), nil },
+				Deploy: func(string) []string { return []string{"probe endpoint is clear text"} },
+			}}
+		},
+	}, []string{"deploy:check"}, &out2, &errOut2)
+	if out := out2.String() + errOut2.String(); code != 0 || !strings.Contains(out, "MAIL_API_DRIVER: probe endpoint is clear text") || strings.Contains(out, "supersecret") {
+		t.Errorf("driver deploy hook: %d %s", code, out)
+	}
 	code, out = builtin(map[string]string{"MAIL_DRIVER": "smtp", "MAIL_URL": "smtp://user:supersecret@smtp.example.com:25", "MAIL_MAILERS": "secondary", "MAIL_SECONDARY_DRIVER": "log"}, "about")
 	if code != 0 || !strings.Contains(out, "smtp.example.com") || !strings.Contains(out, "secondary") || strings.Contains(out, "supersecret") {
 		t.Errorf("about: %d %s", code, out)
@@ -445,5 +459,23 @@ func TestFailoverProviderErrors(t *testing.T) {
 				t.Fatalf("err %v, secondary calls %d", err, calls)
 			}
 		})
+	}
+}
+
+func TestFailoverStopsOnIdempotencyConflict(t *testing.T) {
+	calls := 0
+	var sendErr error
+	err := run(t, func(c *mail.Config) {
+		c.Driver = mail.Failover
+		c.Failover = []string{"primary", "secondary"}
+		c.Mailers = map[string]mail.MailerConfig{
+			"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
+				return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: mail.ErrIdempotencyConflict}
+			})},
+			"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
+		}
+	}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) })
+	if err != nil || !errors.Is(sendErr, mail.ErrIdempotencyConflict) || calls != 0 {
+		t.Fatalf("err %v, send %v, secondary calls %d", err, sendErr, calls)
 	}
 }

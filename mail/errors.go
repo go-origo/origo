@@ -28,8 +28,15 @@ var (
 	// throttles the send or a sending quota is exhausted. Retry later.
 	ErrRateLimited = errors.New("mail: provider rate limit exceeded")
 	// ErrRejected is returned, along with ErrDelivery, when a provider refuses
-	// the message itself, such as an unverified sender domain or recipient.
+	// the message itself, such as an unverified sender domain or recipient, or
+	// when a provider driver finds the message outside the provider's limits
+	// before sending it. A failover mailer still tries its next mailer.
 	ErrRejected = errors.New("mail: provider rejected the message")
+	// ErrIdempotencyConflict is returned, along with ErrDelivery, when a
+	// provider refuses a send because its idempotency key belongs to a send
+	// still in progress (retry later) or to a different message. A failover
+	// mailer never tries another mailer with it: the first send may deliver.
+	ErrIdempotencyConflict = errors.New("mail: idempotency key conflict")
 )
 
 // Error wraps a mail failure with its category without quoting credentials,
