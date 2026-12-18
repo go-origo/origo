@@ -184,7 +184,9 @@ db %q and %q:
 		}
 	},
 
-then add DATABASE_URL=postgres://localhost:5432/<app> to .env.example.`,
+then add DATABASE_URL=postgres://localhost:5432/<app> to .env.example. For SQLite
+instead, require github.com/go-origo/origo/database/sqlite, use sqlite.Driver,
+set DATABASE_URL=sqlite:///<path>/<app>.db and FreshSchema: "main" in migrate.Options.`,
 		"github.com/go-origo/origo/database/migrate", "github.com/go-origo/origo/database/postgres",
 		"github.com/go-origo/origo/database", m.Path+"/database/migrations"))
 	return nil
