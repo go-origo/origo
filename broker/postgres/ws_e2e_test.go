@@ -32,10 +32,10 @@ var wsUpdated = core.KeyedEvent[wsNote]("note.updated")
 var wsAlert = core.Event[wsNote]("team.alert")
 var wsAudit = core.Event[wsNote]("internal.audit")
 
-func wsApp(t *testing.T, url, ch string) *core.App {
+func wsApp(t *testing.T, url, ch string) (*core.App, *httptest.Server) {
 	t.Helper()
 	b := open(t, url, ch)
-	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: b, HTTP: &web.Config{}, WS: &ws.Config{}}, Routes: func(a *core.App) {
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: b, HTTP: &web.Config{}, WS: &ws.Config{IdleTimeout: ws.NoTimeout}}, Routes: func(a *core.App) {
 		a.Resolver("auth", func(_ context.Context, in struct {
 			Token string `ws:"header=X-Token"`
 		}) (string, core.NoErrors) {
@@ -63,7 +63,13 @@ func wsApp(t *testing.T, url, ch string) *core.App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return app
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(h)
+	t.Cleanup(s.Close)
+	return app, s
 }
 
 type wsClient struct {
@@ -71,14 +77,8 @@ type wsClient struct {
 	reader *bufio.Reader
 }
 
-func wsDial(t *testing.T, app *core.App, token string) *wsClient {
+func wsDial(t *testing.T, s *httptest.Server, token string) *wsClient {
 	t.Helper()
-	h, err := web.Handler(app)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s := httptest.NewServer(h)
-	t.Cleanup(s.Close)
 	c, err := net.Dial("tcp", s.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +97,7 @@ func wsDial(t *testing.T, app *core.App, token string) *wsClient {
 	if resp.StatusCode != 101 {
 		t.Fatalf("handshake: %v", resp.Status)
 	}
+	_ = c.SetDeadline(time.Time{})
 	return &wsClient{c, br}
 }
 func (c *wsClient) send(t *testing.T, op byte, p []byte) {
@@ -213,8 +214,10 @@ func wsContext(t *testing.T, a *core.App) context.Context {
 func TestTwoInstanceWebSocketE2E(t *testing.T) {
 	url, _ := dsn(t)
 	ch := channel()
-	a, b, c := wsApp(t, url, ch), wsApp(t, url, ch), wsApp(t, url, ch+"_other")
-	alice, bob, admin := wsDial(t, a, "alice"), wsDial(t, a, "bob"), wsDial(t, a, "admin")
+	_, srvA := wsApp(t, url, ch)
+	b, _ := wsApp(t, url, ch)
+	c, _ := wsApp(t, url, ch+"_other")
+	alice, bob, admin := wsDial(t, srvA, "alice"), wsDial(t, srvA, "bob"), wsDial(t, srvA, "admin")
 	alice.sub(t, "note.updated", "7", "")
 	bob.sub(t, "note.updated", "8", "")
 	admin.sub(t, "team.alert", "", "")
@@ -255,8 +258,9 @@ func TestTwoInstanceWebSocketE2E(t *testing.T) {
 func TestTwoInstanceWebSocketReconnect(t *testing.T) {
 	url, appName := dsn(t)
 	ch := channel()
-	a, b := wsApp(t, url, ch), wsApp(t, url, ch)
-	alice, admin := wsDial(t, a, "alice"), wsDial(t, a, "admin")
+	_, srvA := wsApp(t, url, ch)
+	b, _ := wsApp(t, url, ch)
+	alice, admin := wsDial(t, srvA, "alice"), wsDial(t, srvA, "admin")
 	alice.sub(t, "note.updated", "7", "")
 	admin.sub(t, "team.alert", "", "")
 	ctx := wsContext(t, b)
