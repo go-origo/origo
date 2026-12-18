@@ -34,7 +34,7 @@ fi
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
 # cache/redis and cache/database are not here: they require the cache release that this script tags, so
-# bump and tag them by hand afterwards (see release.yml).
+# bump and tag them by hand afterwards (see release.yml). So are mail/ses and drive/s3, after mail and drive.
 nested=(grpc hash cache mail drive broker/redis broker/postgres database/postgres database/migrate cmd/origo)
 export GOWORK=off
 logs=$(mktemp -d)
