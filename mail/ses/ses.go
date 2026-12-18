@@ -1,0 +1,355 @@
+// Package ses is the Amazon SES driver of origo/mail, built on AWS SDK for Go
+// v2 (SES API v2). It sends the raw MIME message the mail module builds, so
+// attachments, inline parts and custom headers arrive exactly as the smtp
+// driver would send them, with Bcc recipients only in the envelope.
+//
+// Register the driver in bootstrap and select it with MAIL_DRIVER=ses:
+//
+//	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
+//
+//	MAIL_DRIVER=ses
+//	MAIL_URL=ses://default?region=eu-west-1&configuration_set=transactional
+//
+// The URL host is "default" or empty, and every query parameter is optional:
+// region (otherwise AWS_REGION or the shared config profile), configuration_set
+// (the SES configuration set for event publishing), and endpoint (an
+// http(s)://host[:port] base endpoint, such as a VPC endpoint or a local SES
+// emulator). Credentials always come from the standard AWS chain: environment
+// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), shared
+// profiles (AWS_PROFILE), web identity, ECS or EC2 instance roles. Named
+// mailers use MAIL_<NAME>_DRIVER=ses and MAIL_<NAME>_URL. Errors never quote
+// the URL.
+//
+// Message.Metadata entries become SES message tags (name and value), and each
+// of Message.Tags becomes a tag whose value is "true": both are limited to
+// ASCII letters, digits, "_" and "-", at most 256 bytes.
+//
+// Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
+// mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps the
+// SDK error, so errors.AsType[*types.MessageRejected] works. The SDK's retryer
+// retries throttling and transient errors within ctx.
+//
+// For a custom client (AssumeRole, a custom HTTP client, or tests), pass it to
+// NewTransport and set the result as mail.Config.Transport or
+// MailerConfig.Transport. It is a separate module so AWS SDK v2 stays out of
+// apps that do not use it.
+package ses
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2"
+	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
+	"github.com/aws/smithy-go"
+
+	"github.com/go-origo/origo/mail"
+)
+
+// Name is the MAIL_DRIVER value that selects the driver.
+const Name = "ses"
+
+const (
+	maxTagLen  = 256
+	maxMessage = 300
+)
+
+// Driver connects origo/mail to Amazon SES. Register it in mail.Config.Drivers.
+var Driver = mail.Driver{Name: Name, Open: open, Validate: validateURL}
+
+// API is the subset of *sesv2.Client the Transport uses.
+type API interface {
+	SendEmail(ctx context.Context, params *sesv2.SendEmailInput, optFns ...func(*sesv2.Options)) (*sesv2.SendEmailOutput, error)
+}
+
+// Option configures NewTransport.
+type Option func(*Transport)
+
+// WithConfigurationSet sends every message with the named SES configuration set.
+func WithConfigurationSet(name string) Option {
+	return func(t *Transport) { t.configurationSet = name }
+}
+
+// Transport is a mail.Transport that delivers through SES SendEmail with raw
+// MIME content.
+type Transport struct {
+	client           API
+	configurationSet string
+}
+
+var _ mail.Transport = (*Transport)(nil)
+
+// NewTransport returns a Transport sending through client, typically a
+// *sesv2.Client built by the app.
+func NewTransport(client API, opts ...Option) (*Transport, error) {
+	if client == nil {
+		return nil, errors.New("ses: client must not be nil")
+	}
+	t := &Transport{client: client}
+	for _, opt := range opts {
+		opt(t)
+	}
+	if t.configurationSet != "" && !validName(t.configurationSet, 64) {
+		return nil, errors.New("ses: configuration set name must be 1-64 ASCII letters, digits, _ or -")
+	}
+	return t, nil
+}
+
+type options struct {
+	region           string
+	configurationSet string
+	endpoint         string
+}
+
+var queryParams = []string{"region", "configuration_set", "endpoint"}
+
+// parseURL never quotes rawURL or a query value: a mistyped URL may hold a secret.
+func parseURL(rawURL string) (options, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || !strings.EqualFold(u.Scheme, Name) || u.Opaque != "" {
+		return options{}, errors.New("ses: invalid URL: use ses://default?region=REGION")
+	}
+	if u.User != nil {
+		return options{}, errors.New("ses: URL must not carry credentials: use the AWS credential chain (AWS_ACCESS_KEY_ID, AWS_PROFILE, IAM roles)")
+	}
+	if h := u.Host; h != "" && h != "default" {
+		return options{}, errors.New(`ses: URL host must be "default"`)
+	}
+	if (u.Path != "" && u.Path != "/") || u.Fragment != "" {
+		return options{}, errors.New("ses: URL takes no path or fragment: use ses://default?region=REGION")
+	}
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return options{}, errors.New("ses: invalid query string")
+	}
+	var o options
+	for k, vals := range q {
+		if !slices.Contains(queryParams, k) {
+			return options{}, fmt.Errorf("ses: unknown query parameter (supported: %s)", strings.Join(queryParams, ", "))
+		}
+		if len(vals) > 1 {
+			return options{}, fmt.Errorf("ses: duplicate query parameter %q", k)
+		}
+		v := vals[0]
+		switch k {
+		case "region":
+			if !validRegion(v) {
+				return options{}, errors.New("ses: invalid region")
+			}
+			o.region = v
+		case "configuration_set":
+			if !validName(v, 64) {
+				return options{}, errors.New("ses: configuration_set must be 1-64 ASCII letters, digits, _ or -")
+			}
+			o.configurationSet = v
+		case "endpoint":
+			ep, err := url.Parse(v)
+			if err != nil || (ep.Scheme != "http" && ep.Scheme != "https") || ep.Hostname() == "" || ep.User != nil || ep.RawQuery != "" || ep.Fragment != "" {
+				return options{}, errors.New("ses: invalid endpoint: use http://host[:port] or https://host[:port]")
+			}
+			o.endpoint = v
+		}
+	}
+	return o, nil
+}
+
+func validRegion(s string) bool {
+	if s == "" || len(s) > 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validName(s string, maxLen int) bool {
+	if s == "" || len(s) > maxLen {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateURL(rawURL string) error {
+	_, err := parseURL(rawURL)
+	return err
+}
+
+func open(rawURL string) (mail.Transport, error) {
+	o, err := parseURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	var load []func(*awsconfig.LoadOptions) error
+	if o.region != "" {
+		load = append(load, awsconfig.WithRegion(o.region))
+	}
+	// Loading reads the environment and shared config files; credentials are
+	// resolved lazily, on the first send.
+	cfg, err := awsconfig.LoadDefaultConfig(context.Background(), load...)
+	if err != nil {
+		return nil, errors.New("ses: failed to load the AWS configuration (check AWS_PROFILE and the shared config files)")
+	}
+	if cfg.Region == "" {
+		return nil, errors.New("ses: region is required: set ?region=... in the URL or AWS_REGION")
+	}
+	client := sesv2.NewFromConfig(cfg, func(opts *sesv2.Options) {
+		if o.endpoint != "" {
+			opts.BaseEndpoint = aws.String(o.endpoint)
+		}
+	})
+	var topts []Option
+	if o.configurationSet != "" {
+		topts = append(topts, WithConfigurationSet(o.configurationSet))
+	}
+	return NewTransport(client, topts...)
+}
+
+func invalid(detail string) error {
+	return &mail.Error{Kind: mail.ErrInvalidMessage, Mailer: Name, Op: "send", Detail: detail}
+}
+
+func emails(addrs []mail.Address) []string {
+	if len(addrs) == 0 {
+		return nil
+	}
+	out := make([]string, len(addrs))
+	for i, a := range addrs {
+		out[i] = a.Email
+	}
+	return out
+}
+
+func tags(msg mail.Message) ([]types.MessageTag, error) {
+	var out []types.MessageTag
+	for _, k := range slices.Sorted(maps.Keys(msg.Metadata)) {
+		if !validName(k, maxTagLen) || !validName(msg.Metadata[k], maxTagLen) {
+			return nil, invalid("metadata keys and values must be 1-256 ASCII letters, digits, _ or -")
+		}
+		out = append(out, types.MessageTag{Name: aws.String(k), Value: aws.String(msg.Metadata[k])})
+	}
+	for _, t := range msg.Tags {
+		if !validName(t, maxTagLen) {
+			return nil, invalid("tags must be 1-256 ASCII letters, digits, _ or -")
+		}
+		if _, dup := msg.Metadata[t]; dup || slices.ContainsFunc(out, func(x types.MessageTag) bool { return *x.Name == t }) {
+			continue
+		}
+		out = append(out, types.MessageTag{Name: aws.String(t), Value: aws.String("true")})
+	}
+	return out, nil
+}
+
+// Send delivers msg with one SendEmail call carrying the raw MIME message.
+func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	tg, err := tags(msg)
+	if err != nil {
+		return err
+	}
+	raw, err := mail.EncodeMIME(ctx, msg)
+	if err != nil {
+		return err
+	}
+	in := &sesv2.SendEmailInput{
+		// The envelope sender; the From header stays the one in raw.
+		FromEmailAddress: aws.String(msg.From.Email),
+		Destination: &types.Destination{
+			ToAddresses:  emails(msg.To),
+			CcAddresses:  emails(msg.Cc),
+			BccAddresses: emails(msg.Bcc),
+		},
+		Content:   &types.EmailContent{Raw: &types.RawMessage{Data: raw}},
+		EmailTags: tg,
+	}
+	if t.configurationSet != "" {
+		in.ConfigurationSetName = aws.String(t.configurationSet)
+	}
+	if _, err := t.client.SendEmail(ctx, in); err != nil {
+		return deliveryError(err)
+	}
+	return nil
+}
+
+var (
+	unauthorizedCodes = []string{
+		"AccessDenied", "AccessDeniedException", "UnrecognizedClientException", "InvalidClientTokenId",
+		"InvalidSignatureException", "SignatureDoesNotMatch", "IncompleteSignature", "MissingAuthenticationToken",
+		"ExpiredToken", "ExpiredTokenException", "NotAuthorized",
+	}
+	rateLimitedCodes = []string{
+		"TooManyRequestsException", "ThrottlingException", "Throttling",
+		"ThrottledException", "RequestLimitExceeded",
+	}
+)
+
+func deliveryError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES request canceled", Err: err}
+	}
+	apiErr, ok := errors.AsType[smithy.APIError](err)
+	if !ok {
+		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES request failed", Err: err}
+	}
+	code := apiErr.ErrorCode()
+	if !validName(code, 128) {
+		code = "unknown"
+	}
+	status := 0
+	if re, ok := errors.AsType[*awshttp.ResponseError](err); ok {
+		status = re.HTTPStatusCode()
+	}
+	var kind error
+	var detail string
+	switch {
+	case slices.Contains(unauthorizedCodes, code) || status == http.StatusUnauthorized || status == http.StatusForbidden:
+		kind, detail = mail.ErrUnauthorized, "SES rejected the AWS credentials ("+code+")"
+	case slices.Contains(rateLimitedCodes, code) || status == http.StatusTooManyRequests:
+		kind, detail = mail.ErrRateLimited, "SES rate limit exceeded ("+code+")"
+	case apiErr.ErrorFault() == smithy.FaultClient || (status >= 400 && status < 500):
+		kind, detail = mail.ErrRejected, "SES rejected the message ("+code+")"
+		if m := sanitize(apiErr.ErrorMessage()); m != "" {
+			detail += ": " + m
+		}
+	default:
+		detail = "SES error (" + code + ")"
+	}
+	if kind == nil {
+		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: err}
+	}
+	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: errors.Join(kind, err)}
+}
+
+func sanitize(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if len(s) > maxMessage {
+		s = strings.ToValidUTF8(s[:maxMessage], "") + "..."
+	}
+	return s
+}
