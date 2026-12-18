@@ -12,14 +12,12 @@
 //	if s := d.Stats(); s.Selects != 2 { ... }
 //
 // Isolate wraps Options.Configure: after the app's own Configure, it points
-// the database URL at a new schema through its search_path, creates the
-// schema and drops it with everything in it when the test ends. Migrations
-// run in that schema track their versions there too. Every connection of
-// the app gets the search_path, so every channel sees the same isolated
-// data; a rollback fixture would only cover calls given its transaction.
+// each database URL at its own schema through its search_path, creates the
+// schemas and drops them with everything in them when the test ends. Migrations
+// run in a schema track their versions there too.
 //
 // The URL comes from the app's configuration, usually DATABASE_URL; with
-// none the test is skipped. Use a disposable database.
+// none of the default or named URLs the test is skipped. Use a disposable database.
 package dbtest
 
 import (
@@ -28,8 +26,11 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
+	"maps"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,8 @@ import (
 type DB struct {
 	// Schema is the name of the schema of the test.
 	Schema string
+	// Schemas maps named connections to their disposable schemas.
+	Schemas map[string]string
 
 	t     testing.TB
 	mu    sync.Mutex
@@ -121,49 +124,65 @@ func coreOf[S any](s *S) *core.Core[S] {
 func (d *DB) configure(c *db.Config) {
 	t := d.t
 	t.Helper()
-	if c.URL == "" {
+	if c.URL == "" && len(c.Connections) == 0 {
 		t.Skip("dbtest: no database URL configured")
 	}
-	base, err := url.Parse(c.URL)
-	if err != nil || base.Scheme == "" {
-		t.Fatal("dbtest: the database URL is not a URL")
-	}
-	var drv *db.Driver
-	for i := range c.Drivers {
-		for _, s := range c.Drivers[i].Schemes {
-			if s == base.Scheme && c.Drivers[i].Connect != nil {
-				drv = &c.Drivers[i]
+	isolate := func(raw, schema string) string {
+		base, err := url.Parse(raw)
+		if err != nil || base.Scheme == "" {
+			t.Fatal("dbtest: the database URL is not a URL")
+		}
+		var drv *db.Driver
+		for i := range c.Drivers {
+			for _, scheme := range c.Drivers[i].Schemes {
+				if scheme == base.Scheme && c.Drivers[i].Connect != nil {
+					drv = &c.Drivers[i]
+				}
 			}
 		}
-	}
-	if drv == nil {
-		t.Fatalf("dbtest: no driver accepts the scheme %q", base.Scheme)
-	}
-	admin, err := drv.Connect(c.URL)
-	if err != nil {
-		t.Fatal("dbtest: invalid database URL")
-	}
-	exec := func(stmt string) error {
-		pool := sql.OpenDB(admin)
-		defer pool.Close()
-		_, err := pool.ExecContext(context.Background(), stmt)
-		return err
-	}
-	if err := exec(`CREATE SCHEMA "` + d.Schema + `"`); err != nil {
-		t.Fatalf("dbtest: create schema: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := exec(`DROP SCHEMA IF EXISTS "` + d.Schema + `" CASCADE`); err != nil {
-			t.Errorf("dbtest: drop schema %s: %v", d.Schema, err)
+		if drv == nil {
+			t.Fatalf("dbtest: no driver accepts the scheme %q", base.Scheme)
 		}
-	})
-	q := base.Query()
-	q.Set("search_path", d.Schema)
-	base.RawQuery = q.Encode()
-	c.URL = base.String()
+		admin, err := drv.Connect(raw)
+		if err != nil {
+			t.Fatal("dbtest: invalid database URL")
+		}
+		exec := func(stmt string) error {
+			pool := sql.OpenDB(admin)
+			defer pool.Close()
+			_, err := pool.ExecContext(context.Background(), stmt)
+			return err
+		}
+		if err := exec(`CREATE SCHEMA "` + schema + `"`); err != nil {
+			t.Fatalf("dbtest: create schema: %v", err)
+		}
+		t.Cleanup(func() {
+			if err := exec(`DROP SCHEMA IF EXISTS "` + schema + `" CASCADE`); err != nil {
+				t.Errorf("dbtest: drop schema %s: %v", schema, err)
+			}
+		})
+		q := base.Query()
+		q.Set("search_path", schema)
+		base.RawQuery = q.Encode()
+		return base.String()
+	}
+	if c.URL != "" {
+		c.URL = isolate(c.URL, d.Schema)
+	}
+	c.Connections = maps.Clone(c.Connections)
+	d.Schemas = make(map[string]string, len(c.Connections))
+	for i, name := range slices.Sorted(maps.Keys(c.Connections)) {
+		schema := fmt.Sprintf("%s_%d", d.Schema, i)
+		d.Schemas[name] = schema
+		c.Connections[name] = isolate(c.Connections[name], schema)
+	}
 	drivers := make([]db.Driver, len(c.Drivers))
 	for i, dr := range c.Drivers {
 		connect := dr.Connect
+		if connect == nil {
+			drivers[i] = dr
+			continue
+		}
 		dr.Connect = func(u string) (driver.Connector, error) {
 			conn, err := connect(u)
 			if err != nil {

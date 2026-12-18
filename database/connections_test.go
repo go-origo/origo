@@ -104,3 +104,61 @@ func TestNamedConnectionValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestNamedPoolValidation(t *testing.T) {
+	zero, one, three, negative := 0, 1, 3, -1
+	for _, tc := range []struct {
+		name      string
+		pools     map[string]db.PoolConfig
+		wantError bool
+	}{
+		{"unknown", map[string]db.PoolConfig{"missing": {}}, true},
+		{"zero max", map[string]db.PoolConfig{"stats": {MaxConnections: &zero}}, true},
+		{"negative idle", map[string]db.PoolConfig{"stats": {MaxIdleConnections: &negative}}, true},
+		{"too many idle", map[string]db.PoolConfig{"stats": {MaxConnections: &one, MaxIdleConnections: &three}}, true},
+		{"clamped inheritance", map[string]db.PoolConfig{"stats": {MaxConnections: &one}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Configure: func(cfg *origo.Config, _ *origo.Env) {
+				c := origo.Section[db.Config](cfg)
+				c.Drivers = []db.Driver{fakeDriver(&recorder{})}
+				c.Connections = map[string]string{"stats": "fake://host/db"}
+				c.ConnectionPools = tc.pools
+			}})
+			if (err != nil) != tc.wantError {
+				t.Fatalf("New: %v", err)
+			}
+			if app != nil {
+				_ = app.Close(context.Background())
+			}
+		})
+	}
+}
+
+func TestNamedPoolEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name, value         string
+		override, wantError bool
+	}{
+		{"valid", "1", false, false}, {"empty inherits default", "", false, false}, {"invalid", "0", false, true}, {"configure overrides", "0", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"DATABASE_CONNECTIONS": "stats", "DATABASE_STATS_URL": "fake://host/db", "DATABASE_STATS_MAX_CONNECTIONS": tc.value, "DATABASE_STATS_MAX_IDLE_CONNECTIONS": "0", "DATABASE_STATS_MAX_LIFETIME": "0s", "DATABASE_STATS_MAX_IDLE_TIME": "1s"}), Configure: func(cfg *origo.Config, _ *origo.Env) {
+				c := origo.Section[db.Config](cfg)
+				c.Drivers = []db.Driver{fakeDriver(&recorder{})}
+				if tc.override {
+					p := c.ConnectionPools["stats"]
+					n := 2
+					p.MaxConnections = &n
+					c.ConnectionPools["stats"] = p
+				}
+			}})
+			if (err != nil) != tc.wantError {
+				t.Fatalf("New: %v", err)
+			}
+			if app != nil {
+				_ = app.Close(context.Background())
+			}
+		})
+	}
+}
