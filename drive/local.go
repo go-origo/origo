@@ -136,6 +136,10 @@ func (l *LocalStore) Put(ctx context.Context, p string, r io.Reader, opts PutOpt
 		cleanup()
 		return err
 	}
+	if err := f.Chmod(filePerm(vis)); err != nil {
+		cleanup()
+		return fail(nil, "", "put", p, "set file permissions", err)
+	}
 	if err := f.Close(); err != nil {
 		_ = root.Remove(tmpName)
 		return fail(nil, "", "put", p, "close file", err)
@@ -201,20 +205,30 @@ func (l *LocalStore) Stat(ctx context.Context, p string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, fail(nil, "", "stat", p, "open storage root", err)
 	}
-	fi, err := root.Stat(p)
+	f, err := root.Open(p)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return FileInfo{}, fail(ErrNotFound, "", "stat", p, "", err)
 		}
 		return FileInfo{}, fail(nil, "", "stat", p, "stat file", err)
 	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return FileInfo{}, fail(nil, "", "stat", p, "stat file", err)
+	}
 	if fi.IsDir() {
 		return FileInfo{}, fail(ErrNotFound, "", "stat", p, "path is a directory", nil)
+	}
+	var sample [512]byte
+	n, readErr := f.Read(sample[:])
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return FileInfo{}, fail(nil, "", "stat", p, "sniff file", readErr)
 	}
 	return FileInfo{
 		Path:        p,
 		Size:        fi.Size(),
-		ContentType: detectMIME(p, nil),
+		ContentType: detectMIME(p, sample[:n]),
 		ModTime:     fi.ModTime().UTC(),
 		Visibility:  visibilityFromMode(fi.Mode()),
 	}, nil
@@ -282,7 +296,7 @@ func (l *LocalStore) List(ctx context.Context, prefix string, recursive bool) ([
 		out = append(out, FileInfo{
 			Path:        p,
 			Size:        fi.Size(),
-			ContentType: detectMIME(p, nil),
+			ContentType: guessMIMEByExt(p),
 			ModTime:     fi.ModTime().UTC(),
 			Visibility:  visibilityFromMode(fi.Mode()),
 		})
