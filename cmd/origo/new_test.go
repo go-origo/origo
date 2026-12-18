@@ -319,6 +319,10 @@ func TestAdd(t *testing.T) {
 	if b, _ := os.ReadFile(cfg); string(b) != string(before) {
 		t.Fatal("--dry-run edited config/origo.go")
 	}
+	code, out, errOut = runOrigo(t, "-C", dir, "add", "--dry-run", "drive")
+	if code != 0 || strings.Contains(out, "create ") || strings.Contains(out, "update ") {
+		t.Fatalf("dry run drive: exit %d:\n%s%s", code, out, errOut)
+	}
 	code, out, errOut = runOrigo(t, "-C", dir, "add", "ws", "db")
 	if code != 0 || !strings.Contains(out, "create database/migrations/migrations.go\n") || !strings.Contains(out, "migrate.Commands[App]") {
 		t.Fatalf("add: exit %d:\n%s%s", code, out, errOut)
