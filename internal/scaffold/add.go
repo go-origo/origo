@@ -15,7 +15,7 @@ import (
 )
 
 // Features are the values of origo add.
-var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "grpc", "hash", "cache"}
+var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "grpc", "hash", "cache", "mail"}
 
 // channelEntry is the field of origo.Config a channel adds in config, as
 // origo new writes it.
@@ -90,7 +90,7 @@ func NewAdd(m Module, features []string) (*Plan, error) {
 				return nil, err
 			}
 			continue
-		case "hash", "cache":
+		case "hash", "cache", "mail":
 			addModule(f, &next, mod)
 			continue
 		}
@@ -190,7 +190,7 @@ then add DATABASE_URL=postgres://localhost:5432/<app> to .env.example.`,
 	return nil
 }
 
-// addModule prints how to use hash or cache: importing the package registers
+// addModule prints how to use hash, cache or mail: importing the package registers
 // the module, so a command that calls it is all the wiring it needs.
 func addModule(f string, next *[]string, mod []byte) {
 	dep := "github.com/go-origo/origo/" + f
@@ -202,6 +202,8 @@ func addModule(f string, next *[]string, mod []byte) {
 		*next = append(*next, `hash: call hash.Make(ctx, password) and hash.Check(ctx, password, hashed) from a command; HASH_* variables configure it.`)
 	case "cache":
 		*next = append(*next, `cache: call cache.Remember, cache.Put or cache.Get on the invocation ctx from a command; CACHE_DRIVER and CACHE_* variables configure it.`)
+	case "mail":
+		*next = append(*next, `mail: call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command; MAIL_DRIVER, MAIL_URL and MAIL_* variables configure it.`)
 	}
 }
 

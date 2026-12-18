@@ -159,3 +159,26 @@ func TestAddAndMakeTestBuild(t *testing.T) {
 	goCmd(t, dir, "vet", "./...")
 	goCmd(t, dir, "test", "-count=1", "./...")
 }
+
+func TestAddMail(t *testing.T) {
+	dir, m := newApp(t, "cli")
+	mod := filepath.Join(dir, "go.mod")
+	for _, tc := range []struct {
+		body    string
+		wantGet bool
+	}{
+		{"module example.com/demo\n\nrequire github.com/go-origo/origo v0.3.0\n", true},
+		{"module example.com/demo\n\nrequire (\n github.com/go-origo/origo v0.3.0\n github.com/go-origo/origo/mail v0.3.0\n)\n", false},
+	} {
+		if err := os.WriteFile(mod, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p, err := NewAdd(m, []string{"mail"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(p.Next, "go get github.com/go-origo/origo/mail@v0.3.0") != tc.wantGet || !strings.Contains(p.Next, "mail.Send(ctx, msg)") {
+			t.Fatalf("next: %s", p.Next)
+		}
+	}
+}
