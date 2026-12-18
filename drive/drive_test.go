@@ -205,3 +205,44 @@ func TestLocalStoreContract(t *testing.T) {
 	})
 	drivetest.Run(t, s)
 }
+
+type truncatedReader struct {
+	data []byte
+	done bool
+}
+
+func (r *truncatedReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.ErrUnexpectedEOF
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, io.ErrUnexpectedEOF
+}
+
+func TestPutStreamRejectsUnexpectedEOF(t *testing.T) {
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	app, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil),
+		Routes: func(a *core.App) {
+			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				err := drive.PutStream(ctx, "cut.txt", &truncatedReader{data: []byte("partial")})
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("got %v, want io.ErrUnexpectedEOF", err)
+				}
+				ok, err := drive.Exists(ctx, "cut.txt")
+				if err != nil || ok {
+					t.Fatalf("truncated file should not be stored: exists=%v err=%v", ok, err)
+				}
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close(t.Context()) })
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+}

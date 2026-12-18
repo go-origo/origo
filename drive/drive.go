@@ -559,8 +559,8 @@ func (st *state) putEntry(ctx context.Context, diskName string, entry diskEntry,
 	src := r
 	if len(po.AllowedTypes) > 0 || po.ContentType == "" {
 		var head [512]byte
-		n, readErr := io.ReadFull(r, head[:])
-		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		n, eof, readErr := readHead(r, head[:])
+		if readErr != nil {
 			return fail(nil, diskName, "put", clean, "read stream", readErr)
 		}
 		sniffed := detectMIME(clean, head[:n])
@@ -570,9 +570,29 @@ func (st *state) putEntry(ctx context.Context, diskName string, entry diskEntry,
 		if po.ContentType == "" {
 			po.ContentType = sniffed
 		}
-		src = io.MultiReader(bytes.NewReader(head[:n]), r)
+		if eof {
+			src = bytes.NewReader(head[:n])
+		} else {
+			src = io.MultiReader(bytes.NewReader(head[:n]), r)
+		}
 	}
 	return entry.store.Put(ctx, clean, src, po)
+}
+
+// readHead reads up to len(buf) bytes from r without conflating a clean short
+// io.EOF with a reader's own io.ErrUnexpectedEOF (such as a truncated HTTP body).
+func readHead(r io.Reader, buf []byte) (n int, eof bool, err error) {
+	for n < len(buf) {
+		m, rerr := r.Read(buf[n:])
+		n += m
+		if rerr == io.EOF {
+			return n, true, nil
+		}
+		if rerr != nil {
+			return n, false, rerr
+		}
+	}
+	return n, false, nil
 }
 
 // PutFile writes r into dir on the default disk under a generated collision-free
