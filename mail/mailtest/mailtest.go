@@ -111,8 +111,8 @@ func (f *Fake) Messages() []Recorded {
 	return out
 }
 
-// Reset clears recorded messages.
-func (f *Fake) Reset() { f.mu.Lock(); defer f.mu.Unlock(); f.messages = nil }
+// Reset clears recorded messages and any pending FailNext error.
+func (f *Fake) Reset() { f.mu.Lock(); defer f.mu.Unlock(); f.messages = nil; f.next = nil }
 
 // FailNext makes the next delivery fail without recording it.
 func (f *Fake) FailNext(err error) { f.mu.Lock(); defer f.mu.Unlock(); f.next = err }
