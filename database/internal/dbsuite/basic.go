@@ -51,6 +51,7 @@ func Run(t *testing.T, tg Target) {
 		"LocksOffsetsAndLike":       testLocksOffsetsAndLike,
 		"ConstraintStates":          testConstraintStates,
 		"SchemaTypes":               testSchemaTypes,
+		"DefaultNowRoundTrip":       testDefaultNowRoundTrip,
 		"NamedConnections":          testNamedConnections,
 	} {
 		t.Run(name, func(t *testing.T) { test(t, tg) })

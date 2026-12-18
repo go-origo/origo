@@ -581,9 +581,12 @@ func typeSQL(c *Column, d db.Dialect) string {
 
 const nowSQL = "CURRENT_TIMESTAMP"
 
-// sqliteNow is the current time in the layout the SQLite driver writes,
-// with milliseconds, so text timestamps compare in time order.
-const sqliteNow = "(strftime('%Y-%m-%d %H:%M:%f+00:00', 'now'))"
+// sqliteNow is the current time, to the millisecond, in the layout the
+// SQLite driver writes (2006-01-02 15:04:05.999999999-07:00): trailing zeros
+// of the fraction, and a bare '.', are dropped. The same instant must be the
+// same text, or a value read back and bound again matches nothing and a
+// cursor over the column never advances.
+const sqliteNow = "(rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.') || '+00:00')"
 
 // sqliteTypes names the declared types of SQLite columns but varchar's.
 // "timestamp" is the one the driver reads back as time.Time.

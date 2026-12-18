@@ -256,7 +256,7 @@ func testNamedConnections(t *testing.T, tg Target) {
 	err = d.Run(func(ctx context.Context) error {
 		reports := db.Connection(ctx, "reports")
 		for _, c := range []context.Context{ctx, reports} {
-			if err := schema.Create(c, "notes", func(t *schema.Blueprint) { t.ID(); t.Text("body") }); err != nil {
+			if err := schema.Create(c, "notes", func(t *schema.Blueprint) { t.ID(); t.Text("body") }); err != nil { //nolint:contextcheck // db.Connection derives c from ctx
 				return err
 			}
 		}
@@ -270,6 +270,72 @@ func testNamedConnections(t *testing.T, tg Target) {
 		repN, err := db.Table("notes").Count(reports)
 		if err != nil || mainN != 0 || repN != 1 {
 			t.Errorf("default %d, reports %d, %v", mainN, repN, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+type Stamp struct {
+	ID   int64
+	Note string
+	At   time.Time
+}
+
+// testDefaultNowRoundTrip checks that a DefaultNow value read back and bound
+// again matches its own row, and that a cursor over it advances: SQLite
+// compares the text, so the default must write the driver's layout, trailing
+// zeros of the fraction included. About one row in ten ends in a 0 millisecond.
+func testDefaultNowRoundTrip(t *testing.T, tg Target) {
+	p := NewApp(t, tg, 2)
+	const rows = 150
+	err := p.Run(func(ctx context.Context) error {
+		if err := schema.Create(ctx, "stamps", func(t *schema.Blueprint) { t.ID(); t.Text("note"); t.Timestamp("at").DefaultNow() }); err != nil {
+			return err
+		}
+		for range rows {
+			if err := db.Table("stamps").Insert(ctx, db.Values{"note": "n"}); err != nil {
+				return err
+			}
+			time.Sleep(time.Millisecond)
+		}
+		all, err := model.Query[Stamp]().OrderBy("id").Get(ctx)
+		if err != nil {
+			return err
+		}
+		for _, s := range all {
+			n, err := db.Table("stamps").Where(db.Eq("at", s.At)).Where(db.Eq("id", s.ID)).Count(ctx)
+			if err != nil {
+				return err
+			}
+			if n != 1 {
+				t.Errorf("row %d at %v: Where(at = value read back) matched %d rows", s.ID, s.At, n)
+			}
+		}
+		seen := map[int64]int{}
+		token := ""
+		for range rows {
+			cp, err := model.Query[Stamp]().OrderBy("at").OrderBy("id").CursorPaginate(ctx, db.Cursor(token, 7))
+			if err != nil {
+				return err
+			}
+			for _, s := range cp.Data {
+				seen[s.ID]++
+			}
+			if !cp.HasMore {
+				break
+			}
+			token = cp.NextCursor
+		}
+		if len(seen) != rows {
+			t.Errorf("cursor pages saw %d of %d rows", len(seen), rows)
+		}
+		for id, c := range seen {
+			if c != 1 {
+				t.Errorf("cursor pages returned row %d %d times", id, c)
+			}
 		}
 		return nil
 	})

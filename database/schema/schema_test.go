@@ -121,7 +121,7 @@ func TestSQLiteSQL(t *testing.T) {
 				`"published" boolean NOT NULL DEFAULT FALSE CHECK ("published" IN (0, 1)), ` +
 				`"meta" text CHECK (json_valid("meta")), ` +
 				`"token" text NOT NULL CHECK ("token" GLOB '` + hex(8) + "-" + hex(4) + "-" + hex(4) + "-" + hex(4) + "-" + hex(12) + `'), ` +
-				`"seen_at" timestamp NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f+00:00', 'now')))`,
+				`"seen_at" timestamp NOT NULL DEFAULT (rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.') || '+00:00'))`,
 			`CREATE INDEX "posts_user_id_seen_at_index" ON "posts" ("user_id", "seen_at")`,
 		}},
 		"alter attached": {false, "app.posts", func(t *schema.Blueprint) {
