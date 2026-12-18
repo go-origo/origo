@@ -3,6 +3,7 @@ package postgres_test
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -60,6 +61,28 @@ func TestRetryOnSerializationFailure(t *testing.T) {
 	_ = p.Run(func(ctx context.Context) error { return db.Select(ctx, &ids, "SELECT post_id FROM audits") })
 	if attempts != 2 || len(ids) != 1 || ids[0] != 2 {
 		t.Fatalf("attempts %d rows %v", attempts, ids)
+	}
+}
+
+// TestCheckMissingTLSFiles checks that env:check accepts a URL whose TLS
+// files exist only on the server that connects.
+func TestCheckMissingTLSFiles(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, url := range []string{
+		"postgres://app:secret@db.internal:5432/app?sslmode=verify-full&sslrootcert=" + missing + "/ca.pem",
+		"postgres://app:secret@db.internal:5432/app?sslmode=require&sslcert=" + missing + "/c.pem&sslkey=" + missing + "/c.key",
+	} {
+		if err := postgres.Driver.Check(url); err != nil {
+			t.Errorf("Check(%q) = %v", url, err)
+		}
+	}
+	for _, url := range []string{
+		"postgres://u:hunter2@host:notaport/db",
+		"postgres://app@db.internal/app?sslmode=bogus&sslrootcert=" + missing + "/ca.pem",
+	} {
+		if err := postgres.Driver.Check(url); err == nil || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("Check(%q) = %v", url, err)
+		}
 	}
 }
 
