@@ -1,0 +1,193 @@
+package drive_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"io/fs"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/drive"
+	origotest "github.com/go-origo/origo/testing"
+	"github.com/go-origo/origo/web"
+)
+
+func TestOperations(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	opts := origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}},
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			c := origo.Section[drive.Config](cfg)
+			c.Disks = map[string]drive.DiskConfig{"public": {Visibility: drive.Public, BaseURL: "https://example.com/files"}}
+		},
+		Routes: func(a *core.App) {
+			a.HTTP("POST /test").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				check := func(err error) {
+					t.Helper()
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				check(drive.Put(ctx, "dir/a.txt", []byte("hello")))
+				check(drive.PutStream(ctx, "dir/sub/b", bytes.NewBufferString("world")))
+				p, err := drive.PutFile(ctx, "uploads", "test.txt", bytes.NewBufferString("upload"))
+				check(err)
+				b, err := drive.Get(ctx, p)
+				check(err)
+				if string(b) != "upload" {
+					t.Fatalf("get: %q", b)
+				}
+				r, info, err := drive.Open(ctx, "dir/a.txt")
+				check(err)
+				b, err = io.ReadAll(r)
+				check(err)
+				check(r.Close())
+				if string(b) != "hello" || !info.ModTime.Equal(now) {
+					t.Fatalf("open: %q %+v", b, info)
+				}
+				info, err = drive.Stat(ctx, "dir/a.txt")
+				check(err)
+				if info.Size != 5 {
+					t.Fatal(info)
+				}
+				exists, err := drive.Exists(ctx, "dir/a.txt")
+				check(err)
+				if !exists {
+					t.Fatal("missing file")
+				}
+				missing, err := drive.Missing(ctx, "absent")
+				check(err)
+				if !missing {
+					t.Fatal("unexpected file")
+				}
+				flat, err := drive.List(ctx, "dir")
+				check(err)
+				all, err := drive.List(ctx, "dir", drive.Recursive())
+				check(err)
+				if len(flat) != 1 || len(all) != 2 {
+					t.Fatalf("list: %v %v", flat, all)
+				}
+				check(drive.Copy(ctx, "dir/a.txt", "copy"))
+				check(drive.Move(ctx, "copy", "moved"))
+				check(drive.SetVisibility(ctx, "moved", drive.Public))
+				check(drive.Delete(ctx, "moved"))
+				check(drive.DeleteDirectory(ctx, "dir"))
+				pub := drive.Disk("public")
+				check(pub.Put(ctx, "x", []byte("x")))
+				u, err := pub.URL(ctx, "x")
+				check(err)
+				if u != "https://example.com/files/x" {
+					t.Fatal(u)
+				}
+				if _, err := drive.URL(ctx, p); !errors.Is(err, drive.ErrUnsupported) {
+					t.Fatal(err)
+				}
+				for _, path := range []string{"", "/abs", "a/../b", `a\b`, "a\x01b"} {
+					if err := drive.Put(ctx, path, nil); !errors.Is(err, drive.ErrInvalidPath) {
+						t.Errorf("path %q: %v", path, err)
+					}
+				}
+				_, err = drive.Get(ctx, "absent")
+				if !errors.Is(err, drive.ErrNotFound) || !errors.Is(err, fs.ErrNotExist) {
+					t.Errorf("missing: %v", err)
+				}
+				if err := drive.Disk("unknown").Put(ctx, "x", nil); !errors.Is(err, drive.ErrUnknownDisk) {
+					t.Error(err)
+				}
+				if err := drive.Put(ctx, "x", []byte("abc"), drive.WithMaxBytes(2)); !errors.Is(err, drive.ErrFileTooLarge) {
+					t.Error(err)
+				}
+				if err := drive.Put(ctx, "x", []byte("abc"), drive.WithAllowedTypes("image/png")); !errors.Is(err, drive.ErrDisallowedType) {
+					t.Error(err)
+				}
+				return core.NoOutput{}, nil
+			})
+		}}
+	origotest.New(t, opts, origotest.WithClock(origotest.FreezeTime(now))).HTTP("POST /test").OK()
+	if err := drive.Put(context.Background(), "x", nil); err == nil {
+		t.Fatal("outside app succeeded")
+	}
+}
+
+func TestInvalidConfig(t *testing.T) {
+	for name, config := range map[string]drive.Config{
+		"visibility": {Visibility: "invalid"}, "url": {BaseURL: ":bad"}, "root": {Driver: drive.Local}, "driver": {Driver: "unknown"}, "limit": {MaxFileBytes: -1}, "key": {SigningKey: "secret"}, "previous": {PreviousSigningKeys: []string{"secret"}}, "disk": {Disks: map[string]drive.DiskConfig{"INVALID": {}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Configure: func(cfg *origo.Config, _ *origo.Env) { *origo.Section[drive.Config](cfg) = config }})
+			if err == nil {
+				t.Fatal("invalid config accepted")
+			}
+		})
+	}
+}
+
+type closingStore struct {
+	*drive.MemoryStore
+	closed bool
+}
+
+func (s *closingStore) Close() error { s.closed = true; return nil }
+
+func TestModuleInspectionAndStop(t *testing.T) {
+	builtin := func(vars map[string]string, args ...string) (int, string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		_, code := origo.Builtin(origo.Options[core.App]{Env: origo.NewEnv(vars)}, args, &out, &errOut)
+		return code, out.String() + errOut.String()
+	}
+	code, out := builtin(map[string]string{"DRIVE_BASE_URL": "http://example.com", "DRIVE_DISKS": "public,exports"}, "deploy:check")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	for _, want := range []string{"memory", "http", "DRIVE_SIGNING_KEY"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q: %s", want, out)
+		}
+	}
+	code, out = builtin(map[string]string{"DRIVE_DISKS": "public,exports", "DRIVE_SIGNING_KEY": base64.StdEncoding.EncodeToString(make([]byte, 32))}, "about")
+	if code != 0 || !strings.Contains(out, "memory") || !strings.Contains(out, "public") || !strings.Contains(out, "exports") || strings.Contains(out, base64.StdEncoding.EncodeToString(make([]byte, 32))) {
+		t.Fatalf("about: %d %s", code, out)
+	}
+	store := &closingStore{MemoryStore: drive.NewMemoryStore()}
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Configure: func(cfg *origo.Config, _ *origo.Env) {
+		c := origo.Section[drive.Config](cfg)
+		c.Driver = "custom"
+		c.URL = "secret"
+		c.Drivers = []drive.Driver{{Name: "custom", Open: func(string) (drive.Store, error) { return store, nil }}}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !store.closed {
+		t.Fatal("store not closed")
+	}
+}
+
+func TestEnvironment(t *testing.T) {
+	root := t.TempDir()
+	vars := map[string]string{"DRIVE_DRIVER": "local", "DRIVE_ROOT": root, "DRIVE_BASE_URL": "https://example.com", "DRIVE_VISIBILITY": "public", "DRIVE_MAX_FILE_BYTES": "123", "DRIVE_DISKS": "public,exports", "DRIVE_PUBLIC_DRIVER": "memory", "DRIVE_PUBLIC_BASE_URL": "https://example.com/public", "DRIVE_PUBLIC_VISIBILITY": "public", "DRIVE_EXPORTS_DRIVER": "local", "DRIVE_EXPORTS_ROOT": root, "DRIVE_EXPORTS_VISIBILITY": "private"}
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(vars), Configure: func(cfg *origo.Config, _ *origo.Env) {
+		c := origo.Section[drive.Config](cfg)
+		if c.Driver != "local" || c.Root != root || c.BaseURL != vars["DRIVE_BASE_URL"] || c.Visibility != drive.Public || c.MaxFileBytes != 123 {
+			t.Errorf("default config: %+v", c)
+		}
+		if c.Disks["public"].BaseURL != vars["DRIVE_PUBLIC_BASE_URL"] || c.Disks["public"].Visibility != drive.Public || c.Disks["exports"].Root != root || c.Disks["exports"].Visibility != drive.Private {
+			t.Errorf("disks: %+v", c.Disks)
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
