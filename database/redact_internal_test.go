@@ -35,6 +35,11 @@ func TestRedactAndWarnSQLite(t *testing.T) {
 		{"sqlite:///srv/a:b@c.db?key=s3cret", "sqlite:///srv/a:b@c.db", ""},
 		{"sqlite://:memory:", "sqlite://:memory:", "DATABASE_URL is an in-memory SQLite database: its data is lost when the app stops"},
 		{"sqlite://:memory:?busy_timeout=10", "sqlite://:memory:", "DATABASE_URL is an in-memory SQLite database: its data is lost when the app stops"},
+		// The driver decodes the path before it compares it with :memory:.
+		{"sqlite://%3Amemory%3A", "sqlite://%3Amemory%3A", "DATABASE_URL is an in-memory SQLite database: its data is lost when the app stops"},
+		{"sqlite://%3amemory%3a?busy_timeout=10", "sqlite://%3amemory%3a", "DATABASE_URL is an in-memory SQLite database: its data is lost when the app stops"},
+		{"sqlite://:memory%3A", "sqlite://:memory%3A", "DATABASE_URL is an in-memory SQLite database: its data is lost when the app stops"},
+		{"sqlite://%3Amemory%3A.db", "sqlite://%3Amemory%3A.db", ""},
 		{"postgres://u:p@host/db?sslmode=verify-full", "postgres://host/db", ""},
 	} {
 		if got := redact(tc.raw); got != tc.redacted || strings.Contains(got, "s3cret") {

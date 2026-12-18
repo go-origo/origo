@@ -703,7 +703,9 @@ func deploy(c Config) []string {
 
 func urlWarning(variable, rawURL string) string {
 	if rest, ok := strings.CutPrefix(rawURL, "sqlite://"); ok {
-		if path, _, _ := strings.Cut(rest, "?"); path == ":memory:" {
+		// The driver decodes the path, so %3Amemory%3A is in memory too.
+		path, _, _ := strings.Cut(rest, "?")
+		if p, err := url.PathUnescape(path); err == nil && p == ":memory:" {
 			return variable + " is an in-memory SQLite database: its data is lost when the app stops"
 		}
 		return ""
