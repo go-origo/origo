@@ -25,6 +25,7 @@ on:
       - "cache/database/v*"
       - "mail/v*"
       - "drive/v*"
+      - "drive/s3/v*"
       - "broker/redis/v*"
       - "broker/postgres/v*"
       - "database/postgres/v*"
