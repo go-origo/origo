@@ -349,7 +349,7 @@ func loadEdge(ctx context.Context, d *Desc, parents []reflect.Value, n *EagerNod
 	if rel.Pivot != "" {
 		ownerT = d.Type.FieldByIndex(d.Columns[d.PK].Path).Type
 	}
-	batch, err := batchSize(n, keys[0])
+	batch, err := batchSize(n, keys[0], DialectOf(ctx).MaxParams())
 	if err != nil {
 		return nil, err
 	}
@@ -444,12 +444,12 @@ func loadEdge(ctx context.Context, d *Desc, parents []reflect.Value, n *EagerNod
 }
 
 // batchSize returns how many keys fit in one eager query.
-func batchSize(n *EagerNode, sample any) (int, error) {
+func batchSize(n *EagerNode, sample any, limit int) (int, error) {
 	st, err := eagerStmt(n, []any{sample})
 	if err != nil {
 		return 0, err
 	}
-	b := min(MaxBatch, maxParams) - (len(st.Args) - 1)
+	b := min(MaxBatch, limit) - (len(st.Args) - 1)
 	if b < 1 {
 		return 0, Fail(ErrInvalidQuery, "with", n.Rel.Edge.Name, "the relationship query has too many parameters")
 	}

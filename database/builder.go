@@ -113,8 +113,10 @@ type Expr = plan.Expr
 // the rest of the statement. Never build sql from input: a fragment is
 // trusted text. It is rejected, at the first terminal, when it contains ;,
 // a comment, $, a backslash in a string literal, unbalanced parentheses or
-// quotes, invalid UTF-8, or a ? touching a letter, digit or _ (where $n would
-// merge with it), so it cannot reach outside its place in the statement:
+// quotes, a backtick, nested or unbalanced brackets or a quoted ] inside
+// brackets (SQLite quotes identifiers with both), invalid UTF-8, or a ?
+// touching a letter, digit or _ (where $n would merge with it), so it cannot
+// reach outside its place in the statement on PostgreSQL or SQLite:
 //
 //	db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100)
 //
@@ -293,7 +295,9 @@ func (b Builder) AllowGlobal() Builder { return Builder{b.q.AllowGlobal()} }
 
 // ToSQL compiles the statement Get runs, without running it: PostgreSQL $n
 // placeholders and their arguments, kept apart. Pass both to Select or a
-// driver; never interpolate the arguments into the text.
+// driver; never interpolate the arguments into the text. The text is the
+// PostgreSQL form even on SQLite, where Get writes LIMIT -1 before an OFFSET
+// without LIMIT and leaves out locking clauses.
 func (b Builder) ToSQL() (string, []any, error) {
 	st, err := b.q.SelectStmt(plan.All)
 	if err != nil {

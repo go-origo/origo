@@ -25,8 +25,9 @@ type expr struct {
 // inside the statement it joins, so it fails closed on what could reach
 // outside it: statement separators, comments, unbalanced parentheses or
 // quotes, $ (positional placeholders and dollar quoting), backslashes in
-// string literals, and a ? touching a letter, digit or _, where the number
-// would merge with it.
+// string literals, backticks and brackets that do not close at a ] outside
+// quotes (SQLite quotes identifiers with both), and a ? touching a letter, digit or
+// _, where the number would merge with it.
 func Raw(sql string, args []any) Expr {
 	e := &expr{}
 	if err := e.parse(sql); err != nil {
@@ -62,15 +63,34 @@ func (e *expr) parse(sql string) error {
 	}
 	var b strings.Builder
 	depth := 0
+	// SQLite reads [...] as a quoted identifier, PostgreSQL as a subscript
+	// or array: a bracket must close in the fragment, at a ] outside quotes,
+	// so that both see the same span.
+	bracket := false
 	for i := 0; i < len(sql); i++ {
 		c := sql[i]
 		switch c {
+		case '[':
+			if bracket {
+				return rawErr("nested brackets")
+			}
+			bracket = true
+		case ']':
+			if !bracket {
+				return rawErr("unbalanced brackets")
+			}
+			bracket = false
+		case '`':
+			return rawErr("backticks are not allowed; quote identifiers with \"")
 		case '\'', '"':
 			end := strings.IndexByte(sql[i+1:], c)
 			if end < 0 {
 				return rawErr("unterminated quote")
 			}
 			lit := sql[i : i+end+2]
+			if bracket && strings.IndexByte(lit, ']') >= 0 {
+				return rawErr("a quoted ] inside brackets")
+			}
 			if c == '\'' && strings.IndexByte(lit, '\\') >= 0 {
 				return rawErr(`backslash in a string literal; pass the value as an argument`)
 			}
@@ -113,6 +133,9 @@ func (e *expr) parse(sql string) error {
 	}
 	if depth != 0 {
 		return rawErr("unbalanced parentheses")
+	}
+	if bracket {
+		return rawErr("unbalanced brackets")
 	}
 	e.parts = append(e.parts, b.String())
 	return nil

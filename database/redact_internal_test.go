@@ -27,3 +27,21 @@ func TestRedactNeverPrintsCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestRedactAndWarnSQLite(t *testing.T) {
+	for _, tc := range []struct{ raw, redacted, warning string }{
+		{"sqlite:///srv/app.db", "sqlite:///srv/app.db", ""},
+		{"sqlite://data/app.db?busy_timeout=1000#s3cret", "sqlite://data/app.db", ""},
+		{"sqlite:///srv/a:b@c.db?key=s3cret", "sqlite:///srv/a:b@c.db", ""},
+		{"sqlite://:memory:", "sqlite://:memory:", "DATABASE_URL is an in-memory SQLite database: its data is lost when the app stops"},
+		{"sqlite://:memory:?busy_timeout=10", "sqlite://:memory:", "DATABASE_URL is an in-memory SQLite database: its data is lost when the app stops"},
+		{"postgres://u:p@host/db?sslmode=verify-full", "postgres://host/db", ""},
+	} {
+		if got := redact(tc.raw); got != tc.redacted || strings.Contains(got, "s3cret") {
+			t.Errorf("redact(%q) = %q, want %q", tc.raw, got, tc.redacted)
+		}
+		if got := urlWarning("DATABASE_URL", tc.raw); got != tc.warning {
+			t.Errorf("urlWarning(%q) = %q, want %q", tc.raw, got, tc.warning)
+		}
+	}
+}

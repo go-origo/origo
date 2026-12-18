@@ -26,7 +26,13 @@ var Driver = db.Driver{
 	Schemes:  []string{"postgres", "postgresql"},
 	Dialect:  db.Postgres,
 	Connect:  connect,
+	Check:    check,
 	SQLState: sqlState,
+}
+
+func check(url string) error {
+	_, err := connect(url)
+	return err
 }
 
 func connect(url string) (driver.Connector, error) {

@@ -412,9 +412,10 @@ func InsertMany[T any](ctx context.Context, records []T) error {
 		}
 		g.rows = append(g.rows, rowOf(keys, values))
 	}
+	limit := plan.DialectOf(ctx).MaxParams()
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		for _, g := range groups {
-			per := max(1, 65535/len(g.keys))
+			per := max(1, limit/len(g.keys))
 			for rows := range slices.Chunk(g.rows, per) {
 				st, err := q.InsertRows(plan.Insert{Cols: g.keys, Rows: rows})
 				if err != nil {

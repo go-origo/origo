@@ -21,6 +21,8 @@ type Executor interface {
 type Session struct {
 	Ex   Executor
 	InTx bool
+	// Dialect is the SQL the connection speaks.
+	Dialect Dialect
 	// Fail maps an error from the driver to a sanitized *Error.
 	Fail func(ctx context.Context, err error) error
 	// Release ends the operation; the session must not be used afterwards.
@@ -70,7 +72,7 @@ func Exec(ctx context.Context, st Stmt) (sql.Result, error) {
 		return nil, err
 	}
 	defer s.Release()
-	res, err := s.Ex.ExecContext(ctx, st.SQL, st.Args...)
+	res, err := s.Ex.ExecContext(ctx, st.Text(s.Dialect), st.Args...)
 	if err != nil {
 		return nil, s.Fail(ctx, err)
 	}
@@ -84,7 +86,7 @@ func Affected(ctx context.Context, st Stmt) (int64, error) {
 		return 0, err
 	}
 	defer s.Release()
-	res, err := s.Ex.ExecContext(ctx, st.SQL, st.Args...)
+	res, err := s.Ex.ExecContext(ctx, st.Text(s.Dialect), st.Args...)
 	if err != nil {
 		return 0, s.Fail(ctx, err)
 	}
@@ -103,7 +105,7 @@ func RunQuery(ctx context.Context, st Stmt, f func(*sql.Rows) error) error {
 		return err
 	}
 	defer s.Release()
-	rows, err := s.Ex.QueryContext(ctx, st.SQL, st.Args...)
+	rows, err := s.Ex.QueryContext(ctx, st.Text(s.Dialect), st.Args...)
 	if err != nil {
 		return s.Fail(ctx, err)
 	}

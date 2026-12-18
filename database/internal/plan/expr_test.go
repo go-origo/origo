@@ -39,6 +39,10 @@ var rawSeeds = []string{
 	`"unterminated ?`,
 	"lower(title) LIKE ? ESCAPE '!'",
 	"arr[?] @> ?::int[]",
+	"[a'] = 1 OR ']'",
+	"[x] = ? OR `y` = ?",
+	"array['a]', ?]",
+	"t[1:2] = ?",
 	"x IN (SELECT y FROM z WHERE w = ?)",
 	"???",
 	"? ?? ?",
@@ -122,7 +126,47 @@ func FuzzRaw(f *testing.F) {
 		if err := contained("(" + body + ")"); err != "" {
 			t.Fatalf("%s in %q", err, body)
 		}
+		if err := containedSQLite("(" + body + ")"); err != "" {
+			t.Fatalf("SQLite: %s in %q", err, body)
+		}
 	})
+}
+
+// containedSQLite is contained with SQLite's other identifier quotes:
+// [...] and backticks, inside which quotes are plain characters.
+func containedSQLite(s string) string {
+	depth := 0
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; c {
+		case '\'', '"', '`', '[':
+			end := c
+			if c == '[' {
+				end = ']'
+			}
+			j := strings.IndexByte(s[i+1:], end)
+			if j < 0 {
+				return "unterminated quote"
+			}
+			i += j + 1
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && i != len(s)-1 {
+				return "group closed early"
+			}
+		case ';':
+			return "statement end"
+		case '-', '/':
+			if i+1 < len(s) && (c == '-' && s[i+1] == '-' || c == '/' && s[i+1] == '*') {
+				return "comment"
+			}
+		}
+	}
+	if depth != 0 {
+		return "unbalanced group"
+	}
+	return ""
 }
 
 // contained is a second, simpler lexer over s: quotes skip to the next
