@@ -303,6 +303,10 @@ func TestAdd(t *testing.T) {
 		t.Fatalf("new: exit %d %s", code, errOut)
 	}
 	dir := filepath.Join(parent, "demo")
+	codeMail, outMail, errMail := runOrigo(t, "-C", dir, "add", "--dry-run", "mail")
+	if codeMail != 0 || strings.Contains(outMail, "create ") || strings.Contains(outMail, "update ") {
+		t.Fatalf("mail dry run: %d %s %s", codeMail, outMail, errMail)
+	}
 	cfg := filepath.Join(dir, "config", "origo.go")
 	before, err := os.ReadFile(cfg)
 	if err != nil {
