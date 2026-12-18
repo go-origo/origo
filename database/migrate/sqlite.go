@@ -46,7 +46,7 @@ func (l *sqliteLocker) Lock(ctx context.Context, pool *sql.DB) error {
 			return errLocked
 		}
 	}
-	lp, err := plan.OpenPool(l.app, 1)
+	lp, err := plan.OpenPool(l.app, 1) //nolint:contextcheck // the lock pool lives in the app context, beyond this call
 	if err != nil {
 		return err
 	}

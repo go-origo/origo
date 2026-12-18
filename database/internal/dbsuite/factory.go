@@ -27,7 +27,7 @@ var (
 )
 
 // isolated returns an app on a dbtest schema with the relationship tables.
-func isolated(t *testing.T, tg Target) (*core.App, *dbtest.DB) {
+func isolated(t *testing.T, tg Target) *dbtest.DB {
 	t.Helper()
 	opts, d := dbtest.Isolate(t, origo.Options[core.App]{
 		Env: origo.NewEnv(map[string]string{"DATABASE_URL": tg.URL}),
@@ -67,11 +67,11 @@ func isolated(t *testing.T, tg Target) (*core.App, *dbtest.DB) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return app, d
+	return d
 }
 
 func testFactoryGraphAndQueryCounts(t *testing.T, tg Target) {
-	_, d := isolated(t, tg)
+	d := isolated(t, tg)
 	var users []User
 	if err := d.Setup(func(ctx context.Context) (err error) {
 		users, err = userFactory.Has("articles", 2, articleFactory.Has("comments", 3, commentFactory)).CreateMany(ctx, 3)
@@ -136,7 +136,7 @@ func testIsolatedAppsInParallel(t *testing.T, tg Target) {
 	for i := range 2 {
 		wg.Go(func() {
 			t.Run("app", func(t *testing.T) {
-				_, d := isolated(t, tg)
+				d := isolated(t, tg)
 				if err := d.Run(func(ctx context.Context) error {
 					_, err := userFactory.CreateMany(ctx, i+1)
 					return err
