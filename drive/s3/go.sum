@@ -34,5 +34,7 @@ github.com/aws/aws-sdk-go-v2/service/sts v1.57.2 h1:uc7f5ELDSbtnQfkionOCP+HiFoUH
 github.com/aws/aws-sdk-go-v2/service/sts v1.57.2/go.mod h1:ka//rO0yb3zlbMV0nZrVBdfGjhUFIwOw+ItW3Wb7f6M=
 github.com/aws/smithy-go v1.31.2 h1:jJrhCt04FIToGIgaGlXMXSyT1i0UZ5jYTrQ561hCm9Y=
 github.com/aws/smithy-go v1.31.2/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
+github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97 h1:dLkasRfiulZDmwlCt+z39PHrzbtp+bmfBlxZkF+09O4=
 github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo/drive v0.0.0-20261218131206-69b214418167 h1:BfBVfuWwmbZ6/91LFM+t3gppwO7VwEUQ4iKFBfd+j7E=
 github.com/go-origo/origo/drive v0.0.0-20261218131206-69b214418167/go.mod h1:lcg9DmFvWZo62arvOJuqNFUSQ9yh3+AgQpV51GlZ6bg=

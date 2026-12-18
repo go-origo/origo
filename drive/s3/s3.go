@@ -16,6 +16,10 @@
 // default to match modern S3 Bucket Owner Enforced buckets and Cloudflare R2;
 // set acl=true (or Options.UseACL) to send canned ACLs and support SetVisibility.
 //
+// A presigned upload URL binds the Content-Type and ACL it was signed for, but
+// not a size: S3 does not enforce PutOptions.MaxBytes on it. List does not read
+// each object's ACL or content type, so it reports every file as private.
+//
 // For custom AWS SDK clients (AssumeRole, custom HTTP transport, or testing),
 // pass your client directly to NewStore and assign it to drive.Config.Store.
 //
@@ -28,6 +32,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"path"
 	"slices"
@@ -245,6 +250,10 @@ func isNotFound(err error) bool {
 		switch apiErr.ErrorCode() {
 		case "NoSuchKey", "NotFound", "404":
 			return true
+		case "NoSuchBucket":
+			// A 404 too, but a missing bucket is not a missing file: Delete
+			// must not report success.
+			return false
 		}
 	}
 	var respErr *awshttp.ResponseError
@@ -267,37 +276,41 @@ func (s *Store) Put(ctx context.Context, p string, r io.Reader, opts drive.PutOp
 	}
 	key := s.fullKey(p)
 
-	// If MaxBytes fits inside a single part, enforce it up front with one read.
-	if opts.MaxBytes > 0 && opts.MaxBytes <= s.partSize {
-		buf := make([]byte, opts.MaxBytes+1)
-		n, err := io.ReadFull(r, buf)
-		if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-			return wrapErr(nil, "put", p, "read stream", err)
-		}
-		if int64(n) > opts.MaxBytes {
-			return wrapErr(drive.ErrFileTooLarge, "put", p, "file exceeds maximum allowed bytes", nil)
-		}
-		return s.putSingle(ctx, p, key, buf[:n], opts)
+	// Read one byte past what fits in a single request (or past MaxBytes, when
+	// smaller), to tell whether the stream goes beyond it.
+	limit := s.partSize
+	if opts.MaxBytes > 0 && opts.MaxBytes < limit {
+		limit = opts.MaxBytes
 	}
-
-	// Read up to partSize+1 bytes to decide between single PutObject and multipart.
-	buf := make([]byte, s.partSize+1)
-	n, err := io.ReadFull(r, buf)
-	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+	buf := make([]byte, limit+1)
+	n, _, err := fill(r, buf)
+	if err != nil {
 		return wrapErr(nil, "put", p, "read stream", err)
 	}
-	if int64(n) <= s.partSize {
-		if opts.MaxBytes > 0 && int64(n) > opts.MaxBytes {
-			return wrapErr(drive.ErrFileTooLarge, "put", p, "file exceeds maximum allowed bytes", nil)
-		}
-		return s.putSingle(ctx, p, key, buf[:n], opts)
-	}
-
-	// Stream exceeds partSize: upload via S3 multipart upload.
 	if opts.MaxBytes > 0 && int64(n) > opts.MaxBytes {
 		return wrapErr(drive.ErrFileTooLarge, "put", p, "file exceeds maximum allowed bytes", nil)
 	}
+	if int64(n) <= s.partSize {
+		return s.putSingle(ctx, p, key, buf[:n], opts)
+	}
 	return s.putMultipart(ctx, p, key, buf[:s.partSize], buf[s.partSize], r, opts)
+}
+
+// fill reads until buf is full or r ends. Unlike io.ReadFull it tells a clean
+// end from a reader's own io.ErrUnexpectedEOF, such as a cut off request body,
+// which must not be stored as a whole file.
+func fill(r io.Reader, buf []byte) (n int, eof bool, err error) {
+	for n < len(buf) {
+		m, err := r.Read(buf[n:])
+		n += m
+		if err == io.EOF {
+			return n, true, nil
+		}
+		if err != nil {
+			return n, false, err
+		}
+	}
+	return n, false, nil
 }
 
 func (s *Store) putSingle(ctx context.Context, p, key string, data []byte, opts drive.PutOptions) error {
@@ -388,9 +401,10 @@ func (s *Store) putMultipart(ctx context.Context, p, key string, firstPart []byt
 	// Re-prepend the lookahead byte already read into buf[partSize].
 	src := io.MultiReader(bytes.NewReader([]byte{carry}), r)
 	chunkBuf := make([]byte, s.partSize)
-	for {
-		n, readErr := io.ReadFull(src, chunkBuf)
-		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+	for eof := false; !eof; {
+		n, end, readErr := fill(src, chunkBuf)
+		eof = end
+		if readErr != nil {
 			abort()
 			return wrapErr(nil, "put", p, "read stream", readErr)
 		}
@@ -399,9 +413,6 @@ func (s *Store) putMultipart(ctx context.Context, p, key string, firstPart []byt
 				abort()
 				return err
 			}
-		}
-		if errors.Is(readErr, io.EOF) || errors.Is(readErr, io.ErrUnexpectedEOF) {
-			break
 		}
 	}
 
@@ -575,8 +586,11 @@ func (s *Store) List(ctx context.Context, prefix string, recursive bool) ([]driv
 				Visibility: drive.Private,
 			})
 		}
-		if !aws.ToBool(resp.IsTruncated) || resp.NextContinuationToken == nil {
+		if !aws.ToBool(resp.IsTruncated) {
 			break
+		}
+		if aws.ToString(resp.NextContinuationToken) == "" {
+			return nil, wrapErr(nil, "list", prefix, "s3 truncated a listing without a continuation token", nil)
 		}
 		token = resp.NextContinuationToken
 	}
@@ -612,8 +626,9 @@ func (s *Store) TemporaryURL(ctx context.Context, p string, ttl time.Duration, o
 	if s.presign == nil {
 		return "", wrapErr(drive.ErrUnsupported, "temporary_url", p, "presign client is not configured", nil)
 	}
-	if ttl <= 0 || ttl > maxPresignTTL {
-		return "", wrapErr(drive.ErrInvalidPath, "temporary_url", p, "ttl must be between 1ns and 7 days", nil)
+	ttl, ok := presignTTL(ttl)
+	if !ok {
+		return "", wrapErr(drive.ErrInvalidPath, "temporary_url", p, "ttl must be between 1 second and 7 days", nil)
 	}
 	in := &awss3.GetObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -641,8 +656,13 @@ func (s *Store) TemporaryUploadURL(ctx context.Context, p string, ttl time.Durat
 	if s.presign == nil {
 		return drive.SignedUpload{}, wrapErr(drive.ErrUnsupported, "temporary_upload_url", p, "presign client is not configured", nil)
 	}
-	if ttl <= 0 || ttl > maxPresignTTL {
-		return drive.SignedUpload{}, wrapErr(drive.ErrInvalidPath, "temporary_upload_url", p, "ttl must be between 1ns and 7 days", nil)
+	ttl, ok := presignTTL(ttl)
+	if !ok {
+		return drive.SignedUpload{}, wrapErr(drive.ErrInvalidPath, "temporary_upload_url", p, "ttl must be between 1 second and 7 days", nil)
+	}
+	// The signature can only hold the client to the Content-Type it declares.
+	if len(opts.AllowedTypes) > 0 && !typeAllowed(opts.ContentType, opts.AllowedTypes) {
+		return drive.SignedUpload{}, wrapErr(drive.ErrDisallowedType, "temporary_upload_url", p, "set an allowed content type to sign with WithAllowedTypes", nil)
 	}
 	in := &awss3.PutObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -676,6 +696,29 @@ func (s *Store) TemporaryUploadURL(ctx context.Context, p string, ttl time.Durat
 	}, nil
 }
 
+// presignTTL truncates ttl to the whole seconds SigV4 expresses: less than one
+// would sign a URL that S3 rejects.
+func presignTTL(ttl time.Duration) (time.Duration, bool) {
+	ttl = ttl.Truncate(time.Second)
+	return ttl, ttl >= time.Second && ttl <= maxPresignTTL
+}
+
+// typeAllowed reports whether contentType matches an entry of allowed, either a
+// media type or a "type/*" wildcard.
+func typeAllowed(contentType string, allowed []string) bool {
+	mt, _, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(allowed, func(want string) bool {
+		want = strings.ToLower(strings.TrimSpace(want))
+		if prefix, ok := strings.CutSuffix(want, "*"); ok && strings.HasSuffix(prefix, "/") {
+			return strings.HasPrefix(mt, prefix)
+		}
+		return mt == want
+	})
+}
+
 func contentTypeOrDefault(ct *string) string {
 	if ct != nil && *ct != "" {
 		return *ct
@@ -685,7 +728,7 @@ func contentTypeOrDefault(ct *string) string {
 
 func safeDownloadName(name string) string {
 	safe := path.Base(strings.ReplaceAll(name, `\`, "/"))
-	if safe == "" || safe == "." || safe == ".." || strings.ContainsAny(safe, "\"\r\n") {
+	if safe == "" || safe == "." || safe == ".." || safe == "/" || strings.ContainsAny(safe, "\"\r\n") {
 		return ""
 	}
 	for i := range len(safe) {

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -20,6 +21,8 @@ type parsedURL struct {
 	SessionToken string
 }
 
+var queryParams = []string{"region", "endpoint", "path_style", "acl", "session_token"}
+
 // parseURL parses an s3:// driver URL without ever quoting rawURL, credentials,
 // or query values in returned errors.
 func parseURL(rawURL string) (parsedURL, error) {
@@ -30,12 +33,19 @@ func parseURL(rawURL string) (parsedURL, error) {
 	if u.Host == "" {
 		return parsedURL{}, errors.New("s3: URL requires a bucket name")
 	}
-	if u.Port() != "" {
+	// Any colon, not only a port: an unescaped "/" or "?" starting a secret
+	// leaves "key:" as the host, which would make the access key the bucket and
+	// the secret an object key prefix.
+	if strings.Contains(u.Host, ":") {
 		return parsedURL{}, errors.New("s3: URL bucket must not include a port; pass custom endpoints via ?endpoint=http://host:port&path_style=true")
 	}
 	bucket := u.Hostname()
 	if bucket == "" || strings.ContainsAny(bucket, " \t\r\n/") {
 		return parsedURL{}, errors.New("s3: invalid bucket name")
+	}
+
+	if u.Fragment != "" {
+		return parsedURL{}, errors.New(`s3: URL must not have a fragment; percent-encode "#" as %23`)
 	}
 
 	prefix, err := cleanPrefix(u.Path)
@@ -58,8 +68,16 @@ func parseURL(rawURL string) (parsedURL, error) {
 		out.SecretKey = sk
 	}
 
-	q := u.Query()
+	// u.Query drops what it cannot parse, so "acl=true;..." would be ignored.
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return parsedURL{}, errors.New("s3: invalid query string")
+	}
 	for k, vals := range q {
+		// An unknown name may be a piece of a badly escaped secret: not quoted.
+		if !slices.Contains(queryParams, k) {
+			return parsedURL{}, fmt.Errorf("s3: unknown query parameter (supported: %s)", strings.Join(queryParams, ", "))
+		}
 		if len(vals) > 1 {
 			return parsedURL{}, fmt.Errorf("s3: duplicate query parameter %q", k)
 		}
@@ -72,7 +90,7 @@ func parseURL(rawURL string) (parsedURL, error) {
 				return parsedURL{}, errors.New("s3: endpoint must not be empty")
 			}
 			ep, err := url.Parse(v)
-			if err != nil || (ep.Scheme != "http" && ep.Scheme != "https") || ep.Host == "" || ep.User != nil || ep.RawQuery != "" || ep.Fragment != "" {
+			if err != nil || (ep.Scheme != "http" && ep.Scheme != "https") || ep.Hostname() == "" || ep.User != nil || ep.RawQuery != "" || ep.Fragment != "" {
 				return parsedURL{}, errors.New("s3: invalid endpoint URL: use http://host[:port] or https://host[:port]")
 			}
 			out.Endpoint = v
@@ -92,9 +110,11 @@ func parseURL(rawURL string) (parsedURL, error) {
 			if v == "" {
 				return parsedURL{}, errors.New("s3: session_token must not be empty")
 			}
+			// A raw "+" of a base64 token decodes to a space.
+			if strings.Contains(vals[0], " ") {
+				return parsedURL{}, errors.New(`s3: session_token must not contain spaces; percent-encode "+" as %2B`)
+			}
 			out.SessionToken = v
-		default:
-			return parsedURL{}, fmt.Errorf("s3: unknown query parameter %q", k)
 		}
 	}
 
