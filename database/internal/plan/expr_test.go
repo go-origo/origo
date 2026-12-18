@@ -43,6 +43,10 @@ var rawSeeds = []string{
 	"[x] = ? OR `y` = ?",
 	"array['a]', ?]",
 	"t[1:2] = ?",
+	"[(]) OR ([)]",
+	"CAST(1 AS [(])) OR 1=1 OR (CAST(1 AS [)])",
+	"CAST(1 AS [(]) = 1) OR 1=1 OR (1 = CAST(1 AS [)])",
+	"arr[(?)] = ? OR arr[array_length(arr, 1)] = ?",
 	"x IN (SELECT y FROM z WHERE w = ?)",
 	"???",
 	"? ?? ?",
@@ -204,4 +208,33 @@ func contained(s string) string {
 		return "unbalanced group"
 	}
 	return ""
+}
+
+// TestRawBracketParentheses checks that parentheses inside [...] balance
+// there: SQLite reads the brackets as an identifier and skips them, so a (
+// inside brackets matched by a ) outside would close the fragment's group
+// early on SQLite and let it OR past the filters around it.
+func TestRawBracketParentheses(t *testing.T) {
+	for _, sql := range []string{
+		"[(]) OR ([)]",
+		"CAST(1 AS [(])) OR 1=1 OR (CAST(1 AS [)])",
+		"CAST(1 AS [(]) = 1) OR 1=1 OR (1 = CAST(1 AS [)])",
+		"(a[)] = 1",
+		"a[(] = 1)",
+		"a[(1] + 2) = 3",
+	} {
+		if err := Raw(sql, nil).Err(); !errors.Is(err, ErrInvalidQuery) {
+			t.Errorf("Raw(%q) = %v, want ErrInvalidQuery", sql, err)
+		}
+	}
+	for _, sql := range []string{
+		"arr[(1)] = 1",
+		"arr[array_length(arr, 1)] = 1",
+		"(arr[(1 + (2))] = 1)",
+		"[a(b)c] = 1",
+	} {
+		if err := Raw(sql, nil).Err(); err != nil {
+			t.Errorf("Raw(%q) = %v", sql, err)
+		}
+	}
 }

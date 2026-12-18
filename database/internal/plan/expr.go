@@ -25,9 +25,9 @@ type expr struct {
 // inside the statement it joins, so it fails closed on what could reach
 // outside it: statement separators, comments, unbalanced parentheses or
 // quotes, $ (positional placeholders and dollar quoting), backslashes in
-// string literals, backticks and brackets that do not close at a ] outside
-// quotes (SQLite quotes identifiers with both), and a ? touching a letter, digit or
-// _, where the number would merge with it.
+// string literals, backticks, brackets that do not close at a ] outside
+// quotes or hold unbalanced parentheses (SQLite quotes identifiers with both),
+// and a ? touching a letter, digit or _, where the number would merge with it.
 func Raw(sql string, args []any) Expr {
 	e := &expr{}
 	if err := e.parse(sql); err != nil {
@@ -65,8 +65,11 @@ func (e *expr) parse(sql string) error {
 	depth := 0
 	// SQLite reads [...] as a quoted identifier, PostgreSQL as a subscript
 	// or array: a bracket must close in the fragment, at a ] outside quotes,
-	// so that both see the same span.
+	// so that both see the same span. Parentheses inside it count on
+	// PostgreSQL only, so they must balance inside it: SQLite, which skips
+	// them, then sees the same groups outside brackets.
 	bracket := false
+	bracketDepth := 0
 	for i := 0; i < len(sql); i++ {
 		c := sql[i]
 		switch c {
@@ -74,10 +77,13 @@ func (e *expr) parse(sql string) error {
 			if bracket {
 				return rawErr("nested brackets")
 			}
-			bracket = true
+			bracket, bracketDepth = true, depth
 		case ']':
 			if !bracket {
 				return rawErr("unbalanced brackets")
+			}
+			if depth != bracketDepth {
+				return rawErr("parentheses inside brackets must close inside them")
 			}
 			bracket = false
 		case '`':
@@ -114,6 +120,9 @@ func (e *expr) parse(sql string) error {
 		case '(':
 			depth++
 		case ')':
+			if bracket && depth == bracketDepth {
+				return rawErr("parentheses inside brackets must close inside them")
+			}
 			depth--
 			if depth < 0 {
 				return rawErr("unbalanced parentheses")
