@@ -536,8 +536,12 @@ func (d DiskRef) PutStream(ctx context.Context, p string, r io.Reader, opts ...P
 			fn(&po)
 		}
 	}
+	return st.putEntry(ctx, d.name, entry, clean, r, po)
+}
+
+func (st *state) putEntry(ctx context.Context, diskName string, entry diskEntry, clean string, r io.Reader, po PutOptions) error {
 	if !validVisibility(po.Visibility) {
-		return fail(ErrInvalidPath, d.name, "put", clean, "visibility must be private or public", nil)
+		return fail(ErrInvalidPath, diskName, "put", clean, "visibility must be private or public", nil)
 	}
 	if po.Visibility == "" {
 		po.Visibility = entry.visibility
@@ -547,7 +551,7 @@ func (d DiskRef) PutStream(ctx context.Context, p string, r io.Reader, opts ...P
 	}
 	if po.ContentType != "" {
 		if _, _, err := mime.ParseMediaType(po.ContentType); err != nil {
-			return fail(ErrInvalidPath, d.name, "put", clean, "invalid ContentType", err)
+			return fail(ErrInvalidPath, diskName, "put", clean, "invalid ContentType", err)
 		}
 	}
 
@@ -555,20 +559,40 @@ func (d DiskRef) PutStream(ctx context.Context, p string, r io.Reader, opts ...P
 	src := r
 	if len(po.AllowedTypes) > 0 || po.ContentType == "" {
 		var head [512]byte
-		n, readErr := io.ReadFull(r, head[:])
-		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-			return fail(nil, d.name, "put", clean, "read stream", readErr)
+		n, eof, readErr := readHead(r, head[:])
+		if readErr != nil {
+			return fail(nil, diskName, "put", clean, "read stream", readErr)
 		}
 		sniffed := detectMIME(clean, head[:n])
 		if len(po.AllowedTypes) > 0 && !mimeAllowed(sniffed, po.AllowedTypes) {
-			return fail(ErrDisallowedType, d.name, "put", clean, fmt.Sprintf("content type %q is not allowed", sniffed), nil)
+			return fail(ErrDisallowedType, diskName, "put", clean, fmt.Sprintf("content type %q is not allowed", sniffed), nil)
 		}
 		if po.ContentType == "" {
 			po.ContentType = sniffed
 		}
-		src = io.MultiReader(bytes.NewReader(head[:n]), r)
+		if eof {
+			src = bytes.NewReader(head[:n])
+		} else {
+			src = io.MultiReader(bytes.NewReader(head[:n]), r)
+		}
 	}
 	return entry.store.Put(ctx, clean, src, po)
+}
+
+// readHead reads up to len(buf) bytes from r without conflating a clean short
+// io.EOF with a reader's own io.ErrUnexpectedEOF (such as a truncated HTTP body).
+func readHead(r io.Reader, buf []byte) (n int, eof bool, err error) {
+	for n < len(buf) {
+		m, rerr := r.Read(buf[n:])
+		n += m
+		if rerr == io.EOF {
+			return n, true, nil
+		}
+		if rerr != nil {
+			return n, false, rerr
+		}
+	}
+	return n, false, nil
 }
 
 // PutFile writes r into dir on the default disk under a generated collision-free
@@ -841,11 +865,20 @@ func (d DiskRef) URL(ctx context.Context, p string) (string, error) {
 	if entry.visibility != Public {
 		return "", fail(ErrUnsupported, d.name, "url", clean, "cannot build public URL for private disk; use TemporaryURL", nil)
 	}
-	u, err := joinBaseURL(entry.baseURL, clean)
+	raw, err := joinBaseURL(entry.baseURL, clean)
 	if err != nil {
 		return "", fail(ErrUnsupported, d.name, "url", clean, "invalid BaseURL", nil)
 	}
-	return u, nil
+	if d.name != "" {
+		if _, isSigner := entry.store.(Signer); !isSigner {
+			u, _ := url.Parse(raw)
+			q := u.Query()
+			q.Set("disk", d.name)
+			u.RawQuery = q.Encode()
+			return u.String(), nil
+		}
+	}
+	return raw, nil
 }
 
 // TemporaryURL returns a time-limited signed download URL for path on the default disk.
@@ -875,7 +908,7 @@ func (d DiskRef) TemporaryURL(ctx context.Context, p string, ttl time.Duration, 
 	if s, ok := entry.store.(Signer); ok {
 		return s.TemporaryURL(ctx, clean, ttl, uo)
 	}
-	signed, _, err := st.signLocalURL(d.name, entry, "GET", clean, ttl, uo.ContentType, 0, uo.DownloadFilename, st.now(ctx))
+	signed, _, err := st.signLocalURL(d.name, entry, "GET", clean, ttl, uo.ContentType, 0, uo.DownloadFilename, "", nil, st.now(ctx))
 	return signed, err
 }
 
@@ -904,13 +937,24 @@ func (d DiskRef) TemporaryUploadURL(ctx context.Context, p string, ttl time.Dura
 			fn(&po)
 		}
 	}
+	if !validVisibility(po.Visibility) {
+		return SignedUpload{}, fail(ErrInvalidPath, d.name, "temporary_upload_url", clean, "visibility must be private or public", nil)
+	}
+	if po.Visibility == "" {
+		po.Visibility = entry.visibility
+	}
+	if po.ContentType != "" {
+		if _, _, err := mime.ParseMediaType(po.ContentType); err != nil {
+			return SignedUpload{}, fail(ErrInvalidPath, d.name, "temporary_upload_url", clean, "invalid ContentType", err)
+		}
+	}
 	if st.maxFileBytes > 0 && (po.MaxBytes <= 0 || po.MaxBytes > st.maxFileBytes) {
 		po.MaxBytes = st.maxFileBytes
 	}
 	if s, ok := entry.store.(Signer); ok {
 		return s.TemporaryUploadURL(ctx, clean, ttl, po)
 	}
-	signed, exp, err := st.signLocalURL(d.name, entry, "PUT", clean, ttl, po.ContentType, po.MaxBytes, "", st.now(ctx))
+	signed, exp, err := st.signLocalURL(d.name, entry, "PUT", clean, ttl, po.ContentType, po.MaxBytes, "", po.Visibility, po.AllowedTypes, st.now(ctx))
 	if err != nil {
 		return SignedUpload{}, err
 	}

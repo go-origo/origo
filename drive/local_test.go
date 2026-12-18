@@ -170,6 +170,29 @@ func TestLocalAtomicConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
+func TestLocalStatSniffsMIME(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	pngHeader := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+	if err := s.Put(ctx, "pic.png", bytes.NewReader(pngHeader), PutOptions{Visibility: Public}); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := s.Stat(ctx, "pic.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.ContentType != "image/png" {
+		t.Fatalf("Stat ContentType = %q, want image/png", fi.ContentType)
+	}
+	if fi.Visibility != Public {
+		t.Fatalf("Stat Visibility = %q, want public", fi.Visibility)
+	}
+}
+
 func FuzzCleanPath(f *testing.F) {
 	for _, s := range []string{"a/b", "../x", "", "x//y", "x\\y", "a\x00b"} {
 		f.Add(s)
