@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +62,11 @@ func acquire(ctx context.Context, st Stmt) (Session, error) {
 	if st.NeedTx && !s.InTx {
 		s.Release()
 		return Session{}, Fail(ErrInvalidQuery, "lock", "", "a locking read needs db.Transaction")
+	}
+	// The compiler checks PostgreSQL's limit; the session knows the dialect.
+	if limit := s.Dialect.MaxParams(); len(st.Args) > limit {
+		s.Release()
+		return Session{}, Fail(ErrInvalidQuery, "", "", "more than "+strconv.Itoa(limit)+" bind parameters")
 	}
 	return s, nil
 }
