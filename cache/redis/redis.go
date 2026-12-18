@@ -173,15 +173,22 @@ local passed = math.max(0, now - at)
 for per, amount in pairs(used) do
 	used[per] = math.max(0, amount - passed)
 end
-local wait = 0
+local wait, chosen, remaining, reset = 0, 0, 0, 0
 for i = 1, #ARGV, 2 do
 	local per = tonumber(ARGV[i]) / 1000
 	local amount = (used[ARGV[i]] or 0) + per / tonumber(ARGV[i + 1])
 	used[ARGV[i]] = amount
-	wait = math.max(wait, amount - per)
+	local w = amount - per
+ local rem = math.max(0, tonumber(ARGV[i + 1]) - math.ceil(amount / (per / tonumber(ARGV[i + 1])) - 0.000000001))
+ if w > 0.5 then
+  if chosen == 0 or w > wait then chosen, remaining, reset = i, 0, amount - per / tonumber(ARGV[i + 1]) end
+  wait = math.max(wait, w)
+ elseif wait <= 0.5 and (chosen == 0 or rem < remaining or (rem == remaining and amount > reset)) then
+  chosen, remaining, reset = i, rem, amount
+ end
 end
 if wait > 0.5 then
-	return math.ceil(wait)
+	return {math.ceil(wait), chosen, remaining, math.ceil((now + reset) / 1000000)}
 end
 local fields, longest = {'at', string.format('%.0f', now)}, 0
 for per, amount in pairs(used) do
@@ -194,15 +201,31 @@ end
 redis.call('DEL', KEYS[1])
 redis.call('HSET', KEYS[1], unpack(fields))
 redis.call('PEXPIRE', KEYS[1], string.format('%.0f', math.ceil(longest / 1000)))
-return 0
+return {0, chosen, remaining, math.ceil((now + reset) / 1000000)}
 `)
 
 // Take implements cache.Limiter. cache.Config.Now does not move its clock.
 func (s *Store) Take(ctx context.Context, key string, limits []cache.Limit) (time.Duration, error) {
+	status, err := s.TakeStatus(ctx, key, limits)
+	return status.Wait, err
+}
+
+// TakeStatus implements cache.StatusLimiter using the Redis server clock.
+func (s *Store) TakeStatus(ctx context.Context, key string, limits []cache.Limit) (cache.LimitStatus, error) {
 	args := make([]any, 0, 2*len(limits))
 	for _, l := range limits {
 		args = append(args, int64(l.Per), l.Max)
 	}
-	wait, err := take.Run(ctx, s.client, []string{key}, args...).Int64()
-	return time.Duration(wait) * time.Microsecond, err
+	values, err := take.Run(ctx, s.client, []string{key}, args...).Int64Slice()
+	if err != nil {
+		return cache.LimitStatus{}, err
+	}
+	if len(values) != 4 || values[1] < 1 || values[1]%2 == 0 {
+		return cache.LimitStatus{}, errors.New("redis: unexpected rate-limit script response")
+	}
+	idx := int((values[1] - 1) / 2)
+	if idx >= len(limits) {
+		return cache.LimitStatus{}, errors.New("redis: unexpected rate-limit script response")
+	}
+	return cache.LimitStatus{Limit: limits[idx], Remaining: int(values[2]), Reset: time.Unix(values[3], 0), Wait: time.Duration(values[0]) * time.Microsecond}, nil
 }

@@ -75,6 +75,14 @@ type Driver struct {
 // Model is a model registration for Config.Models; model.Of returns one.
 type Model = plan.Model
 
+// PoolConfig overrides named connection limits. Nil fields inherit the shared limit.
+type PoolConfig struct {
+	MaxConnections     *int
+	MaxIdleConnections *int
+	MaxLifetime        *time.Duration
+	MaxIdleTime        *time.Duration
+}
+
 // Config configures the database module of one app. Its environment variables,
 // relative to the module prefix DATABASE_ (after Options.EnvPrefix), are URL,
 // MAX_CONNECTIONS, MAX_IDLE_CONNECTIONS, MAX_LIFETIME, MAX_IDLE_TIME,
@@ -89,6 +97,8 @@ type Config struct {
 	// starting with a letter, at most 32 bytes. DATABASE_CONNECTIONS=a,b
 	// adds a and b with the URLs of DATABASE_A_URL and DATABASE_B_URL.
 	Connections map[string]string
+	// ConnectionPools overrides pool limits for named connections.
+	ConnectionPools map[string]PoolConfig
 	// Drivers are the drivers the URL may use.
 	Drivers []Driver
 	// MaxConnections bounds open connections. Default 10.
@@ -135,6 +145,35 @@ var module = origo.Register(origo.Module[Config, *state]{
 		for _, name := range env.List("CONNECTIONS") {
 			if c.Connections == nil {
 				c.Connections = map[string]string{}
+			}
+			prefix := strings.ToUpper(name) + "_"
+			var p PoolConfig
+			var hasPool bool
+			if raw, ok := env.Lookup(prefix + "MAX_CONNECTIONS"); ok && raw != "" {
+				v := env.Int(prefix+"MAX_CONNECTIONS", c.MaxConnections)
+				p.MaxConnections = &v
+				hasPool = true
+			}
+			if raw, ok := env.Lookup(prefix + "MAX_IDLE_CONNECTIONS"); ok && raw != "" {
+				v := env.Int(prefix+"MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
+				p.MaxIdleConnections = &v
+				hasPool = true
+			}
+			if raw, ok := env.Lookup(prefix + "MAX_LIFETIME"); ok && raw != "" {
+				v := env.Duration(prefix+"MAX_LIFETIME", c.MaxLifetime)
+				p.MaxLifetime = &v
+				hasPool = true
+			}
+			if raw, ok := env.Lookup(prefix + "MAX_IDLE_TIME"); ok && raw != "" {
+				v := env.Duration(prefix+"MAX_IDLE_TIME", c.MaxIdleTime)
+				p.MaxIdleTime = &v
+				hasPool = true
+			}
+			if hasPool {
+				if c.ConnectionPools == nil {
+					c.ConnectionPools = map[string]PoolConfig{}
+				}
+				c.ConnectionPools[name] = p
 			}
 			// An invalid name fails in validate.
 			c.Connections[name] = env.Require(strings.ToUpper(name) + "_URL")
@@ -245,7 +284,16 @@ func validate(cfg Config) error {
 			errs = append(errs, err)
 		}
 	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.ConnectionPools)) {
+		if _, ok := cfg.Connections[name]; !ok {
+			errs = append(errs, fmt.Errorf("pool for unknown connection %s", plan.Quote(name)))
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
+		p := effectivePool(cfg, name)
+		if p.MaxConnections < 1 || p.MaxIdleConnections < 0 || p.MaxIdleConnections > p.MaxConnections || p.MaxLifetime < 0 || p.MaxIdleTime < 0 {
+			errs = append(errs, fmt.Errorf("connection %s: invalid pool limits", plan.Quote(name)))
+		}
 		switch u := cfg.Connections[name]; {
 		case !validName(name):
 			errs = append(errs, fmt.Errorf("connection name %s must be lower case letters, digits and _, starting with a letter, at most 32 bytes", plan.Quote(name)))
@@ -258,6 +306,25 @@ func validate(cfg Config) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func effectivePool(cfg Config, name string) Config {
+	p := cfg.ConnectionPools[name]
+	if p.MaxConnections != nil {
+		cfg.MaxConnections = *p.MaxConnections
+	}
+	if p.MaxIdleConnections != nil {
+		cfg.MaxIdleConnections = *p.MaxIdleConnections
+	} else {
+		cfg.MaxIdleConnections = min(cfg.MaxIdleConnections, cfg.MaxConnections)
+	}
+	if p.MaxLifetime != nil {
+		cfg.MaxLifetime = *p.MaxLifetime
+	}
+	if p.MaxIdleTime != nil {
+		cfg.MaxIdleTime = *p.MaxIdleTime
+	}
+	return cfg
 }
 
 func validName(name string) bool {
@@ -278,7 +345,7 @@ func start(cfg Config) (*state, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
 		n := &state{app: st, report: st.report, maxPage: st.maxPage, now: st.now}
-		if err := n.open(cfg, cfg.Connections[name]); err != nil {
+		if err := n.open(effectivePool(cfg, name), cfg.Connections[name]); err != nil {
 			_ = st.close()
 			return nil, fmt.Errorf("connection %s: %w", name, err)
 		}

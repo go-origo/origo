@@ -80,6 +80,18 @@ func TestThrottle(t *testing.T) {
 	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).Status(429)
 }
 
+func TestThrottleHeaders(t *testing.T) {
+	c := newClock()
+	now := c.Now()
+	client, _ := throttled(t, c, cache.Limit{Max: 2, Per: time.Minute}, cache.Limit{Max: 1, Per: time.Hour})
+	reset := strconv.FormatInt(now.Add(time.Hour).Unix(), 10)
+	if now.Nanosecond() != 0 {
+		reset = strconv.FormatInt(now.Add(time.Hour).Unix()+1, 10)
+	}
+	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).OK().Header("X-RateLimit-Limit", "1").Header("X-RateLimit-Remaining", "0").Header("X-RateLimit-Reset", reset)
+	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).Status(429).Header("Retry-After", "3600").Header("X-RateLimit-Limit", "1").Header("X-RateLimit-Remaining", "0").Header("X-RateLimit-Reset", reset)
+}
+
 func TestThrottleParity(t *testing.T) {
 	client, cmd := throttled(t, newClock(), cache.Limit{Max: 1, Per: time.Minute})
 	client.HTTP("POST /greet", origotest.JSON(caller{"ada"})).OK()
