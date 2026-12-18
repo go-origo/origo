@@ -68,6 +68,7 @@ jobs:
             broker/postgres/go.sum
             examples/go.sum
             database/postgres/go.sum
+            database/sqlite/go.sum
             database/migrate/go.sum
             database/internal/pgparse/go.sum
 
@@ -185,6 +186,8 @@ jobs:
         # skip a shell that is missing.
         run: sudo apt-get install -y --no-install-recommends fish && fish --version && pwsh --version && bash --version | head -1
 
+      # database/sqlite and database/internal/sqlitetest run here too: SQLite
+      # needs no service.
       - name: Test gRPC, examples, database and Redis modules against local modules
         env:
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
