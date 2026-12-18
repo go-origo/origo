@@ -1,0 +1,927 @@
+// Package drive provides filesystem and object storage abstractions for origo
+// apps, inspired by Laravel Storage (go.laravel.com/storage).
+//
+// Importing the package registers it as an origo module: New and Run configure
+// it from the DRIVE_* environment variables and fail at startup on a bad value.
+// Commands store and retrieve files using their invocation ctx:
+//
+//	err := drive.Put(ctx, "reports/2026.csv", data)
+//	raw, err := drive.Get(ctx, "reports/2026.csv")
+//
+// Named disks configured in Config.Disks (or DRIVE_DISKS) are selected with
+// drive.Disk:
+//
+//	path, err := drive.Disk("public").PutFile(ctx, "avatars", "photo.png", r)
+//	url, err := drive.Disk("exports").TemporaryURL(ctx, "2026.csv", 15*time.Minute)
+//
+// Built-in drivers are "memory" (default, for local development and tests) and
+// "local" (sandboxed to Root with Go's os.Root and atomic temp-file renames).
+// Cloud drivers (such as S3 or GCS) register through Config.Drivers in separate
+// modules so this package stays zero-dependency.
+package drive
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"mime"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+)
+
+// Built-in driver names accepted by DRIVE_DRIVER and DiskConfig.Driver.
+const (
+	Memory = "memory"
+	Local  = "local"
+)
+
+// Visibility controls whether a file may be served publicly.
+type Visibility string
+
+const (
+	// Private restricts access to authenticated or signed URLs (the default).
+	Private Visibility = "private"
+	// Public allows unauthenticated URL generation and public serving.
+	Public Visibility = "public"
+)
+
+// DefaultMaxFileBytes is the default per-file size limit (50 MiB).
+const DefaultMaxFileBytes int64 = 50 << 20
+
+// FileInfo describes a stored object.
+type FileInfo struct {
+	Path        string     `json:"path"`
+	Size        int64      `json:"size"`
+	ContentType string     `json:"content_type"`
+	ModTime     time.Time  `json:"mod_time"`
+	Visibility  Visibility `json:"visibility"`
+}
+
+// PutOptions configures a single write or upload.
+type PutOptions struct {
+	ContentType  string
+	Visibility   Visibility
+	MaxBytes     int64
+	AllowedTypes []string
+}
+
+// PutOption configures Put, PutStream, PutFile, PutUpload, and TemporaryUploadURL.
+type PutOption func(*PutOptions)
+
+// WithContentType sets the explicit MIME type stored with the file.
+func WithContentType(ct string) PutOption {
+	return func(o *PutOptions) { o.ContentType = ct }
+}
+
+// WithVisibility overrides the disk's default visibility for this file.
+func WithVisibility(vis Visibility) PutOption {
+	return func(o *PutOptions) { o.Visibility = vis }
+}
+
+// WithMaxBytes caps the number of bytes accepted for this write (cannot exceed
+// Config.MaxFileBytes when that limit is positive).
+func WithMaxBytes(n int64) PutOption {
+	return func(o *PutOptions) { o.MaxBytes = n }
+}
+
+// WithAllowedTypes restricts writes to sniffed MIME types matching any entry
+// (exact types like "image/png" or wildcards like "image/*").
+func WithAllowedTypes(types ...string) PutOption {
+	return func(o *PutOptions) { o.AllowedTypes = append(o.AllowedTypes, types...) }
+}
+
+// ListOptions configures List.
+type ListOptions struct {
+	Recursive bool
+}
+
+// ListOption configures List calls.
+type ListOption func(*ListOptions)
+
+// Recursive includes files in nested subdirectories when listing.
+func Recursive() ListOption {
+	return func(o *ListOptions) { o.Recursive = true }
+}
+
+// Store is the storage backend contract implemented by built-in and external
+// drivers. Paths passed to Store methods are already validated by cleanPath
+// (and prefixes by cleanPrefix). A Store implementing io.Closer is closed by
+// Module.Stop when opened by a Driver.
+type Store interface {
+	Put(ctx context.Context, path string, r io.Reader, opts PutOptions) error
+	Open(ctx context.Context, path string) (io.ReadCloser, FileInfo, error)
+	Stat(ctx context.Context, path string) (FileInfo, error)
+	Delete(ctx context.Context, path string) error
+	List(ctx context.Context, prefix string, recursive bool) ([]FileInfo, error)
+	SetVisibility(ctx context.Context, path string, vis Visibility) error
+}
+
+// Driver opens an external Store without connecting or creating directories
+// during Validate. Its error must never quote url or credentials.
+type Driver struct {
+	Name string
+	Open func(url string) (Store, error)
+}
+
+// DiskConfig configures one named disk in Config.Disks.
+type DiskConfig struct {
+	Driver     string
+	Root       string
+	URL        string
+	BaseURL    string
+	Visibility Visibility
+	Store      Store
+}
+
+// Config is the drive module configuration. Override it in bootstrap with
+// origo.Section[drive.Config](cfg).
+type Config struct {
+	// Driver selects the default disk driver (DRIVE_DRIVER): Memory (default),
+	// Local, or the name of one of Drivers.
+	Driver string
+	// Root is the root directory when Driver is Local (DRIVE_ROOT).
+	Root string
+	// URL is the driver connection address for external Drivers (DRIVE_URL).
+	URL string
+	// BaseURL is the public URL prefix for URL and local signed URLs (DRIVE_BASE_URL).
+	BaseURL string
+	// Visibility is the default visibility for new files (DRIVE_VISIBILITY):
+	// Private (default) or Public.
+	Visibility Visibility
+	// Disks defines additional named disks selected with Disk(name).
+	// Environment variables: DRIVE_DISKS=public,exports with DRIVE_<NAME>_DRIVER,
+	// DRIVE_<NAME>_ROOT, DRIVE_<NAME>_URL, DRIVE_<NAME>_BASE_URL, and
+	// DRIVE_<NAME>_VISIBILITY.
+	Disks map[string]DiskConfig
+	// SigningKey is a base64-encoded 32-byte HMAC-SHA256 key for local
+	// TemporaryURL and TemporaryUploadURL (DRIVE_SIGNING_KEY).
+	SigningKey string
+	// PreviousSigningKeys are older keys still accepted when verifying signed
+	// URLs, for zero-downtime rotation (DRIVE_PREVIOUS_SIGNING_KEYS).
+	PreviousSigningKeys []string
+	// MaxFileBytes caps per-file writes (DRIVE_MAX_FILE_BYTES). 0 selects
+	// DefaultMaxFileBytes.
+	MaxFileBytes int64
+	// Drivers are additional external drivers besides Memory and Local.
+	Drivers []Driver
+	// Store replaces the default disk with a custom Store (such as drivetest.Fake).
+	// Whoever sets it closes it.
+	Store Store
+	// Now sets the clock for timestamps and signed URL expiry. Nil uses core.Now
+	// (the app's clock: origo.Config.Clock / origotest.FreezeTime).
+	Now func() time.Time
+}
+
+var module = origo.Register(origo.Module[Config, *state]{
+	Name: "drive",
+	Default: Config{
+		Driver:       Memory,
+		Visibility:   Private,
+		MaxFileBytes: DefaultMaxFileBytes,
+	},
+	Env: func(c *Config, env *origo.Env) {
+		c.Driver = env.String("DRIVER", c.Driver)
+		c.Root = env.String("ROOT", c.Root)
+		c.URL = env.String("URL", c.URL)
+		c.BaseURL = env.String("BASE_URL", c.BaseURL)
+		c.Visibility = Visibility(env.String("VISIBILITY", string(c.Visibility)))
+		c.SigningKey = env.String("SIGNING_KEY", c.SigningKey)
+		if keys := env.List("PREVIOUS_SIGNING_KEYS"); keys != nil {
+			c.PreviousSigningKeys = keys
+		}
+		c.MaxFileBytes = env.Int64("MAX_FILE_BYTES", c.MaxFileBytes)
+		for _, name := range env.List("DISKS") {
+			if c.Disks == nil {
+				c.Disks = map[string]DiskConfig{}
+			}
+			prefix := strings.ToUpper(name) + "_"
+			dc := c.Disks[name]
+			dc.Driver = env.String(prefix+"DRIVER", dc.Driver)
+			dc.Root = env.String(prefix+"ROOT", dc.Root)
+			dc.URL = env.String(prefix+"URL", dc.URL)
+			dc.BaseURL = env.String(prefix+"BASE_URL", dc.BaseURL)
+			dc.Visibility = Visibility(env.String(prefix+"VISIBILITY", string(dc.Visibility)))
+			c.Disks[name] = dc
+		}
+	},
+	Validate: validate,
+	Start:    start,
+	Stop:     stop,
+	Deploy:   deploy,
+	Describe: describe,
+})
+
+type diskEntry struct {
+	store      Store
+	closer     io.Closer
+	visibility Visibility
+	baseURL    string
+	desc       string
+}
+
+type state struct {
+	defaultDisk  diskEntry
+	disks        map[string]diskEntry
+	signingKeys  [][]byte
+	maxFileBytes int64
+	rawNow       func() time.Time
+	now          func(context.Context) time.Time
+}
+
+func (st *state) lookupDisk(name string) (diskEntry, bool) {
+	if name == "" {
+		return st.defaultDisk, true
+	}
+	e, ok := st.disks[name]
+	return e, ok
+}
+
+func clockOf(now func() time.Time) func(context.Context) time.Time {
+	if now == nil {
+		return core.Now
+	}
+	return func(context.Context) time.Time { return now() }
+}
+
+func validDiskName(name string) bool {
+	return name != "" && len(name) <= 32 && name[0] >= 'a' && name[0] <= 'z' &&
+		strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
+}
+
+func validVisibility(v Visibility) bool {
+	return v == "" || v == Private || v == Public
+}
+
+func findDriver(name string, drivers []Driver) (*Driver, bool) {
+	for i := range drivers {
+		if drivers[i].Name == name {
+			return &drivers[i], true
+		}
+	}
+	return nil, false
+}
+
+func validateDiskConfig(label string, dc DiskConfig, drivers []Driver) error {
+	var errs []error
+	if !validVisibility(dc.Visibility) {
+		errs = append(errs, fmt.Errorf("%s: visibility must be private or public", label))
+	}
+	if dc.BaseURL != "" {
+		if u, err := url.Parse(dc.BaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			errs = append(errs, fmt.Errorf("%s: BaseURL must be an http or https URL", label))
+		}
+	}
+	if dc.Store != nil {
+		return errors.Join(errs...)
+	}
+	driver := dc.Driver
+	if driver == "" {
+		driver = Memory
+	}
+	switch driver {
+	case Memory:
+	case Local:
+		if dc.Root == "" {
+			errs = append(errs, fmt.Errorf("%s: driver is local but Root is not set", label))
+		}
+	default:
+		d, ok := findDriver(driver, drivers)
+		if !ok {
+			errs = append(errs, fmt.Errorf("%s: unknown driver %q", label, driver))
+		} else if d.Open == nil {
+			errs = append(errs, fmt.Errorf("%s: driver %q has nil Open", label, d.Name))
+		} else if dc.URL == "" {
+			errs = append(errs, fmt.Errorf("%s: driver %q requires a URL", label, d.Name))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func validate(cfg Config) error {
+	var errs []error
+	if cfg.MaxFileBytes < 0 {
+		errs = append(errs, errors.New("DRIVE_MAX_FILE_BYTES must not be negative"))
+	}
+	if cfg.SigningKey != "" {
+		if _, err := decodeSigningKey(cfg.SigningKey); err != nil {
+			errs = append(errs, errors.New("DRIVE_SIGNING_KEY: "+err.Error()))
+		}
+	}
+	for i, k := range cfg.PreviousSigningKeys {
+		if _, err := decodeSigningKey(k); err != nil {
+			errs = append(errs, fmt.Errorf("DRIVE_PREVIOUS_SIGNING_KEYS[%d]: %s", i, err.Error()))
+		}
+	}
+	def := DiskConfig{
+		Driver:     cfg.Driver,
+		Root:       cfg.Root,
+		URL:        cfg.URL,
+		BaseURL:    cfg.BaseURL,
+		Visibility: cfg.Visibility,
+		Store:      cfg.Store,
+	}
+	if err := validateDiskConfig("default disk", def, cfg.Drivers); err != nil {
+		errs = append(errs, err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
+		if !validDiskName(name) {
+			errs = append(errs, fmt.Errorf("disk name %q must be lower case letters, digits and _, starting with a letter, at most 32 bytes", name))
+			continue
+		}
+		if err := validateDiskConfig("disk "+name, cfg.Disks[name], cfg.Drivers); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func openDisk(dc DiskConfig, drivers []Driver, now func(context.Context) time.Time) (diskEntry, error) {
+	vis := dc.Visibility
+	if vis == "" {
+		vis = Private
+	}
+	if dc.Store != nil {
+		return diskEntry{store: dc.Store, visibility: vis, baseURL: dc.BaseURL, desc: "custom"}, nil
+	}
+	driver := dc.Driver
+	if driver == "" {
+		driver = Memory
+	}
+	switch driver {
+	case Memory:
+		return diskEntry{store: newMemoryStore(now), visibility: vis, baseURL: dc.BaseURL, desc: Memory}, nil
+	case Local:
+		l, err := openLocal(dc.Root)
+		if err != nil {
+			return diskEntry{}, err
+		}
+		return diskEntry{store: l, closer: l, visibility: vis, baseURL: dc.BaseURL, desc: fmt.Sprintf("local (%s)", dc.Root)}, nil
+	default:
+		d, ok := findDriver(driver, drivers)
+		if !ok {
+			return diskEntry{}, fmt.Errorf("unknown drive driver %q", driver)
+		}
+		s, err := d.Open(dc.URL)
+		if err != nil {
+			return diskEntry{}, err
+		}
+		cl, _ := s.(io.Closer)
+		return diskEntry{store: s, closer: cl, visibility: vis, baseURL: dc.BaseURL, desc: d.Name}, nil
+	}
+}
+
+func start(cfg Config) (*state, error) {
+	now := clockOf(cfg.Now)
+	var keys [][]byte
+	if cfg.SigningKey != "" {
+		k, err := decodeSigningKey(cfg.SigningKey)
+		if err != nil {
+			return nil, errors.New("DRIVE_SIGNING_KEY: " + err.Error())
+		}
+		keys = append(keys, k)
+	}
+	for _, raw := range cfg.PreviousSigningKeys {
+		k, err := decodeSigningKey(raw)
+		if err != nil {
+			return nil, errors.New("DRIVE_PREVIOUS_SIGNING_KEYS: " + err.Error())
+		}
+		keys = append(keys, k)
+	}
+	maxBytes := cfg.MaxFileBytes
+	if maxBytes == 0 {
+		maxBytes = DefaultMaxFileBytes
+	}
+	st := &state{
+		disks:        make(map[string]diskEntry, len(cfg.Disks)),
+		signingKeys:  keys,
+		maxFileBytes: maxBytes,
+		rawNow:       cfg.Now,
+		now:          now,
+	}
+	cleanup := func() { _ = stop(context.Background(), st) }
+
+	def := DiskConfig{
+		Driver:     cfg.Driver,
+		Root:       cfg.Root,
+		URL:        cfg.URL,
+		BaseURL:    cfg.BaseURL,
+		Visibility: cfg.Visibility,
+		Store:      cfg.Store,
+	}
+	entry, err := openDisk(def, cfg.Drivers, now)
+	if err != nil {
+		return nil, err
+	}
+	st.defaultDisk = entry
+
+	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
+		e, err := openDisk(cfg.Disks[name], cfg.Drivers, now)
+		if err != nil {
+			cleanup()
+			return nil, fmt.Errorf("disk %s: %w", name, err)
+		}
+		st.disks[name] = e
+	}
+	return st, nil
+}
+
+func stop(_ context.Context, st *state) error {
+	var errs []error
+	if st.defaultDisk.closer != nil {
+		errs = append(errs, st.defaultDisk.closer.Close())
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.disks)) {
+		if c := st.disks[name].closer; c != nil {
+			errs = append(errs, c.Close())
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func describe(st *state) string {
+	if len(st.disks) == 0 {
+		return st.defaultDisk.desc
+	}
+	names := slices.Sorted(maps.Keys(st.disks))
+	return st.defaultDisk.desc + " (disks: " + strings.Join(names, ", ") + ")"
+}
+
+func deploy(cfg Config) []string {
+	var warns []string
+	checkDisk := func(label, driver, baseURL string, hasStore bool) {
+		if !hasStore && (driver == "" || driver == Memory) {
+			warns = append(warns, label+" uses the memory driver: files are lost on restart and not shared across instances")
+		}
+		if baseURL != "" {
+			if u, err := url.Parse(baseURL); err == nil && strings.EqualFold(u.Scheme, "http") {
+				warns = append(warns, label+" BaseURL uses plain http instead of https")
+			}
+		}
+	}
+	checkDisk("DRIVE_DRIVER", cfg.Driver, cfg.BaseURL, cfg.Store != nil)
+	hasLocalBase := cfg.BaseURL != "" && (cfg.Driver == "" || cfg.Driver == Memory || cfg.Driver == Local)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
+		dc := cfg.Disks[name]
+		checkDisk("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc.Driver, dc.BaseURL, dc.Store != nil)
+		if dc.BaseURL != "" && (dc.Driver == "" || dc.Driver == Memory || dc.Driver == Local) {
+			hasLocalBase = true
+		}
+	}
+	if hasLocalBase && cfg.SigningKey == "" {
+		warns = append(warns, "DRIVE_SIGNING_KEY is not set: TemporaryURL and TemporaryUploadURL on local disks will fail")
+	}
+	return warns
+}
+
+// DiskRef targets a named disk from Config.Disks (or the default disk when empty).
+// DiskRef is an immutable value safe to reuse across requests.
+type DiskRef struct {
+	name string
+}
+
+// Disk returns a handle targeting the named disk configured in Config.Disks.
+func Disk(name string) DiskRef { return DiskRef{name: name} }
+
+func (d DiskRef) resolve(ctx context.Context) (*state, diskEntry, error) {
+	st, err := module.From(ctx)
+	if err != nil {
+		return nil, diskEntry{}, err
+	}
+	entry, ok := st.lookupDisk(d.name)
+	if !ok {
+		return nil, diskEntry{}, fail(ErrUnknownDisk, d.name, "disk", "", fmt.Sprintf("disk %q is not configured", d.name), nil)
+	}
+	return st, entry, nil
+}
+
+// Put writes data to path on the default disk.
+func Put(ctx context.Context, path string, data []byte, opts ...PutOption) error {
+	return (DiskRef{}).Put(ctx, path, data, opts...)
+}
+
+// Put writes data to path on d.
+func (d DiskRef) Put(ctx context.Context, path string, data []byte, opts ...PutOption) error {
+	return d.PutStream(ctx, path, bytes.NewReader(data), opts...)
+}
+
+// PutStream writes r to path on the default disk.
+func PutStream(ctx context.Context, path string, r io.Reader, opts ...PutOption) error {
+	return (DiskRef{}).PutStream(ctx, path, r, opts...)
+}
+
+// PutStream writes r to path on d, enforcing size and optional MIME-type checks.
+func (d DiskRef) PutStream(ctx context.Context, p string, r io.Reader, opts ...PutOption) error {
+	if r == nil {
+		return fail(ErrInvalidPath, d.name, "put", p, "reader is nil", nil)
+	}
+	clean, err := cleanPath(p)
+	if err != nil {
+		return err
+	}
+	st, entry, err := d.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	po := PutOptions{Visibility: entry.visibility, MaxBytes: st.maxFileBytes}
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&po)
+		}
+	}
+	if !validVisibility(po.Visibility) {
+		return fail(ErrInvalidPath, d.name, "put", clean, "visibility must be private or public", nil)
+	}
+	if po.Visibility == "" {
+		po.Visibility = entry.visibility
+	}
+	if st.maxFileBytes > 0 && (po.MaxBytes <= 0 || po.MaxBytes > st.maxFileBytes) {
+		po.MaxBytes = st.maxFileBytes
+	}
+	if po.ContentType != "" {
+		if _, _, err := mime.ParseMediaType(po.ContentType); err != nil {
+			return fail(ErrInvalidPath, d.name, "put", clean, "invalid ContentType", err)
+		}
+	}
+
+	// Sniff the first 512 bytes when AllowedTypes is set or ContentType is unset.
+	src := r
+	if len(po.AllowedTypes) > 0 || po.ContentType == "" {
+		var head [512]byte
+		n, readErr := io.ReadFull(r, head[:])
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+			return fail(nil, d.name, "put", clean, "read stream", readErr)
+		}
+		sniffed := detectMIME(clean, head[:n])
+		if len(po.AllowedTypes) > 0 && !mimeAllowed(sniffed, po.AllowedTypes) {
+			return fail(ErrDisallowedType, d.name, "put", clean, fmt.Sprintf("content type %q is not allowed", sniffed), nil)
+		}
+		if po.ContentType == "" {
+			po.ContentType = sniffed
+		}
+		src = io.MultiReader(bytes.NewReader(head[:n]), r)
+	}
+	return entry.store.Put(ctx, clean, src, po)
+}
+
+// PutFile writes r into dir on the default disk under a generated collision-free
+// filename preserving a safe extension from originalName, returning its path.
+func PutFile(ctx context.Context, dir, originalName string, r io.Reader, opts ...PutOption) (string, error) {
+	return (DiskRef{}).PutFile(ctx, dir, originalName, r, opts...)
+}
+
+// PutFile writes r into dir on d under a generated collision-free filename.
+func (d DiskRef) PutFile(ctx context.Context, dir, originalName string, r io.Reader, opts ...PutOption) (string, error) {
+	p, err := randomFilename(dir, originalName)
+	if err != nil {
+		return "", err
+	}
+	if err := d.PutStream(ctx, p, r, opts...); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
+// Get reads the entire file at path from the default disk.
+func Get(ctx context.Context, path string) ([]byte, error) {
+	return (DiskRef{}).Get(ctx, path)
+}
+
+// Get reads the entire file at path from d (capped at Config.MaxFileBytes when positive).
+func (d DiskRef) Get(ctx context.Context, p string) ([]byte, error) {
+	clean, err := cleanPath(p)
+	if err != nil {
+		return nil, err
+	}
+	st, entry, err := d.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rc, _, err := entry.store.Open(ctx, clean)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	return readLimited(rc, st.maxFileBytes, d.name, "get", clean)
+}
+
+// Open streams path from the default disk. The caller must close the reader.
+func Open(ctx context.Context, path string) (io.ReadCloser, FileInfo, error) {
+	return (DiskRef{}).Open(ctx, path)
+}
+
+// Open streams path from d. The caller must close the reader.
+func (d DiskRef) Open(ctx context.Context, p string) (io.ReadCloser, FileInfo, error) {
+	clean, err := cleanPath(p)
+	if err != nil {
+		return nil, FileInfo{}, err
+	}
+	_, entry, err := d.resolve(ctx)
+	if err != nil {
+		return nil, FileInfo{}, err
+	}
+	return entry.store.Open(ctx, clean)
+}
+
+// Stat returns metadata for path on the default disk.
+func Stat(ctx context.Context, path string) (FileInfo, error) {
+	return (DiskRef{}).Stat(ctx, path)
+}
+
+// Stat returns metadata for path on d.
+func (d DiskRef) Stat(ctx context.Context, p string) (FileInfo, error) {
+	clean, err := cleanPath(p)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	_, entry, err := d.resolve(ctx)
+	if err != nil {
+		return FileInfo{}, err
+	}
+	return entry.store.Stat(ctx, clean)
+}
+
+// Exists reports whether path exists on the default disk.
+func Exists(ctx context.Context, path string) (bool, error) {
+	return (DiskRef{}).Exists(ctx, path)
+}
+
+// Exists reports whether path exists on d.
+func (d DiskRef) Exists(ctx context.Context, p string) (bool, error) {
+	_, err := d.Stat(ctx, p)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Missing reports whether path does not exist on the default disk.
+func Missing(ctx context.Context, path string) (bool, error) {
+	return (DiskRef{}).Missing(ctx, path)
+}
+
+// Missing reports whether path does not exist on d.
+func (d DiskRef) Missing(ctx context.Context, p string) (bool, error) {
+	ok, err := d.Exists(ctx, p)
+	return !ok, err
+}
+
+// Delete removes one or more paths from the default disk. Missing paths are ignored.
+func Delete(ctx context.Context, paths ...string) error {
+	return (DiskRef{}).Delete(ctx, paths...)
+}
+
+// Delete removes one or more paths from d. Missing paths are ignored.
+func (d DiskRef) Delete(ctx context.Context, paths ...string) error {
+	_, entry, err := d.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	cleaned := make([]string, len(paths))
+	for i, p := range paths {
+		c, err := cleanPath(p)
+		if err != nil {
+			return err
+		}
+		cleaned[i] = c
+	}
+	for _, c := range cleaned {
+		if err := entry.store.Delete(ctx, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DeleteDirectory deletes all files under prefix on the default disk.
+func DeleteDirectory(ctx context.Context, prefix string) error {
+	return (DiskRef{}).DeleteDirectory(ctx, prefix)
+}
+
+// DeleteDirectory deletes all files under prefix on d.
+func (d DiskRef) DeleteDirectory(ctx context.Context, prefix string) error {
+	files, err := d.List(ctx, prefix, Recursive())
+	if err != nil {
+		return err
+	}
+	paths := make([]string, len(files))
+	for i, f := range files {
+		paths[i] = f.Path
+	}
+	return d.Delete(ctx, paths...)
+}
+
+// List lists files under prefix on the default disk.
+func List(ctx context.Context, prefix string, opts ...ListOption) ([]FileInfo, error) {
+	return (DiskRef{}).List(ctx, prefix, opts...)
+}
+
+// List lists files under prefix on d.
+func (d DiskRef) List(ctx context.Context, prefix string, opts ...ListOption) ([]FileInfo, error) {
+	clean, err := cleanPrefix(prefix)
+	if err != nil {
+		return nil, err
+	}
+	_, entry, err := d.resolve(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var lo ListOptions
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&lo)
+		}
+	}
+	return entry.store.List(ctx, clean, lo.Recursive)
+}
+
+// Copy copies from to to on the default disk, preserving ContentType and Visibility.
+func Copy(ctx context.Context, from, to string) error {
+	return (DiskRef{}).Copy(ctx, from, to)
+}
+
+// Copy copies from to to on d, preserving ContentType and Visibility.
+func (d DiskRef) Copy(ctx context.Context, from, to string) error {
+	cleanFrom, err := cleanPath(from)
+	if err != nil {
+		return err
+	}
+	cleanTo, err := cleanPath(to)
+	if err != nil {
+		return err
+	}
+	st, entry, err := d.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	rc, info, err := entry.store.Open(ctx, cleanFrom)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rc.Close() }()
+	return entry.store.Put(ctx, cleanTo, rc, PutOptions{
+		ContentType: info.ContentType,
+		Visibility:  info.Visibility,
+		MaxBytes:    st.maxFileBytes,
+	})
+}
+
+// Move copies from to to and deletes from on the default disk.
+func Move(ctx context.Context, from, to string) error {
+	return (DiskRef{}).Move(ctx, from, to)
+}
+
+// Move copies from to to and deletes from on d.
+func (d DiskRef) Move(ctx context.Context, from, to string) error {
+	cleanFrom, err := cleanPath(from)
+	if err != nil {
+		return err
+	}
+	cleanTo, err := cleanPath(to)
+	if err != nil {
+		return err
+	}
+	if cleanFrom == cleanTo {
+		return nil
+	}
+	if err := d.Copy(ctx, cleanFrom, cleanTo); err != nil {
+		return err
+	}
+	return d.Delete(ctx, cleanFrom)
+}
+
+// SetVisibility changes the visibility of path on the default disk.
+func SetVisibility(ctx context.Context, path string, vis Visibility) error {
+	return (DiskRef{}).SetVisibility(ctx, path, vis)
+}
+
+// SetVisibility changes the visibility of path on d.
+func (d DiskRef) SetVisibility(ctx context.Context, p string, vis Visibility) error {
+	clean, err := cleanPath(p)
+	if err != nil {
+		return err
+	}
+	if vis != Private && vis != Public {
+		return fail(ErrInvalidPath, d.name, "visibility", clean, "visibility must be private or public", nil)
+	}
+	_, entry, err := d.resolve(ctx)
+	if err != nil {
+		return err
+	}
+	return entry.store.SetVisibility(ctx, clean, vis)
+}
+
+// URL returns the public URL for path on the default disk. It fails with
+// ErrUnsupported if the disk has no BaseURL or is not Public.
+func URL(ctx context.Context, path string) (string, error) {
+	return (DiskRef{}).URL(ctx, path)
+}
+
+// URL returns the public URL for path on d. It fails with ErrUnsupported if d
+// has no BaseURL or is not Public.
+func (d DiskRef) URL(ctx context.Context, p string) (string, error) {
+	clean, err := cleanPath(p)
+	if err != nil {
+		return "", err
+	}
+	_, entry, err := d.resolve(ctx)
+	if err != nil {
+		return "", err
+	}
+	if entry.baseURL == "" {
+		return "", fail(ErrUnsupported, d.name, "url", clean, "disk has no BaseURL", nil)
+	}
+	if entry.visibility != Public {
+		return "", fail(ErrUnsupported, d.name, "url", clean, "cannot build public URL for private disk; use TemporaryURL", nil)
+	}
+	u, err := joinBaseURL(entry.baseURL, clean)
+	if err != nil {
+		return "", fail(ErrUnsupported, d.name, "url", clean, "invalid BaseURL", nil)
+	}
+	return u, nil
+}
+
+// TemporaryURL returns a time-limited signed download URL for path on the default disk.
+func TemporaryURL(ctx context.Context, path string, ttl time.Duration, opts ...URLOption) (string, error) {
+	return (DiskRef{}).TemporaryURL(ctx, path, ttl, opts...)
+}
+
+// TemporaryURL returns a time-limited signed download URL for path on d.
+func (d DiskRef) TemporaryURL(ctx context.Context, p string, ttl time.Duration, opts ...URLOption) (string, error) {
+	clean, err := cleanPath(p)
+	if err != nil {
+		return "", err
+	}
+	if ttl <= 0 {
+		return "", fail(ErrInvalidPath, d.name, "temporary_url", clean, "ttl must be positive", nil)
+	}
+	st, entry, err := d.resolve(ctx)
+	if err != nil {
+		return "", err
+	}
+	var uo URLOptions
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&uo)
+		}
+	}
+	if s, ok := entry.store.(Signer); ok {
+		return s.TemporaryURL(ctx, clean, ttl, uo)
+	}
+	signed, _, err := st.signLocalURL(d.name, entry, "GET", clean, ttl, uo.ContentType, 0, uo.DownloadFilename, st.now(ctx))
+	return signed, err
+}
+
+// TemporaryUploadURL returns a time-limited signed direct PUT upload URL for
+// path on the default disk.
+func TemporaryUploadURL(ctx context.Context, path string, ttl time.Duration, opts ...PutOption) (SignedUpload, error) {
+	return (DiskRef{}).TemporaryUploadURL(ctx, path, ttl, opts...)
+}
+
+// TemporaryUploadURL returns a time-limited signed direct PUT upload URL for path on d.
+func (d DiskRef) TemporaryUploadURL(ctx context.Context, p string, ttl time.Duration, opts ...PutOption) (SignedUpload, error) {
+	clean, err := cleanPath(p)
+	if err != nil {
+		return SignedUpload{}, err
+	}
+	if ttl <= 0 {
+		return SignedUpload{}, fail(ErrInvalidPath, d.name, "temporary_upload_url", clean, "ttl must be positive", nil)
+	}
+	st, entry, err := d.resolve(ctx)
+	if err != nil {
+		return SignedUpload{}, err
+	}
+	po := PutOptions{Visibility: entry.visibility, MaxBytes: st.maxFileBytes}
+	for _, fn := range opts {
+		if fn != nil {
+			fn(&po)
+		}
+	}
+	if st.maxFileBytes > 0 && (po.MaxBytes <= 0 || po.MaxBytes > st.maxFileBytes) {
+		po.MaxBytes = st.maxFileBytes
+	}
+	if s, ok := entry.store.(Signer); ok {
+		return s.TemporaryUploadURL(ctx, clean, ttl, po)
+	}
+	signed, exp, err := st.signLocalURL(d.name, entry, "PUT", clean, ttl, po.ContentType, po.MaxBytes, "", st.now(ctx))
+	if err != nil {
+		return SignedUpload{}, err
+	}
+	var hdrs map[string]string
+	if po.ContentType != "" {
+		hdrs = map[string]string{"Content-Type": po.ContentType}
+	}
+	return SignedUpload{
+		URL:       signed,
+		Method:    "PUT",
+		Headers:   hdrs,
+		ExpiresAt: exp,
+	}, nil
+}
