@@ -101,8 +101,14 @@ type state struct {
 	prefix string
 	now    func(context.Context) time.Time
 
-	mu      sync.Mutex
-	flights map[string]*flight
+	mu           sync.Mutex
+	flights      map[string]*flight
+	staleFlights map[string]*flight
+	refreshing   map[string]struct{}
+	stopCtx      context.Context
+	stopCancel   context.CancelFunc
+	stopping     bool
+	wg           sync.WaitGroup
 }
 
 // clockOf turns Config.Now into the clock of a call: nil is the app's, core.Now.
@@ -147,6 +153,8 @@ func pick(cfg Config) (*Driver, error) {
 
 func start(cfg Config) (*state, error) {
 	s := &state{store: cfg.Store, prefix: cfg.Prefix, now: clockOf(cfg.Now), flights: map[string]*flight{}}
+	s.staleFlights = make(map[string]*flight)
+	s.refreshing = make(map[string]struct{})
 	d, err := pick(cfg)
 	switch {
 	case err != nil:
@@ -165,14 +173,140 @@ func start(cfg Config) (*state, error) {
 		s.store = store
 		s.closer, _ = store.(io.Closer)
 	}
+	s.stopCtx, s.stopCancel = context.WithCancel(context.Background())
 	return s, nil
 }
 
 func stop(_ context.Context, s *state) error {
+	s.mu.Lock()
+	s.stopping = true
+	s.stopCancel()
+	s.mu.Unlock()
+	s.wg.Wait()
 	if s.closer == nil {
 		return nil
 	}
 	return s.closer.Close()
+}
+
+type staleEntry[T any] struct {
+	Value      T     `json:"value"`
+	FreshUntil int64 `json:"freshUntil"`
+}
+
+// RememberStale returns a cached value while refreshing it after fresh has
+// elapsed. A stale value remains available for stale more time. Concurrent misses
+// and background refreshes are coalesced per key in each app. The loader must
+// honor cancellation so app shutdown can wait for background work to finish.
+func RememberStale[T any](ctx context.Context, key string, fresh, stale time.Duration, load func(context.Context) (T, error)) (T, error) {
+	var zero T
+	s, err := module.From(ctx)
+	if err != nil {
+		return zero, err
+	}
+	if err := checkTTL(fresh); err != nil {
+		return zero, err
+	}
+	if err := checkTTL(stale); err != nil {
+		return zero, err
+	}
+	ttl := Forever
+	if fresh <= Forever-stale {
+		ttl = fresh + stale
+	}
+	for {
+		raw, ok, err := s.store.Get(ctx, s.valueKey(key))
+		if err != nil {
+			return zero, err
+		}
+		if ok {
+			entry, err := decode[staleEntry[T]](key, raw)
+			if err == nil && entry.FreshUntil != 0 {
+				if s.now(ctx).UnixNano() >= entry.FreshUntil {
+					refreshStale(ctx, s, key, fresh, ttl, load)
+				}
+				return entry.Value, nil
+			}
+		}
+		s.mu.Lock()
+		f, exists := s.staleFlights[key]
+		if !exists {
+			f = &flight{done: make(chan struct{}), retry: true}
+			s.staleFlights[key] = f
+		}
+		s.mu.Unlock()
+		if !exists {
+			staleLoad(ctx, s, f, key, fresh, ttl, load)
+		} else {
+			select {
+			case <-ctx.Done():
+				return zero, ctx.Err()
+			case <-f.done:
+			}
+			if f.retry {
+				continue
+			}
+		}
+		if f.err != nil {
+			return zero, f.err
+		}
+		entry, err := decode[staleEntry[T]](key, f.raw)
+		return entry.Value, err
+	}
+}
+
+func storeStale[T any](ctx context.Context, s *state, key string, fresh, ttl time.Duration, load func(context.Context) (T, error)) ([]byte, error) {
+	v, err := load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now := s.now(ctx).UnixNano()
+	until := int64(Forever)
+	if now <= int64(Forever)-int64(fresh) {
+		until = now + int64(fresh)
+	}
+	raw, err := encode(key, staleEntry[T]{Value: v, FreshUntil: until})
+	if err != nil {
+		return nil, err
+	}
+	return raw, s.store.Put(ctx, s.valueKey(key), raw, ttl)
+}
+
+func staleLoad[T any](ctx context.Context, s *state, f *flight, key string, fresh, ttl time.Duration, load func(context.Context) (T, error)) {
+	defer func() { s.mu.Lock(); delete(s.staleFlights, key); close(f.done); s.mu.Unlock() }()
+	// Another flight can complete between the initial read and joining.
+	raw, ok, err := s.store.Get(ctx, s.valueKey(key))
+	if err == nil && ok {
+		entry, decodeErr := decode[staleEntry[T]](key, raw)
+		if decodeErr == nil && entry.FreshUntil != 0 {
+			f.raw, f.retry = raw, false
+			return
+		}
+	}
+	if err == nil {
+		raw, err = storeStale(ctx, s, key, fresh, ttl, load)
+	}
+	f.raw, f.err, f.retry = raw, err, err != nil && ctx.Err() != nil
+}
+
+func refreshStale[T any](ctx context.Context, s *state, key string, fresh, ttl time.Duration, load func(context.Context) (T, error)) {
+	s.mu.Lock()
+	if _, ok := s.refreshing[key]; ok || s.stopping {
+		s.mu.Unlock()
+		return
+	}
+	s.refreshing[key] = struct{}{}
+	s.wg.Add(1)
+	s.mu.Unlock()
+	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(s.stopCtx, cancel)
+	go func() {
+		defer s.wg.Done()
+		defer cancel()
+		defer stop()
+		defer func() { _ = recover(); s.mu.Lock(); delete(s.refreshing, key); s.mu.Unlock() }()
+		_, _ = storeStale(bg, s, key, fresh, ttl, load)
+	}()
 }
 
 // deploy reports a store that was configured but is not the one in use.

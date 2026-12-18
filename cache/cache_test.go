@@ -388,6 +388,143 @@ func TestLockRefreshAndWait(t *testing.T) {
 	})
 }
 
+func TestRememberStale(t *testing.T) {
+	withClock(t, func(ctx context.Context, c *clock) {
+		var calls atomic.Int32
+		started := make(chan struct{})
+		release := make(chan struct{})
+		load := func(context.Context) (int, error) {
+			n := calls.Add(1)
+			if n == 2 {
+				close(started)
+				<-release
+			}
+			return int(n), nil
+		}
+		for _, d := range []time.Duration{0, -1} {
+			if _, err := cache.RememberStale(ctx, "a", d, time.Minute, load); err == nil {
+				t.Fatal("invalid fresh accepted")
+			}
+			if _, err := cache.RememberStale(ctx, "a", time.Minute, d, load); err == nil {
+				t.Fatal("invalid stale accepted")
+			}
+		}
+		for range 2 {
+			v, err := cache.RememberStale(ctx, "a", time.Minute, time.Minute, load)
+			if v != 1 || err != nil {
+				t.Fatalf("fresh = %d, %v", v, err)
+			}
+		}
+		c.travel(time.Minute)
+		v, err := cache.RememberStale(ctx, "a", time.Minute, time.Minute, load)
+		if v != 1 || err != nil {
+			t.Fatalf("stale = %d, %v", v, err)
+		}
+		<-started
+		var wg sync.WaitGroup
+		for range 30 {
+			wg.Go(func() {
+				v, err := cache.RememberStale(ctx, "a", time.Minute, time.Minute, load)
+				if v != 1 || err != nil {
+					t.Errorf("concurrent stale = %d, %v", v, err)
+				}
+			})
+		}
+		wg.Wait()
+		if calls.Load() != 2 {
+			t.Fatalf("loads = %d", calls.Load())
+		}
+		close(release)
+		deadline := time.Now().Add(time.Second)
+		for {
+			v, err = cache.RememberStale(ctx, "a", time.Minute, time.Minute, load)
+			if v == 2 && err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("refresh = %d, %v", v, err)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	})
+}
+
+func TestRememberStaleStopAndError(t *testing.T) {
+	c := newClock()
+	started := make(chan struct{})
+	finished := make(chan struct{})
+	var calls atomic.Int32
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	app, err := origo.New(origo.Options[core.App]{
+		Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[cache.Config](cfg).Now = c.Now },
+		Routes: func(app *core.App) {
+			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				v, err := cache.RememberStale(ctx, "stop", time.Minute, time.Minute, func(ctx context.Context) (int, error) {
+					if calls.Add(1) == 1 {
+						return 7, nil
+					}
+					close(started)
+					<-ctx.Done()
+					defer close(finished)
+					return 0, ctx.Err()
+				})
+				if err != nil || v != 7 {
+					t.Errorf("value = %d, %v", v, err)
+				}
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+	c.travel(time.Minute)
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	default:
+		t.Fatal("Close returned before refresh finished")
+	}
+}
+
+func TestRememberStaleRefreshError(t *testing.T) {
+	withClock(t, func(ctx context.Context, c *clock) {
+		var calls atomic.Int32
+		failed := make(chan struct{})
+		load := func(context.Context) (int, error) {
+			if calls.Add(1) == 1 {
+				return 7, nil
+			}
+			select {
+			case <-failed:
+			default:
+				close(failed)
+			}
+			return 0, errors.New("failed")
+		}
+		if _, err := cache.RememberStale(ctx, "error", time.Minute, time.Minute, load); err != nil {
+			t.Fatal(err)
+		}
+		c.travel(time.Minute)
+		if v, err := cache.RememberStale(ctx, "error", time.Minute, time.Minute, load); v != 7 || err != nil {
+			t.Fatalf("stale = %d, %v", v, err)
+		}
+		<-failed
+		if v, err := cache.RememberStale(ctx, "error", time.Minute, time.Minute, load); v != 7 || err != nil {
+			t.Fatalf("after error = %d, %v", v, err)
+		}
+	})
+}
+
 func TestConfiguration(t *testing.T) {
 	err := run(t, map[string]string{"CACHE_DRIVER": "redis"}, nil, func(context.Context) {})
 	if err == nil || !strings.Contains(err.Error(), "CACHE_DRIVER") {
