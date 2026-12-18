@@ -20,10 +20,17 @@
 // one To recipient (at most 50). Inline attachments with a ContentID are sent
 // with content_id for cid: references.
 //
+// A message outside these limits fails before any request with a *mail.Error
+// of kind mail.ErrDelivery that matches mail.ErrRejected, not
+// mail.ErrInvalidMessage, so a failover mailer still tries its next mailer.
+//
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
-// mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps an
-// *APIError with the status, error name and Retry-After. Sends are never
-// retried: pass WithIdempotencyKey to make a retry by the caller safe.
+// mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrIdempotencyConflict or
+// mail.ErrRejected, and wraps an *APIError with the status, error name and
+// Retry-After. Sends are never retried: pass WithIdempotencyKey to make a
+// retry by the caller safe. A 409 idempotency conflict matches
+// mail.ErrIdempotencyConflict, which failover never passes to another mailer,
+// since the send holding the key may still deliver the email.
 package resend
 
 import (
@@ -57,6 +64,7 @@ const (
 	maxIdempotency = 256
 	maxErrorBody   = 64 << 10
 	maxDetail      = 300
+	maxRetryAfter  = 24 * time.Hour
 )
 
 // Driver connects origo/mail to Resend. Register it in mail.Config.Drivers.
@@ -200,6 +208,13 @@ func invalid(detail string) error {
 	return &mail.Error{Kind: mail.ErrInvalidMessage, Mailer: Name, Op: "send", Detail: detail}
 }
 
+// unsupported reports a message the mail module accepts but Resend would
+// refuse. It matches mail.ErrRejected, not mail.ErrInvalidMessage, so a
+// failover mailer still tries the next mailer, which may deliver it.
+func unsupported(detail string) error {
+	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: mail.ErrRejected}
+}
+
 // formatAddress keeps a UTF-8 display name as is: Resend parses the JSON
 // string itself, so RFC 2047 encoding would show up verbatim.
 func formatAddress(a mail.Address) string {
@@ -241,13 +256,13 @@ func tags(msg mail.Message) ([]tag, error) {
 	out := make([]tag, 0, len(msg.Metadata)+len(msg.Tags))
 	for _, k := range slices.Sorted(maps.Keys(msg.Metadata)) {
 		if !validTag(k) || !validTag(msg.Metadata[k]) {
-			return nil, invalid("metadata keys and values must be 1-256 ASCII letters, digits, _ or -")
+			return nil, unsupported("metadata keys and values must be 1-256 ASCII letters, digits, _ or -")
 		}
 		out = append(out, tag{Name: k, Value: msg.Metadata[k]})
 	}
 	for _, t := range msg.Tags {
 		if !validTag(t) {
-			return nil, invalid("tags must be 1-256 ASCII letters, digits, _ or -")
+			return nil, unsupported("tags must be 1-256 ASCII letters, digits, _ or -")
 		}
 		if _, dup := msg.Metadata[t]; dup || slices.ContainsFunc(out, func(x tag) bool { return x.Name == t }) {
 			continue
@@ -259,10 +274,10 @@ func tags(msg mail.Message) ([]tag, error) {
 
 func buildPayload(msg mail.Message) (payload, error) {
 	if len(msg.To) == 0 {
-		return payload{}, invalid("Resend requires at least one To recipient")
+		return payload{}, unsupported("Resend requires at least one To recipient")
 	}
 	if len(msg.To) > maxTo {
-		return payload{}, invalid(fmt.Sprintf("Resend accepts at most %d To recipients", maxTo))
+		return payload{}, unsupported(fmt.Sprintf("Resend accepts at most %d To recipients", maxTo))
 	}
 	tg, err := tags(msg)
 	if err != nil {
@@ -336,8 +351,9 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 }
 
 // APIError is a non-2xx Resend response. It unwraps to the matching
-// mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected; 5xx errors
-// unwrap to nothing but the mail.ErrDelivery of the enclosing *mail.Error.
+// mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrIdempotencyConflict or
+// mail.ErrRejected; 5xx errors unwrap to nothing but the mail.ErrDelivery of
+// the enclosing *mail.Error.
 type APIError struct {
 	// StatusCode is the HTTP status.
 	StatusCode int
@@ -346,7 +362,8 @@ type APIError struct {
 	// Message is Resend's error message, without control characters, cut to
 	// 300 bytes and with the API key redacted.
 	Message string
-	// RetryAfter is the Retry-After delay of a 429 response, or 0.
+	// RetryAfter is the Retry-After delay of a 429 response, at most
+	// maxRetryAfter (24 hours), or 0.
 	RetryAfter time.Duration
 }
 
@@ -369,6 +386,8 @@ func (e *APIError) Unwrap() error {
 		return mail.ErrUnauthorized
 	case "rate_limit_exceeded", "daily_quota_exceeded", "monthly_quota_exceeded", "email_above_quota":
 		return mail.ErrRateLimited
+	case "concurrent_idempotent_requests", "invalid_idempotent_request":
+		return mail.ErrIdempotencyConflict
 	}
 	switch {
 	case e.StatusCode == http.StatusUnauthorized:
@@ -387,6 +406,8 @@ func (e *APIError) detail() string {
 		return "Resend rejected the API key (" + e.status() + ")"
 	case errors.Is(kind, mail.ErrRateLimited):
 		return "Resend rate limit or quota exceeded (" + e.status() + ")"
+	case errors.Is(kind, mail.ErrIdempotencyConflict):
+		return "Resend idempotency key conflict (" + e.status() + ")"
 	}
 	d := "Resend API error (" + e.status() + ")"
 	if e.Message != "" {
@@ -437,11 +458,17 @@ func retryAfter(v string) time.Duration {
 	if v == "" {
 		return 0
 	}
-	if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
-		return time.Duration(n) * time.Second
+	// The header is untrusted: cap it, so a huge value cannot overflow into
+	// a negative delay that a caller would retry at once.
+	n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+	switch {
+	case err == nil:
+		return time.Duration(min(n, uint64(maxRetryAfter/time.Second))) * time.Second
+	case errors.Is(err, strconv.ErrRange):
+		return maxRetryAfter
 	}
 	if at, err := http.ParseTime(v); err == nil {
-		return max(time.Until(at), 0)
+		return min(max(time.Until(at), 0), maxRetryAfter)
 	}
 	return 0
 }

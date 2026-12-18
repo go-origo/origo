@@ -156,36 +156,103 @@ func TestPayload(t *testing.T) {
 	}
 }
 
-func TestInvalidMessages(t *testing.T) {
-	tests := []struct {
-		name string
-		edit func(*mail.Message)
-	}{
-		{"no To", func(m *mail.Message) { m.To = nil; m.Bcc = []mail.Address{mail.Addr("b@example.com")} }},
-		{"too many To", func(m *mail.Message) {
-			m.To = make([]mail.Address, 51)
-			for i := range m.To {
-				m.To[i] = mail.Addr("to@example.com")
-			}
-		}},
-		{"tag chars", func(m *mail.Message) { m.Tags = []string{"has space"} }},
-		{"metadata value", func(m *mail.Message) { m.Metadata = map[string]string{"k": "a.b"} }},
-		{"long tag", func(m *mail.Message) { m.Tags = []string{strings.Repeat("a", 257)} }},
-	}
-	for _, tt := range tests {
+// unsupportedMessages are valid messages that only Resend refuses.
+var unsupportedMessages = []struct {
+	name string
+	edit func(*mail.Message)
+}{
+	{"no To", func(m *mail.Message) { m.To = nil; m.Bcc = []mail.Address{mail.Addr("b@example.com")} }},
+	{"too many To", func(m *mail.Message) {
+		m.To = make([]mail.Address, 51)
+		for i := range m.To {
+			m.To[i] = mail.Addr("to@example.com")
+		}
+	}},
+	{"tag chars", func(m *mail.Message) { m.Tags = []string{"has space"} }},
+	{"metadata value", func(m *mail.Message) { m.Metadata = map[string]string{"k": "a.b"} }},
+	{"long tag", func(m *mail.Message) { m.Tags = []string{strings.Repeat("a", 257)} }},
+}
+
+func TestUnsupportedMessages(t *testing.T) {
+	for _, tt := range unsupportedMessages {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newServer(t, nil)
 			m := message()
 			tt.edit(&m)
 			err := transport(t, s).Send(t.Context(), m)
-			if !errors.Is(err, mail.ErrInvalidMessage) {
+			if !errors.Is(err, mail.ErrDelivery) || !errors.Is(err, mail.ErrRejected) || errors.Is(err, mail.ErrInvalidMessage) {
 				t.Fatalf("got %v", err)
 			}
 			if len(s.requests) != 0 {
-				t.Fatal("invalid message was sent")
+				t.Fatal("unsupported message was sent")
 			}
 		})
 	}
+}
+
+// A message only Resend refuses still reaches the next failover mailer.
+func TestFailoverUnsupported(t *testing.T) {
+	for _, tt := range unsupportedMessages {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newServer(t, nil)
+			backup := mailtest.New()
+			m := message()
+			tt.edit(&m)
+			if err := sendFailover(t, transport(t, s), backup, m); err != nil {
+				t.Fatal(err)
+			}
+			if len(s.requests) != 0 || len(backup.Messages()) != 1 {
+				t.Fatalf("%d Resend requests, %d backup messages", len(s.requests), len(backup.Messages()))
+			}
+		})
+	}
+}
+
+// A 409 idempotency conflict never fails over: the send holding the key may
+// still deliver, and the backup would deliver a duplicate.
+func TestFailoverIdempotencyConflict(t *testing.T) {
+	for _, name := range []string{"concurrent_idempotent_requests", "invalid_idempotent_request"} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t, func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, `{"statusCode":409,"name":"`+name+`","message":"conflict"}`)
+			})
+			backup := mailtest.New()
+			err := sendFailover(t, transport(t, s), backup, message())
+			if !errors.Is(err, mail.ErrIdempotencyConflict) || len(s.requests) != 1 || len(backup.Messages()) != 0 {
+				t.Fatalf("err %v, %d Resend requests, %d backup messages", err, len(s.requests), len(backup.Messages()))
+			}
+		})
+	}
+}
+
+func sendFailover(t *testing.T, primary, backup mail.Transport, m mail.Message) error {
+	t.Helper()
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	var sendErr error
+	app, err := origo.New(origo.Options[core.App]{
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			c := origo.Section[mail.Config](cfg)
+			c.Driver = mail.Failover
+			c.Failover = []string{"api", "backup"}
+			c.Mailers = map[string]mail.MailerConfig{"api": {Transport: primary}, "backup": {Transport: backup}}
+		},
+		Routes: func(a *core.App) {
+			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				sendErr = mail.Send(ctx, m)
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = app.Close(t.Context()) }()
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+	return sendErr
 }
 
 func TestIdempotencyKey(t *testing.T) {
@@ -223,6 +290,11 @@ func TestAPIErrors(t *testing.T) {
 		{"rate limit", 429, `{"statusCode":429,"name":"rate_limit_exceeded","message":"Too many requests."}`, "2", mail.ErrRateLimited, "rate_limit_exceeded", "rate limit", 2 * time.Second},
 		{"daily quota", 429, `{"statusCode":429,"name":"daily_quota_exceeded","message":"You have reached your daily email sending quota."}`, "", mail.ErrRateLimited, "daily_quota_exceeded", "quota", 0},
 		{"429 without body", 429, `not json`, "1", mail.ErrRateLimited, "", "429", time.Second},
+		{"huge Retry-After", 429, `{"name":"rate_limit_exceeded"}`, "10000000000", mail.ErrRateLimited, "rate_limit_exceeded", "rate limit", 24 * time.Hour},
+		{"Retry-After past uint64", 429, `{"name":"rate_limit_exceeded"}`, "99999999999999999999999", mail.ErrRateLimited, "rate_limit_exceeded", "rate limit", 24 * time.Hour},
+		{"negative Retry-After", 429, `{"name":"rate_limit_exceeded"}`, "-5", mail.ErrRateLimited, "rate_limit_exceeded", "rate limit", 0},
+		{"idempotency in progress", 409, `{"statusCode":409,"name":"concurrent_idempotent_requests","message":"There is another request in progress with the same idempotency key."}`, "", mail.ErrIdempotencyConflict, "concurrent_idempotent_requests", "idempotency key conflict", 0},
+		{"idempotency key reused", 409, `{"statusCode":409,"name":"invalid_idempotent_request","message":"This idempotency key has been used with this HTTP method and endpoint within the last 24 hours, but the request body was modified."}`, "", mail.ErrIdempotencyConflict, "invalid_idempotent_request", "idempotency key conflict", 0},
 		{"server error", 500, `{"statusCode":500,"name":"application_error","message":"An unexpected error occurred."}`, "", nil, "application_error", "unexpected error", 0},
 		{"unavailable", 503, ``, "", nil, "", "503", 0},
 		{"control chars", 400, "{\"name\":\"validation_error\",\"message\":\"bad\\r\\nInjected: header\"}", "", mail.ErrRejected, "validation_error", "bad  Injected: header", 0},
@@ -241,7 +313,7 @@ func TestAPIErrors(t *testing.T) {
 			if !errors.Is(err, mail.ErrDelivery) {
 				t.Fatalf("not ErrDelivery: %v", err)
 			}
-			for _, k := range []error{mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrRejected} {
+			for _, k := range []error{mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrRejected, mail.ErrIdempotencyConflict} {
 				if errors.Is(err, k) != (k == tt.kind) {
 					t.Errorf("errors.Is(%v) = %v", k, k != tt.kind)
 				}
