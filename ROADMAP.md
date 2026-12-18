@@ -45,7 +45,7 @@ Application-level packages inspired by Laravel (and its Go ports such as Goravel
   - *Authz*: gates and policies (`Allow(ctx, "update", post)`), policy registration checked at `Build()`, failures map to `CategoryForbidden`.
   - *Sub-packages*: `auth/social` (OAuth2/OIDC login like Socialite: Google, GitHub, Apple, Microsoft), `auth/passkeys` (WebAuthn registration/login), `auth/twofactor` (TOTP, recovery codes, confirm flow like Fortify).
 - **`origo/session`** ([#136](https://github.com/go-origo/origo/issues/136)): Sessions with drivers (encrypted cookie, database, Redis, memory), flash data, ID regeneration on login, CSRF tokens, and idle/absolute expiry. Session-backed on HTTP and WebSocket handshake; ignored or token-based on CLI/MCP/gRPC.
-- **`origo/drive`**: Filesystem abstraction like Laravel Storage: `Put`/`Get`/streams/`Delete`/`List`, visibility, temporary signed URLs. Drivers: local, S3-compatible (S3, R2, MinIO), GCS, plus a fake. Integrates with `web` uploads.
+- [x] **`origo/drive`**: Zero-dependency nested `drive` module (`origo.Register` `"drive"`): Laravel Storage-inspired `Disk(name)` handle, `Put`/`PutStream`/`PutFile`/`PutUpload`/`Get`/`Open`/`Stat`/`Exists`/`Missing`/`List`/`Copy`/`Move`/`Delete`/`DeleteDirectory`/`SetVisibility`/`URL`/`TemporaryURL`/`TemporaryUploadURL`, built-in `memory` and `local` (Go 1.27 `os.Root` + atomic temp-file renames) drivers, HMAC-SHA256 signed download & direct upload URLs with key rotation, `ServeHandler` for `web.Config.Mounts`, multipart upload MIME sniffing & size caps, `Validate`/`Deploy`/`Describe`/`Stop`, `core.Now`, and `drive/drivetest` (`Fake`, `Isolate`, assertions, contract suite). Open: cloud object-storage drivers (`drive/s3`, `drive/gcs`, tracked in [#143](https://github.com/go-origo/origo/issues/143)).
 - [x] **`origo/hash`**: Worth having, kept small: password hashing with argon2id (default) and bcrypt, `NeedsRehash`, and an `Encrypter` (AES-256-GCM, key rotation) used by `session` cookies and signed URLs. Needed by `auth` and `session`, so it comes first. Shipped as `origo/hash`, released as `hash/vX.Y.Z` with the other nested modules; `deploy:check` warns about costs below the defaults. The `crypto` rename stays open until `session` uses the encrypter.
 - **`origo/notifications`**: Later phase. One notification, many channels (mail, database, Slack, SMS, web push), `Notifiable` interface, queued delivery via `origo/queue`. Depends on mail, queue, and database, so it waits for those.
 - **`origo/utils`**: Needs design. Generic helpers inspired by Laravel `Str`/`Arr`/Collections and `Pipeline`. Go style discourages a `utils` grab-bag, so prefer focused packages (`str`, `collect`, `pipeline`) and add only helpers the other modules actually need. Likely zero-dependency.
@@ -56,7 +56,7 @@ Start after `origotest`, so every module's fake targets it from day one. `hash` 
 
 1. ~~`hash` → `cache` (memory, Redis, database + rate limiter) → `database`~~ (shipped)
 2. `session` → ~~`mail` (SMTP + log + failover + fake)~~ (phase 1 shipped)
-3. `queue` (needs `database`) → `drive`
+3. `queue` (needs `database`) → ~~`drive` (local + memory + signed URLs + fake)~~ (phase 1 shipped)
 4. `auth` (core guards + gates/policies)
 5. `auth/social`, `auth/passkeys`, `auth/twofactor`
 6. `notifications`, `utils` (as needs appear)
