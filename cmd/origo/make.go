@@ -367,9 +367,10 @@ var addUsage = `usage: origo add [flags] <feature>...
 
 add adds features to an app laid out by origo new: a channel (http, cli, mcp,
 ws, cron, grpc) becomes a field of origo.Config in config/origo.go, with its
-import; db writes database/migrations; hash, cache and mail are modules a command
-uses by importing them. It then prints what is left, such as the go get of a
-module or the code to paste in bootstrap. A feature the app already has is
+import; db writes database/migrations; hash, cache, mail and drive are modules
+a command uses by importing them. It then prints what is left, such as the go
+get of a module or the code to paste in bootstrap. A feature the app already has
+is
 skipped, so running it twice changes nothing; it never overwrites a file.
 
 Features: ` + strings.Join(scaffold.Features, ", ") + `

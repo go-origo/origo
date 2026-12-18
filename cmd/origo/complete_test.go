@@ -62,6 +62,7 @@ func TestComplete(t *testing.T) {
 		{[]string{"make:test", "--channels", "c"}, []string{"cli"}, ":nospace"},
 		{[]string{"add", "ma"}, []string{"mail"}, ":space"},
 		{[]string{"add", "c"}, []string{"cli", "cron", "cache"}, ":space"},
+		{[]string{"add", "dr"}, []string{"drive"}, ":space"},
 		{[]string{"make:command", ""}, []string{"app/", "todos."}, ":nospace"},
 		{[]string{"make:command", "app/"}, []string{"app/users."}, ":nospace"},
 		{[]string{"make:command", "todos.Do"}, nil, ":nospace"},

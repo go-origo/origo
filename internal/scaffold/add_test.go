@@ -113,6 +113,42 @@ func TestRequiredVersion(t *testing.T) {
 	}
 }
 
+func TestAddDrive(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"config/origo.go": "package config\n\nimport \"github.com/go-origo/origo\"\n\nvar Origo = origo.Config{}\n",
+		"go.mod":          "module x\n\nrequire github.com/go-origo/origo v0.4.1\n",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const get = "go get github.com/go-origo/origo/drive@v0.4.1"
+	const guide = "drive: call drive.Put, drive.Get or drive.Disk(name) on the invocation ctx from a command; DRIVE_DRIVER, DRIVE_ROOT and DRIVE_* variables configure it."
+	for _, present := range []bool{false, true} {
+		if present {
+			mod := "module x\n\nrequire (\n\tgithub.com/go-origo/origo v0.4.1\n\tgithub.com/go-origo/origo/drive v0.4.1\n)\n"
+			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(mod), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := NewAdd(Module{Root: dir, Path: "x"}, []string{"drive"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Files) != 0 || len(p.Registrations) != 0 {
+			t.Errorf("drive plans changes: %+v %+v", p.Files, p.Registrations)
+		}
+		if !strings.Contains(p.Next, guide) || strings.Contains(p.Next, get) == present {
+			t.Errorf("present=%t Next:\n%s", present, p.Next)
+		}
+	}
+}
+
 // TestAddAndMakeTestBuild adds channels to a new CLI app, writes a command and
 // a stream command, generates their tests with make:test, and runs them.
 func TestAddAndMakeTestBuild(t *testing.T) {
