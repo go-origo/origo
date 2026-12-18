@@ -23,6 +23,7 @@ on:
       - "cache/v*"
       - "cache/redis/v*"
       - "cache/database/v*"
+      - "mail/v*"
       - "broker/redis/v*"
       - "broker/postgres/v*"
       - "database/postgres/v*"
@@ -97,7 +98,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
