@@ -14,6 +14,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/drive"
+	"github.com/go-origo/origo/drive/drivetest"
 	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
 )
@@ -190,4 +191,17 @@ func TestEnvironment(t *testing.T) {
 	if err := app.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestLocalStoreContract(t *testing.T) {
+	s, err := drive.NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	drivetest.Run(t, s)
 }

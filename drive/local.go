@@ -13,23 +13,31 @@ import (
 	"sync"
 )
 
-type localStore struct {
+// LocalStore is a local filesystem Store sandboxed to rootDir via os.Root
+// with atomic temp-file renames.
+type LocalStore struct {
 	rootDir string
 
 	mu   sync.Mutex
 	root *os.Root
 }
 
-func openLocal(rootDir string) (*localStore, error) {
+// NewLocalStore returns a LocalStore rooted at rootDir. Directories are created
+// lazily on first I/O. Close releases the underlying os.Root handle.
+func NewLocalStore(rootDir string) (*LocalStore, error) {
 	if rootDir == "" {
 		return nil, errors.New("local driver requires Root")
 	}
-	return &localStore{rootDir: rootDir}, nil
+	return &LocalStore{rootDir: rootDir}, nil
+}
+
+func openLocal(rootDir string) (*LocalStore, error) {
+	return NewLocalStore(rootDir)
 }
 
 // ensureRoot lazily creates rootDir and opens an os.Root handle on first I/O
 // so startup and inspection commands (such as route:list) never touch the disk.
-func (l *localStore) ensureRoot() (*os.Root, error) {
+func (l *LocalStore) ensureRoot() (*os.Root, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.root != nil {
@@ -46,7 +54,8 @@ func (l *localStore) ensureRoot() (*os.Root, error) {
 	return r, nil
 }
 
-func (l *localStore) Close() error {
+// Close releases the underlying os.Root handle.
+func (l *LocalStore) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.root == nil {
@@ -79,7 +88,7 @@ func visibilityFromMode(mode fs.FileMode) Visibility {
 }
 
 // Put writes r atomically into rootDir using a sibling temporary file and Rename.
-func (l *localStore) Put(ctx context.Context, p string, r io.Reader, opts PutOptions) error {
+func (l *LocalStore) Put(ctx context.Context, p string, r io.Reader, opts PutOptions) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -139,7 +148,7 @@ func (l *localStore) Put(ctx context.Context, p string, r io.Reader, opts PutOpt
 }
 
 // Open implements Store.
-func (l *localStore) Open(ctx context.Context, p string) (io.ReadCloser, FileInfo, error) {
+func (l *LocalStore) Open(ctx context.Context, p string) (io.ReadCloser, FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, FileInfo{}, err
 	}
@@ -184,7 +193,7 @@ func (l *localStore) Open(ctx context.Context, p string) (io.ReadCloser, FileInf
 }
 
 // Stat implements Store.
-func (l *localStore) Stat(ctx context.Context, p string) (FileInfo, error) {
+func (l *LocalStore) Stat(ctx context.Context, p string) (FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return FileInfo{}, err
 	}
@@ -212,7 +221,7 @@ func (l *localStore) Stat(ctx context.Context, p string) (FileInfo, error) {
 }
 
 // Delete implements Store. Deleting a missing path succeeds silently.
-func (l *localStore) Delete(ctx context.Context, p string) error {
+func (l *LocalStore) Delete(ctx context.Context, p string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -227,7 +236,7 @@ func (l *localStore) Delete(ctx context.Context, p string) error {
 }
 
 // List implements Store.
-func (l *localStore) List(ctx context.Context, prefix string, recursive bool) ([]FileInfo, error) {
+func (l *LocalStore) List(ctx context.Context, prefix string, recursive bool) ([]FileInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -287,7 +296,7 @@ func (l *localStore) List(ctx context.Context, prefix string, recursive bool) ([
 }
 
 // SetVisibility implements Store.
-func (l *localStore) SetVisibility(ctx context.Context, p string, vis Visibility) error {
+func (l *LocalStore) SetVisibility(ctx context.Context, p string, vis Visibility) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
