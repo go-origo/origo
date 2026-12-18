@@ -3,6 +3,8 @@ package mail
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -130,7 +132,14 @@ func FuzzValidateAndEncode(f *testing.F) {
 		}
 		raw, err := encodeMIME(msg, time.Unix(0, 0))
 		if err != nil {
+			// Only an address or header name too long to fold is refused.
+			if errors.Is(err, ErrDelivery) && (len(from) > 900 || len(to) > 900 || len(key) > 900) {
+				return
+			}
 			t.Fatal(err)
+		}
+		if l := longestLine(raw); l > maxLine {
+			t.Fatalf("line of %d bytes", l)
 		}
 		m, err := netmail.ReadMessage(bytes.NewReader(raw))
 		if err != nil {
@@ -140,4 +149,56 @@ func FuzzValidateAndEncode(f *testing.F) {
 			t.Fatalf("unexpected headers: %v", m.Header)
 		}
 	})
+}
+
+func longestLine(raw []byte) int {
+	longest := 0
+	for line := range bytes.SplitSeq(raw, []byte("\r\n")) {
+		longest = max(longest, len(line))
+	}
+	return longest
+}
+
+func TestMIMEFoldsHeaders(t *testing.T) {
+	msg := testMessage()
+	msg.To = nil
+	for i := range 50 {
+		msg.To = append(msg.To, NamedAddr(fmt.Sprintf("Customer %d", i), fmt.Sprintf("customer%02d@example.com", i)))
+	}
+	msg.Cc = []Address{NamedAddr(strings.TrimSpace(strings.Repeat("Клиент ", 40)), "cc@example.com"), NamedAddr(strings.Repeat("n", 1200), "long@example.com")}
+	msg.Subject = strings.Repeat("Привет", 50)
+	msg.Headers = map[string]string{"X-Long": strings.Repeat("v", 1200), "X-Words": strings.Repeat("word ", 300)}
+	raw, err := encodeMIME(msg, time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l := longestLine(raw); l > foldWidth {
+		t.Fatalf("longest line is %d bytes:\n%s", l, raw)
+	}
+	m, err := netmail.ReadMessage(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := new(mime.WordDecoder)
+	for k, want := range map[string]string{"Subject": msg.Subject, "X-Long": msg.Headers["X-Long"], "X-Words": strings.TrimSpace(msg.Headers["X-Words"])} {
+		if got, err := dec.DecodeHeader(m.Header.Get(k)); err != nil || got != want {
+			t.Errorf("%s = %q, %v", k, got, err)
+		}
+	}
+	for k, want := range map[string][]Address{"To": msg.To, "Cc": msg.Cc} {
+		got, err := m.Header.AddressList(k)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("%s: %v %v", k, got, err)
+		}
+		for i, a := range got {
+			if a.Address != want[i].Email || a.Name != want[i].Name {
+				t.Errorf("%s[%d] = %q <%s>", k, i, a.Name, a.Address)
+			}
+		}
+	}
+
+	msg.Cc = []Address{Addr(strings.Repeat("x", 1000) + "@example.com")}
+	if _, err := encodeMIME(msg, time.Unix(0, 0)); !errors.Is(err, ErrDelivery) {
+		t.Fatalf("unfoldable address: %v", err)
+	}
 }
