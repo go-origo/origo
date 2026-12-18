@@ -1,4 +1,4 @@
-package postgres_test
+package dbsuite
 
 import (
 	"context"
@@ -13,7 +13,6 @@ import (
 	"github.com/go-origo/origo/database/dbtest"
 	"github.com/go-origo/origo/database/factory"
 	"github.com/go-origo/origo/database/model"
-	"github.com/go-origo/origo/database/postgres"
 	"github.com/go-origo/origo/database/schema"
 )
 
@@ -28,14 +27,13 @@ var (
 )
 
 // isolated returns an app on a dbtest schema with the relationship tables.
-func isolated(t *testing.T) (*core.App, *dbtest.DB) {
+func isolated(t *testing.T, tg Target) (*core.App, *dbtest.DB) {
 	t.Helper()
-	dsn := testDSN(t)
 	opts, d := dbtest.Isolate(t, origo.Options[core.App]{
-		Env: origo.NewEnv(map[string]string{"DATABASE_URL": dsn}),
+		Env: origo.NewEnv(map[string]string{"DATABASE_URL": tg.URL}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
-			c.Drivers = []db.Driver{postgres.Driver}
+			c.Drivers = []db.Driver{tg.Driver}
 			c.MaxConnections = 2
 		},
 	})
@@ -72,8 +70,8 @@ func isolated(t *testing.T) (*core.App, *dbtest.DB) {
 	return app, d
 }
 
-func TestFactoryGraphAndQueryCounts(t *testing.T) {
-	_, d := isolated(t)
+func testFactoryGraphAndQueryCounts(t *testing.T, tg Target) {
+	_, d := isolated(t, tg)
 	var users []User
 	if err := d.Setup(func(ctx context.Context) (err error) {
 		users, err = userFactory.Has("articles", 2, articleFactory.Has("comments", 3, commentFactory)).CreateMany(ctx, 3)
@@ -133,12 +131,12 @@ func TestFactoryGraphAndQueryCounts(t *testing.T) {
 	}
 }
 
-func TestIsolatedAppsInParallel(t *testing.T) {
+func testIsolatedAppsInParallel(t *testing.T, tg Target) {
 	var wg sync.WaitGroup
 	for i := range 2 {
 		wg.Go(func() {
 			t.Run("app", func(t *testing.T) {
-				_, d := isolated(t)
+				_, d := isolated(t, tg)
 				if err := d.Run(func(ctx context.Context) error {
 					_, err := userFactory.CreateMany(ctx, i+1)
 					return err

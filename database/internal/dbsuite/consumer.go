@@ -1,4 +1,4 @@
-package postgres_test
+package dbsuite
 
 import (
 	"context"
@@ -17,9 +17,9 @@ type summary struct {
 	Title string
 }
 
-func TestConsumerThreeLevels(t *testing.T) {
-	p := newRel(t, 2)
-	err := p.run(func(ctx context.Context) error {
+func testConsumerThreeLevels(t *testing.T, tg Target) {
+	p := newRel(t, tg, 2)
+	err := p.Run(func(ctx context.Context) error {
 		if _, err := seedRel(ctx); err != nil {
 			return err
 		}
@@ -53,9 +53,9 @@ func TestConsumerThreeLevels(t *testing.T) {
 	}
 }
 
-func TestConsumerBranchesAndReport(t *testing.T) {
-	p := newRel(t, 4)
-	err := p.run(func(ctx context.Context) error {
+func testConsumerBranchesAndReport(t *testing.T, tg Target) {
+	p := newRel(t, tg, 4)
+	err := p.Run(func(ctx context.Context) error {
 		if _, err := seedRel(ctx); err != nil {
 			return err
 		}
@@ -106,9 +106,9 @@ func TestConsumerBranchesAndReport(t *testing.T) {
 	}
 }
 
-func TestConsumerRawFragments(t *testing.T) {
-	p := newRel(t, 2)
-	err := p.run(func(ctx context.Context) error {
+func testConsumerRawFragments(t *testing.T, tg Target) {
+	p := newRel(t, tg, 2)
+	err := p.Run(func(ctx context.Context) error {
 		users, err := seedRel(ctx)
 		if err != nil {
 			return err

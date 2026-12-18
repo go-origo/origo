@@ -1,4 +1,4 @@
-package postgres_test
+package dbsuite
 
 import (
 	"context"
@@ -28,9 +28,9 @@ func categoryIDs(cs []Category) []int64 {
 // Self relations correlate child and parent rows (A1); an aggregate alias
 // named after its column (C1) and a limited eager load ordered by a
 // qualified column (M5) run on PostgreSQL.
-func TestSelfRelationAndReviewedSQL(t *testing.T) {
-	p := newRel(t, 2)
-	err := p.run(func(ctx context.Context) error {
+func testSelfRelationAndReviewedSQL(t *testing.T, tg Target) {
+	p := newRel(t, tg, 2)
+	err := p.Run(func(ctx context.Context) error {
 		if _, err := db.Exec(ctx, `CREATE TABLE categories (id bigint PRIMARY KEY, parent_id bigint REFERENCES categories(id), name text NOT NULL)`); err != nil {
 			return err
 		}

@@ -1,4 +1,4 @@
-package postgres_test
+package dbsuite
 
 import (
 	"context"
@@ -74,12 +74,12 @@ type Role struct {
 	Name string
 }
 
-// newRel adds the relationship tables to a newPG schema, through package
+// newRel adds the relationship tables to a NewApp database, through package
 // schema.
-func newRel(t *testing.T, maxConns int) *pgApp {
+func newRel(t *testing.T, tg Target, maxConns int) *App {
 	t.Helper()
-	p := newPG(t, maxConns)
-	if err := p.run(func(ctx context.Context) error {
+	p := NewApp(t, tg, maxConns)
+	if err := p.Run(func(ctx context.Context) error {
 		steps := []func() error{
 			func() error {
 				return schema.Create(ctx, "users", func(t *schema.Blueprint) {
@@ -164,9 +164,9 @@ func seedRel(ctx context.Context) ([]User, error) {
 	return users, nil
 }
 
-func TestModelRelations(t *testing.T) {
-	p := newRel(t, 2)
-	err := p.run(func(ctx context.Context) error {
+func testModelRelations(t *testing.T, tg Target) {
+	p := newRel(t, tg, 2)
+	err := p.Run(func(ctx context.Context) error {
 		users, err := seedRel(ctx)
 		if err != nil {
 			return err
@@ -260,7 +260,10 @@ func TestModelRelations(t *testing.T) {
 			t.Errorf("pivot rows = %d, %v", n, err)
 		}
 
-		if _, err := model.Query[User]().With("artciles").Get(ctx); !errors.Is(err, db.ErrUnknownRelation) ||
+		// A variable, so that origo check, which reports a misspelled
+		// constant relation, leaves this deliberate one to the runtime.
+		misspelled := "artciles"
+		if _, err := model.Query[User]().With(misspelled).Get(ctx); !errors.Is(err, db.ErrUnknownRelation) ||
 			!strings.Contains(err.Error(), "articles") {
 			t.Errorf("unknown relation: %v", err)
 		}
@@ -271,9 +274,9 @@ func TestModelRelations(t *testing.T) {
 	}
 }
 
-func TestSoftDeleteHooksAndWrites(t *testing.T) {
-	p := newRel(t, 2)
-	err := p.run(func(ctx context.Context) error {
+func testSoftDeleteHooksAndWrites(t *testing.T, tg Target) {
+	p := newRel(t, tg, 2)
+	err := p.Run(func(ctx context.Context) error {
 		users, err := seedRel(ctx)
 		if err != nil {
 			return err
@@ -370,9 +373,9 @@ func TestSoftDeleteHooksAndWrites(t *testing.T) {
 	}
 }
 
-func TestPaginationAndIterators(t *testing.T) {
-	p := newRel(t, 1)
-	err := p.run(func(ctx context.Context) error {
+func testPaginationAndIterators(t *testing.T, tg Target) {
+	p := newRel(t, tg, 1)
+	err := p.Run(func(ctx context.Context) error {
 		users := make([]User, 25)
 		for i := range users {
 			users[i] = User{Name: fmt.Sprintf("u%02d", i), Email: fmt.Sprintf("u%02d@example.com", i)}
@@ -460,9 +463,9 @@ func TestPaginationAndIterators(t *testing.T) {
 	}
 }
 
-func TestTableBuilderAdvanced(t *testing.T) {
-	p := newRel(t, 2)
-	err := p.run(func(ctx context.Context) error {
+func testTableBuilderAdvanced(t *testing.T, tg Target) {
+	p := newRel(t, tg, 2)
+	err := p.Run(func(ctx context.Context) error {
 		if _, err := seedRel(ctx); err != nil {
 			return err
 		}
