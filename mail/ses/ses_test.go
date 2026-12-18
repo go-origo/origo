@@ -23,8 +23,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
+	"github.com/aws/aws-sdk-go-v2/service/sts"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
@@ -297,8 +299,6 @@ func TestInvalidMessages(t *testing.T) {
 		name string
 		edit func(*mail.Message)
 	}{
-		{"tag chars", func(m *mail.Message) { m.Tags = []string{"a b"} }},
-		{"metadata value", func(m *mail.Message) { m.Metadata = map[string]string{"k": "v.1"} }},
 		{"header injection", func(m *mail.Message) { m.Subject = "x\r\nBcc: evil@example.com" }},
 		{"no from", func(m *mail.Message) { m.From = mail.Address{} }},
 	}
@@ -313,6 +313,121 @@ func TestInvalidMessages(t *testing.T) {
 			}
 			if len(f.requests) != 0 {
 				t.Fatal("invalid message was sent")
+			}
+		})
+	}
+}
+
+// unsupportedMessages are valid messages that only SES refuses.
+var unsupportedMessages = []struct {
+	name string
+	edit func(*mail.Message)
+}{
+	{"tag chars", func(m *mail.Message) { m.Tags = []string{"a b"} }},
+	{"metadata value", func(m *mail.Message) { m.Metadata = map[string]string{"k": "v.1"} }},
+	{"long tag", func(m *mail.Message) { m.Tags = []string{strings.Repeat("a", 257)} }},
+}
+
+func TestUnsupportedMessages(t *testing.T) {
+	for _, tt := range unsupportedMessages {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake(t)
+			m := message()
+			tt.edit(&m)
+			err := transport(t, f).Send(t.Context(), m)
+			if !errors.Is(err, mail.ErrDelivery) || !errors.Is(err, mail.ErrRejected) || errors.Is(err, mail.ErrInvalidMessage) {
+				t.Fatalf("got %v", err)
+			}
+			if len(f.requests) != 0 {
+				t.Fatal("unsupported message was sent")
+			}
+		})
+	}
+}
+
+// A message only SES refuses still reaches the next failover mailer.
+func TestFailoverUnsupported(t *testing.T) {
+	for _, tt := range unsupportedMessages {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newFake(t)
+			backup := mailtest.New()
+			m := message()
+			tt.edit(&m)
+			var cmd *core.Command[core.NoInput, core.NoOutput]
+			var sendErr error
+			app, err := origo.New(origo.Options[core.App]{
+				Configure: func(cfg *origo.Config, _ *origo.Env) {
+					c := origo.Section[mail.Config](cfg)
+					c.Driver = mail.Failover
+					c.Failover = []string{"ses", "backup"}
+					c.Mailers = map[string]mail.MailerConfig{"ses": {Transport: transport(t, f)}, "backup": {Transport: backup}}
+				},
+				Routes: func(a *core.App) {
+					cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+						sendErr = mail.Send(ctx, m)
+						return core.NoOutput{}, nil
+					})
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = app.Close(t.Context()) }()
+			if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+				t.Fatal(err)
+			}
+			if sendErr != nil || len(f.requests) != 0 || len(backup.Messages()) != 1 {
+				t.Fatalf("err %v, %d SES requests, %d backup messages", sendErr, len(f.requests), len(backup.Messages()))
+			}
+		})
+	}
+}
+
+type identityToken string
+
+func (t identityToken) GetIdentityToken() ([]byte, error) { return []byte(t), nil }
+
+// A credential provider failure is reported as such, never as a message SES
+// rejected, and its text stays out of the error.
+func TestCredentialProviderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, errType, code string
+		status              int
+		kind                error
+	}{
+		{"invalid identity token", "Sender", "InvalidIdentityToken", 400, mail.ErrUnauthorized},
+		{"expired token", "Sender", "ExpiredTokenException", 400, mail.ErrUnauthorized},
+		{"STS unavailable", "Receiver", "ServiceUnavailable", 503, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/xml")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, `<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>`+tc.errType+`</Type><Code>`+tc.code+`</Code><Message>Couldn't retrieve verification key from your identity provider arn:aws:iam::123456789012:oidc-provider/x</Message></Error><RequestId>r</RequestId></ErrorResponse>`)
+			}))
+			defer stsSrv.Close()
+			f := newFake(t)
+			stsClient := sts.New(sts.Options{Region: region, BaseEndpoint: aws.String(stsSrv.URL), HTTPClient: stsSrv.Client(), RetryMaxAttempts: 1})
+			provider := stscreds.NewWebIdentityRoleProvider(stsClient, "arn:aws:iam::123456789012:role/app", identityToken("jwt"))
+			tr, err := ses.NewTransport(sesv2.New(sesv2.Options{
+				Region: region, BaseEndpoint: aws.String(f.URL), HTTPClient: f.Client(), RetryMaxAttempts: 1,
+				Credentials: aws.NewCredentialsCache(provider),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = tr.Send(t.Context(), message())
+			if !errors.Is(err, mail.ErrDelivery) || errors.Is(err, mail.ErrRejected) || len(f.requests) != 0 {
+				t.Fatalf("got %v after %d SES requests", err, len(f.requests))
+			}
+			for _, k := range []error{mail.ErrUnauthorized, mail.ErrRateLimited} {
+				if errors.Is(err, k) != (k == tc.kind) {
+					t.Errorf("errors.Is(%v) = %v", k, k != tc.kind)
+				}
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "could not obtain AWS credentials (STS "+tc.code+")") || strings.Contains(msg, "arn:aws") || strings.Contains(msg, "verification key") {
+				t.Errorf("message %q", msg)
 			}
 		})
 	}
@@ -539,6 +654,32 @@ func TestApp(t *testing.T) {
 	in := f.last(t)
 	if in.FromEmailAddress != "from@example.com" || !slices.Equal(in.Destination.BccAddresses, []string{"audit@example.com"}) {
 		t.Fatalf("request %+v", in)
+	}
+}
+
+func TestDeployCheck(t *testing.T) {
+	cleanAWSEnv(t)
+	const warning = "SES endpoint uses plain http"
+	for _, tc := range []struct {
+		url  string
+		warn bool
+	}{
+		{"ses://default?region=eu-west-1", false},
+		{"ses://default?region=eu-west-1&endpoint=https://vpce.example.com", false},
+		{"ses://default?region=eu-west-1&endpoint=http://ses.example.com", true},
+		{"ses://default?region=eu-west-1&endpoint=http://127.0.0.1:4566", true},
+	} {
+		var out, errOut bytes.Buffer
+		_, code := origo.Builtin(origo.Options[core.App]{
+			Env: origo.NewEnv(map[string]string{"APP_ENV": "production", "MAIL_DRIVER": "ses", "MAIL_URL": tc.url, "MAIL_FROM_ADDRESS": "from@example.com"}),
+			Configure: func(cfg *origo.Config, _ *origo.Env) {
+				origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
+			},
+		}, []string{"deploy:check"}, &out, &errOut)
+		all := out.String() + errOut.String()
+		if code != 0 || strings.Contains(all, warning) != tc.warn || (tc.warn && !strings.Contains(all, "MAIL_DRIVER: "+warning)) || strings.Contains(all, "example.com:") {
+			t.Errorf("%s: code %d: %s", tc.url, code, all)
+		}
 	}
 }
 

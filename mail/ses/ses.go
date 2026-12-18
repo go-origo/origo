@@ -14,7 +14,8 @@
 // region (otherwise AWS_REGION or the shared config profile), configuration_set
 // (the SES configuration set for event publishing), and endpoint (an
 // http(s)://host[:port] base endpoint, such as a VPC endpoint or a local SES
-// emulator). Credentials always come from the standard AWS chain: environment
+// emulator; deploy:check warns about a plain-http endpoint, which carries the
+// session token and the message in clear text). Credentials always come from the standard AWS chain: environment
 // (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), shared
 // profiles (AWS_PROFILE), web identity, ECS or EC2 instance roles. Named
 // mailers use MAIL_<NAME>_DRIVER=ses and MAIL_<NAME>_URL. Errors never quote
@@ -22,12 +23,17 @@
 //
 // Message.Metadata entries become SES message tags (name and value), and each
 // of Message.Tags becomes a tag whose value is "true": both are limited to
-// ASCII letters, digits, "_" and "-", at most 256 bytes.
+// ASCII letters, digits, "_" and "-", at most 256 bytes. Other tags fail before
+// any request with a *mail.Error of kind mail.ErrDelivery that matches
+// mail.ErrRejected, not mail.ErrInvalidMessage, so a failover mailer still
+// tries its next mailer.
 //
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
 // mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps the
-// SDK error, so errors.AsType[*types.MessageRejected] works. The SDK's retryer
-// retries throttling and transient errors within ctx.
+// SDK error, so errors.AsType[*types.MessageRejected] works. A credential
+// provider error (STS or SSO, before SES sees the request) matches
+// mail.ErrUnauthorized and is never reported as a rejected message. The SDK's
+// retryer retries throttling and transient errors within ctx.
 //
 // For a custom client (AssumeRole, a custom HTTP client, or tests), pass it to
 // NewTransport and set the result as mail.Config.Transport or
@@ -64,7 +70,7 @@ const (
 )
 
 // Driver connects origo/mail to Amazon SES. Register it in mail.Config.Drivers.
-var Driver = mail.Driver{Name: Name, Open: open, Validate: validateURL}
+var Driver = mail.Driver{Name: Name, Open: open, Validate: validateURL, Deploy: deploy}
 
 // API is the subset of *sesv2.Client the Transport uses.
 type API interface {
@@ -193,6 +199,19 @@ func validateURL(rawURL string) error {
 	return err
 }
 
+// deploy warns about a plain-http endpoint, which carries the signed request,
+// the AWS session token and the whole message in clear text.
+func deploy(rawURL string) []string {
+	o, err := parseURL(rawURL)
+	if err != nil || o.endpoint == "" {
+		return nil
+	}
+	if ep, err := url.Parse(o.endpoint); err == nil && strings.EqualFold(ep.Scheme, "http") {
+		return []string{"SES endpoint uses plain http: the AWS session token and messages may travel in clear text"}
+	}
+	return nil
+}
+
 func open(rawURL string) (mail.Transport, error) {
 	o, err := parseURL(rawURL)
 	if err != nil {
@@ -223,8 +242,11 @@ func open(rawURL string) (mail.Transport, error) {
 	return NewTransport(client, topts...)
 }
 
-func invalid(detail string) error {
-	return &mail.Error{Kind: mail.ErrInvalidMessage, Mailer: Name, Op: "send", Detail: detail}
+// unsupported reports a message the mail module accepts but SES would refuse.
+// It matches mail.ErrRejected, not mail.ErrInvalidMessage, so a failover
+// mailer still tries the next mailer, which may deliver it.
+func unsupported(detail string) error {
+	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: mail.ErrRejected}
 }
 
 func emails(addrs []mail.Address) []string {
@@ -242,13 +264,13 @@ func tags(msg mail.Message) ([]types.MessageTag, error) {
 	var out []types.MessageTag
 	for _, k := range slices.Sorted(maps.Keys(msg.Metadata)) {
 		if !validName(k, maxTagLen) || !validName(msg.Metadata[k], maxTagLen) {
-			return nil, invalid("metadata keys and values must be 1-256 ASCII letters, digits, _ or -")
+			return nil, unsupported("metadata keys and values must be 1-256 ASCII letters, digits, _ or -")
 		}
 		out = append(out, types.MessageTag{Name: aws.String(k), Value: aws.String(msg.Metadata[k])})
 	}
 	for _, t := range msg.Tags {
 		if !validName(t, maxTagLen) {
-			return nil, invalid("tags must be 1-256 ASCII letters, digits, _ or -")
+			return nil, unsupported("tags must be 1-256 ASCII letters, digits, _ or -")
 		}
 		if _, dup := msg.Metadata[t]; dup || slices.ContainsFunc(out, func(x types.MessageTag) bool { return *x.Name == t }) {
 			continue
@@ -321,6 +343,26 @@ func deliveryError(err error) error {
 	}
 	var kind error
 	var detail string
+	if op := credentialOperation(err); op != nil {
+		// SES never saw the request: the API error is from the credential
+		// provider (STS, SSO), so it says nothing about the message, and its
+		// text may describe the identity setup.
+		service := op.ServiceID
+		if !validName(service, 64) {
+			service = "unknown"
+		}
+		switch {
+		case slices.Contains(rateLimitedCodes, code) || status == http.StatusTooManyRequests:
+			kind = mail.ErrRateLimited
+		case apiErr.ErrorFault() == smithy.FaultClient || (status >= 400 && status < 500):
+			kind = mail.ErrUnauthorized
+		}
+		detail = "SES could not obtain AWS credentials (" + service + " " + code + ")"
+		if kind == nil {
+			return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: err}
+		}
+		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: errors.Join(kind, err)}
+	}
 	switch {
 	case slices.Contains(unauthorizedCodes, code) || status == http.StatusUnauthorized || status == http.StatusForbidden:
 		kind, detail = mail.ErrUnauthorized, "SES rejected the AWS credentials ("+code+")"
@@ -338,6 +380,34 @@ func deliveryError(err error) error {
 		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: err}
 	}
 	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: errors.Join(kind, err)}
+}
+
+// credentialOperation returns the innermost operation of an AWS service other
+// than SES in err, such as STS AssumeRoleWithWebIdentity, whose failure means
+// the credentials could not be retrieved, or nil.
+func credentialOperation(err error) *smithy.OperationError {
+	var found *smithy.OperationError
+	var walk func(error)
+	walk = func(err error) {
+		for err != nil {
+			if op, ok := err.(*smithy.OperationError); ok && op.ServiceID != sesv2.ServiceID {
+				found = op
+			}
+			switch u := err.(type) {
+			case interface{ Unwrap() []error }:
+				for _, e := range u.Unwrap() {
+					walk(e)
+				}
+				return
+			case interface{ Unwrap() error }:
+				err = u.Unwrap()
+			default:
+				return
+			}
+		}
+	}
+	walk(err)
+	return found
 }
 
 func sanitize(s string) string {
