@@ -364,3 +364,86 @@ func TestAppClock(t *testing.T) {
 		t.Fatal(fmt.Sprint(got))
 	}
 }
+
+func TestDriverValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name, url string
+		wantErr   bool
+	}{
+		{"accepted", "probe://ok", false},
+		{"rejected", "probe://bad", true},
+		{"empty", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opened := false
+			d := mail.Driver{
+				Name: "probe",
+				Open: func(string) (mail.Transport, error) { opened = true; return mailtest.New(), nil },
+				Validate: func(url string) error {
+					if url != "probe://ok" {
+						return errors.New("probe: bad URL")
+					}
+					return nil
+				},
+			}
+			err := run(t, func(c *mail.Config) {
+				c.Mailers = map[string]mail.MailerConfig{"api": {Driver: "probe", URL: tc.url}}
+				c.Drivers = []mail.Driver{d}
+			}, func(context.Context) {})
+			if (err != nil) != tc.wantErr || opened == tc.wantErr {
+				t.Fatalf("err %v, opened %v", err, opened)
+			}
+			if err != nil && strings.Contains(err.Error(), "probe://bad") {
+				t.Fatalf("quoted URL: %v", err)
+			}
+		})
+	}
+}
+
+func TestEncodeMIME(t *testing.T) {
+	m := valid()
+	m.Bcc = []mail.Address{mail.Addr("hidden@example.com")}
+	m.Attachments = []mail.Attachment{mail.AttachBytes("a.txt", "text/plain", []byte("attached"))}
+	raw, err := mail.EncodeMIME(t.Context(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{"From: <from@example.com>\r\n", "To: <to@example.com>\r\n", "multipart/mixed", "filename=a.txt", "Date: "} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(s, "hidden@example.com") {
+		t.Error("Bcc leaked into the headers")
+	}
+	m.Subject = "x\r\nBcc: injected@example.com"
+	if _, err := mail.EncodeMIME(t.Context(), m); !errors.Is(err, mail.ErrInvalidMessage) {
+		t.Fatalf("injection: %v", err)
+	}
+}
+
+func TestFailoverProviderErrors(t *testing.T) {
+	for _, kind := range []error{mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrRejected} {
+		t.Run(kind.Error(), func(t *testing.T) {
+			calls := 0
+			err := run(t, func(c *mail.Config) {
+				c.Driver = mail.Failover
+				c.Failover = []string{"primary", "secondary"}
+				c.Mailers = map[string]mail.MailerConfig{
+					"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
+						return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: kind}
+					})},
+					"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
+				}
+			}, func(ctx context.Context) {
+				if err := mail.Send(ctx, valid()); err != nil {
+					t.Error(err)
+				}
+			})
+			if err != nil || calls != 1 {
+				t.Fatalf("err %v, secondary calls %d", err, calls)
+			}
+		})
+	}
+}

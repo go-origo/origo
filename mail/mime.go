@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
@@ -14,6 +15,18 @@ import (
 	"strings"
 	"time"
 )
+
+// EncodeMIME renders msg as the RFC 5322 MIME message the smtp driver sends,
+// for transports that submit raw messages (such as origo/mail/ses): Date is
+// the send time of the Send that ctx belongs to (or core.Now), Bcc is left out
+// of the headers, and attachments are base64 parts of multipart/mixed. It
+// validates msg first, so a message built by hand cannot inject headers.
+func EncodeMIME(ctx context.Context, msg Message) ([]byte, error) {
+	if err := validateMessage(msg, 0); err != nil {
+		return nil, err
+	}
+	return encodeMIME(msg, sendTime(ctx))
+}
 
 func encodeMIME(msg Message, now time.Time) ([]byte, error) {
 	var buf bytes.Buffer

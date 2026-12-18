@@ -21,6 +21,15 @@ var (
 	ErrUnknownMailer = errors.New("mail: unknown mailer")
 	// ErrDelivery is returned when a transport fails to deliver a message.
 	ErrDelivery = errors.New("mail: delivery failed")
+	// ErrUnauthorized is returned, along with ErrDelivery, when a provider
+	// rejects the transport's credentials: a missing, invalid or restricted key.
+	ErrUnauthorized = errors.New("mail: provider rejected the credentials")
+	// ErrRateLimited is returned, along with ErrDelivery, when a provider
+	// throttles the send or a sending quota is exhausted. Retry later.
+	ErrRateLimited = errors.New("mail: provider rate limit exceeded")
+	// ErrRejected is returned, along with ErrDelivery, when a provider refuses
+	// the message itself, such as an unverified sender domain or recipient.
+	ErrRejected = errors.New("mail: provider rejected the message")
 )
 
 // Error wraps a mail failure with its category without quoting credentials,

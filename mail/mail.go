@@ -16,9 +16,13 @@
 //
 // Built-in drivers are "log" (the default for local development), "smtp"
 // (stdlib net/smtp with mandatory STARTTLS by default or implicit TLS via
-// smtps://), and "failover" (tries named mailers in order). External drivers
-// register through Config.Drivers, and tests capture messages with
-// origo/mail/mailtest.
+// smtps://), and "failover" (tries named mailers in order). Provider drivers
+// register through Config.Drivers: origo/mail/resend (Resend HTTP API, in this
+// module) and origo/mail/ses (Amazon SES v2, a nested module):
+//
+//	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}
+//
+// Tests capture messages with origo/mail/mailtest.
 package mail
 
 import (
@@ -69,6 +73,10 @@ type MailableTransport interface {
 type Driver struct {
 	Name string
 	Open func(url string) (Transport, error)
+	// Validate checks url without side effects, so that New, env:check and
+	// deploy:check report a bad MAIL_URL before any Start. Its error must never
+	// quote url. Nil only requires a non-empty url.
+	Validate func(url string) error
 }
 
 // MailerConfig configures one named mailer in Config.Mailers.
@@ -234,6 +242,11 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 			}
 			if mc.URL == "" {
 				return fmt.Errorf("%s: driver %q requires a URL", label, d.Name)
+			}
+			if d.Validate != nil {
+				if err := d.Validate(mc.URL); err != nil {
+					return fmt.Errorf("%s: %w", label, err)
+				}
 			}
 			return nil
 		}
