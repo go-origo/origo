@@ -21,6 +21,12 @@
 // commit belongs to Goose. Migrations never run by themselves: run them with
 // the CLI commands Register adds (migrate, migrate:status, db:seed,
 // migrate:fresh), which no other channel exposes, or with Up.
+//
+// On SQLite, Goose uses its sqlite3 dialect and the migration lock is a
+// write lock on a file next to the database, named after it with the
+// suffix -migrate.lock, which the operating system releases if the runner
+// dies; for an in-memory database, which no other process can open, it is
+// a lock of the process. FreshSchema must be "main", the database itself.
 package migrate
 
 import (
@@ -247,19 +253,25 @@ func provider(ctx context.Context, o Options, ms []compiled) (*goose.Provider, e
 	if timeout == 0 {
 		timeout = time.Minute
 	}
-	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, uint64(max(timeout/time.Second, 1))))
-	if err != nil {
-		_ = pool.Close()
-		return nil, err
+	dialect, locking := goose.DialectPostgres, goose.ProviderOption(nil)
+	if plan.DialectOf(ctx) == db.SQLite {
+		dialect, locking = goose.DialectSQLite3, goose.WithLocker(&sqliteLocker{app: ctx, timeout: timeout})
+	} else {
+		locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, uint64(max(timeout/time.Second, 1))))
+		if err != nil {
+			_ = pool.Close()
+			return nil, err
+		}
+		locking = goose.WithSessionLocker(locker)
 	}
 	gms := make([]*goose.Migration, len(ms))
 	for i, c := range ms {
 		gms[i] = goMigration(c)
 	}
-	p, err := goose.NewProvider(goose.DialectPostgres, pool, nil,
+	p, err := goose.NewProvider(dialect, pool, nil,
 		goose.WithDisableGlobalRegistry(true),
 		goose.WithGoMigrations(gms...),
-		goose.WithSessionLocker(locker),
+		locking,
 		goose.WithAllowOutofOrder(false),
 	)
 	if err != nil {
@@ -278,7 +290,7 @@ type Applied struct {
 }
 
 // Up applies the pending migrations in version order, holding the
-// PostgreSQL migration lock, and stops at the first failure: the earlier
+// migration lock, and stops at the first failure: the earlier
 // ones stay applied. A pending migration older than an applied one fails
 // before any work.
 func Up(ctx context.Context, o Options) ([]Applied, error) {
@@ -349,7 +361,11 @@ func Status(ctx context.Context, o Options) ([]State, error) {
 	}
 	defer pool.Close()
 	var exists bool
-	if err := pool.QueryRowContext(ctx, "SELECT to_regclass($1) IS NOT NULL", table).Scan(&exists); err != nil {
+	query := "SELECT to_regclass($1) IS NOT NULL"
+	if plan.DialectOf(ctx) == db.SQLite {
+		query = "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = $1)"
+	}
+	if err := pool.QueryRowContext(ctx, query, table).Scan(&exists); err != nil {
 		return nil, plan.Wrap(nil, "cannot read the migration table", "", err)
 	}
 	applied := map[int64]*time.Time{}
@@ -462,6 +478,15 @@ func fresh(ctx context.Context, o Options) ([]Applied, string, error) {
 	}
 	if err := o.disposable(); err != nil {
 		return nil, "", err
+	}
+	if plan.DialectOf(ctx) == db.SQLite {
+		if o.FreshSchema != "main" {
+			return nil, "", fmt.Errorf("%w: on SQLite FreshSchema must be \"main\", the database itself", ErrRefused)
+		}
+		if err := dropSQLite(ctx); err != nil {
+			return nil, "", err
+		}
+		return up(ctx, o)
 	}
 	schema, _ := quote(o.FreshSchema)
 	if err := freshHoldsEverything(ctx, o.FreshSchema, schema); err != nil {
