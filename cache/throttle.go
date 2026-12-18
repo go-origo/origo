@@ -138,6 +138,17 @@ func Hit(ctx context.Context, name, key string, limits ...Limit) error {
 		return err
 	}
 	storeKey := s.limitKey(name, key)
+	if l, ok := s.store.(StatusLimiter); ok {
+		status, err := l.TakeStatus(ctx, storeKey, limits)
+		if err != nil {
+			return err
+		}
+		setLimitHeaders(ctx, status)
+		if status.Wait > 0 {
+			return tooMany(status.Wait)
+		}
+		return nil
+	}
 	if l, ok := s.store.(Limiter); ok {
 		wait, err := l.Take(ctx, storeKey, limits)
 		if err != nil || wait <= 0 {
@@ -159,6 +170,7 @@ func Hit(ctx context.Context, name, key string, limits ...Limit) error {
 		now := s.now(ctx).UnixNano()
 		buckets, wait := take(buckets, limits, now)
 		if wait > 0 {
+			setLimitHeaders(ctx, quota(buckets, limits, now, true))
 			return tooMany(wait)
 		}
 		value, err := channel.MarshalJSON(buckets)
@@ -166,14 +178,51 @@ func Hit(ctx context.Context, name, key string, limits ...Limit) error {
 			return err
 		}
 		done, err := s.store.CompareAndSwap(ctx, storeKey, old, value, lifetime(buckets, now))
-		if err != nil || done {
+		if err != nil {
 			return err
+		}
+		if done {
+			setLimitHeaders(ctx, quota(buckets, limits, now, false))
+			return nil
 		}
 		if err := backOff(ctx, lost); err != nil {
 			return err
 		}
 	}
 	return errBusy
+}
+
+func setLimitHeaders(ctx context.Context, status LimitStatus) {
+	core.SetResponseHeader(ctx, "X-RateLimit-Limit", strconv.Itoa(status.Limit.Max))
+	core.SetResponseHeader(ctx, "X-RateLimit-Remaining", strconv.Itoa(status.Remaining))
+	reset := status.Reset.Unix()
+	if status.Reset.Nanosecond() != 0 {
+		reset++
+	}
+	core.SetResponseHeader(ctx, "X-RateLimit-Reset", strconv.FormatInt(reset, 10))
+}
+
+func quota(buckets []bucket, limits []Limit, now int64, refused bool) LimitStatus {
+	var result LimitStatus
+	var bestWait time.Duration
+	for _, l := range limits {
+		i := slices.IndexFunc(buckets, func(b bucket) bool { return b.Per == int64(l.Per) })
+		full := buckets[i].Full
+		wait := time.Duration(full-now) - l.Per
+		remaining := max(0, l.Max-int((full-now+int64(l.interval())-1)/int64(l.interval())))
+		if refused && wait <= 0 {
+			continue
+		}
+		if refused {
+			full -= int64(l.interval())
+		}
+		reset := time.Unix(0, full)
+		if result.Limit.Max == 0 || (refused && wait > bestWait) || (!refused && (remaining < result.Remaining || (remaining == result.Remaining && reset.After(result.Reset)))) {
+			result = LimitStatus{Limit: l, Remaining: remaining, Reset: reset, Wait: max(0, wait)}
+			bestWait = wait
+		}
+	}
+	return result
 }
 
 var errBusy = errors.New("cache: the count of a limit kept changing while it was updated")

@@ -44,6 +44,21 @@ type Limiter interface {
 	Take(ctx context.Context, key string, limits []Limit) (time.Duration, error)
 }
 
+// LimitStatus describes the limit selected for a call. Reset is the time at
+// which its bucket will be fully refilled; Wait is positive when refused.
+type LimitStatus struct {
+	Limit     Limit
+	Remaining int
+	Reset     time.Time
+	Wait      time.Duration
+}
+
+// StatusLimiter optionally reports quota information along with an atomic take.
+type StatusLimiter interface {
+	Limiter
+	TakeStatus(ctx context.Context, key string, limits []Limit) (LimitStatus, error)
+}
+
 // DefaultMaxEntries is how many entries the memory driver holds unless
 // Config.MaxEntries says otherwise.
 const DefaultMaxEntries = 100_000
