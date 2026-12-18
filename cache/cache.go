@@ -104,9 +104,7 @@ type state struct {
 	mu           sync.Mutex
 	flights      map[string]*flight
 	staleFlights map[string]*flight
-	refreshing   map[string]struct{}
-	stopCtx      context.Context
-	stopCancel   context.CancelFunc
+	refreshing   map[string]context.CancelFunc
 	stopping     bool
 	wg           sync.WaitGroup
 }
@@ -154,7 +152,7 @@ func pick(cfg Config) (*Driver, error) {
 func start(cfg Config) (*state, error) {
 	s := &state{store: cfg.Store, prefix: cfg.Prefix, now: clockOf(cfg.Now), flights: map[string]*flight{}}
 	s.staleFlights = make(map[string]*flight)
-	s.refreshing = make(map[string]struct{})
+	s.refreshing = make(map[string]context.CancelFunc)
 	d, err := pick(cfg)
 	switch {
 	case err != nil:
@@ -173,14 +171,15 @@ func start(cfg Config) (*state, error) {
 		s.store = store
 		s.closer, _ = store.(io.Closer)
 	}
-	s.stopCtx, s.stopCancel = context.WithCancel(context.Background())
 	return s, nil
 }
 
 func stop(_ context.Context, s *state) error {
 	s.mu.Lock()
 	s.stopping = true
-	s.stopCancel()
+	for _, cancel := range s.refreshing {
+		cancel()
+	}
 	s.mu.Unlock()
 	s.wg.Wait()
 	if s.closer == nil {
@@ -290,20 +289,19 @@ func staleLoad[T any](ctx context.Context, s *state, f *flight, key string, fres
 }
 
 func refreshStale[T any](ctx context.Context, s *state, key string, fresh, ttl time.Duration, load func(context.Context) (T, error)) {
+	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.mu.Lock()
 	if _, ok := s.refreshing[key]; ok || s.stopping {
 		s.mu.Unlock()
+		cancel()
 		return
 	}
-	s.refreshing[key] = struct{}{}
+	s.refreshing[key] = cancel
 	s.wg.Add(1)
 	s.mu.Unlock()
-	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	stop := context.AfterFunc(s.stopCtx, cancel)
 	go func() {
 		defer s.wg.Done()
 		defer cancel()
-		defer stop()
 		defer func() { _ = recover(); s.mu.Lock(); delete(s.refreshing, key); s.mu.Unlock() }()
 		_, _ = storeStale(bg, s, key, fresh, ttl, load)
 	}()

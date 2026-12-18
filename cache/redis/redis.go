@@ -220,5 +220,12 @@ func (s *Store) TakeStatus(ctx context.Context, key string, limits []cache.Limit
 	if err != nil {
 		return cache.LimitStatus{}, err
 	}
-	return cache.LimitStatus{Limit: limits[(values[1]-1)/2], Remaining: int(values[2]), Reset: time.Unix(values[3], 0), Wait: time.Duration(values[0]) * time.Microsecond}, nil
+	if len(values) != 4 || values[1] < 1 || values[1]%2 == 0 {
+		return cache.LimitStatus{}, errors.New("redis: unexpected rate-limit script response")
+	}
+	idx := int((values[1] - 1) / 2)
+	if idx >= len(limits) {
+		return cache.LimitStatus{}, errors.New("redis: unexpected rate-limit script response")
+	}
+	return cache.LimitStatus{Limit: limits[idx], Remaining: int(values[2]), Reset: time.Unix(values[3], 0), Wait: time.Duration(values[0]) * time.Microsecond}, nil
 }

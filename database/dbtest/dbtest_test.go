@@ -19,12 +19,12 @@ type fake struct {
 }
 type fakeConnector struct{ f *fake }
 
-func (c fakeConnector) Connect(context.Context) (driver.Conn, error) { return fakeConn{c.f}, nil }
-func (c fakeConnector) Driver() driver.Driver                        { return fakeDriver{c.f} }
+func (c fakeConnector) Connect(context.Context) (driver.Conn, error) { return fakeConn(c), nil }
+func (c fakeConnector) Driver() driver.Driver                        { return fakeDriver(c) }
 
 type fakeDriver struct{ f *fake }
 
-func (d fakeDriver) Open(string) (driver.Conn, error) { return fakeConn{d.f}, nil }
+func (d fakeDriver) Open(string) (driver.Conn, error) { return fakeConn(d), nil }
 
 type fakeConn struct{ f *fake }
 
