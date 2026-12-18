@@ -19,7 +19,8 @@ fi
 GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/cache/database" "$PWD/mail" "$PWD/drive" "$PWD/drive/s3" "$PWD/broker/redis" "$PWD/broker/postgres" "$PWD/examples" \
 	"$PWD/database/postgres" "$PWD/database/sqlite" "$PWD/database/migrate" "$PWD/database/internal/pgparse" "$PWD/database/internal/sqlitetest" "$PWD/cmd/origo"
 # database/postgres, database/sqlite and database/migrate build only here until
-# a root release ships the database packages they import. database/internal/pgparse
+# a root release ships the database packages they import; so does
+# cache/database, whose root requirement predates db.DialectOf. database/internal/pgparse
 # (the cgo differential test of db.Raw against libpg_query) and
 # database/internal/sqlitetest (database/migrate and cache/database on SQLite)
 # are never released and always build here. The PostgreSQL integration tests
