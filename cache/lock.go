@@ -4,11 +4,12 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"fmt"
+	mathrand "math/rand/v2"
 	"time"
 )
 
-// ErrLockLost is returned by Release when the lock had already expired, so
-// another caller may have held it in the meantime.
+// ErrLockLost is returned when a lock has expired or changed owners.
 var ErrLockLost = errors.New("cache: the lock expired before its release")
 
 // Held is a lock taken by Lock.
@@ -16,6 +17,54 @@ type Held struct {
 	store Store
 	key   string
 	owner []byte
+}
+
+// Refresh extends a lock held by this owner. An expired or replaced lock returns ErrLockLost.
+func (h *Held) Refresh(ctx context.Context, ttl time.Duration) error {
+	if err := checkTTL(ttl); err != nil {
+		return err
+	}
+	ok, err := h.store.CompareAndSwap(ctx, h.key, h.owner, h.owner, ttl)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrLockLost
+	}
+	return nil
+}
+
+// LockWait waits up to wait for a lock, returning nil if the time expires.
+func LockWait(ctx context.Context, key string, ttl, wait time.Duration) (*Held, error) {
+	if err := checkTTL(ttl); err != nil {
+		return nil, err
+	}
+	if wait < 0 {
+		return nil, fmt.Errorf("cache: lock wait must not be negative")
+	}
+	deadline := time.Now().Add(wait)
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		h, err := Lock(ctx, key, ttl)
+		if h != nil || err != nil {
+			return h, err
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return nil, nil
+		}
+		delay := time.Millisecond << min(attempt, 6)
+		delay = min(remaining, delay/2+mathrand.N(delay/2)) //nolint:gosec // jitter
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // Lock takes the lock named key, or returns nil when another caller holds it. It

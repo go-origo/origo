@@ -356,6 +356,38 @@ func TestLockHasOneWinner(t *testing.T) {
 	})
 }
 
+func TestLockRefreshAndWait(t *testing.T) {
+	withClock(t, func(ctx context.Context, c *clock) {
+		h, err := cache.Lock(ctx, "wait", time.Minute)
+		if err != nil || h == nil {
+			t.Fatalf("Lock = %v, %v", h, err)
+		}
+		c.travel(30 * time.Second)
+		if err := h.Refresh(ctx, time.Minute); err != nil {
+			t.Fatal(err)
+		}
+		c.travel(30 * time.Second)
+		if got, err := cache.LockWait(ctx, "wait", time.Minute, time.Millisecond); got != nil || err != nil {
+			t.Fatalf("LockWait = %v, %v", got, err)
+		}
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := cache.LockWait(canceled, "wait", time.Minute, time.Second); !errors.Is(err, context.Canceled) {
+			t.Fatalf("LockWait canceled = %v", err)
+		}
+		if _, err := cache.LockWait(ctx, "wait", time.Minute, -1); err == nil {
+			t.Fatal("negative wait accepted")
+		}
+		c.travel(30 * time.Second)
+		if err := h.Refresh(ctx, time.Minute); !errors.Is(err, cache.ErrLockLost) {
+			t.Fatalf("Refresh expired = %v", err)
+		}
+		if got, err := cache.LockWait(ctx, "wait", time.Minute, time.Second); got == nil || err != nil {
+			t.Fatalf("LockWait expired = %v, %v", got, err)
+		}
+	})
+}
+
 func TestConfiguration(t *testing.T) {
 	err := run(t, map[string]string{"CACHE_DRIVER": "redis"}, nil, func(context.Context) {})
 	if err == nil || !strings.Contains(err.Error(), "CACHE_DRIVER") {
