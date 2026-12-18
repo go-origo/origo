@@ -82,24 +82,40 @@ func randomFilename(dir, originalName string) (string, error) {
 	return cleanPath(prefix + "/" + name)
 }
 
-// detectMIME sniffs the media type from sample (up to 512 bytes) and falls back
-// to the path extension when sniffing yields application/octet-stream.
+// detectMIME sniffs the media type from sample (up to 512 bytes). When sniffing
+// returns text/plain it refines known text-based formats (such as CSV, JSON,
+// XML, CSS, or SVG) using the path extension. Binary streams that fail
+// magic-byte detection stay application/octet-stream so a spoofed filename
+// extension cannot bypass WithAllowedTypes.
 func detectMIME(p string, sample []byte) string {
 	sniffed := http.DetectContentType(sample)
 	mediaType, _, err := mime.ParseMediaType(sniffed)
 	if err != nil {
 		mediaType = "application/octet-stream"
 	}
-	if mediaType == "application/octet-stream" || mediaType == "text/plain" {
+	if mediaType == "text/plain" && len(sample) > 0 {
 		if ext := path.Ext(p); ext != "" {
 			if byExt := mime.TypeByExtension(ext); byExt != "" {
-				if mt, _, err := mime.ParseMediaType(byExt); err == nil && (mediaType == "application/octet-stream" || strings.HasPrefix(mt, "text/") || mt == "application/json" || mt == "application/xml" || mt == "image/svg+xml") {
+				if mt, _, err := mime.ParseMediaType(byExt); err == nil && (strings.HasPrefix(mt, "text/") || mt == "application/json" || mt == "application/xml" || mt == "image/svg+xml") {
 					return mt
 				}
 			}
 		}
 	}
 	return mediaType
+}
+
+// guessMIMEByExt estimates a MIME type from the path extension alone. It is
+// used only by LocalStore.List to avoid opening every file during directory walks.
+func guessMIMEByExt(p string) string {
+	if ext := path.Ext(p); ext != "" {
+		if byExt := mime.TypeByExtension(ext); byExt != "" {
+			if mt, _, err := mime.ParseMediaType(byExt); err == nil {
+				return mt
+			}
+		}
+	}
+	return "application/octet-stream"
 }
 
 // readLimited reads r up to maxBytes, returning ErrFileTooLarge if more bytes

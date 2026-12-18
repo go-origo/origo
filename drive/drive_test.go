@@ -82,7 +82,7 @@ func TestOperations(t *testing.T) {
 				check(pub.Put(ctx, "x", []byte("x")))
 				u, err := pub.URL(ctx, "x")
 				check(err)
-				if u != "https://example.com/files/x" {
+				if u != "https://example.com/files/x?disk=public" {
 					t.Fatal(u)
 				}
 				if _, err := drive.URL(ctx, p); !errors.Is(err, drive.ErrUnsupported) {

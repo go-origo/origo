@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -65,7 +66,37 @@ func decodeSigningKey(raw string) ([]byte, error) {
 	return b, nil
 }
 
-func computeSignature(key []byte, method, disk, filePath string, expires int64, contentType string, maxBytes int64, download string) string {
+func normalizeAllowedTypes(allowed []string) string {
+	var clean []string
+	for _, raw := range allowed {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return ""
+	}
+	slices.Sort(clean)
+	clean = slices.Compact(clean)
+	return strings.Join(clean, ",")
+}
+
+func splitAllowedTypes(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for part := range strings.SplitSeq(raw, ",") {
+		s := strings.ToLower(strings.TrimSpace(part))
+		if s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func computeSignature(key []byte, method, disk, filePath string, expires int64, contentType string, maxBytes int64, download string, vis Visibility, allowedTypes string) string {
 	mac := hmac.New(sha256.New, key)
 	_, _ = mac.Write([]byte("origo-drive-v1\n"))
 	_, _ = mac.Write([]byte(method))
@@ -81,10 +112,14 @@ func computeSignature(key []byte, method, disk, filePath string, expires int64, 
 	_, _ = mac.Write([]byte(strconv.FormatInt(maxBytes, 10)))
 	_, _ = mac.Write([]byte("\n"))
 	_, _ = mac.Write([]byte(download))
+	_, _ = mac.Write([]byte("\n"))
+	_, _ = mac.Write([]byte(vis))
+	_, _ = mac.Write([]byte("\n"))
+	_, _ = mac.Write([]byte(allowedTypes))
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func (st *state) verifySignature(method, disk, filePath string, expires int64, contentType string, maxBytes int64, download, sig string) error {
+func (st *state) verifySignature(method, disk, filePath string, expires int64, contentType string, maxBytes int64, download string, vis Visibility, allowedTypes, sig string) error {
 	if len(st.signingKeys) == 0 {
 		return ErrNoSigningKey
 	}
@@ -93,7 +128,7 @@ func (st *state) verifySignature(method, disk, filePath string, expires int64, c
 		return ErrInvalidSignature
 	}
 	for _, key := range st.signingKeys {
-		wantStr := computeSignature(key, method, disk, filePath, expires, contentType, maxBytes, download)
+		wantStr := computeSignature(key, method, disk, filePath, expires, contentType, maxBytes, download, vis, allowedTypes)
 		want, _ := base64.RawURLEncoding.DecodeString(wantStr)
 		if hmac.Equal(got, want) {
 			return nil
@@ -107,16 +142,12 @@ func joinBaseURL(baseURL, p string) (string, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return "", errors.New("invalid BaseURL")
 	}
-	segments := strings.Split(p, "/")
-	for i, s := range segments {
-		segments[i] = url.PathEscape(s)
-	}
-	u.Path = strings.TrimRight(u.Path, "/") + "/" + strings.Join(segments, "/")
+	u.Path = strings.TrimRight(u.Path, "/") + "/" + p
 	u.RawPath = ""
 	return u.String(), nil
 }
 
-func (st *state) signLocalURL(diskName string, entry diskEntry, method, p string, ttl time.Duration, contentType string, maxBytes int64, download string, now time.Time) (string, time.Time, error) {
+func (st *state) signLocalURL(diskName string, entry diskEntry, method, p string, ttl time.Duration, contentType string, maxBytes int64, download string, vis Visibility, allowed []string, now time.Time) (string, time.Time, error) {
 	if len(st.signingKeys) == 0 {
 		return "", time.Time{}, fail(ErrNoSigningKey, diskName, "sign", p, "", nil)
 	}
@@ -132,6 +163,7 @@ func (st *state) signLocalURL(diskName string, entry diskEntry, method, p string
 	if err != nil {
 		return "", time.Time{}, fail(ErrUnsupported, diskName, "sign", p, "invalid BaseURL", nil)
 	}
+	allowedStr := normalizeAllowedTypes(allowed)
 	u, _ := url.Parse(raw)
 	q := u.Query()
 	if diskName != "" {
@@ -147,9 +179,85 @@ func (st *state) signLocalURL(diskName string, entry diskEntry, method, p string
 	if download != "" {
 		q.Set("download", download)
 	}
-	q.Set("sig", computeSignature(st.signingKeys[0], method, diskName, p, expUnix, contentType, maxBytes, download))
+	if vis != "" {
+		q.Set("vis", string(vis))
+	}
+	if allowedStr != "" {
+		q.Set("types", allowedStr)
+	}
+	q.Set("sig", computeSignature(st.signingKeys[0], method, diskName, p, expUnix, contentType, maxBytes, download, vis, allowedStr))
 	u.RawQuery = q.Encode()
 	return u.String(), exp, nil
+}
+
+// VerifyURL validates a local HMAC-signed URL for method ("GET" or "PUT")
+// against the app's configured signing keys and clock. It returns
+// ErrNoSigningKey, ErrInvalidSignature, ErrExpiredURL, ErrUnknownDisk, or
+// ErrInvalidPath on failure.
+func VerifyURL(ctx context.Context, method, rawURL string) error {
+	st, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	if len(st.signingKeys) == 0 {
+		return fail(ErrNoSigningKey, "", "verify", "", "", nil)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fail(ErrInvalidSignature, "", "verify", "", "malformed URL", nil)
+	}
+	q := u.Query()
+	diskName := q.Get("disk")
+	entry, ok := st.lookupDisk(diskName)
+	if !ok {
+		return fail(ErrUnknownDisk, diskName, "verify", "", "", nil)
+	}
+	base, err := url.Parse(entry.baseURL)
+	if err != nil || base.Scheme == "" || base.Host == "" {
+		return fail(ErrUnsupported, diskName, "verify", "", "disk has no BaseURL", nil)
+	}
+	if !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) {
+		return fail(ErrInvalidSignature, diskName, "verify", "", "URL origin does not match disk BaseURL", nil)
+	}
+	prefix := strings.TrimRight(base.Path, "/") + "/"
+	rel := strings.TrimPrefix(u.Path, prefix)
+	if rel == u.Path {
+		return fail(ErrInvalidSignature, diskName, "verify", "", "path does not match disk BaseURL", nil)
+	}
+	p, err := cleanPath(rel)
+	if err != nil {
+		return err
+	}
+	sig := q.Get("sig")
+	if sig == "" {
+		return fail(ErrInvalidSignature, diskName, "verify", p, "missing signature", nil)
+	}
+	exp, err := strconv.ParseInt(q.Get("expires"), 10, 64)
+	if err != nil {
+		return fail(ErrInvalidSignature, diskName, "verify", p, "invalid expires", nil)
+	}
+	ct := q.Get("ct")
+	download := q.Get("download")
+	vis := Visibility(q.Get("vis"))
+	allowedStr := q.Get("types")
+	var maxBytes int64
+	if rawMax := q.Get("max"); rawMax != "" {
+		maxBytes, err = strconv.ParseInt(rawMax, 10, 64)
+		if err != nil || maxBytes < 0 {
+			return fail(ErrInvalidSignature, diskName, "verify", p, "invalid max bytes", nil)
+		}
+	}
+	m := strings.ToUpper(strings.TrimSpace(method))
+	if m == http.MethodHead {
+		m = http.MethodGet
+	}
+	if err := st.verifySignature(m, diskName, p, exp, ct, maxBytes, download, vis, allowedStr, sig); err != nil {
+		return fail(err, diskName, "verify", p, "", nil)
+	}
+	if st.now(ctx).UTC().Unix() > exp {
+		return fail(ErrExpiredURL, diskName, "verify", p, "", nil)
+	}
+	return nil
 }
 
 // ServeOptions configures ServeHandler.
@@ -157,6 +265,9 @@ type ServeOptions struct {
 	// Prefix is the mount path prefix stripped before resolving storage paths
 	// (for example "/files/"). Default "/files/".
 	Prefix string
+	// Disk selects the disk served when a request has no "disk" query parameter.
+	// Empty uses the app's default disk.
+	Disk string
 	// AllowUpload enables signed PUT uploads generated by TemporaryUploadURL.
 	AllowUpload bool
 	// AllowPublic serves public files on public disks without a signature.
@@ -209,6 +320,9 @@ func ServeHandler(app interface{ AppValue(key any) (any, bool) }, opts ServeOpti
 		}
 		q := r.URL.Query()
 		diskName := q.Get("disk")
+		if diskName == "" {
+			diskName = opts.Disk
+		}
 		entry, ok := st.lookupDisk(diskName)
 		if !ok {
 			http.NotFound(w, r)
@@ -228,7 +342,7 @@ func ServeHandler(app interface{ AppValue(key any) (any, bool) }, opts ServeOpti
 				}
 				ctOverride = q.Get("ct")
 				downloadName = q.Get("download")
-				if err := st.verifySignature(http.MethodGet, diskName, p, exp, ctOverride, 0, downloadName, sig); err != nil {
+				if err := st.verifySignature(http.MethodGet, diskName, p, exp, ctOverride, 0, downloadName, Visibility(q.Get("vis")), q.Get("types"), sig); err != nil {
 					http.Error(w, "invalid signature", http.StatusForbidden)
 					return
 				}
@@ -294,6 +408,8 @@ func ServeHandler(app interface{ AppValue(key any) (any, bool) }, opts ServeOpti
 				return
 			}
 			ct := q.Get("ct")
+			vis := Visibility(q.Get("vis"))
+			allowedStr := q.Get("types")
 			var maxBytes int64
 			if rawMax := q.Get("max"); rawMax != "" {
 				maxBytes, err = strconv.ParseInt(rawMax, 10, 64)
@@ -302,7 +418,7 @@ func ServeHandler(app interface{ AppValue(key any) (any, bool) }, opts ServeOpti
 					return
 				}
 			}
-			if err := st.verifySignature(http.MethodPut, diskName, p, exp, ct, maxBytes, "", sig); err != nil {
+			if err := st.verifySignature(http.MethodPut, diskName, p, exp, ct, maxBytes, "", vis, allowedStr, sig); err != nil {
 				http.Error(w, "invalid signature", http.StatusForbidden)
 				return
 			}
@@ -321,17 +437,24 @@ func ServeHandler(app interface{ AppValue(key any) (any, bool) }, opts ServeOpti
 			if effectiveMax == 0 || (st.maxFileBytes > 0 && effectiveMax > st.maxFileBytes) {
 				effectiveMax = st.maxFileBytes
 			}
-			err = entry.store.Put(r.Context(), p, r.Body, PutOptions{
-				ContentType: ct,
-				Visibility:  entry.visibility,
-				MaxBytes:    effectiveMax,
+			if vis == "" {
+				vis = entry.visibility
+			}
+			err = st.putEntry(r.Context(), diskName, entry, p, r.Body, PutOptions{
+				ContentType:  ct,
+				Visibility:   vis,
+				MaxBytes:     effectiveMax,
+				AllowedTypes: splitAllowedTypes(allowedStr),
 			})
 			if err != nil {
-				if errors.Is(err, ErrFileTooLarge) {
+				switch {
+				case errors.Is(err, ErrFileTooLarge):
 					http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
-					return
+				case errors.Is(err, ErrDisallowedType):
+					http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
+				default:
+					http.Error(w, "upload failed", http.StatusInternalServerError)
 				}
-				http.Error(w, "upload failed", http.StatusInternalServerError)
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)

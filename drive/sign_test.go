@@ -249,3 +249,152 @@ func TestSigningKeyRotationAndMissingKey(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSignedURLsEscapingNamedDiskUploadPolicyAndVerify(t *testing.T) {
+	now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	pngBytes := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R'}
+
+	var handler, dedicated http.Handler
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	app, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil),
+		Configure: func(c *origo.Config, _ *origo.Env) {
+			d := origo.Section[drive.Config](c)
+			d.SigningKey = key
+			d.BaseURL = "http://example.test/files"
+			d.Now = func() time.Time { return now }
+			d.Disks = map[string]drive.DiskConfig{
+				"public": {
+					Driver:     drive.Memory,
+					BaseURL:    "http://example.test/files",
+					Visibility: drive.Public,
+				},
+			}
+		},
+		Routes: func(a *core.App) {
+			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				// 1. Spoofed .png must fail WithAllowedTypes("image/png").
+				for name, body := range map[string][]byte{
+					"binary-junk.png": {0x00, 0x01, 0x02, 0x03},
+					"ascii-junk.png":  []byte("junk"),
+					"empty.png":       nil,
+				} {
+					if err := drive.Put(ctx, name, body, drive.WithAllowedTypes("image/png")); !errors.Is(err, drive.ErrDisallowedType) {
+						t.Errorf("spoofed %s: got %v, want ErrDisallowedType", name, err)
+					}
+				}
+				if err := drive.Put(ctx, "real.png", pngBytes, drive.WithAllowedTypes("image/png")); err != nil {
+					t.Fatalf("real png: %v", err)
+				}
+
+				// 2. Spaces & non-ASCII paths must not double-escape in URL / TemporaryURL.
+				const special = "docs/my file é.txt"
+				if err := drive.Disk("public").Put(ctx, special, []byte("hello café")); err != nil {
+					t.Fatal(err)
+				}
+				pubURL, err := drive.Disk("public").URL(ctx, special)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(pubURL, "%25") {
+					t.Fatalf("double-escaped public URL: %s", pubURL)
+				}
+				rec := httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, pubURL, nil))
+				if rec.Code != http.StatusOK || rec.Body.String() != "hello café" {
+					t.Fatalf("named public URL via shared ServeHandler: %d %q (%s)", rec.Code, rec.Body.String(), pubURL)
+				}
+
+				// Also verify dedicated per-disk mount without ?disk=.
+				u, _ := url.Parse(pubURL)
+				u.Path = strings.Replace(u.Path, "/files/", "/public/", 1)
+				u.RawQuery = ""
+				rec = httptest.NewRecorder()
+				dedicated.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, u.String(), nil))
+				if rec.Code != http.StatusOK || rec.Body.String() != "hello café" {
+					t.Fatalf("dedicated public mount: %d %q", rec.Code, rec.Body.String())
+				}
+
+				// Signed GET with spaces & UTF-8 + VerifyURL.
+				if err := drive.Put(ctx, special, []byte("secret café")); err != nil {
+					t.Fatal(err)
+				}
+				signed, err := drive.TemporaryURL(ctx, special, time.Minute)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if strings.Contains(signed, "%25") {
+					t.Fatalf("double-escaped signed URL: %s", signed)
+				}
+				if err := drive.VerifyURL(ctx, http.MethodGet, signed); err != nil {
+					t.Fatalf("VerifyURL valid: %v", err)
+				}
+				if err := drive.VerifyURL(ctx, http.MethodPut, signed); !errors.Is(err, drive.ErrInvalidSignature) {
+					t.Fatalf("VerifyURL wrong method: %v", err)
+				}
+				if err := drive.VerifyURL(ctx, http.MethodGet, signed+"x"); !errors.Is(err, drive.ErrInvalidSignature) {
+					t.Fatalf("VerifyURL tampered: %v", err)
+				}
+				rec = httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, signed, nil))
+				if rec.Code != http.StatusOK || rec.Body.String() != "secret café" {
+					t.Fatalf("signed GET special path: %d %q", rec.Code, rec.Body.String())
+				}
+
+				// 3. Signed PUT honoring WithVisibility and WithAllowedTypes.
+				up, err := drive.TemporaryUploadURL(ctx, "avatars/pic.png", time.Minute,
+					drive.WithVisibility(drive.Public),
+					drive.WithAllowedTypes("image/png"),
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := drive.VerifyURL(ctx, http.MethodPut, up.URL); err != nil {
+					t.Fatalf("VerifyURL upload: %v", err)
+				}
+				// Junk bytes rejected with 415.
+				rec = httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, up.URL, bytes.NewReader([]byte{0, 1, 2, 3})))
+				if rec.Code != http.StatusUnsupportedMediaType {
+					t.Fatalf("spoofed signed PUT: %d", rec.Code)
+				}
+				// Real PNG accepted and stored with Public visibility.
+				rec = httptest.NewRecorder()
+				handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, up.URL, bytes.NewReader(pngBytes)))
+				if rec.Code != http.StatusNoContent {
+					t.Fatalf("valid signed PUT: %d %s", rec.Code, rec.Body.String())
+				}
+				fi, err := drive.Stat(ctx, "avatars/pic.png")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if fi.Visibility != drive.Public {
+					t.Fatalf("signed PUT visibility = %q, want public", fi.Visibility)
+				}
+
+				// 4. Expiry returned by VerifyURL.
+				now = now.Add(2 * time.Minute)
+				if err := drive.VerifyURL(ctx, http.MethodGet, signed); !errors.Is(err, drive.ErrExpiredURL) {
+					t.Fatalf("VerifyURL expired: %v", err)
+				}
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close(t.Context()) })
+	handler, err = drive.ServeHandler(app, drive.ServeOptions{Prefix: "/files/", AllowUpload: true, AllowPublic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dedicated, err = drive.ServeHandler(app, drive.ServeOptions{Prefix: "/public/", Disk: "public", AllowPublic: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+}
