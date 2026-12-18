@@ -3,6 +3,7 @@ package sqlite_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -155,6 +156,57 @@ func TestConnectionDefaults(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// TestFilesArePrivate checks that a new database file and its WAL and SHM
+// files are readable by their owner only, whatever the umask, and that an
+// existing file keeps its mode.
+func TestFilesArePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix file modes")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.db")
+	_, cmd, body := newApp(t, "sqlite://"+filepath.ToSlash(path), 2)
+	err := run(t, cmd, body, func(ctx context.Context) error {
+		if err := schema.Create(ctx, "secrets", func(t *schema.Blueprint) { t.ID(); t.Text("hash") }); err != nil {
+			return err
+		}
+		// The WAL and SHM files exist while a connection is open.
+		return db.Transaction(ctx, func(ctx context.Context) error {
+			if err := db.Table("secrets").Insert(ctx, db.Values{"hash": "x"}); err != nil {
+				return err
+			}
+			for _, name := range []string{"app.db", "app.db-wal", "app.db-shm"} {
+				fi, err := os.Stat(filepath.Join(dir, name))
+				if err != nil {
+					return err
+				}
+				if m := fi.Mode().Perm(); m != 0o600 {
+					t.Errorf("%s mode %v, want 0600", name, m)
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	shared := filepath.Join(dir, "shared.db")
+	if err := os.WriteFile(shared, nil, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	_, cmd, body = newApp(t, "sqlite://"+filepath.ToSlash(shared), 1)
+	if err := run(t, cmd, body, func(ctx context.Context) error { return db.Ping(ctx) }); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(shared); err != nil || fi.Mode().Perm() != 0o640 {
+		t.Errorf("existing file mode %v, %v, want 0640", fi.Mode().Perm(), err)
 	}
 }
 

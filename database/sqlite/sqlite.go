@@ -11,7 +11,8 @@
 //	sqlite://:memory:              a new in-memory database
 //
 // Percent-encode the path where a URL needs it. A file database is created on
-// first use; its directory must exist. sqlite://:memory: gives each pool (the
+// first use, readable by its owner only (0600, as are its -wal and -shm
+// files); its directory must exist. sqlite://:memory: gives each pool (the
 // app's, or a named connection's) a database of its own, shared by every
 // connection of the pool and by the migration pool on it, which lives until
 // the pool is closed and unreachable: tests get a fresh, isolated database per
@@ -23,7 +24,11 @@
 // reading as text. A file database uses journal_mode=WAL, so readers and the
 // writer do not block each other; synchronous stays SQLite's FULL. Times are
 // written as UTC text (2006-01-02 15:04:05.999999999-07:00), which sorts in
-// time order, and read back as time.Time from timestamp columns.
+// time order, and read back as time.Time from timestamp columns. An
+// expression such as max(at) or coalesce(at, ...) has no declared type, so
+// its value comes back as that text and does not scan into a time.Time:
+// select the column itself (ORDER BY at DESC LIMIT 1), or scan into a string
+// and parse it with that layout.
 //
 // Every transaction begins IMMEDIATE, taking the database's write lock at
 // BEGIN: SQLite has no row locks, and holding the lock for the whole
@@ -51,6 +56,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -175,7 +181,7 @@ func connect(rawURL string) (driver.Connector, error) {
 	}
 	busy, _ := strconv.Atoi(t.params.Get("_busy_timeout"))
 	if !t.memory {
-		return &connector{dsn: t.dsn(""), busy: time.Duration(busy) * time.Millisecond}, nil
+		return &connector{dsn: t.dsn(""), path: t.path, busy: time.Duration(busy) * time.Millisecond}, nil
 	}
 	k := &keeper{}
 	c := &connector{dsn: t.dsn("origo-" + strings.ToLower(rand.Text())), busy: time.Duration(busy) * time.Millisecond, keep: k}
@@ -187,6 +193,7 @@ func connect(rawURL string) (driver.Connector, error) {
 
 type connector struct {
 	dsn  string
+	path string // file path; empty for memory
 	busy time.Duration
 	keep *keeper
 }
@@ -200,7 +207,22 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 			return nil, err
 		}
 	}
+	if c.path != "" {
+		createPrivate(c.path)
+	}
 	return c.open(ctx)
+}
+
+// createPrivate creates the database file at path, readable by its owner
+// only, if it does not exist: SQLite would create it 0644, and its -wal,
+// -shm and -journal files take the mode of the database file. The database
+// holds password hashes, sessions and tokens. Any error is left to SQLite's
+// own open, which reports it; an existing file keeps its mode.
+func createPrivate(path string) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: path is the database file DATABASE_URL names
+	if err == nil {
+		_ = f.Close()
+	}
 }
 
 // open opens a connection, trying again while it fails with SQLITE_BUSY
