@@ -35,7 +35,7 @@ cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
 # cache/redis and cache/database are not here: they require the cache release that this script tags, so
 # bump and tag them by hand afterwards (see release.yml).
-nested=(grpc hash cache broker/redis broker/postgres database/postgres database/migrate cmd/origo)
+nested=(grpc hash cache mail broker/redis broker/postgres database/postgres database/migrate cmd/origo)
 export GOWORK=off
 logs=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$logs"' EXIT

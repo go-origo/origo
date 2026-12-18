@@ -1,0 +1,77 @@
+package mail
+
+import (
+	"errors"
+	"fmt"
+)
+
+var (
+	// ErrInvalidMessage is returned when a message has malformed addresses,
+	// control characters (header injection), reserved headers, or empty content.
+	ErrInvalidMessage = errors.New("mail: invalid message")
+	// ErrNoRecipients is returned when a message has no To, Cc, or Bcc address.
+	ErrNoRecipients = errors.New("mail: message has no recipients")
+	// ErrMissingFrom is returned when neither the message nor Config.From sets a sender.
+	ErrMissingFrom = errors.New("mail: message has no From address")
+	// ErrAttachmentTooLarge is returned when attachments exceed Config.MaxAttachmentBytes.
+	ErrAttachmentTooLarge = errors.New("mail: attachment exceeds maximum size")
+	// ErrTemplate is returned when a template is missing or fails to execute.
+	ErrTemplate = errors.New("mail: template error")
+	// ErrUnknownMailer is returned when Use names a mailer not in Config.Mailers.
+	ErrUnknownMailer = errors.New("mail: unknown mailer")
+	// ErrDelivery is returned when a transport fails to deliver a message.
+	ErrDelivery = errors.New("mail: delivery failed")
+)
+
+// Error wraps a mail failure with its category without quoting credentials,
+// raw URLs, or message bodies.
+type Error struct {
+	Kind   error
+	Mailer string
+	Op     string
+	Detail string
+	Err    error
+}
+
+// Error returns a sanitized description of the failure.
+func (e *Error) Error() string {
+	var prefix string
+	switch {
+	case e.Mailer != "" && e.Op != "":
+		prefix = fmt.Sprintf("mail (%s) %s", e.Mailer, e.Op)
+	case e.Mailer != "":
+		prefix = fmt.Sprintf("mail (%s)", e.Mailer)
+	case e.Op != "":
+		prefix = fmt.Sprintf("mail %s", e.Op)
+	default:
+		prefix = "mail"
+	}
+	switch {
+	case e.Detail != "":
+		return prefix + ": " + e.Detail
+	case e.Kind != nil:
+		return prefix + ": " + e.Kind.Error()
+	case e.Err != nil:
+		return prefix + ": " + e.Err.Error()
+	default:
+		return prefix
+	}
+}
+
+// Unwrap lets errors.Is and errors.As match both Kind and the underlying cause.
+func (e *Error) Unwrap() []error {
+	switch {
+	case e.Kind != nil && e.Err != nil:
+		return []error{e.Kind, e.Err}
+	case e.Kind != nil:
+		return []error{e.Kind}
+	case e.Err != nil:
+		return []error{e.Err}
+	default:
+		return nil
+	}
+}
+
+func fail(kind error, mailer, op, detail string, err error) error {
+	return &Error{Kind: kind, Mailer: mailer, Op: op, Detail: detail, Err: err}
+}

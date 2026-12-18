@@ -1,0 +1,640 @@
+// Package mail builds and delivers emails for origo apps.
+//
+// Importing the package registers it as an origo module: New and Run configure
+// it from the MAIL_* environment variables and fail at startup on a bad value.
+// Commands send emails using their invocation ctx:
+//
+//	err := mail.To(user).Send(ctx, WelcomeMail{Name: user.Name})
+//
+// Or send a Message directly:
+//
+//	err := mail.Send(ctx, mail.Message{
+//		To:      []mail.Address{mail.Addr("ada@example.com")},
+//		Subject: "Hello",
+//		Text:    "Welcome!",
+//	})
+//
+// Built-in drivers are "log" (the default for local development), "smtp"
+// (stdlib net/smtp with mandatory STARTTLS by default or implicit TLS via
+// smtps://), and "failover" (tries named mailers in order). External drivers
+// register through Config.Drivers, and tests capture messages with
+// origo/mail/mailtest.
+package mail
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+)
+
+// Built-in driver names accepted by MAIL_DRIVER and MailerConfig.Driver.
+const (
+	Log      = "log"
+	SMTP     = "smtp"
+	Failover = "failover"
+)
+
+// Default limits when Config leaves them zero.
+const (
+	DefaultTimeout            = 15 * time.Second
+	DefaultMaxAttachmentBytes = int64(10 << 20)
+)
+
+// Transport delivers one validated Message. A Transport that also implements
+// io.Closer is closed by Module.Stop when opened by a Driver.
+type Transport interface {
+	Send(ctx context.Context, msg Message) error
+}
+
+// MailableTransport is an optional Transport extension (used by mailtest.Fake)
+// that also receives the original Mailable value alongside the built Message.
+type MailableTransport interface {
+	Transport
+	SendMailable(ctx context.Context, msg Message, m Mailable) error
+}
+
+// Driver opens a Transport for a URL without connecting: inspection commands
+// such as route:list open it too. Its error must never quote url.
+type Driver struct {
+	Name string
+	Open func(url string) (Transport, error)
+}
+
+// MailerConfig configures one named mailer in Config.Mailers.
+type MailerConfig struct {
+	Driver    string
+	URL       string
+	Failover  []string
+	Transport Transport
+}
+
+// Config is the mail module configuration. Override it in bootstrap with
+// origo.Section[mail.Config](cfg).
+type Config struct {
+	// Driver selects the default mailer (MAIL_DRIVER): Log (default), SMTP,
+	// Failover, or the name of one of Drivers.
+	Driver string
+	// URL is the address the default driver uses (MAIL_URL), such as
+	// smtp://user:pass@smtp.example.com:587. Errors never quote it.
+	URL string
+	// Failover lists named mailers tried in order when Driver is Failover (MAIL_FAILOVER).
+	Failover []string
+	// Mailers defines additional named mailers selected with Use(name).
+	// Environment variables: MAIL_MAILERS=a,b with MAIL_<NAME>_DRIVER,
+	// MAIL_<NAME>_URL, and MAIL_<NAME>_FAILOVER.
+	Mailers map[string]MailerConfig
+	// From is the default sender applied when a Message omits From
+	// (MAIL_FROM_ADDRESS, MAIL_FROM_NAME).
+	From Address
+	// ReplyTo is an optional default Reply-To address (MAIL_REPLY_TO).
+	ReplyTo Address
+	// AlwaysTo reroutes every outgoing message to this single address
+	// (MAIL_ALWAYS_TO), intended for staging environments. deploy:check warns
+	// when set.
+	AlwaysTo Address
+	// Timeout caps each send when ctx has no shorter deadline (MAIL_TIMEOUT).
+	// 0 selects DefaultTimeout.
+	Timeout time.Duration
+	// MaxAttachmentBytes caps total attachment bytes per message
+	// (MAIL_MAX_ATTACHMENT_BYTES). 0 selects DefaultMaxAttachmentBytes.
+	MaxAttachmentBytes int64
+	// Templates is an optional fs.FS of .html/.gohtml and .txt/.gotxt templates
+	// compiled at startup and rendered with Render.
+	Templates fs.FS
+	// Drivers are additional drivers besides Log, SMTP, and Failover.
+	Drivers []Driver
+	// Transport replaces the default mailer with a custom Transport (such as
+	// mailtest.Fake). Whoever sets it closes it.
+	Transport Transport
+	// Logger is used by the Log driver. Nil uses slog.Default().
+	Logger *slog.Logger
+	// Now sets the Date header clock. Nil uses core.Now (the app's clock).
+	Now func() time.Time
+}
+
+var module = origo.Register(origo.Module[Config, *state]{
+	Name: "mail",
+	Default: Config{
+		Driver:             Log,
+		Timeout:            DefaultTimeout,
+		MaxAttachmentBytes: DefaultMaxAttachmentBytes,
+	},
+	Env: func(c *Config, env *origo.Env) {
+		c.Driver = env.String("DRIVER", c.Driver)
+		c.URL = env.String("URL", c.URL)
+		if f := env.List("FAILOVER"); f != nil {
+			c.Failover = f
+		}
+		c.From.Email = env.String("FROM_ADDRESS", c.From.Email)
+		c.From.Name = env.String("FROM_NAME", c.From.Name)
+		c.ReplyTo.Email = env.String("REPLY_TO", c.ReplyTo.Email)
+		c.AlwaysTo.Email = env.String("ALWAYS_TO", c.AlwaysTo.Email)
+		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
+		c.MaxAttachmentBytes = env.Int64("MAX_ATTACHMENT_BYTES", c.MaxAttachmentBytes)
+		for _, name := range env.List("MAILERS") {
+			if c.Mailers == nil {
+				c.Mailers = map[string]MailerConfig{}
+			}
+			prefix := strings.ToUpper(name) + "_"
+			mc := c.Mailers[name]
+			mc.Driver = env.String(prefix+"DRIVER", mc.Driver)
+			mc.URL = env.String(prefix+"URL", mc.URL)
+			if f := env.List(prefix + "FAILOVER"); f != nil {
+				mc.Failover = f
+			}
+			c.Mailers[name] = mc
+		}
+	},
+	Validate: validate,
+	Start:    start,
+	Stop:     stop,
+	Deploy:   deploy,
+	Describe: describe,
+})
+
+type mailerEntry struct {
+	transport Transport
+	closer    io.Closer
+	desc      string
+}
+
+type state struct {
+	defaultMailer mailerEntry
+	mailers       map[string]mailerEntry
+	from          Address
+	replyTo       Address
+	alwaysTo      Address
+	timeout       time.Duration
+	maxAttach     int64
+	templates     *templateSet
+	now           func(context.Context) time.Time
+}
+
+func clockOf(now func() time.Time) func(context.Context) time.Time {
+	if now == nil {
+		return core.Now
+	}
+	return func(context.Context) time.Time { return now() }
+}
+
+func validMailerName(name string) bool {
+	return name != "" && len(name) <= 32 && name[0] >= 'a' && name[0] <= 'z' &&
+		strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
+}
+
+func findDriver(name string, drivers []Driver) (*Driver, bool) {
+	for i := range drivers {
+		if drivers[i].Name == name {
+			return &drivers[i], true
+		}
+	}
+	return nil, false
+}
+
+func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
+	if mc.Transport != nil {
+		return nil
+	}
+	switch mc.Driver {
+	case Log:
+		return nil
+	case SMTP:
+		if mc.URL == "" {
+			return fmt.Errorf("%s: driver is smtp but URL is not set", label)
+		}
+		if _, err := parseSMTPURL(mc.URL); err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		return nil
+	case Failover:
+		if len(mc.Failover) == 0 {
+			return fmt.Errorf("%s: failover driver requires at least one mailer", label)
+		}
+		for _, target := range mc.Failover {
+			if _, ok := cfg.Mailers[target]; !ok {
+				return fmt.Errorf("%s: failover references unknown mailer %q", label, target)
+			}
+		}
+		return nil
+	default:
+		if d, ok := findDriver(mc.Driver, cfg.Drivers); ok {
+			if d.Open == nil {
+				return fmt.Errorf("%s: driver %q has nil Open", label, d.Name)
+			}
+			if mc.URL == "" {
+				return fmt.Errorf("%s: driver %q requires a URL", label, d.Name)
+			}
+			return nil
+		}
+		return fmt.Errorf("%s: unknown driver %q", label, mc.Driver)
+	}
+}
+
+func checkFailoverCycles(cfg Config) error {
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	marks := make(map[string]int, len(cfg.Mailers))
+	var visit func(name string) error
+	visit = func(name string) error {
+		switch marks[name] {
+		case visiting:
+			return fmt.Errorf("failover cycle involving mailer %q", name)
+		case visited:
+			return nil
+		}
+		marks[name] = visiting
+		mc := cfg.Mailers[name]
+		if mc.Transport == nil && mc.Driver == Failover {
+			for _, next := range mc.Failover {
+				if err := visit(next); err != nil {
+					return err
+				}
+			}
+		}
+		marks[name] = visited
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Mailers)) {
+		if err := visit(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validate(cfg Config) error {
+	var errs []error
+	if cfg.Timeout < 0 {
+		errs = append(errs, errors.New("MAIL_TIMEOUT must not be negative"))
+	}
+	if cfg.MaxAttachmentBytes < 0 {
+		errs = append(errs, errors.New("MAIL_MAX_ATTACHMENT_BYTES must not be negative"))
+	}
+	if cfg.From.Email != "" {
+		if err := validateAddress(cfg.From); err != nil {
+			errs = append(errs, errors.New("MAIL_FROM_ADDRESS: "+err.Error()))
+		}
+	} else if hasUnsafeHeaderChars(cfg.From.Name) {
+		errs = append(errs, errors.New("MAIL_FROM_NAME contains control characters"))
+	}
+	if cfg.ReplyTo.Email != "" {
+		if err := validateAddress(cfg.ReplyTo); err != nil {
+			errs = append(errs, errors.New("MAIL_REPLY_TO: "+err.Error()))
+		}
+	}
+	if cfg.AlwaysTo.Email != "" {
+		if err := validateAddress(cfg.AlwaysTo); err != nil {
+			errs = append(errs, errors.New("MAIL_ALWAYS_TO: "+err.Error()))
+		}
+	}
+	def := MailerConfig{Driver: cfg.Driver, URL: cfg.URL, Failover: cfg.Failover, Transport: cfg.Transport}
+	if def.Driver == "" && def.Transport == nil {
+		def.Driver = Log
+	}
+	if err := validateMailerConfig("default mailer", def, cfg); err != nil {
+		errs = append(errs, err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Mailers)) {
+		if !validMailerName(name) {
+			errs = append(errs, fmt.Errorf("mailer name %q must be lower case letters, digits and _, starting with a letter, at most 32 bytes", name))
+			continue
+		}
+		if err := validateMailerConfig("mailer "+name, cfg.Mailers[name], cfg); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 0 {
+		if err := checkFailoverCycles(cfg); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if cfg.Templates != nil {
+		if _, err := compileTemplates(cfg.Templates); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func openLeaf(mc MailerConfig, cfg Config) (mailerEntry, error) {
+	if mc.Transport != nil {
+		return mailerEntry{transport: mc.Transport, desc: "custom"}, nil
+	}
+	switch mc.Driver {
+	case Log, "":
+		return mailerEntry{transport: &logTransport{logger: cfg.Logger}, desc: Log}, nil
+	case SMTP:
+		t, err := openSMTP(mc.URL)
+		if err != nil {
+			return mailerEntry{}, err
+		}
+		return mailerEntry{transport: t, desc: t.describe()}, nil
+	default:
+		d, ok := findDriver(mc.Driver, cfg.Drivers)
+		if !ok {
+			return mailerEntry{}, fmt.Errorf("unknown mail driver %q", mc.Driver)
+		}
+		tr, err := d.Open(mc.URL)
+		if err != nil {
+			return mailerEntry{}, err
+		}
+		cl, _ := tr.(io.Closer)
+		return mailerEntry{transport: tr, closer: cl, desc: d.Name}, nil
+	}
+}
+
+func start(cfg Config) (*state, error) {
+	ts, err := compileTemplates(cfg.Templates)
+	if err != nil {
+		return nil, err
+	}
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = DefaultTimeout
+	}
+	maxAttach := cfg.MaxAttachmentBytes
+	if maxAttach == 0 {
+		maxAttach = DefaultMaxAttachmentBytes
+	}
+	st := &state{
+		mailers:   make(map[string]mailerEntry, len(cfg.Mailers)),
+		from:      cfg.From,
+		replyTo:   cfg.ReplyTo,
+		alwaysTo:  cfg.AlwaysTo,
+		timeout:   timeout,
+		maxAttach: maxAttach,
+		templates: ts,
+		now:       clockOf(cfg.Now),
+	}
+	cleanup := func() {
+		_ = stop(context.Background(), st)
+	}
+
+	// Open leaf mailers first, then wire failover mailers in topological order.
+	var resolveMailer func(name string) (mailerEntry, error)
+	resolveMailer = func(name string) (mailerEntry, error) {
+		if existing, ok := st.mailers[name]; ok {
+			return existing, nil
+		}
+		mc := cfg.Mailers[name]
+		if mc.Transport == nil && mc.Driver == Failover {
+			chain := make([]Transport, 0, len(mc.Failover))
+			for _, target := range mc.Failover {
+				sub, err := resolveMailer(target)
+				if err != nil {
+					return mailerEntry{}, err
+				}
+				chain = append(chain, sub.transport)
+			}
+			entry := mailerEntry{
+				transport: &failoverTransport{names: slices.Clone(mc.Failover), chain: chain},
+				desc:      "failover(" + strings.Join(mc.Failover, ",") + ")",
+			}
+			st.mailers[name] = entry
+			return entry, nil
+		}
+		entry, err := openLeaf(mc, cfg)
+		if err != nil {
+			return mailerEntry{}, err
+		}
+		st.mailers[name] = entry
+		return entry, nil
+	}
+
+	for _, name := range slices.Sorted(maps.Keys(cfg.Mailers)) {
+		if _, err := resolveMailer(name); err != nil {
+			cleanup()
+			return nil, fmt.Errorf("mailer %s: %w", name, err)
+		}
+	}
+
+	def := MailerConfig{Driver: cfg.Driver, URL: cfg.URL, Failover: cfg.Failover, Transport: cfg.Transport}
+	if def.Driver == "" && def.Transport == nil {
+		def.Driver = Log
+	}
+	if def.Transport == nil && def.Driver == Failover {
+		chain := make([]Transport, 0, len(def.Failover))
+		for _, target := range def.Failover {
+			chain = append(chain, st.mailers[target].transport)
+		}
+		st.defaultMailer = mailerEntry{
+			transport: &failoverTransport{names: slices.Clone(def.Failover), chain: chain},
+			desc:      "failover(" + strings.Join(def.Failover, ",") + ")",
+		}
+	} else {
+		entry, err := openLeaf(def, cfg)
+		if err != nil {
+			cleanup()
+			return nil, err
+		}
+		st.defaultMailer = entry
+	}
+	return st, nil
+}
+
+func stop(_ context.Context, st *state) error {
+	var errs []error
+	if st.defaultMailer.closer != nil {
+		errs = append(errs, st.defaultMailer.closer.Close())
+	}
+	for _, name := range slices.Sorted(maps.Keys(st.mailers)) {
+		if c := st.mailers[name].closer; c != nil {
+			errs = append(errs, c.Close())
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func describe(st *state) string {
+	if len(st.mailers) == 0 {
+		return st.defaultMailer.desc
+	}
+	names := slices.Sorted(maps.Keys(st.mailers))
+	return st.defaultMailer.desc + " (mailers: " + strings.Join(names, ", ") + ")"
+}
+
+func deploy(cfg Config) []string {
+	var warns []string
+	if cfg.From.Email == "" {
+		warns = append(warns, "MAIL_FROM_ADDRESS is not set: messages without an explicit From will fail")
+	}
+	if cfg.AlwaysTo.Email != "" {
+		warns = append(warns, "MAIL_ALWAYS_TO is set: all outgoing messages are rerouted to a single address")
+	}
+	checkMailer := func(label, driver, rawURL string, hasCustom bool) {
+		if hasCustom {
+			return
+		}
+		switch driver {
+		case "", Log:
+			warns = append(warns, label+" uses the log driver: emails are logged instead of delivered")
+		case SMTP:
+			if w := smtpDeployWarning(label, rawURL); w != "" {
+				warns = append(warns, w)
+			}
+		}
+	}
+	checkMailer("MAIL_DRIVER", cfg.Driver, cfg.URL, cfg.Transport != nil)
+	for _, name := range slices.Sorted(maps.Keys(cfg.Mailers)) {
+		mc := cfg.Mailers[name]
+		checkMailer("MAIL_"+strings.ToUpper(name)+"_DRIVER", mc.Driver, mc.URL, mc.Transport != nil)
+	}
+	return warns
+}
+
+func smtpDeployWarning(label, rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || rawURL == "" {
+		return ""
+	}
+	if strings.EqualFold(u.Query().Get("tls"), "none") {
+		return label + " disables SMTP TLS (tls=none): credentials and messages may travel in clear text"
+	}
+	host := u.Hostname()
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return label + " points at a loopback SMTP host"
+	}
+	return ""
+}
+
+// Pending builds a mail delivery with recipients and an optional named mailer.
+// Pending is immutable: every builder method returns a new copy.
+type Pending struct {
+	mailer string
+	to     []Address
+	cc     []Address
+	bcc    []Address
+}
+
+// To starts a Pending delivery addressed to addrs.
+func To(addrs ...Addresser) Pending { return (Pending{}).To(addrs...) }
+
+// Cc starts a Pending delivery copying addrs.
+func Cc(addrs ...Addresser) Pending { return (Pending{}).Cc(addrs...) }
+
+// Bcc starts a Pending delivery blind-copying addrs.
+func Bcc(addrs ...Addresser) Pending { return (Pending{}).Bcc(addrs...) }
+
+// Use starts a Pending delivery routed through the named mailer from Config.Mailers.
+func Use(mailer string) Pending { return Pending{mailer: mailer} }
+
+// To appends primary recipients to p.
+func (p Pending) To(addrs ...Addresser) Pending {
+	p.to = appendAddrs(p.to, addrs)
+	return p
+}
+
+// Cc appends carbon-copy recipients to p.
+func (p Pending) Cc(addrs ...Addresser) Pending {
+	p.cc = appendAddrs(p.cc, addrs)
+	return p
+}
+
+// Bcc appends blind-carbon-copy recipients to p.
+func (p Pending) Bcc(addrs ...Addresser) Pending {
+	p.bcc = appendAddrs(p.bcc, addrs)
+	return p
+}
+
+// Use routes p through the named mailer from Config.Mailers.
+func (p Pending) Use(mailer string) Pending {
+	p.mailer = mailer
+	return p
+}
+
+func appendAddrs(base []Address, addrs []Addresser) []Address {
+	out := make([]Address, len(base), len(base)+len(addrs))
+	copy(out, base)
+	for _, a := range addrs {
+		if a != nil {
+			out = append(out, a.MailAddress())
+		}
+	}
+	return out
+}
+
+// Send builds and delivers m using the app's default mailer.
+func Send(ctx context.Context, m Mailable) error {
+	return (Pending{}).Send(ctx, m)
+}
+
+type sendTimeKey struct{}
+
+func sendTime(ctx context.Context) time.Time {
+	if t, ok := ctx.Value(sendTimeKey{}).(time.Time); ok {
+		return t
+	}
+	return core.Now(ctx)
+}
+
+// Send builds m, merges p's recipients and the app's defaults, validates the
+// message, and delivers it through the selected mailer.
+func (p Pending) Send(ctx context.Context, m Mailable) error {
+	if m == nil {
+		return fail(ErrInvalidMessage, p.mailer, "send", "mailable is nil", nil)
+	}
+	st, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	entry := st.defaultMailer
+	if p.mailer != "" {
+		var ok bool
+		entry, ok = st.mailers[p.mailer]
+		if !ok {
+			return fail(ErrUnknownMailer, p.mailer, "send", fmt.Sprintf("mailer %q is not configured", p.mailer), nil)
+		}
+	}
+	msg, err := m.Build(ctx)
+	if err != nil {
+		return err
+	}
+	msg = msg.clone()
+	if len(p.to) > 0 {
+		msg.To = append(msg.To, p.to...)
+	}
+	if len(p.cc) > 0 {
+		msg.Cc = append(msg.Cc, p.cc...)
+	}
+	if len(p.bcc) > 0 {
+		msg.Bcc = append(msg.Bcc, p.bcc...)
+	}
+	if msg.From.Email == "" {
+		msg.From = st.from
+	}
+	if len(msg.ReplyTo) == 0 && st.replyTo.Email != "" {
+		msg.ReplyTo = []Address{st.replyTo}
+	}
+	if err := validateMessage(msg, st.maxAttach); err != nil {
+		return err
+	}
+	if st.alwaysTo.Email != "" {
+		msg.To = []Address{st.alwaysTo}
+		msg.Cc = nil
+		msg.Bcc = nil
+	}
+	sendCtx := context.WithValue(ctx, sendTimeKey{}, st.now(ctx))
+	var cancel context.CancelFunc
+	if st.timeout > 0 {
+		sendCtx, cancel = context.WithTimeout(sendCtx, st.timeout)
+		defer cancel()
+	}
+	if mt, ok := entry.transport.(MailableTransport); ok {
+		return mt.SendMailable(sendCtx, msg, m)
+	}
+	return entry.transport.Send(sendCtx, msg)
+}
