@@ -205,7 +205,7 @@ func addModule(f string, next *[]string, mod []byte) {
 	case "cache":
 		*next = append(*next, `cache: call cache.Remember, cache.Put or cache.Get on the invocation ctx from a command; CACHE_DRIVER and CACHE_* variables configure it.`)
 	case "mail":
-		*next = append(*next, `mail: call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command; MAIL_DRIVER, MAIL_URL and MAIL_* variables configure it.`)
+		*next = append(*next, `mail: call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command; MAIL_DRIVER, MAIL_URL and MAIL_* variables configure it. Resend and Amazon SES also need resend.Driver or ses.Driver in mail.Config.Drivers: see go doc github.com/go-origo/origo/mail.`)
 	case "drive":
 		*next = append(*next, `drive: call drive.Put, drive.Get or drive.Disk(name) on the invocation ctx from a command; DRIVE_DRIVER, DRIVE_ROOT and DRIVE_* variables configure it.`)
 	}

@@ -316,6 +316,20 @@ func TestModuleInspectionAndStop(t *testing.T) {
 			t.Errorf("deploy: %d %s", code, out)
 		}
 	}
+	var out2, errOut2 bytes.Buffer
+	_, code = origo.Builtin(origo.Options[core.App]{
+		Env: origo.NewEnv(map[string]string{"MAIL_MAILERS": "api", "MAIL_API_DRIVER": "probe", "MAIL_API_URL": "probe://supersecret"}),
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[mail.Config](cfg).Drivers = []mail.Driver{{
+				Name:   "probe",
+				Open:   func(string) (mail.Transport, error) { return mailtest.New(), nil },
+				Deploy: func(string) []string { return []string{"probe endpoint is clear text"} },
+			}}
+		},
+	}, []string{"deploy:check"}, &out2, &errOut2)
+	if out := out2.String() + errOut2.String(); code != 0 || !strings.Contains(out, "MAIL_API_DRIVER: probe endpoint is clear text") || strings.Contains(out, "supersecret") {
+		t.Errorf("driver deploy hook: %d %s", code, out)
+	}
 	code, out = builtin(map[string]string{"MAIL_DRIVER": "smtp", "MAIL_URL": "smtp://user:supersecret@smtp.example.com:25", "MAIL_MAILERS": "secondary", "MAIL_SECONDARY_DRIVER": "log"}, "about")
 	if code != 0 || !strings.Contains(out, "smtp.example.com") || !strings.Contains(out, "secondary") || strings.Contains(out, "supersecret") {
 		t.Errorf("about: %d %s", code, out)
@@ -362,5 +376,136 @@ func TestAppClock(t *testing.T) {
 	}
 	if len(got) != 2 || !got[0].Equal(at) || !got[1].Equal(at.Add(time.Hour)) {
 		t.Fatal(fmt.Sprint(got))
+	}
+}
+
+func TestDriverValidate(t *testing.T) {
+	for _, tc := range []struct {
+		name, url string
+		wantErr   bool
+	}{
+		{"accepted", "probe://ok", false},
+		{"rejected", "probe://bad", true},
+		{"empty", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opened := false
+			d := mail.Driver{
+				Name: "probe",
+				Open: func(string) (mail.Transport, error) { opened = true; return mailtest.New(), nil },
+				Validate: func(url string) error {
+					if url != "probe://ok" {
+						return errors.New("probe: bad URL")
+					}
+					return nil
+				},
+			}
+			err := run(t, func(c *mail.Config) {
+				c.Mailers = map[string]mail.MailerConfig{"api": {Driver: "probe", URL: tc.url}}
+				c.Drivers = []mail.Driver{d}
+			}, func(context.Context) {})
+			if (err != nil) != tc.wantErr || opened == tc.wantErr {
+				t.Fatalf("err %v, opened %v", err, opened)
+			}
+			if err != nil && strings.Contains(err.Error(), "probe://bad") {
+				t.Fatalf("quoted URL: %v", err)
+			}
+		})
+	}
+}
+
+func TestEncodeMIME(t *testing.T) {
+	m := valid()
+	m.Bcc = []mail.Address{mail.Addr("hidden@example.com")}
+	m.Attachments = []mail.Attachment{mail.AttachBytes("a.txt", "text/plain", []byte("attached"))}
+	raw, err := mail.EncodeMIME(t.Context(), m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	for _, want := range []string{"From: <from@example.com>\r\n", "To: <to@example.com>\r\n", "multipart/mixed", "filename=a.txt", "Date: "} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(s, "hidden@example.com") {
+		t.Error("Bcc leaked into the headers")
+	}
+	m.Subject = "x\r\nBcc: injected@example.com"
+	if _, err := mail.EncodeMIME(t.Context(), m); !errors.Is(err, mail.ErrInvalidMessage) {
+		t.Fatalf("injection: %v", err)
+	}
+}
+
+func TestFailoverProviderErrors(t *testing.T) {
+	for _, kind := range []error{mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrRejected} {
+		t.Run(kind.Error(), func(t *testing.T) {
+			calls := 0
+			err := run(t, func(c *mail.Config) {
+				c.Driver = mail.Failover
+				c.Failover = []string{"primary", "secondary"}
+				c.Mailers = map[string]mail.MailerConfig{
+					"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
+						return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: kind}
+					})},
+					"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
+				}
+			}, func(ctx context.Context) {
+				if err := mail.Send(ctx, valid()); err != nil {
+					t.Error(err)
+				}
+			})
+			if err != nil || calls != 1 {
+				t.Fatalf("err %v, secondary calls %d", err, calls)
+			}
+		})
+	}
+}
+
+func TestFailoverStopsOnIdempotencyConflict(t *testing.T) {
+	calls := 0
+	var sendErr error
+	err := run(t, func(c *mail.Config) {
+		c.Driver = mail.Failover
+		c.Failover = []string{"primary", "secondary"}
+		c.Mailers = map[string]mail.MailerConfig{
+			"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
+				return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: mail.ErrIdempotencyConflict}
+			})},
+			"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
+		}
+	}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) })
+	if err != nil || !errors.Is(sendErr, mail.ErrIdempotencyConflict) || calls != 0 {
+		t.Fatalf("err %v, send %v, secondary calls %d", err, sendErr, calls)
+	}
+}
+
+// hangingTransport accepts nothing until its ctx ends.
+type hangingTransport struct{}
+
+func (hangingTransport) Send(ctx context.Context, _ mail.Message) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A mailer that hangs until MAIL_TIMEOUT leaves the next one its own timeout,
+// also through a nested failover.
+func TestFailoverTimeoutPerMailer(t *testing.T) {
+	backup := &mailtest.Fake{}
+	var sendErr error
+	if err := run(t, func(c *mail.Config) {
+		c.Timeout = 50 * time.Millisecond
+		c.Driver = mail.Failover
+		c.Failover = []string{"nested", "backup"}
+		c.Mailers = map[string]mail.MailerConfig{
+			"hangs":  {Transport: hangingTransport{}},
+			"nested": {Driver: mail.Failover, Failover: []string{"hangs", "hangs"}},
+			"backup": {Transport: backup},
+		}
+	}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) }); err != nil {
+		t.Fatal(err)
+	}
+	if sendErr != nil || len(backup.Messages()) != 1 {
+		t.Fatalf("error %v, %d backup messages", sendErr, len(backup.Messages()))
 	}
 }

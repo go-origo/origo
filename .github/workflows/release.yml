@@ -10,7 +10,9 @@ name: Release
 #   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit. cache/redis and cache/database also require cache, so they come after, by hand:
-#      go get both at vX.Y.Z, merge, tag cache/redis/vX.Y.Z and cache/database/vX.Y.Z. The verify job below rejects a nested tag whose go.mod
+#      go get both at vX.Y.Z, merge, tag cache/redis/vX.Y.Z and cache/database/vX.Y.Z. mail/ses requires mail
+#      and drive/s3 requires drive the same way: go get the published mail/drive, merge, then tag
+#      mail/ses/vX.Y.Z and drive/s3/vX.Y.Z. The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.
 
@@ -24,6 +26,7 @@ on:
       - "cache/redis/v*"
       - "cache/database/v*"
       - "mail/v*"
+      - "mail/ses/v*"
       - "drive/v*"
       - "drive/s3/v*"
       - "broker/redis/v*"

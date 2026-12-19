@@ -16,9 +16,51 @@
 //
 // Built-in drivers are "log" (the default for local development), "smtp"
 // (stdlib net/smtp with mandatory STARTTLS by default or implicit TLS via
-// smtps://), and "failover" (tries named mailers in order). External drivers
-// register through Config.Drivers, and tests capture messages with
-// origo/mail/mailtest.
+// smtps://), and "failover" (tries named mailers in order).
+//
+// # Providers
+//
+// A provider driver needs two steps: import it and add it to Config.Drivers,
+// then select it by name in the environment. MAIL_DRIVER alone is not enough.
+//
+//	import (
+//		"github.com/go-origo/origo/mail"
+//		"github.com/go-origo/origo/mail/resend" // in this module
+//		"github.com/go-origo/origo/mail/ses"    // a nested module: go get it
+//	)
+//
+//	Configure: func(cfg *origo.Config, env *origo.Env) {
+//		origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver, ses.Driver}
+//	},
+//
+// Resend, with its API key in the URL:
+//
+//	MAIL_DRIVER=resend
+//	MAIL_URL=resend://re_xxxxxxxx
+//	MAIL_FROM_ADDRESS=noreply@example.com
+//
+// Amazon SES, with the credentials of the standard AWS chain, never in the URL:
+//
+//	MAIL_DRIVER=ses
+//	MAIL_URL=ses://default?region=eu-west-1
+//	MAIL_FROM_ADDRESS=noreply@example.com
+//
+// Resend with SES as its backup. Each failover name is a mailer of
+// MAIL_MAILERS, also available as mail.Use("ses"):
+//
+//	MAIL_DRIVER=failover
+//	MAIL_FAILOVER=resend,ses
+//	MAIL_MAILERS=resend,ses
+//	MAIL_RESEND_DRIVER=resend
+//	MAIL_RESEND_URL=resend://re_xxxxxxxx
+//	MAIL_SES_DRIVER=ses
+//	MAIL_SES_URL=ses://default?region=eu-west-1
+//	MAIL_FROM_ADDRESS=noreply@example.com
+//
+// Failover favors delivery: after an ambiguous failure, such as a 5xx or a
+// timeout, the next mailer sends a message the first may have delivered too.
+//
+// Tests capture messages with origo/mail/mailtest.
 package mail
 
 import (
@@ -69,6 +111,15 @@ type MailableTransport interface {
 type Driver struct {
 	Name string
 	Open func(url string) (Transport, error)
+	// Validate checks url without side effects, so that New, env:check and
+	// deploy:check report a bad MAIL_URL before any Start. Its error must never
+	// quote url. An empty url is always refused: Validate then gets "" and its
+	// error should show the expected form. Nil only requires a non-empty url.
+	Validate func(url string) error
+	// Deploy returns deploy:check warnings for a valid url, such as a
+	// clear-text endpoint; each follows the mailer's label ("MAIL_DRIVER: ").
+	// Its warnings must never quote url. Nil warns about nothing.
+	Deploy func(url string) []string
 }
 
 // MailerConfig configures one named mailer in Config.Mailers.
@@ -104,7 +155,8 @@ type Config struct {
 	// when set.
 	AlwaysTo Address
 	// Timeout caps each send when ctx has no shorter deadline (MAIL_TIMEOUT).
-	// 0 selects DefaultTimeout.
+	// Failover gives it to each mailer in turn, so that one that hangs does not
+	// use up the time of the next. 0 selects DefaultTimeout.
 	Timeout time.Duration
 	// MaxAttachmentBytes caps total attachment bytes per message
 	// (MAIL_MAX_ATTACHMENT_BYTES). 0 selects DefaultMaxAttachmentBytes.
@@ -233,11 +285,25 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 				return fmt.Errorf("%s: driver %q has nil Open", label, d.Name)
 			}
 			if mc.URL == "" {
+				if d.Validate != nil {
+					if err := d.Validate(""); err != nil {
+						return fmt.Errorf("%s: driver %q requires a URL: %w", label, d.Name, err)
+					}
+				}
 				return fmt.Errorf("%s: driver %q requires a URL", label, d.Name)
+			}
+			if d.Validate != nil {
+				if err := d.Validate(mc.URL); err != nil {
+					return fmt.Errorf("%s: %w", label, err)
+				}
 			}
 			return nil
 		}
-		return fmt.Errorf("%s: unknown driver %q", label, mc.Driver)
+		names := []string{Log, SMTP, Failover}
+		for _, d := range cfg.Drivers {
+			names = append(names, d.Name)
+		}
+		return fmt.Errorf("%s: unknown driver %q (available: %s); a provider driver such as resend.Driver or ses.Driver must be added to mail.Config.Drivers in Configure", label, mc.Driver, strings.Join(names, ", "))
 	}
 }
 
@@ -401,7 +467,7 @@ func start(cfg Config) (*state, error) {
 				chain = append(chain, sub.transport)
 			}
 			entry := mailerEntry{
-				transport: &failoverTransport{names: slices.Clone(mc.Failover), chain: chain},
+				transport: &failoverTransport{names: slices.Clone(mc.Failover), chain: chain, timeout: timeout},
 				desc:      "failover(" + strings.Join(mc.Failover, ",") + ")",
 			}
 			st.mailers[name] = entry
@@ -432,7 +498,7 @@ func start(cfg Config) (*state, error) {
 			chain = append(chain, st.mailers[target].transport)
 		}
 		st.defaultMailer = mailerEntry{
-			transport: &failoverTransport{names: slices.Clone(def.Failover), chain: chain},
+			transport: &failoverTransport{names: slices.Clone(def.Failover), chain: chain, timeout: timeout},
 			desc:      "failover(" + strings.Join(def.Failover, ",") + ")",
 		}
 	} else {
@@ -485,6 +551,12 @@ func deploy(cfg Config) []string {
 		case SMTP:
 			if w := smtpDeployWarning(label, rawURL); w != "" {
 				warns = append(warns, w)
+			}
+		default:
+			if d, ok := findDriver(driver, cfg.Drivers); ok && d.Deploy != nil {
+				for _, w := range d.Deploy(rawURL) {
+					warns = append(warns, label+": "+w)
+				}
 			}
 		}
 	}
@@ -628,13 +700,5 @@ func (p Pending) Send(ctx context.Context, m Mailable) error {
 		msg.Bcc = nil
 	}
 	sendCtx := context.WithValue(ctx, sendTimeKey{}, st.now(ctx))
-	var cancel context.CancelFunc
-	if st.timeout > 0 {
-		sendCtx, cancel = context.WithTimeout(sendCtx, st.timeout)
-		defer cancel()
-	}
-	if mt, ok := entry.transport.(MailableTransport); ok {
-		return mt.SendMailable(sendCtx, msg, m)
-	}
-	return entry.transport.Send(sendCtx, msg)
+	return deliver(sendCtx, entry.transport, st.timeout, msg, m)
 }
