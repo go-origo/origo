@@ -16,7 +16,7 @@ import (
 	"github.com/go-origo/origo/session/internal/testhook"
 )
 
-type ctxKey struct{}
+type ctxKey = channel.BrowserSessionKey
 
 // session is the session of one request.
 type session struct {
@@ -31,13 +31,14 @@ type session struct {
 	// the session.
 	old, fresh map[string]bool
 
-	loaded bool     // the request brought it
-	stored bool     // the store has it under id
-	drop   []string // ids to delete from the store
-	dirty  bool
-	used   bool  // the app read or changed it
-	locked error // why it can't change any more
-	err    error // a change that failed, and so fails the response
+	invalidated bool   // Invalidate was called, even if new data followed
+	loaded      bool   // the request brought it
+	stored      bool   // the store has it under id
+	drop        string // original ID to retire
+	dirty       bool
+	used        bool  // the app read or changed it
+	locked      error // why it can't change any more
+	err         error // a change that failed, and so fails the response
 }
 
 func newSession() *session {
@@ -49,7 +50,7 @@ func newSession() *session {
 // renew gives s a new ID.
 func (s *session) renew() {
 	if s.stored {
-		s.drop = append(s.drop, s.id)
+		s.drop = s.id
 	}
 	s.stored = false
 	s.token = newToken()
@@ -63,12 +64,24 @@ func (s *session) clear() {
 	s.user = ""
 }
 
+type initialIDKey struct{}
+
 func init() {
+	testhook.Inspect = func(ctx context.Context, key string) (flashed, regenerated, invalidated bool) {
+		initial, _ := ctx.Value(initialIDKey{}).(string)
+		read(ctx, func(s *session) {
+			flashed = s.fresh[key]
+			regenerated = initial != "" && initial != s.id
+			invalidated = s.invalidated
+		})
+		return
+	}
 	testhook.Start = func(ctx context.Context, values map[string]any) (context.Context, error) {
 		s := newSession()
 		for k, v := range values {
 			s.set(k, v)
 		}
+		ctx = context.WithValue(ctx, initialIDKey{}, s.id)
 		return context.WithValue(ctx, ctxKey{}, s), s.err
 	}
 }
@@ -171,6 +184,9 @@ func Has(ctx context.Context, key string) bool {
 	return ok
 }
 
+// Missing reports whether key is absent.
+func Missing(ctx context.Context, key string) bool { return !Has(ctx, key) }
+
 // Put stores value under key, as JSON, until the session ends.
 func Put(ctx context.Context, key string, value any) {
 	try(ctx, func(s *session) { s.set(key, value) })
@@ -203,13 +219,27 @@ func Flush(ctx context.Context) { try(ctx, (*session).clear) }
 // returns the result. A missing key counts as 0; anything else than an integer fails
 // the response.
 func Increment(ctx context.Context, key string, by int64) int64 {
+	return adjust(ctx, key, by, false)
+}
+
+// Decrement subtracts by from the integer under key, with the same checks as Increment.
+func Decrement(ctx context.Context, key string, by int64) int64 { return adjust(ctx, key, by, true) }
+
+func adjust(ctx context.Context, key string, by int64, subtract bool) int64 {
 	var n int64
 	try(ctx, func(s *session) {
 		raw, exists := s.data[key]
 		v, ok := decode[int64](raw)
-		n = v + by
-		if exists && !ok || by > 0 && n < v || by < 0 && n > v {
-			n, s.err = 0, errors.Join(s.err, fmt.Errorf("session: %q is not an integer that can be incremented", key))
+		var overflow bool
+		if subtract {
+			n = v - by
+			overflow = by > 0 && n > v || by < 0 && n < v
+		} else {
+			n = v + by
+			overflow = by > 0 && n < v || by < 0 && n > v
+		}
+		if exists && !ok || overflow {
+			n, s.err = 0, errors.Join(s.err, fmt.Errorf("session: %q cannot be adjusted as an integer", key))
 			return
 		}
 		s.data[key], _ = channel.MarshalJSON(n)
@@ -292,6 +322,7 @@ func Invalidate(ctx context.Context) error {
 	return change(ctx, func(s *session) {
 		s.renew()
 		s.clear()
+		s.invalidated = true
 		s.created = time.Time{}
 	})
 }

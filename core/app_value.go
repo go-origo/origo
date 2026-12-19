@@ -9,11 +9,28 @@ import (
 // appCtxKey holds the *shared of the app whose HTTP server handles a request.
 type appCtxKey struct{}
 
+// requestContext starts a new HTTP request without inheriting the caller's
+// invocation, response headers, or clock. Keep cancellation and user values.
+type requestContext struct{ context.Context }
+
+func (c requestContext) Value(key any) any {
+	switch key.(type) {
+	case runCtxKey, currentKey, givenKey, responseHeaderSinkKey, responseHeaderKey,
+		channel.ClockKey, channel.BrowserSessionKey, channel.MCPMatchKey:
+		return nil
+	}
+	return c.Context.Value(key)
+}
+
 // AppContext returns ctx carrying the app, so that AppValue and Now work in code
 // the web channel runs around commands: middleware and mounted handlers. It
 // returns ctx itself when ctx already carries the app.
 func (b *Built) AppContext(_ channel.Key, ctx context.Context) context.Context {
-	if s, _ := ctx.Value(appCtxKey{}).(*shared); s == b.s {
+	s, _ := ctx.Value(appCtxKey{}).(*shared)
+	if rc, _ := ctx.Value(runCtxKey{}).(*runCtx); rc != nil || s != nil && s != b.s {
+		ctx = requestContext{ctx}
+	}
+	if s == b.s {
 		return ctx
 	}
 	return context.WithValue(ctx, appCtxKey{}, b.s)

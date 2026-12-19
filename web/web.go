@@ -81,6 +81,7 @@ type Server struct {
 	cfg               Config
 	attached          atomic.Bool
 	mux               *http.ServeMux
+	mcpPattern        string
 	staticRoutes      [7]map[string]staticRoute
 	paramRoutes       [7]*routeNode
 	disableParam      [7]bool

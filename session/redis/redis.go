@@ -102,6 +102,7 @@ func (s *Store) Update(ctx context.Context, id string, rec session.Record) (bool
 }
 
 // Delete implements session.Store.
-func (s *Store) Delete(ctx context.Context, id string) error {
-	return s.client.Del(ctx, s.prefix+id).Err()
+func (s *Store) Delete(ctx context.Context, id string) (bool, error) {
+	n, err := s.client.Del(ctx, s.prefix+id).Result()
+	return n > 0, err
 }

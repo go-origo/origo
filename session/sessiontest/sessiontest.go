@@ -1,12 +1,11 @@
 // Package sessiontest helps test commands that use origo/session, and stores.
 //
 // Browser keeps cookies between the HTTP requests of an origotest client; Start gives
-// a direct Call a session. Assertions use the functions of package session on the ctx
-// that Start returned:
+// a direct Call a session. Pass the context from Start to the assertions:
 //
 //	ctx := sessiontest.Start(t, map[string]any{"cart": 3})
 //	if _, err := checkout.Call(ctx, in); err != nil { ... }
-//	if session.Has(ctx, "cart") { ... }
+//	sessiontest.AssertHas(ctx, t, "order")
 package sessiontest
 
 import (
@@ -83,7 +82,7 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 		_, _ = rand.Read(raw)
 		id := hex.EncodeToString(raw)
 		s := newStore(t)
-		t.Cleanup(func() { _ = s.Delete(context.Background(), id) })
+		t.Cleanup(func() { _, _ = s.Delete(context.Background(), id) })
 		return s, id
 	}
 	want := func(t *testing.T, s session.Store, id, payload string, ok bool) {
@@ -100,8 +99,8 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 			t.Errorf("Update of a missing session = %v, %v", ok, err)
 		}
 		want(t, s, id, "", false)
-		if err := s.Delete(t.Context(), id); err != nil {
-			t.Errorf("Delete of a missing session = %v", err)
+		if ok, err := s.Delete(t.Context(), id); ok || err != nil {
+			t.Errorf("Delete of a missing session = %v, %v", ok, err)
 		}
 	})
 	t.Run("create, update, delete", func(t *testing.T) {
@@ -119,14 +118,37 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 			}
 		}
 		want(t, s, id, "second", true)
-		if err := s.Delete(t.Context(), id); err != nil {
-			t.Fatal(err)
+		if ok, err := s.Delete(t.Context(), id); !ok || err != nil {
+			t.Fatalf("Delete = %v, %v", ok, err)
 		}
 		want(t, s, id, "", false)
 		if ok, err := s.Update(t.Context(), id, record("third")); ok || err != nil {
 			t.Errorf("Update after Delete = %v, %v", ok, err)
 		}
 		want(t, s, id, "", false)
+	})
+	t.Run("only one request can retire an ID", func(t *testing.T) {
+		s, id := setup(t)
+		if err := s.Create(t.Context(), id, record("old")); err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		winners := make(chan bool, 8)
+		for range cap(winners) {
+			wg.Go(func() {
+				ok, err := s.Delete(t.Context(), id)
+				if err != nil {
+					t.Error(err)
+				}
+				if ok {
+					winners <- true
+				}
+			})
+		}
+		wg.Wait()
+		if len(winners) != 1 {
+			t.Errorf("%d requests retired the same ID", len(winners))
+		}
 	})
 	t.Run("a concurrent update does not bring back a deleted session", func(t *testing.T) {
 		s, id := setup(t)
@@ -143,10 +165,42 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 				}
 			})
 		}
-		if err := s.Delete(t.Context(), id); err != nil {
+		if _, err := s.Delete(t.Context(), id); err != nil {
 			t.Error(err)
 		}
 		wg.Wait()
 		want(t, s, id, "", false)
 	})
+}
+
+// AssertHas checks that key exists in the session.
+func AssertHas(ctx context.Context, t testing.TB, key string) {
+	t.Helper()
+	if session.Missing(ctx, key) {
+		t.Errorf("session: missing key %q", key)
+	}
+}
+
+// AssertFlashed checks that key will be available on the next request.
+func AssertFlashed(ctx context.Context, t testing.TB, key string) {
+	t.Helper()
+	if ok, _, _ := testhook.Inspect(ctx, key); !ok {
+		t.Errorf("session: %q was not flashed", key)
+	}
+}
+
+// AssertRegenerated checks that the ID changed since Start.
+func AssertRegenerated(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if _, ok, _ := testhook.Inspect(ctx, ""); !ok {
+		t.Error("session: ID was not regenerated")
+	}
+}
+
+// AssertInvalidated checks that Invalidate ran since Start.
+func AssertInvalidated(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if _, _, ok := testhook.Inspect(ctx, ""); !ok {
+		t.Error("session: was not invalidated")
+	}
 }

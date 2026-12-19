@@ -56,11 +56,12 @@ func (m *memoryStore) Update(_ context.Context, id string, rec Record) (bool, er
 	return true, nil
 }
 
-func (m *memoryStore) Delete(_ context.Context, id string) error {
+func (m *memoryStore) Delete(_ context.Context, id string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	_, ok := m.records[id]
 	delete(m.records, id)
-	return nil
+	return ok, nil
 }
 
 // fileStore is the File driver: a file per session, replaced atomically, whose
@@ -114,13 +115,14 @@ func (f *fileStore) Update(_ context.Context, id string, rec Record) (bool, erro
 	return err == nil, err
 }
 
-func (f *fileStore) Delete(_ context.Context, id string) error {
+func (f *fileStore) Delete(_ context.Context, id string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err := os.Remove(f.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	err := os.Remove(f.path(id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-	return nil
+	return err == nil, err
 }
 
 func (f *fileStore) write(id string, rec Record) error {

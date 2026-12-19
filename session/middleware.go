@@ -43,6 +43,10 @@ const (
 // looks at the session; load on first use if that traffic costs too much.
 func (st *state) middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if match, ok := r.Context().Value(channel.MCPMatchKey{}).(func(*http.Request) bool); ok && match(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		s, err := st.load(r)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "session: load", "error", err)
@@ -169,7 +173,7 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 	if !s.stored && len(data) == 0 && s.user == "" && !st.cfg.SaveUninitialized {
 		// The request ended its session, or never had one. A cookie that opened
 		// nothing is left alone: clearing it could undo a login of another request.
-		if err := st.deleteDropped(ctx, s); err != nil || !s.loaded {
+		if removed, err := st.retire(ctx, s); err != nil || !removed || !s.loaded {
 			return nil, err
 		}
 		c := st.cfg.cookie("") //nolint:gosec // G124: the attributes are Config's, checked by validate
@@ -214,11 +218,16 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 			if ok, err := st.store.Update(ctx, s.id, rec); err != nil || !ok {
 				return nil, err
 			}
-		} else if err := st.store.Create(ctx, s.id, rec); err != nil {
-			return nil, err
-		}
-		if err := st.deleteDropped(ctx, s); err != nil {
-			return nil, err
+		} else {
+			// Claim the old ID before publishing a replacement. A concurrent logout
+			// or rotation wins if it removed the ID first. A failed Create leaves
+			// the old ID revoked, even on stores without multi-key transactions.
+			if removed, err := st.retire(ctx, s); err != nil || !removed {
+				return nil, err
+			}
+			if err := st.store.Create(ctx, s.id, rec); err != nil {
+				return nil, err
+			}
 		}
 	}
 	c := st.cfg.cookie(token) //nolint:gosec // G124: the attributes are Config's, checked by validate
@@ -228,16 +237,11 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 	return c, nil
 }
 
-func (st *state) deleteDropped(ctx context.Context, s *session) error {
-	if st.store == nil {
-		return nil
+func (st *state) retire(ctx context.Context, s *session) (bool, error) {
+	if st.store == nil || s.drop == "" {
+		return true, nil
 	}
-	for _, id := range s.drop {
-		if err := st.store.Delete(ctx, id); err != nil {
-			return err
-		}
-	}
-	return nil
+	return st.store.Delete(ctx, s.drop)
 }
 
 func clientIP(r *http.Request) string {

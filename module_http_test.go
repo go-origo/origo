@@ -124,3 +124,41 @@ func TestMountReachesTheAppWithoutMiddleware(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestHTTPReplacesCallingApp(t *testing.T) {
+	frozen := time.Unix(42, 0)
+	var seen int
+	check := func(ctx context.Context) {
+		seen++
+		tag, err := taggedModule.From(ctx)
+		if err != nil || tag != "receiver" || !core.Now(ctx).Equal(frozen) || core.Current(ctx).Command != nil {
+			t.Errorf("wrong request context: tag=%q err=%v clock=%v command=%v", tag, err, core.Now(ctx), core.Current(ctx).Command)
+		}
+	}
+	cfg := &web.Config{Middleware: []func(http.Handler) http.Handler{
+		func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { check(r.Context()); next.ServeHTTP(w, r) })
+		},
+	}, Mounts: []web.Mount{{Path: "/check", Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { check(r.Context()) })}}}
+	receiver, err := New(Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: cfg, Clock: func() time.Time { return frozen }}, Configure: func(c *Config, _ *Env) { Section[taggedConfig](c).Tag = "receiver" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(receiver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	_, err = New(Options[core.App]{Env: NewEnv(nil), Routes: func(a *core.App) {
+		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/check", nil))
+			return core.NoOutput{}, nil
+		})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil || seen != 2 {
+		t.Fatalf("Call: %v, checks=%d", err, seen)
+	}
+}

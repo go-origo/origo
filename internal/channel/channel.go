@@ -100,3 +100,9 @@ type CloseKey struct{}
 // func() time.Time, when origo.Config.Clock sets one. core.Now reads it,
 // also as a ctx value that a channel sets for callbacks outside an invocation.
 type ClockKey struct{}
+
+// BrowserSessionKey carries an HTTP session. MCP masks it at its HTTP boundary.
+type BrowserSessionKey struct{}
+
+// MCPMatchKey carries a func(*http.Request) bool for the mounted MCP endpoint.
+type MCPMatchKey struct{}

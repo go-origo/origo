@@ -53,6 +53,13 @@ func validate(table string) error {
 	return nil
 }
 
+// CreateTable creates the default sessions table in a migration.
+// For a custom name use schema.Create(ctx, name, Table).
+func CreateTable(ctx context.Context) error { return schema.Create(ctx, "sessions", Table) }
+
+// DropTable drops the default sessions table in a migration.
+func DropTable(ctx context.Context) error { return schema.Drop(ctx, "sessions") }
+
 // Table defines the driver's table, for schema.Create in a migration. The columns
 // besides payload serve the app's own queries, such as a list of a user's devices.
 func Table(t *schema.Blueprint) {
@@ -104,9 +111,9 @@ func (s store) Update(ctx context.Context, id string, rec session.Record) (bool,
 }
 
 // Delete implements session.Store.
-func (s store) Delete(ctx context.Context, id string) error {
-	_, err := s.row(id).Delete(db.Outside(ctx))
-	return err
+func (s store) Delete(ctx context.Context, id string) (bool, error) {
+	n, err := s.row(id).Delete(db.Outside(ctx))
+	return n > 0, err
 }
 
 // Prune deletes the expired sessions of table and returns how many it deleted. Run it
@@ -116,8 +123,8 @@ func Prune(ctx context.Context, table string) (int64, error) {
 }
 
 // DestroyByUser ends every session in table of the user given to session.SetUser, as
-// after a password change, and returns how many there were. The session of ctx ends
-// too: call session.Invalidate and session.SetUser to start another for it.
+// after a password change, and returns how many there were. The current session also ends.
+// Start a new login on a subsequent request, after the revocation.
 func DestroyByUser(ctx context.Context, table, userID string) (int64, error) {
 	if userID == "" {
 		return 0, errors.New("database: DestroyByUser needs a user: \"\" would end every session without one")

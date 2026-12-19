@@ -45,7 +45,7 @@ func (s inApp) Update(_ context.Context, id string, rec session.Record) (bool, e
 }
 
 //nolint:contextcheck // the database module lives in the app ctx
-func (s inApp) Delete(_ context.Context, id string) error { return s.Store.Delete(s.ctx, id) }
+func (s inApp) Delete(_ context.Context, id string) (bool, error) { return s.Store.Delete(s.ctx, id) }
 
 func TestDatabaseSessions(t *testing.T) {
 	targets := map[string]struct {
@@ -93,6 +93,8 @@ func TestDatabaseSessions(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			run(database.CreateTable)
+			run(database.DropTable)
 			run(func(ctx context.Context) error { return schema.Create(ctx, table, database.Table) })
 			store, err := database.Driver.Open(table, "")
 			if err != nil {

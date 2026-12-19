@@ -22,8 +22,10 @@
 // when a change can't be saved, the response is a 500 problem+json instead of the
 // command's. A change after the headers are sent, as from a stream command that
 // already sent an item, is dropped and logged. Requests of one session that run at
-// the same time do not wait for each other: the last one to finish wins. None of
-// them brings back a session that another one ended.
+// the same time do not wait for each other: the last write wins. For server-side
+// stores only the first request to remove an ID can replace it. If creating its
+// replacement fails, the old ID stays revoked. The cookie driver cannot revoke
+// copies of a cookie before expiry.
 //
 // # Logging in
 //
@@ -110,8 +112,9 @@ type Store interface {
 	// that a slow request can't bring back a session deleted meanwhile. The check
 	// and the write are one step.
 	Update(ctx context.Context, id string, rec Record) (bool, error)
-	// Delete removes id, if present.
-	Delete(ctx context.Context, id string) error
+	// Delete atomically removes id and reports whether it existed. Only the
+	// request that removed the old ID may issue a replacement.
+	Delete(ctx context.Context, id string) (bool, error)
 }
 
 // Driver opens the store of an app. Driver packages, such as origo/session/database,

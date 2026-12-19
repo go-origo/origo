@@ -296,10 +296,10 @@ func TestExpireOnClose(t *testing.T) {
 
 // fakeStore fails or runs a hook on demand, over the memory of a map.
 type fakeStore struct {
-	records                   map[string]session.Record
-	failRead, failWrite       bool
-	beforeUpdate              func()
-	creates, updates, deletes int
+	records                         map[string]session.Record
+	failRead, failWrite, failCreate bool
+	beforeUpdate                    func()
+	creates, updates, deletes       int
 }
 
 func (f *fakeStore) Read(_ context.Context, id string) ([]byte, bool, error) {
@@ -311,7 +311,7 @@ func (f *fakeStore) Read(_ context.Context, id string) ([]byte, bool, error) {
 }
 
 func (f *fakeStore) Create(ctx context.Context, id string, r session.Record) error {
-	if f.failWrite {
+	if f.failWrite || f.failCreate {
 		return errFailed
 	}
 	f.creates++
@@ -334,13 +334,14 @@ func (f *fakeStore) Update(_ context.Context, id string, r session.Record) (bool
 	return true, nil
 }
 
-func (f *fakeStore) Delete(_ context.Context, id string) error {
+func (f *fakeStore) Delete(_ context.Context, id string) (bool, error) {
 	if f.failWrite {
-		return errFailed
+		return false, errFailed
 	}
 	f.deletes++
+	_, ok := f.records[id]
 	delete(f.records, id)
-	return nil
+	return ok, nil
 }
 
 func newFake(t *testing.T, env map[string]string) (*testApp, *fakeStore) {
@@ -378,6 +379,13 @@ func TestFailuresAnswer500(t *testing.T) {
 	failed("create", a.do(b, secret))
 	f.failWrite = false
 	a.do(b, put("x", 1)).OK()
+	f.failCreate = true
+	failed("rotation", a.do(b, func(ctx context.Context) (any, error) { return nil, session.Regenerate(ctx) }))
+	if len(f.records) != 0 {
+		t.Error("failed rotation left the old ID valid")
+	}
+	f.failCreate = false
+	a.do(b, put("x", 1)).OK()
 	f.failWrite = true
 	failed("update", a.do(b, secret))
 	failed("delete", a.do(b, func(ctx context.Context) (any, error) { return nil, session.Invalidate(ctx) }))
@@ -389,6 +397,7 @@ func TestFailuresAnswer500(t *testing.T) {
 	}
 	f.failRead = false
 	failed("encode", a.do(b, put("x", func() {})))
+	failed("decrement overflow", a.do(b, func(ctx context.Context) (any, error) { return session.Decrement(ctx, "n", -1<<63), nil }))
 	failed("increment", a.do(b, func(ctx context.Context) (any, error) {
 		session.Put(ctx, "n", "text")
 		return session.Increment(ctx, "n", 1), nil
@@ -598,5 +607,102 @@ func TestDeploy(t *testing.T) {
 		if !strings.Contains(stdout.String()+stderr.String(), want) {
 			t.Errorf("deploy:check lacks %q:\n%s%s", want, &stdout, &stderr)
 		}
+	}
+}
+
+func TestRegenerateAfterConcurrentLogout(t *testing.T) {
+	for name, env := range drivers(t) {
+		if name == "cookie" {
+			continue
+		}
+		t.Run(name, func(t *testing.T) {
+			a := newApp(t, env, nil)
+			b := sessiontest.NewBrowser(a.Client)
+			a.do(b, func(ctx context.Context) (any, error) { return nil, session.SetUser(ctx, "alice") }).OK()
+			// Finish logout after the first request loads its session, before it saves.
+			res := a.do(b, func(ctx context.Context) (any, error) {
+				if session.UserID(ctx) != "alice" {
+					t.Fatal("missing login")
+				}
+				err := session.Regenerate(ctx)
+				a.do(b, func(other context.Context) (any, error) { return nil, session.Invalidate(other) }).OK()
+				return nil, err
+			}).OK()
+			if c := res.Headers.Get("Set-Cookie"); c != "" {
+				t.Error("late rotation issued a replacement cookie")
+			}
+			a.do(b, func(ctx context.Context) (any, error) { return session.UserID(ctx), nil }).OK().JSON("V", "")
+		})
+	}
+}
+
+func TestMountedMCPHasNoBrowserSession(t *testing.T) {
+	calls := 0
+	check := func(ctx context.Context) {
+		calls++
+		if session.HasSession(ctx) || session.UserID(ctx) != "" || !errors.Is(session.Regenerate(ctx), session.ErrNoSession) {
+			t.Error("MCP inherited the browser session")
+		}
+	}
+	cfg := &mcp.Config{Path: "/rpc/", Resources: []mcp.Resource{{Name: "item", URI: "test://item", Read: func(ctx context.Context) ([]mcp.ResourceContent, error) {
+		check(ctx)
+		return []mcp.ResourceContent{{Text: "ok"}}, nil
+	}}}, Prompts: []mcp.Prompt{{Name: "hello", Get: func(ctx context.Context, _ map[string]string) (*mcp.PromptResult, error) {
+		check(ctx)
+		return &mcp.PromptResult{}, nil
+	}}}}
+	f := &fakeStore{records: map[string]session.Record{}}
+	client := origotest.New(t, origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}, MCP: cfg}, Configure: func(c *origo.Config, _ *origo.Env) {
+		sc := origo.Section[session.Config](c)
+		sc.Store = f
+		sc.SaveUninitialized = true
+	}, Routes: func(a *core.App) {
+		a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if err := session.SetUser(ctx, "alice"); err != nil {
+				t.Error(err)
+			}
+			return core.NoOutput{}, nil
+		})
+	}})
+	b := sessiontest.NewBrowser(client)
+	b.HTTP("POST /login").OK()
+	for _, body := range []string{
+		`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"test://item"}}`,
+		`{"jsonrpc":"2.0","id":2,"method":"prompts/get","params":{"name":"hello"}}`,
+	} {
+		res := b.HTTP("POST /rpc/mcp", origotest.Header("Content-Type", "application/json"), origotest.Body([]byte(body))).OK()
+		if res.Headers.Get("Set-Cookie") != "" {
+			t.Error("MCP set a browser cookie")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("callbacks=%d", calls)
+	}
+	ping := origotest.JSON(map[string]any{"jsonrpc": "2.0", "id": 3, "method": "ping"})
+	if client.HTTP("POST /rpc/mcp", ping).OK().Headers.Get("Set-Cookie") != "" {
+		t.Error("MCP created an empty session")
+	}
+	f.failRead = true
+	b.HTTP("POST /rpc/mcp", ping).OK()
+}
+
+func TestSessionHelpers(t *testing.T) {
+	ctx := sessiontest.Start(t, nil)
+	if !session.Missing(ctx, "n") || session.Decrement(ctx, "n", 3) != -3 || session.Decrement(ctx, "n", -5) != 2 {
+		t.Fatal("unexpected counter")
+	}
+	sessiontest.AssertHas(ctx, t, "n")
+	session.Flash(ctx, "message", "hello")
+	sessiontest.AssertFlashed(ctx, t, "message")
+	if err := session.Regenerate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sessiontest.AssertRegenerated(ctx, t)
+	if err := session.Invalidate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sessiontest.AssertInvalidated(ctx, t)
+	if !session.Missing(ctx, "n") {
+		t.Fatal("counter survived logout")
 	}
 }

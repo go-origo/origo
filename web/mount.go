@@ -175,6 +175,9 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 			errs = append(errs, err)
 			continue
 		}
+		if label == "MCP" {
+			s.mcpPattern = path
+		}
 		if d, ok := m.(channel.HTTPDrainer); ok {
 			s.drainers = append(s.drainers, d)
 		}
@@ -199,6 +202,12 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 		s.paramMountOverlap[idx] = overlap
 	}
 	return errors.Join(errs...)
+}
+
+// Match through the same mux as the request, including subtrees and wildcards.
+func (s *Server) matchesMCP(r *http.Request) bool {
+	_, pattern := s.mux.Handler(r)
+	return pattern == s.mcpPattern
 }
 
 func (s *Server) dropStaticRoutes(mountPath string) {
