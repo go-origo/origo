@@ -18,6 +18,8 @@ type expr struct {
 	parts []string
 	args  []any
 	err   error
+	// sqlite is why the fragment is refused on SQLite only, or nil.
+	sqlite error
 }
 
 // Raw parses sql, a developer-written fragment, and binds args to its ?
@@ -27,6 +29,11 @@ type expr struct {
 // quotes, $ (positional placeholders and dollar quoting), backslashes in
 // string literals, and a ? touching a letter, digit or _, where the number
 // would merge with it.
+//
+// SQLite also quotes identifiers with backticks and [...]. There, and only
+// there, a statement fails before it runs when the fragment has a backtick, or
+// brackets that nest, do not close at a ] outside quotes or hold unbalanced
+// parentheses: PostgreSQL reads them as an operator, subscripts and arrays.
 func Raw(sql string, args []any) Expr {
 	e := &expr{}
 	if err := e.parse(sql); err != nil {
@@ -62,15 +69,44 @@ func (e *expr) parse(sql string) error {
 	}
 	var b strings.Builder
 	depth := 0
+	// SQLite reads [...] as a quoted identifier, PostgreSQL as a subscript
+	// or array: for SQLite, a bracket must close in the fragment, at a ]
+	// outside quotes, so that both see the same span. Parentheses inside it
+	// count on PostgreSQL only, so they must balance inside it: SQLite, which
+	// skips them, then sees the same groups outside brackets.
+	notSQLite := func(detail string) {
+		if e.sqlite == nil {
+			e.sqlite = rawErr(detail + " on SQLite")
+		}
+	}
+	bracket := false
+	bracketDepth := 0
 	for i := 0; i < len(sql); i++ {
 		c := sql[i]
 		switch c {
+		case '[':
+			if bracket {
+				notSQLite("nested brackets")
+			}
+			bracket, bracketDepth = true, depth
+		case ']':
+			if !bracket {
+				notSQLite("unbalanced brackets")
+			} else if depth != bracketDepth {
+				notSQLite("parentheses inside brackets must close inside them")
+			}
+			bracket = false
+		case '`':
+			notSQLite("backticks are not allowed")
 		case '\'', '"':
 			end := strings.IndexByte(sql[i+1:], c)
 			if end < 0 {
 				return rawErr("unterminated quote")
 			}
 			lit := sql[i : i+end+2]
+			if bracket && strings.IndexByte(lit, ']') >= 0 {
+				notSQLite("a quoted ] inside brackets")
+			}
 			if c == '\'' && strings.IndexByte(lit, '\\') >= 0 {
 				return rawErr(`backslash in a string literal; pass the value as an argument`)
 			}
@@ -94,6 +130,9 @@ func (e *expr) parse(sql string) error {
 		case '(':
 			depth++
 		case ')':
+			if bracket && depth == bracketDepth {
+				notSQLite("parentheses inside brackets must close inside them")
+			}
 			depth--
 			if depth < 0 {
 				return rawErr("unbalanced parentheses")
@@ -113,6 +152,9 @@ func (e *expr) parse(sql string) error {
 	}
 	if depth != 0 {
 		return rawErr("unbalanced parentheses")
+	}
+	if bracket {
+		notSQLite("unbalanced brackets")
 	}
 	e.parts = append(e.parts, b.String())
 	return nil
@@ -134,6 +176,9 @@ func (e Expr) Err() error {
 
 // rawExpr writes e, numbering its placeholders with the statement's counter.
 func (w *writer) rawExpr(e *expr) {
+	if w.sqlite == nil {
+		w.sqlite = e.sqlite
+	}
 	for i, p := range e.parts {
 		w.str(p)
 		if i < len(e.args) {

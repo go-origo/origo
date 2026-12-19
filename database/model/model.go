@@ -129,7 +129,8 @@ func (b Builder[T]) WhereRaw(e db.Expr) Builder[T] { return b.Where(db.Cond(e)) 
 
 // ToSQL compiles the main SELECT of Get without running it: PostgreSQL $n
 // placeholders and their arguments, kept apart. Eager loads run their own
-// statements and are not included.
+// statements and are not included. The text is the PostgreSQL form even on
+// SQLite, as db.Builder.ToSQL describes.
 func (b Builder[T]) ToSQL() (string, []any, error) {
 	if _, err := b.tree(); err != nil {
 		return "", nil, err

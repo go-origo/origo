@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ type Executor interface {
 type Session struct {
 	Ex   Executor
 	InTx bool
+	// Dialect is the SQL the connection speaks.
+	Dialect Dialect
 	// Fail maps an error from the driver to a sanitized *Error.
 	Fail func(ctx context.Context, err error) error
 	// Release ends the operation; the session must not be used afterwards.
@@ -47,6 +50,9 @@ var (
 	// AfterCommit and event dispatch fail there, and end invalidates the
 	// context.
 	BindDB func(ctx context.Context, pool *sql.DB) (dbctx context.Context, end func(), err error)
+	// MemoryLock is the migration lock, taken by sending, of the connection
+	// of ctx, for an in-memory database, which only its own pools can open.
+	MemoryLock func(ctx context.Context) (chan struct{}, error)
 	// Target names the database of the app of ctx without credentials.
 	Target func(ctx context.Context) (string, error)
 )
@@ -60,6 +66,15 @@ func acquire(ctx context.Context, st Stmt) (Session, error) {
 		s.Release()
 		return Session{}, Fail(ErrInvalidQuery, "lock", "", "a locking read needs db.Transaction")
 	}
+	if s.Dialect == SQLite && st.sqlite != nil {
+		s.Release()
+		return Session{}, st.sqlite
+	}
+	// The compiler checks PostgreSQL's limit; the session knows the dialect.
+	if limit := s.Dialect.MaxParams(); len(st.Args) > limit {
+		s.Release()
+		return Session{}, Fail(ErrInvalidQuery, "", "", "more than "+strconv.Itoa(limit)+" bind parameters")
+	}
 	return s, nil
 }
 
@@ -70,7 +85,7 @@ func Exec(ctx context.Context, st Stmt) (sql.Result, error) {
 		return nil, err
 	}
 	defer s.Release()
-	res, err := s.Ex.ExecContext(ctx, st.SQL, st.Args...)
+	res, err := s.Ex.ExecContext(ctx, st.Text(s.Dialect), st.Args...)
 	if err != nil {
 		return nil, s.Fail(ctx, err)
 	}
@@ -84,7 +99,7 @@ func Affected(ctx context.Context, st Stmt) (int64, error) {
 		return 0, err
 	}
 	defer s.Release()
-	res, err := s.Ex.ExecContext(ctx, st.SQL, st.Args...)
+	res, err := s.Ex.ExecContext(ctx, st.Text(s.Dialect), st.Args...)
 	if err != nil {
 		return 0, s.Fail(ctx, err)
 	}
@@ -103,7 +118,7 @@ func RunQuery(ctx context.Context, st Stmt, f func(*sql.Rows) error) error {
 		return err
 	}
 	defer s.Release()
-	rows, err := s.Ex.QueryContext(ctx, st.SQL, st.Args...)
+	rows, err := s.Ex.QueryContext(ctx, st.Text(s.Dialect), st.Args...)
 	if err != nil {
 		return s.Fail(ctx, err)
 	}

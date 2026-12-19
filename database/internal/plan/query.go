@@ -576,11 +576,14 @@ func (q Query) width() int {
 	return len(q.proj)
 }
 
-// Stmt is a compiled statement.
+// Stmt is a compiled statement. SQL is PostgreSQL; Text adapts it to the
+// dialect of the connection it runs on.
 type Stmt struct {
 	SQL    string
 	Args   []any
 	NeedTx bool // a locking read, which needs a transaction
+	edits  []edit
+	sqlite error // why SQLite must not run it, or nil
 }
 
 // SelectMode picks the row limit a terminal applies.
@@ -605,6 +608,8 @@ type writer struct {
 	// subquery over its parent's own table; rels numbers those aliases.
 	shadow, alias string
 	rels          int
+	edits         []edit
+	sqlite        error // the first raw fragment refused on SQLite
 }
 
 func (w *writer) str(s string) { w.b.WriteString(s) }
@@ -848,7 +853,7 @@ func (w *writer) stmt(needTx bool) (Stmt, error) {
 	if len(w.args) > maxParams {
 		return Stmt{}, Fail(ErrInvalidQuery, "", "", "more than 65535 bind parameters")
 	}
-	return Stmt{SQL: w.b.String(), Args: w.args, NeedTx: needTx}, nil
+	return Stmt{SQL: w.b.String(), Args: w.args, NeedTx: needTx, edits: w.edits, sqlite: w.sqlite}, nil
 }
 
 func (w *writer) projExpr(p proj) {
@@ -1179,14 +1184,12 @@ func (w *writer) selectSQL(q Query, limit int, hasLimit bool) {
 	}
 	w.orderBy(q)
 	w.shadow = outer
-	if hasLimit {
-		w.str(" LIMIT ")
-		w.arg(limit)
-	}
-	if q.hasOffset {
-		w.str(" OFFSET ")
-		w.arg(q.offset)
-	}
+	w.limitOffset(limit, hasLimit, q.offset, q.hasOffset)
+	// SQLite has no row locks: its transactions begin IMMEDIATE, holding the
+	// database's write lock until they end, which no other writer can take
+	// meanwhile, so no row the transaction read can change under it. A
+	// locking read still needs a transaction (Stmt.NeedTx).
+	at := w.b.Len()
 	switch q.lock {
 	case LockUpdate:
 		w.str(" FOR UPDATE")
@@ -1195,6 +1198,25 @@ func (w *writer) selectSQL(q Query, limit int, hasLimit bool) {
 	}
 	if q.skipLocked {
 		w.str(" SKIP LOCKED")
+	}
+	if w.b.Len() > at {
+		w.sqliteEdit(at, "")
+	}
+}
+
+// limitOffset writes LIMIT and OFFSET. SQLite takes OFFSET only after a
+// LIMIT, where -1 means none.
+func (w *writer) limitOffset(limit int, hasLimit bool, offset int, hasOffset bool) {
+	if hasLimit {
+		w.str(" LIMIT ")
+		w.arg(limit)
+	}
+	if hasOffset {
+		if !hasLimit {
+			w.sqliteEdit(w.b.Len(), " LIMIT -1")
+		}
+		w.str(" OFFSET ")
+		w.arg(offset)
 	}
 }
 
@@ -1281,14 +1303,7 @@ func (q Query) ExistsStmt() (Stmt, error) {
 		w.str("SELECT 1")
 		w.from(q)
 		w.where(q)
-		if q.hasLimit {
-			w.str(" LIMIT ")
-			w.arg(q.limit)
-		}
-		if q.hasOffset {
-			w.str(" OFFSET ")
-			w.arg(q.offset)
-		}
+		w.limitOffset(q.limit, q.hasLimit, q.offset, q.hasOffset)
 	}
 	w.str(")")
 	return w.stmt(false)

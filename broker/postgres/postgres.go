@@ -69,6 +69,10 @@ var (
 	// ErrInvalidPayload is returned for a topic or data that is not UTF-8 text
 	// without NUL bytes, which a notification cannot carry.
 	ErrInvalidPayload = errors.New("postgres: notification payload must be UTF-8 text without NUL bytes")
+	// ErrSQLite is returned by Open for a sqlite:// URL: the broker needs
+	// PostgreSQL LISTEN/NOTIFY, which SQLite does not have. Use broker/redis,
+	// or the default in-process broker for a single instance.
+	ErrSQLite = errors.New("postgres: the broker is unsupported on SQLite: it needs PostgreSQL LISTEN/NOTIFY")
 )
 
 const (
@@ -122,10 +126,13 @@ var _ core.Broker = (*Broker)(nil)
 // (postgres://user:password@host:5432/name, or any pgx connection string) and
 // its notification channel, such as "myapp_prod_events". It connects in the
 // background: Subscribe waits for the LISTEN connection. Errors never quote the
-// URL.
+// URL. A sqlite:// URL fails with ErrSQLite: SQLite has no LISTEN/NOTIFY.
 func Open(url, channel string) (*Broker, error) {
 	if err := checkChannel(channel); err != nil {
 		return nil, err
+	}
+	if strings.HasPrefix(strings.ToLower(url), "sqlite:") {
+		return nil, ErrSQLite
 	}
 	cfg, err := pgxpool.ParseConfig(url)
 	if err != nil {

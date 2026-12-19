@@ -179,6 +179,11 @@ func TestOpenConfig(t *testing.T) {
 	if err == nil || strings.Contains(err.Error(), "s3cret") {
 		t.Fatalf("invalid URL: %v", err)
 	}
+	for _, url := range []string{"sqlite:///srv/s3cret.db", "sqlite://:memory:", "SQLite://data/app.db"} {
+		if _, err := Open(url, "events"); !errors.Is(err, ErrSQLite) || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("Open(%q) = %v, want ErrSQLite", url, err)
+		}
+	}
 
 	// Open does not connect; Subscribe says why it is not connected, without
 	// the password.

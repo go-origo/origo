@@ -65,9 +65,22 @@ func FindMany[T, K any](ctx context.Context, ids ...K) ([]T, error) {
 		return out, nil
 	}
 	pk := d.Columns[d.PK]
+	byKeys := func(keys []any) plan.Query {
+		return plan.ForModel(d, nil).Where(plan.List(plan.OpIn, pk.Name, keys))
+	}
+	// The keys of a batch share the dialect's parameter limit with the rest
+	// of the query, such as a soft-delete or global scope.
+	probe, err := byKeys(keys[:1]).SelectStmt(plan.All)
+	if err != nil {
+		return nil, err
+	}
+	batch := plan.DialectOf(ctx).MaxParams() - (len(probe.Args) - 1)
+	if batch < 1 {
+		return nil, &db.Error{Kind: db.ErrInvalidQuery, Model: d.Name, Clause: "find", Detail: "the query has too many parameters"}
+	}
 	found := make(map[any]T, len(keys))
-	for chunk := range slices.Chunk(keys, 60000) {
-		rows, err := Builder[T]{q: plan.ForModel(d, nil).Where(plan.List(plan.OpIn, pk.Name, slices.Clone(chunk)))}.Get(ctx)
+	for chunk := range slices.Chunk(keys, batch) {
+		rows, err := Builder[T]{q: byKeys(slices.Clone(chunk))}.Get(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -412,9 +425,10 @@ func InsertMany[T any](ctx context.Context, records []T) error {
 		}
 		g.rows = append(g.rows, rowOf(keys, values))
 	}
+	limit := plan.DialectOf(ctx).MaxParams()
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		for _, g := range groups {
-			per := max(1, 65535/len(g.keys))
+			per := max(1, limit/len(g.keys))
 			for rows := range slices.Chunk(g.rows, per) {
 				st, err := q.InsertRows(plan.Insert{Cols: g.keys, Rows: rows})
 				if err != nil {

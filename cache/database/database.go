@@ -16,7 +16,8 @@
 //
 // Expiry follows the clock of the database server, which every instance shares.
 // Expired rows read as missing; Prune deletes them, from a cron job for example.
-// It needs PostgreSQL.
+// It needs PostgreSQL: on another dialect, such as SQLite, every call fails
+// with db.ErrUnsupported before any statement runs.
 //
 // It is a separate module, so that the cache module does not depend on the
 // database packages.
@@ -107,6 +108,9 @@ type row struct{ Value []byte }
 
 // Get implements cache.Store.
 func (s *store) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if err := postgres(ctx); err != nil {
+		return nil, false, err
+	}
 	var r row
 	err := db.SelectOne(db.Outside(ctx), &r, s.get, key)
 	if errors.Is(err, db.ErrNotFound) {
@@ -117,6 +121,9 @@ func (s *store) Get(ctx context.Context, key string) ([]byte, bool, error) {
 
 // Put implements cache.Store.
 func (s *store) Put(ctx context.Context, key string, value []byte, ttl time.Duration) error {
+	if err := postgres(ctx); err != nil {
+		return err
+	}
 	_, err := db.Exec(db.Outside(ctx), s.put, key, value, micros(ttl))
 	return err
 }
@@ -164,6 +171,9 @@ func (s *store) Increment(ctx context.Context, key string, by int64, ttl time.Du
 
 // Forget implements cache.Store.
 func (s *store) Forget(ctx context.Context, key string) error {
+	if err := postgres(ctx); err != nil {
+		return err
+	}
 	_, err := db.Exec(db.Outside(ctx), s.forget, key)
 	return err
 }
@@ -173,9 +183,21 @@ func (s *store) ForgetIf(ctx context.Context, key string, value []byte) (bool, e
 	return exec(ctx, s.forgetIf, key, value)
 }
 
+// postgres fails unless the database of ctx is PostgreSQL, whose SQL (clock_timestamp,
+// interval arithmetic) the statements use. Other errors surface from the statement.
+func postgres(ctx context.Context) error {
+	if d, err := db.DialectOf(ctx); err == nil && d != db.Postgres {
+		return &db.Error{Kind: db.ErrUnsupported, Clause: "cache", Detail: "the database cache driver needs PostgreSQL, not " + d.String()}
+	}
+	return nil
+}
+
 // exec runs a statement outside the transaction of ctx and reports whether it
 // changed a row.
 func exec(ctx context.Context, query string, args ...any) (bool, error) {
+	if err := postgres(ctx); err != nil {
+		return false, err
+	}
 	res, err := db.Exec(db.Outside(ctx), query, args...)
 	if err != nil {
 		return false, err
@@ -189,6 +211,9 @@ func exec(ctx context.Context, query string, args ...any) (bool, error) {
 func Prune(ctx context.Context, table string) (int64, error) {
 	t, err := quote(table)
 	if err != nil {
+		return 0, err
+	}
+	if err := postgres(ctx); err != nil {
 		return 0, err
 	}
 	res, err := db.Exec(db.Outside(ctx), `DELETE FROM `+t+` WHERE expires_at <= clock_timestamp()`)

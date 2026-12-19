@@ -96,3 +96,56 @@ func TestInvalidBlueprints(t *testing.T) {
 		t.Fatalf("table: %v", err)
 	}
 }
+
+func TestSQLiteSQL(t *testing.T) {
+	hex := func(n int) string { return strings.Repeat("[0-9a-f]", n) }
+	for name, tc := range map[string]struct {
+		create bool
+		table  string
+		define func(*schema.Blueprint)
+		want   []string
+	}{
+		"create": {true, "posts", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("user_id").Constrained().CascadeOnDelete()
+			t.String("title", 120).Unique()
+			t.Boolean("published").Default(false)
+			t.JSON("meta").Nullable()
+			t.UUID("token")
+			t.Timestamp("seen_at").DefaultNow()
+			t.Index("user_id", "seen_at")
+		}, []string{
+			`CREATE TABLE "posts" ("id" integer PRIMARY KEY AUTOINCREMENT, ` +
+				`"user_id" bigint NOT NULL CHECK (typeof("user_id") IN ('integer', 'null')) REFERENCES "users" ("id") ON DELETE CASCADE, ` +
+				`"title" varchar(120) NOT NULL CHECK (length("title") <= 120) UNIQUE, ` +
+				`"published" boolean NOT NULL DEFAULT FALSE CHECK ("published" IN (0, 1)), ` +
+				`"meta" text CHECK (json_valid("meta")), ` +
+				`"token" text NOT NULL CHECK ("token" GLOB '` + hex(8) + "-" + hex(4) + "-" + hex(4) + "-" + hex(4) + "-" + hex(12) + `'), ` +
+				`"seen_at" timestamp NOT NULL DEFAULT (rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', 'now'), '0'), '.') || '+00:00'))`,
+			`CREATE INDEX "posts_user_id_seen_at_index" ON "posts" ("user_id", "seen_at")`,
+		}},
+		"alter attached": {false, "app.posts", func(t *schema.Blueprint) {
+			t.String("slug").Nullable()
+			t.DropIndex("posts_slug_index")
+			t.UniqueIndex("slug")
+		}, []string{
+			`ALTER TABLE "app"."posts" ADD COLUMN "slug" varchar(255) CHECK (length("slug") <= 255)`,
+			`DROP INDEX "app"."posts_slug_index"`,
+			`CREATE UNIQUE INDEX "app"."app_posts_slug_unique" ON "posts" ("slug")`,
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			build := schema.AlterSQLFor
+			if tc.create {
+				build = schema.SQLFor
+			}
+			got, err := build(db.SQLite, tc.table, tc.define)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(tc.want, "\n"))
+			}
+		})
+	}
+}

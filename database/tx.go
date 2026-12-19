@@ -28,12 +28,14 @@ const (
 
 // Attempts runs the transaction up to n times while it fails with a
 // serialization failure or deadlock the database confirmed as rolled back
-// (SQLSTATE 40001 or 40P01). Default 1. Build every value the callback
-// changes inside it, since each attempt starts over, and keep external side
-// effects in AfterCommit.
+// (SQLSTATE 40001 or 40P01; on SQLite, SQLITE_BUSY, also when BEGIN could
+// not take the write lock within the busy timeout). Default 1. Build every
+// value the callback changes inside it, since each attempt starts over, and
+// keep external side effects in AfterCommit.
 func Attempts(n int) TxOption { return TxOption{kind: optAttempts, n: n} }
 
-// Isolation sets the isolation level. Default: the database's.
+// Isolation sets the isolation level. Default: the database's. SQLite
+// transactions are serializable whatever the level.
 func Isolation(level sql.IsolationLevel) TxOption {
 	return TxOption{kind: optIsolation, iso: level}
 }
@@ -228,7 +230,9 @@ var retryWait = func(ctx context.Context, attempt int) error {
 func (st *state) attempt(ctx context.Context, fn func(context.Context) error, o txOptions) (bool, error) {
 	tx, err := st.poolFor(ctx).BeginTx(ctx, &sql.TxOptions{Isolation: o.iso})
 	if err != nil {
-		return false, st.fail(ctx, err)
+		// Nothing ran: a retryable failure here, such as SQLite's BEGIN
+		// IMMEDIATE timing out on the write lock, may succeed later.
+		return retryable(st.sqlState(err)) && ctx.Err() == nil, st.fail(ctx, err)
 	}
 	r := &root{tx: tx}
 	f := &frame{st: st, root: r}
@@ -366,5 +370,7 @@ func AfterCommit(ctx context.Context, fn func(postctx context.Context) error) er
 
 // Outside returns ctx without its transaction: statements run on the pool and
 // events are delivered at once. Writes there commit independently, and need a
-// free connection of the pool besides the one the transaction holds.
+// free connection of the pool besides the one the transaction holds. On SQLite,
+// which has one writer at a time, a write there waits for the transaction of
+// ctx and fails with SQLSTATE 40001: use AfterCommit.
 func Outside(ctx context.Context) context.Context { return commit.With(ctx, nil) }

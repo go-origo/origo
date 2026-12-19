@@ -239,7 +239,8 @@ func pivotOp[T, K any](m *T, rel string, ids []K) (*plan.Desc, plan.Rel, any, []
 // attach inserts pivot rows, skipping pairs that exist (the pivot needs a
 // unique constraint on the pair).
 func attach(ctx context.Context, r plan.Rel, owner any, ids []any) error {
-	for chunk := range slices.Chunk(ids, 30000) {
+	// Two parameters a row.
+	for chunk := range slices.Chunk(ids, plan.DialectOf(ctx).MaxParams()/2) {
 		rows := make([][]any, len(chunk))
 		for i, id := range chunk {
 			rows[i] = []any{owner, id}
@@ -256,7 +257,8 @@ func attach(ctx context.Context, r plan.Rel, owner any, ids []any) error {
 }
 
 func detach(ctx context.Context, r plan.Rel, owner any, ids []any) error {
-	for chunk := range slices.Chunk(ids, 60000) {
+	// The owner takes one parameter.
+	for chunk := range slices.Chunk(ids, plan.DialectOf(ctx).MaxParams()-1) {
 		st, err := plan.Table(r.Pivot).Where(plan.Compare(plan.OpEq, r.PivotOwner, owner), plan.List(plan.OpIn, r.PivotRelated, slices.Clone(chunk))).DeleteStmt()
 		if err != nil {
 			return err

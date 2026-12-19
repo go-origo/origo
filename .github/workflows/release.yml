@@ -4,11 +4,11 @@ name: Release
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
-#   2. In grpc/, hash/, cache/, broker/redis/, broker/postgres/, database/postgres/, database/migrate/ and cmd/origo/ run
+#   2. In grpc/, hash/, cache/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
 #   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
-#      database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
+#      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit. cache/redis and cache/database also require cache, so they come after, by hand:
 #      go get both at vX.Y.Z, merge, tag cache/redis/vX.Y.Z and cache/database/vX.Y.Z. mail/ses requires mail
 #      and drive/s3 requires drive the same way: go get the published mail/drive, merge, then tag
@@ -32,6 +32,7 @@ on:
       - "broker/redis/v*"
       - "broker/postgres/v*"
       - "database/postgres/v*"
+      - "database/sqlite/v*"
       - "database/migrate/v*"
       - "cmd/origo/v*"
 

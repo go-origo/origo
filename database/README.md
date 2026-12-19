@@ -1,6 +1,6 @@
-# PostgreSQL in an Origo command
+# PostgreSQL or SQLite in an Origo command
 
-This example creates a table, seeds a post and lists published titles. It uses Go 1.27 and an empty PostgreSQL database you can write to. The root module contains the query builder, models and schema builder. The [pgx driver](postgres/) and [Goose migration runner](migrate/) each have their own Go module.
+This example creates a table, seeds a post and lists published titles. It uses Go 1.27 and an empty PostgreSQL database you can write to; [Use SQLite](#use-sqlite) shows the changes for a SQLite file instead. The root module contains the query builder, models and schema builder. The [pgx driver](postgres/), the [SQLite driver](sqlite/) and the [Goose migration runner](migrate/) each have their own Go module.
 
 ## Run from this checkout
 
@@ -108,6 +108,36 @@ origo posts
 
 The last command prints `{"items":["First post"]}` with indentation. Running the seed again reuses the row by its unique title. Migrations run explicitly. Once applied, keep their names and bodies unchanged and add a new migration for the next change.
 
+## Use SQLite
+
+The [SQLite driver](sqlite/) runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), a translation of SQLite to Go: it needs no cgo and no server. Add `"$repo/database/sqlite"` to `go work init`, import `github.com/go-origo/origo/database/sqlite` in place of the postgres driver, and select it in `Configure`:
+
+```go
+c.Drivers = []db.Driver{sqlite.Driver}
+```
+
+`DATABASE_URL` takes one of three forms:
+
+| URL | Database |
+| --- | --- |
+| `sqlite:///var/lib/app/app.db` | a file at an absolute path; its directory must exist |
+| `sqlite://storage/app.db` | a file relative to the working directory |
+| `sqlite://:memory:` | a new in-memory database for each pool, lost when the app stops; `deploy:check` warns about it |
+
+Each connection turns on foreign keys, waits up to 5 seconds for a lock (`busy_timeout=5000`), makes `LIKE` match case as PostgreSQL does, and rejects double-quoted string literals, so a misspelled `"column"` fails instead of reading as text. A file database uses WAL, so readers do not block the writer. A new database file is created readable by its owner only (`0600`), and its `-wal` and `-shm` files take the same mode; an existing file keeps its own. The URL may set `busy_timeout`, `journal_mode` (`wal`, `delete`, `truncate`, `persist`) and `synchronous` (`off`, `normal`, `full`, `extra`); any other parameter fails startup, and no error or message quotes the URL. An in-memory database is shared by every connection of its pool, so `MaxConnections` applies to it too, but without WAL a write waits for every open read (see Locks below).
+
+The builder, models, schema builder, `dbtest.Isolate` and migrations run unchanged. These differences remain:
+
+- **Locks.** SQLite has no row locks. Every transaction begins `IMMEDIATE` and holds the database's write lock until it ends, so `ForUpdate`, `ForShare` and `SkipLocked` are left out of the SQL without weakening what they promise: no row a transaction read can change before it ends. `SkipLocked` waits instead of skipping, and one transaction writes at a time. A `BEGIN` that cannot take the lock within `busy_timeout`, and any `SQLITE_BUSY`, fails as a serialization failure (SQLSTATE `40001`) that `db.Attempts` retries. `db.Isolation` has no effect: SQLite transactions are serializable. Two patterns always fail with `40001` after `busy_timeout`: a write on `db.Outside(ctx)` inside a transaction, which waits for that transaction (use `db.AfterCommit`), and, in memory or with a `journal_mode` other than `wal`, a write while a `Cursor` or a stream is still reading (read the rows first, or use a WAL file, in tests too).
+- **Errors.** Unique and primary key violations are `db.ErrConflict` (SQLSTATE `23505`); foreign key, `NOT NULL` and `CHECK` violations report `23503`, `23502` and `23514`, as on PostgreSQL.
+- **Types.** The schema builder writes SQLite types with `CHECK` constraints where SQLite would otherwise accept anything: integers in range, numbers in `Float`, the length of `String`, `0` or `1` for `Boolean`, valid JSON, and lowercase UUID text. A raw `numeric` column rounds to a float: keep exact decimals as text or as an integer of the smallest unit. `ID` is `integer PRIMARY KEY AUTOINCREMENT`. Times are stored as UTC text that sorts in time order (`2006-01-02 15:04:05.999999999-07:00`). Only a timestamp column reads back as `time.Time`: an expression such as `max(at)` or `coalesce(at, ...)` has no declared type and returns the text, which does not scan into a `time.Time`. Select the column itself (`ORDER BY at DESC LIMIT 1`), or scan into a `string` and parse it with that layout.
+- **Ordering and text.** SQLite sorts `NULL` first in ascending order, PostgreSQL last; add an explicit order on a nullable column where it matters. Text compares byte by byte, not by locale.
+- **SQL text.** `ToSQL` returns the PostgreSQL form; `Get` adds `LIMIT -1` before an `OFFSET` without a `LIMIT` and drops locking clauses. Raw SQL passed to `db.Select` or `db.Exec` runs as written, `$n` placeholders included, so write it for SQLite.
+- **Migrations.** Goose uses its `sqlite3` dialect. The migration lock is a lock on `<database>-migrate.lock` next to the file, released by the operating system if the runner dies; for an in-memory database it is a lock of its connection in the app. `migrate:fresh` needs `FreshSchema: "main"` and drops every table and view of the database in one transaction. `schema.Drop` refuses a table that others reference, since SQLite would delete or orphan their rows; the [schema package](schema/schema.go) shows how to rebuild such a table.
+- **Isolated tests.** `dbtest.Isolate` gives each test a new database file in `t.TempDir()` instead of a schema; an in-memory URL already gives each app its own database.
+
+These parts need PostgreSQL and say so on SQLite: `schema.CreateIndexConcurrently` and every call of the [database cache driver](../cache/database/) fail with `db.ErrUnsupported`, and the [PostgreSQL broker](../broker/postgres/) refuses a `sqlite://` URL with `ErrSQLite` (use [broker/redis](../broker/redis/) or the in-process broker). The differential fuzz test of `db.Raw` against PostgreSQL's parser covers PostgreSQL only; a second check in `FuzzRaw` keeps fragments within their bounds for SQLite's lexer.
+
 ## Choose a query API
 
 Inside a command, pass its context to every database operation. The following reads use the same pool. A table query can scan a projection into a smaller struct. A model query loads the model's mapped fields.
@@ -121,7 +151,7 @@ err = db.Table("posts").Select("title").Where(db.Eq("published", true)).Get(ctx,
 posts, err := model.Query[Post]().Where(db.Eq("published", true)).Get(ctx)
 ```
 
-Use trusted SQL text with PostgreSQL placeholders. Map request-controlled sort keys to allowed columns. A valid column name alone does not grant permission to read it. Capture the returned builder when adding a condition. A discarded `Where` leaves the original query unchanged.
+Use trusted SQL text with `$n` placeholders, which both drivers bind. Map request-controlled sort keys to allowed columns. A valid column name alone does not grant permission to read it. Capture the returned builder when adding a condition. A discarded `Where` leaves the original query unchanged.
 
 ### Raw fragments and the compiled SQL
 
@@ -140,7 +170,7 @@ sql, args, err := q.ToSQL()
 // WHERE (lower(title) LIKE $2) ORDER BY (CASE WHEN user_id = $3 THEN 0 ELSE 1 END), "id" DESC
 ```
 
-`db.Cond(e)` turns a fragment into a `Predicate` for `Or`, `Not` and `Having`. Every fragment is written in parentheses, so `OrderByRawDesc` gives the direction. Model queries offer `WhereRaw`, `OrderByRaw` and `ToSQL` too. A fragment is trusted text, like the SQL passed to `db.Select`. It is rejected when it contains `;`, a comment, `$`, a backslash in a string literal, unbalanced quotes or parentheses, invalid UTF-8, or a `?` touching a letter, digit or `_`. A differential fuzz test checks these rules against PostgreSQL's own parser. `origo check` reports a `db.Raw` call whose SQL is not a constant (code `raw-sql`). Column names in a fragment are written as is: they are not checked against the model or qualified inside subqueries. Cursor pagination, unions and `WithQuery` loads reject a raw order. `ToSQL` returns placeholders and arguments separately. Never interpolate the arguments into the text.
+`db.Cond(e)` turns a fragment into a `Predicate` for `Or`, `Not` and `Having`. Every fragment is written in parentheses, so `OrderByRawDesc` gives the direction. Model queries offer `WhereRaw`, `OrderByRaw` and `ToSQL` too. A fragment is trusted text, like the SQL passed to `db.Select`. It is rejected when it contains `;`, a comment, `$`, a backslash in a string literal, unbalanced quotes or parentheses, a backtick, nested or unbalanced brackets, a quoted `]` or unbalanced parentheses inside brackets (SQLite quotes identifiers with both), invalid UTF-8, or a `?` touching a letter, digit or `_`. A differential fuzz test checks these rules against PostgreSQL's own parser. `origo check` reports a `db.Raw` call whose SQL is not a constant (code `raw-sql`). Column names in a fragment are written as is: they are not checked against the model or qualified inside subqueries. Cursor pagination, unions and `WithQuery` loads reject a raw order. `ToSQL` returns placeholders and arguments separately. Never interpolate the arguments into the text.
 
 ## Keep related writes together
 
@@ -158,4 +188,4 @@ err := db.Transaction(ctx, func(tx context.Context) error {
 
 `db.AfterCommit` and event delivery wait for the outermost commit. Callback failures go to `db.Config.AfterCommitError` or the default logger. The write has already committed. Use a transactional queue for work that must survive a process crash.
 
-For more examples see [consumer queries](postgres/consumer_test.go), [relationships and pagination](postgres/model_test.go), [migration tests](migrate/migrate_test.go) and [isolated database tests](postgres/dbtest_test.go).
+For more examples see [consumer queries](internal/dbsuite/consumer.go), [relationships and pagination](internal/dbsuite/model.go), [migration tests](migrate/migrate_test.go) and [isolated database tests](internal/dbsuite/factory.go). The [shared suite](internal/dbsuite/) runs against both drivers.

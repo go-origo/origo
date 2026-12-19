@@ -16,6 +16,11 @@
 // schemas and drops them with everything in them when the test ends. Migrations
 // run in a schema track their versions there too.
 //
+// On SQLite, which has no schemas, each file URL becomes a new database file,
+// named after the schema, in t.TempDir (removed when the test ends), with the
+// URL's parameters; an in-memory URL (sqlite://:memory:) already gives each
+// app a database of its own and is kept.
+//
 // The URL comes from the app's configuration, usually DATABASE_URL; with
 // none of the default or named URLs the test is skipped. Use a disposable database.
 package dbtest
@@ -29,6 +34,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -43,7 +49,8 @@ import (
 
 // DB is the isolated database of one test.
 type DB struct {
-	// Schema is the name of the schema of the test.
+	// Schema is the name of the schema of the test; on SQLite, of its
+	// database file.
 	Schema string
 	// Schemas maps named connections to their disposable schemas.
 	Schemas map[string]string
@@ -143,6 +150,9 @@ func (d *DB) configure(c *db.Config) {
 		if drv == nil {
 			t.Fatalf("dbtest: no driver accepts the scheme %q", base.Scheme)
 		}
+		if drv.Dialect == db.SQLite {
+			return sqliteFile(t, raw, schema)
+		}
 		admin, err := drv.Connect(raw)
 		if err != nil {
 			t.Fatal("dbtest: invalid database URL")
@@ -193,6 +203,21 @@ func (d *DB) configure(c *db.Config) {
 		drivers[i] = dr
 	}
 	c.Drivers = drivers
+}
+
+// sqliteFile returns raw, a sqlite:// URL, on a new file in t.TempDir, or
+// raw itself for an in-memory database.
+func sqliteFile(t testing.TB, raw, name string) string {
+	t.Helper()
+	rest, query, _ := strings.Cut(strings.TrimPrefix(raw, "sqlite://"), "?")
+	if rest == ":memory:" {
+		return raw
+	}
+	u := "sqlite://" + (&url.URL{Path: filepath.ToSlash(filepath.Join(t.TempDir(), name+".db"))}).EscapedPath()
+	if query != "" {
+		u += "?" + query
+	}
+	return u
 }
 
 // Run runs fn with a context of the app, as a command would, with the

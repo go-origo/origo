@@ -51,11 +51,19 @@ import (
 	"github.com/go-origo/origo/internal/commit"
 )
 
-// Dialect identifies the SQL a driver speaks. Only Postgres exists so far.
-type Dialect uint8
+// Dialect identifies the SQL a driver speaks.
+type Dialect = plan.Dialect
 
-// Postgres is PostgreSQL's dialect: $n placeholders and double-quoted identifiers.
-const Postgres Dialect = 1
+// Dialects. Both take $n placeholders and double-quoted identifiers.
+const (
+	// Postgres is PostgreSQL's dialect.
+	Postgres = plan.Postgres
+	// SQLite is SQLite's dialect, version 3.35 or later. The module adapts
+	// what differs: OFFSET without LIMIT, and locking reads, which SQLite
+	// lacks and its drivers must make redundant by beginning every
+	// transaction IMMEDIATE (with the database's write lock).
+	SQLite = plan.SQLite
+)
 
 // Driver connects the module to a database. Driver packages, such as
 // origo/database/postgres, export one; applications list it in Config.Drivers.
@@ -68,7 +76,14 @@ type Driver struct {
 	Dialect Dialect
 	// Connect returns a connector for url. Its error must not quote url.
 	Connect func(url string) (driver.Connector, error)
-	// SQLState returns the SQLSTATE code of a driver error, or "".
+	// Check, when set, checks url without connecting, so that
+	// Module.Validate (and env:check) reports a URL Connect would reject.
+	// Its error must not quote url.
+	Check func(url string) error
+	// SQLState returns the SQLSTATE code of a driver error, or "". A
+	// driver of a database without SQLSTATE codes returns the code of the
+	// same class, such as 23505 for a unique violation and 40001 for a
+	// transaction that must start over.
 	SQLState func(err error) string
 }
 
@@ -212,6 +227,8 @@ type state struct {
 	now     func() time.Time
 	report  func(context.Context, error)
 	closed  atomic.Bool
+	// memoryLock is the migration lock of an in-memory database.
+	memoryLock chan struct{}
 	// target names the database without credentials or options.
 	target string
 }
@@ -236,6 +253,12 @@ func (st *state) close() error {
 // goes before parsing: a password with an unescaped / or ? would otherwise
 // end the authority early and be read as host, port or path.
 func redact(rawURL string) string {
+	if rest, ok := strings.CutPrefix(rawURL, "sqlite://"); ok {
+		// A file path or :memory:, which url.Parse reads as a bad port.
+		rest, _, _ = strings.Cut(rest, "?")
+		rest, _, _ = strings.Cut(rest, "#")
+		return "sqlite://" + rest
+	}
 	if scheme, rest, ok := strings.Cut(rawURL, "://"); ok {
 		if i := strings.LastIndexByte(rest, '@'); i >= 0 {
 			rawURL = scheme + "://" + rest[i+1:]
@@ -280,7 +303,7 @@ func validate(cfg Config) error {
 	case cfg.URL == "" && len(cfg.Drivers) > 0 && len(cfg.Connections) == 0:
 		errs = append(errs, errors.New("a driver is configured without a URL"))
 	case cfg.URL != "":
-		if _, err := pick(cfg.URL, cfg.Drivers); err != nil {
+		if err := checkURL(cfg.URL, cfg.Drivers); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -300,12 +323,25 @@ func validate(cfg Config) error {
 		case u == "":
 			errs = append(errs, fmt.Errorf("connection %s has no URL", name))
 		default:
-			if _, err := pick(u, cfg.Drivers); err != nil {
+			if err := checkURL(u, cfg.Drivers); err != nil {
 				errs = append(errs, fmt.Errorf("connection %s: %w", name, err))
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkURL picks the driver of rawURL and lets it check the URL, without
+// connecting. The driver error is dropped, since it can quote the URL.
+func checkURL(rawURL string, drivers []Driver) error {
+	drv, err := pick(rawURL, drivers)
+	if err != nil {
+		return err
+	}
+	if drv.Check != nil && drv.Check(rawURL) != nil {
+		return fmt.Errorf("invalid URL for driver %s", drv.Name)
+	}
+	return nil
 }
 
 func effectivePool(cfg Config, name string) Config {
@@ -338,13 +374,13 @@ func start(cfg Config) (*state, error) {
 	if err := validate(cfg); err != nil {
 		return nil, err
 	}
-	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now}
+	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now, memoryLock: make(chan struct{}, 1)}
 	st.app = st
 	if err := st.open(cfg, cfg.URL); err != nil {
 		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
-		n := &state{app: st, report: st.report, maxPage: st.maxPage, now: st.now}
+		n := &state{app: st, report: st.report, maxPage: st.maxPage, now: st.now, memoryLock: make(chan struct{}, 1)}
 		if err := n.open(effectivePool(cfg, name), cfg.Connections[name]); err != nil {
 			_ = st.close()
 			return nil, fmt.Errorf("connection %s: %w", name, err)
@@ -422,7 +458,7 @@ func pick(rawURL string, drivers []Driver) (*Driver, error) {
 		return nil, fmt.Errorf("no driver in Drivers accepts URL scheme %q", scheme)
 	case found.Connect == nil:
 		return nil, fmt.Errorf("driver %s has no Connect", found.Name)
-	case found.Dialect != Postgres:
+	case !found.Dialect.Known():
 		return nil, fmt.Errorf("driver %s: %w: dialect", found.Name, ErrUnsupported)
 	}
 	return found, nil
@@ -506,7 +542,20 @@ func init() {
 		return core.Now(ctx)
 	}
 	plan.Acquire = acquire
+	plan.DialectOf = func(ctx context.Context) Dialect {
+		if st, _, err := resolve(ctx); err == nil {
+			return st.driver.Dialect
+		}
+		return Postgres
+	}
 	plan.OpenPool = openPool
+	plan.MemoryLock = func(ctx context.Context) (chan struct{}, error) {
+		st, _, err := resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return st.memoryLock, nil
+	}
 	plan.BindTx = bindTx
 	plan.BindDB = bindDB
 	plan.Target = func(ctx context.Context) (string, error) {
@@ -568,12 +617,12 @@ func acquire(ctx context.Context) (plan.Session, error) {
 		return plan.Session{}, err
 	}
 	if f == nil {
-		return plan.Session{Ex: st.poolFor(ctx), Fail: st.fail, Release: noop}, nil
+		return plan.Session{Ex: st.poolFor(ctx), Dialect: st.driver.Dialect, Fail: st.fail, Release: noop}, nil
 	}
 	if err := f.enter(); err != nil {
 		return plan.Session{}, err
 	}
-	return plan.Session{Ex: f.root.tx, InTx: true, Fail: f.fail, Release: f.leave}, nil
+	return plan.Session{Ex: f.root.tx, InTx: true, Dialect: st.driver.Dialect, Fail: f.fail, Release: f.leave}, nil
 }
 
 // SQLSTATE classes the module acts on.
@@ -616,6 +665,17 @@ func (st *state) reportError(ctx context.Context, err error) {
 	slog.ErrorContext(ctx, "db: after-commit work failed", "error", err)
 }
 
+// DialectOf returns the dialect of the connection ctx selects, for code
+// whose SQL only one dialect runs, which must fail with ErrUnsupported
+// elsewhere.
+func DialectOf(ctx context.Context) (Dialect, error) {
+	st, _, err := resolve(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return st.driver.Dialect, nil
+}
+
 // Ping checks that the app's database answers, waiting at most 5 seconds when
 // ctx has no deadline. Use it for readiness checks.
 func Ping(ctx context.Context) error {
@@ -634,19 +694,32 @@ func Ping(ctx context.Context) error {
 	return nil
 }
 
-// deploy reports a PostgreSQL URL that turns TLS off or leaves it optional.
-// It names the setting, never the URL, which holds the password.
+// deploy reports a PostgreSQL URL that turns TLS off or leaves it optional,
+// and an in-memory SQLite database. It names the setting, never the URL,
+// which holds the password.
 func deploy(c Config) []string {
 	var out []string
-	if w := sslWarning("DATABASE_URL", c.URL); w != "" {
+	if w := urlWarning("DATABASE_URL", c.URL); w != "" {
 		out = append(out, w)
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Connections)) {
-		if w := sslWarning("DATABASE_"+strings.ToUpper(name)+"_URL", c.Connections[name]); w != "" {
+		if w := urlWarning("DATABASE_"+strings.ToUpper(name)+"_URL", c.Connections[name]); w != "" {
 			out = append(out, w)
 		}
 	}
 	return out
+}
+
+func urlWarning(variable, rawURL string) string {
+	if rest, ok := strings.CutPrefix(rawURL, "sqlite://"); ok {
+		// The driver decodes the path, so %3Amemory%3A is in memory too.
+		path, _, _ := strings.Cut(rest, "?")
+		if p, err := url.PathUnescape(path); err == nil && p == ":memory:" {
+			return variable + " is an in-memory SQLite database: its data is lost when the app stops"
+		}
+		return ""
+	}
+	return sslWarning(variable, rawURL)
 }
 
 func sslWarning(variable, rawURL string) string {

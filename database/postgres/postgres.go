@@ -12,6 +12,8 @@ package postgres
 import (
 	"database/sql/driver"
 	"errors"
+	"io/fs"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -26,7 +28,31 @@ var Driver = db.Driver{
 	Schemes:  []string{"postgres", "postgresql"},
 	Dialect:  db.Postgres,
 	Connect:  connect,
+	Check:    check,
 	SQLState: sqlState,
+}
+
+// check parses url as connect does. A TLS or service file the URL names
+// that cannot be read is no error here: it lives where the app connects, and
+// env:check can run elsewhere, such as in CI. The URL is parsed again with
+// the TLS files cleared (a repeated parameter overrides the first), so the
+// settings read after them are still checked.
+func check(url string) error {
+	_, err := pgx.ParseConfig(url)
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
+		sep := "?"
+		if strings.Contains(url, "?") {
+			sep = "&"
+		}
+		_, err = pgx.ParseConfig(url + sep + "sslrootcert=&sslcert=&sslkey=")
+		if _, ok := errors.AsType[*fs.PathError](err); ok {
+			return nil
+		}
+	}
+	if err != nil {
+		return errors.New("postgres: invalid URL")
+	}
+	return nil
 }
 
 func connect(url string) (driver.Connector, error) {

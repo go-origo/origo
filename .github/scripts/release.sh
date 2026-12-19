@@ -3,7 +3,7 @@
 # release.yml requires:
 #
 #   1. tag vX.Y.Z on main (CI there must have passed);
-#   2. PR making grpc, hash, cache, broker/redis, broker/postgres, database/postgres, database/migrate and cmd/origo require vX.Y.Z,
+#   2. PR making grpc, hash, cache, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making examples require the new versions, merged once its checks
@@ -35,7 +35,7 @@ cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
 # cache/redis and cache/database are not here: they require the cache release that this script tags, so
 # bump and tag them by hand afterwards (see release.yml). So are mail/ses and drive/s3, after mail and drive.
-nested=(grpc hash cache mail drive broker/redis broker/postgres database/postgres database/migrate cmd/origo)
+nested=(grpc hash cache mail drive broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 export GOWORK=off
 logs=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$logs"' EXIT
