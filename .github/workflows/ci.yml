@@ -62,6 +62,7 @@ jobs:
             cache/redis/go.sum
             cache/database/go.sum
             mail/go.sum
+            mail/ses/go.sum
             drive/go.sum
             drive/s3/go.sum
             broker/redis/go.sum
