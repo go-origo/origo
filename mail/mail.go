@@ -155,7 +155,8 @@ type Config struct {
 	// when set.
 	AlwaysTo Address
 	// Timeout caps each send when ctx has no shorter deadline (MAIL_TIMEOUT).
-	// 0 selects DefaultTimeout.
+	// Failover gives it to each mailer in turn, so that one that hangs does not
+	// use up the time of the next. 0 selects DefaultTimeout.
 	Timeout time.Duration
 	// MaxAttachmentBytes caps total attachment bytes per message
 	// (MAIL_MAX_ATTACHMENT_BYTES). 0 selects DefaultMaxAttachmentBytes.
@@ -466,7 +467,7 @@ func start(cfg Config) (*state, error) {
 				chain = append(chain, sub.transport)
 			}
 			entry := mailerEntry{
-				transport: &failoverTransport{names: slices.Clone(mc.Failover), chain: chain},
+				transport: &failoverTransport{names: slices.Clone(mc.Failover), chain: chain, timeout: timeout},
 				desc:      "failover(" + strings.Join(mc.Failover, ",") + ")",
 			}
 			st.mailers[name] = entry
@@ -497,7 +498,7 @@ func start(cfg Config) (*state, error) {
 			chain = append(chain, st.mailers[target].transport)
 		}
 		st.defaultMailer = mailerEntry{
-			transport: &failoverTransport{names: slices.Clone(def.Failover), chain: chain},
+			transport: &failoverTransport{names: slices.Clone(def.Failover), chain: chain, timeout: timeout},
 			desc:      "failover(" + strings.Join(def.Failover, ",") + ")",
 		}
 	} else {
@@ -699,13 +700,5 @@ func (p Pending) Send(ctx context.Context, m Mailable) error {
 		msg.Bcc = nil
 	}
 	sendCtx := context.WithValue(ctx, sendTimeKey{}, st.now(ctx))
-	var cancel context.CancelFunc
-	if st.timeout > 0 {
-		sendCtx, cancel = context.WithTimeout(sendCtx, st.timeout)
-		defer cancel()
-	}
-	if mt, ok := entry.transport.(MailableTransport); ok {
-		return mt.SendMailable(sendCtx, msg, m)
-	}
-	return entry.transport.Send(sendCtx, msg)
+	return deliver(sendCtx, entry.transport, st.timeout, msg, m)
 }

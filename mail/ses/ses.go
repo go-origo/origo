@@ -29,8 +29,9 @@
 // Message.Metadata entries become SES message tags (name and value), and each
 // of Message.Tags becomes a tag whose value is "true": both are limited to
 // ASCII letters, digits, "_" and "-", at most 256 bytes. Other tags fail before
-// any request with a *mail.Error of kind mail.ErrDelivery that matches
-// mail.ErrRejected, not mail.ErrInvalidMessage, so a failover mailer still
+// any request, like non-ASCII addresses, which SES does not support (write an
+// internationalized domain in Punycode), with a *mail.Error of kind
+// mail.ErrDelivery that matches mail.ErrRejected, not mail.ErrInvalidMessage, so a failover mailer still
 // tries its next mailer.
 //
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
@@ -309,6 +310,11 @@ func tags(msg mail.Message) ([]types.MessageTag, error) {
 func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	for _, a := range slices.Concat([]mail.Address{msg.From}, msg.To, msg.Cc, msg.Bcc, msg.ReplyTo) {
+		if strings.ContainsFunc(a.Email, func(r rune) bool { return r > 0x7f }) {
+			return unsupported("SES does not support non-ASCII addresses; write an internationalized domain in Punycode (xn--...)")
+		}
 	}
 	tg, err := tags(msg)
 	if err != nil {

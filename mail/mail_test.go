@@ -479,3 +479,33 @@ func TestFailoverStopsOnIdempotencyConflict(t *testing.T) {
 		t.Fatalf("err %v, send %v, secondary calls %d", err, sendErr, calls)
 	}
 }
+
+// hangingTransport accepts nothing until its ctx ends.
+type hangingTransport struct{}
+
+func (hangingTransport) Send(ctx context.Context, _ mail.Message) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// A mailer that hangs until MAIL_TIMEOUT leaves the next one its own timeout,
+// also through a nested failover.
+func TestFailoverTimeoutPerMailer(t *testing.T) {
+	backup := &mailtest.Fake{}
+	var sendErr error
+	if err := run(t, func(c *mail.Config) {
+		c.Timeout = 50 * time.Millisecond
+		c.Driver = mail.Failover
+		c.Failover = []string{"nested", "backup"}
+		c.Mailers = map[string]mail.MailerConfig{
+			"hangs":  {Transport: hangingTransport{}},
+			"nested": {Driver: mail.Failover, Failover: []string{"hangs", "hangs"}},
+			"backup": {Transport: backup},
+		}
+	}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) }); err != nil {
+		t.Fatal(err)
+	}
+	if sendErr != nil || len(backup.Messages()) != 1 {
+		t.Fatalf("error %v, %d backup messages", sendErr, len(backup.Messages()))
+	}
+}

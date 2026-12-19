@@ -327,6 +327,8 @@ var unsupportedMessages = []struct {
 	{"tag chars", func(m *mail.Message) { m.Tags = []string{"a b"} }},
 	{"metadata value", func(m *mail.Message) { m.Metadata = map[string]string{"k": "v.1"} }},
 	{"long tag", func(m *mail.Message) { m.Tags = []string{strings.Repeat("a", 257)} }},
+	{"non-ASCII local part", func(m *mail.Message) { m.Bcc = []mail.Address{mail.Addr("rené@example.com")} }},
+	{"non-ASCII domain", func(m *mail.Message) { m.To = []mail.Address{mail.Addr("a@exämple.com")} }},
 }
 
 func TestUnsupportedMessages(t *testing.T) {
