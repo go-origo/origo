@@ -3,6 +3,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -51,7 +52,8 @@ type Config struct {
 	// Mounts registers arbitrary http.Handlers on exact paths or subtree prefixes
 	// (for example "/assets/", "/debug/pprof/", or "/metrics") across all HTTP methods.
 	Mounts []Mount
-	// Middleware wraps the whole mux. Middleware[0] is the outermost.
+	// Middleware wraps the whole mux. Middleware[0] is the outermost. The request
+	// context gives it the app's modules and clock (core.Now), as an invocation's does.
 	Middleware []func(http.Handler) http.Handler
 	// CrossOrigin, when set, rejects cross-origin unsafe requests (CSRF) before any Middleware runs.
 	CrossOrigin *http.CrossOriginProtection
@@ -86,6 +88,7 @@ type Server struct {
 	mountExact        map[string]bool
 	mountSubtrees     []string
 	handler           http.Handler
+	appContext        func(context.Context) context.Context // adds the app, for core.AppValue
 	spec              []byte
 	specErr           error
 	specOnce          sync.Once

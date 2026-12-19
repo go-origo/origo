@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,6 +60,10 @@ type Module[C, T any] struct {
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
 	// when a later Start, Routes or Build fails during New.
 	Stop func(ctx context.Context, state T) error
+	// Middleware returns HTTP middleware the module needs on every request, such as
+	// origo/session's: it runs inside web.Config.Middleware, around the routes and
+	// the mounted handlers, on apps with an HTTP channel. It may be nil.
+	Middleware func(state T) func(http.Handler) http.Handler
 	// Deploy reports what the final configuration lacks for production, one
 	// message each, for deploy:check: such as a database URL without TLS. It
 	// runs without Start, and its messages must never quote a value. It may be nil.
@@ -73,8 +78,9 @@ type Module[C, T any] struct {
 // for the app running in ctx.
 type Registered[C, T any] struct{ m Module[C, T] }
 
-// From returns the module's state for the app whose invocation ctx belongs to. It
-// fails when ctx comes from outside an invocation, such as context.Background.
+// From returns the module's state for the app whose invocation, or HTTP request in
+// web.Config.Middleware, ctx belongs to. It fails for any other ctx, such as
+// context.Background.
 func (r *Registered[C, T]) From(ctx context.Context) (T, error) {
 	v, ok := core.AppValue(ctx, r)
 	if !ok {
@@ -121,6 +127,13 @@ func (r *Registered[C, T]) validate(cfg any) error {
 	return r.m.Validate(*cfg.(*C))
 }
 
+func (r *Registered[C, T]) middleware(state any) func(http.Handler) http.Handler {
+	if r.m.Middleware == nil {
+		return nil
+	}
+	return r.m.Middleware(state.(T))
+}
+
 func (r *Registered[C, T]) describe(state any) string {
 	if r.m.Describe == nil {
 		return ""
@@ -153,6 +166,7 @@ type module interface {
 	validate(cfg any) error
 	deploy(cfg any) []string
 	describe(state any) string
+	middleware(state any) func(http.Handler) http.Handler
 }
 
 var registry struct {
@@ -278,7 +292,8 @@ func unreadModuleVars(env *Env) error {
 // startModules starts every module with its final configuration. The values are
 // keyed by module, for Registered.From, plus the app's close function under
 // channel.CloseKey. When a Start fails, the modules that did start are stopped
-// again and their errors are joined after the start failures.
+// again and their errors are joined after the start failures. It appends the
+// modules' HTTP middleware to cfg.HTTP.
 func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
 	values := make(map[any]any, len(mods)+2)
@@ -292,6 +307,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		}
 	}()
 	var errs []error
+	var middleware []func(http.Handler) http.Handler
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
 		if err != nil {
@@ -303,10 +319,19 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
 		}
+		if cfg.HTTP != nil {
+			if mw := m.middleware(v); mw != nil {
+				middleware = append(middleware, mw)
+			}
+		}
 	}
 	done = true
 	if len(errs) > 0 {
 		return nil, nil, errors.Join(append(errs, c.unwind())...)
+	}
+	if len(middleware) > 0 {
+		// cfg.HTTP is the app's own copy, but its slice may be the caller's.
+		cfg.HTTP.Middleware = slices.Concat(cfg.HTTP.Middleware, middleware)
 	}
 	values[channel.CloseKey{}] = c.close
 	if cfg.Clock != nil {
