@@ -370,5 +370,7 @@ func AfterCommit(ctx context.Context, fn func(postctx context.Context) error) er
 
 // Outside returns ctx without its transaction: statements run on the pool and
 // events are delivered at once. Writes there commit independently, and need a
-// free connection of the pool besides the one the transaction holds.
+// free connection of the pool besides the one the transaction holds. On SQLite,
+// which has one writer at a time, a write there waits for the transaction of
+// ctx and fails with SQLSTATE 40001: use AfterCommit.
 func Outside(ctx context.Context) context.Context { return commit.With(ctx, nil) }

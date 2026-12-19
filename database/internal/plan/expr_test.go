@@ -130,7 +130,7 @@ func FuzzRaw(f *testing.F) {
 		if err := contained("(" + body + ")"); err != "" {
 			t.Fatalf("%s in %q", err, body)
 		}
-		if err := containedSQLite("(" + body + ")"); err != "" {
+		if err := containedSQLite("(" + body + ")"); err != "" && st.sqlite == nil {
 			t.Fatalf("SQLite: %s in %q", err, body)
 		}
 	})
@@ -210,6 +210,19 @@ func contained(s string) string {
 	return ""
 }
 
+// TestRawSQLiteOnly checks that only SQLite refuses what it alone reads as a
+// quoted identifier: these are valid PostgreSQL.
+func TestRawSQLiteOnly(t *testing.T) {
+	for _, sql := range []string{"ARRAY[[1,2],[3,4]] = m", "tags[idx[1]] = 1", "ARRAY['a]','b'] && tags", "a ` b", "a[1", "a]"} {
+		st, err := Table("t").Where(RawPredicate(Raw(sql, nil))).SelectStmt(All)
+		if err != nil {
+			t.Errorf("%q: %v", sql, err)
+		} else if !errors.Is(st.sqlite, ErrInvalidQuery) {
+			t.Errorf("%q on SQLite = %v, want ErrInvalidQuery", sql, st.sqlite)
+		}
+	}
+}
+
 // TestRawBracketParentheses checks that parentheses inside [...] balance
 // there: SQLite reads the brackets as an identifier and skips them, so a (
 // inside brackets matched by a ) outside would close the fragment's group
@@ -223,7 +236,7 @@ func TestRawBracketParentheses(t *testing.T) {
 		"a[(] = 1)",
 		"a[(1] + 2) = 3",
 	} {
-		if err := Raw(sql, nil).Err(); !errors.Is(err, ErrInvalidQuery) {
+		if err := Raw(sql, nil).e.sqlite; !errors.Is(err, ErrInvalidQuery) {
 			t.Errorf("Raw(%q) = %v, want ErrInvalidQuery", sql, err)
 		}
 	}
@@ -233,8 +246,8 @@ func TestRawBracketParentheses(t *testing.T) {
 		"(arr[(1 + (2))] = 1)",
 		"[a(b)c] = 1",
 	} {
-		if err := Raw(sql, nil).Err(); err != nil {
-			t.Errorf("Raw(%q) = %v", sql, err)
+		if e := Raw(sql, nil); e.Err() != nil || e.e.sqlite != nil {
+			t.Errorf("Raw(%q) = %v, on SQLite %v", sql, e.Err(), e.e.sqlite)
 		}
 	}
 }

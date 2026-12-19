@@ -63,6 +63,10 @@ func acquire(ctx context.Context, st Stmt) (Session, error) {
 		s.Release()
 		return Session{}, Fail(ErrInvalidQuery, "lock", "", "a locking read needs db.Transaction")
 	}
+	if s.Dialect == SQLite && st.sqlite != nil {
+		s.Release()
+		return Session{}, st.sqlite
+	}
 	// The compiler checks PostgreSQL's limit; the session knows the dialect.
 	if limit := s.Dialect.MaxParams(); len(st.Args) > limit {
 		s.Release()

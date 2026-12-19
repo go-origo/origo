@@ -113,11 +113,12 @@ type Expr = plan.Expr
 // the rest of the statement. Never build sql from input: a fragment is
 // trusted text. It is rejected, at the first terminal, when it contains ;,
 // a comment, $, a backslash in a string literal, unbalanced parentheses or
-// quotes, a backtick, nested or unbalanced brackets, a quoted ] or
-// unbalanced parentheses inside brackets (SQLite quotes identifiers with
-// both), invalid UTF-8, or a ?
-// touching a letter, digit or _ (where $n would merge with it), so it cannot
-// reach outside its place in the statement on PostgreSQL or SQLite:
+// quotes, invalid UTF-8, or a ? touching a letter, digit or _ (where $n would
+// merge with it), so it cannot reach outside its place in the statement.
+// SQLite also quotes identifiers with backticks and [...], so a statement
+// there fails before it runs, though ToSQL accepts it, when a fragment has a
+// backtick, nested or unbalanced brackets, or a quoted ] or unbalanced
+// parentheses inside brackets:
 //
 //	db.Raw("CASE WHEN votes > ? THEN 'hot' ELSE 'cold' END", 100)
 //

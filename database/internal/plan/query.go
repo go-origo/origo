@@ -583,6 +583,7 @@ type Stmt struct {
 	Args   []any
 	NeedTx bool // a locking read, which needs a transaction
 	edits  []edit
+	sqlite error // why SQLite must not run it, or nil
 }
 
 // SelectMode picks the row limit a terminal applies.
@@ -608,6 +609,7 @@ type writer struct {
 	shadow, alias string
 	rels          int
 	edits         []edit
+	sqlite        error // the first raw fragment refused on SQLite
 }
 
 func (w *writer) str(s string) { w.b.WriteString(s) }
@@ -851,7 +853,7 @@ func (w *writer) stmt(needTx bool) (Stmt, error) {
 	if len(w.args) > maxParams {
 		return Stmt{}, Fail(ErrInvalidQuery, "", "", "more than 65535 bind parameters")
 	}
-	return Stmt{SQL: w.b.String(), Args: w.args, NeedTx: needTx, edits: w.edits}, nil
+	return Stmt{SQL: w.b.String(), Args: w.args, NeedTx: needTx, edits: w.edits, sqlite: w.sqlite}, nil
 }
 
 func (w *writer) projExpr(p proj) {

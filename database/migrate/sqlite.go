@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -71,6 +72,11 @@ func (l *sqliteLocker) Lock(ctx context.Context, pool *sql.DB) error {
 // hold attaches the lock file to conn and takes its write lock, retrying
 // until ctx ends.
 func hold(ctx context.Context, conn *sql.Conn, path string) error {
+	// Private, as the driver creates the database: SQLite would make it 0644.
+	// Any error is left to SQLite's own open.
+	if f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600); err == nil { //nolint:gosec // G304: path is next to the database file DATABASE_URL names
+		_ = f.Close()
+	}
 	if _, err := conn.ExecContext(ctx, "ATTACH DATABASE $1 AS origo_migrate_lock", path); err != nil {
 		return plan.Wrap(nil, "cannot open the migration lock file", "", err)
 	}
@@ -88,6 +94,9 @@ func hold(ctx context.Context, conn *sql.Conn, path string) error {
 			}
 			_, _ = conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
+		if ctx.Err() == nil && !busy(err) {
+			return plan.Wrap(nil, "cannot lock the migration lock file; check that this user can write it", "", err)
+		}
 		t := time.NewTimer(50 * time.Millisecond)
 		select {
 		case <-ctx.Done():
@@ -96,6 +105,17 @@ func hold(ctx context.Context, conn *sql.Conn, path string) error {
 		case <-t.C:
 		}
 	}
+}
+
+// busy reports whether err is SQLITE_BUSY, that is another runner holds the
+// lock, from the result code of the driver, which this module does not import.
+func busy(err error) bool {
+	const sqliteBusy = 5
+	e, ok := errors.AsType[interface {
+		error
+		Code() int
+	}](err)
+	return ok && e.Code()&0xff == sqliteBusy
 }
 
 func (l *sqliteLocker) Unlock(ctx context.Context, _ *sql.DB) error {
@@ -118,7 +138,8 @@ func (l *sqliteLocker) Unlock(ctx context.Context, _ *sql.DB) error {
 }
 
 // dropSQLite drops every table and view of the database, for Fresh, with
-// foreign keys off on its own connection so the order does not matter.
+// foreign keys off on its own connection so the order does not matter, in one
+// transaction: a failure keeps them all.
 func dropSQLite(ctx context.Context) error {
 	pool, err := plan.OpenPool(ctx, 1)
 	if err != nil {
@@ -146,14 +167,17 @@ func dropSQLite(ctx context.Context) error {
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return plan.Wrap(nil, "cannot list the tables", "", err)
 	}
-	// The connection, and its foreign_keys setting, ends with the pool.
-	stmts := []string{"PRAGMA foreign_keys = OFF"}
+	// The connection, its foreign_keys setting and a transaction left open
+	// by a failure end with the pool.
+	// The PRAGMA has no effect inside a transaction.
+	stmts := []string{"PRAGMA foreign_keys = OFF", "BEGIN IMMEDIATE"}
 	// Views first (type DESC), then tables; names come from the catalog
 	// and are quoted whatever they hold. Dropping a table also drops its
 	// AUTOINCREMENT counter.
 	for _, o := range objects {
 		stmts = append(stmts, "DROP "+strings.ToUpper(o.kind)+` IF EXISTS "`+strings.ReplaceAll(o.name, `"`, `""`)+`"`)
 	}
+	stmts = append(stmts, "COMMIT")
 	for _, s := range stmts {
 		if _, err := conn.ExecContext(ctx, s); err != nil {
 			return plan.Wrap(nil, "cannot drop the tables", "", err)

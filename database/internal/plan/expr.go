@@ -18,6 +18,8 @@ type expr struct {
 	parts []string
 	args  []any
 	err   error
+	// sqlite is why the fragment is refused on SQLite only, or nil.
+	sqlite error
 }
 
 // Raw parses sql, a developer-written fragment, and binds args to its ?
@@ -25,9 +27,13 @@ type expr struct {
 // inside the statement it joins, so it fails closed on what could reach
 // outside it: statement separators, comments, unbalanced parentheses or
 // quotes, $ (positional placeholders and dollar quoting), backslashes in
-// string literals, backticks, brackets that do not close at a ] outside
-// quotes or hold unbalanced parentheses (SQLite quotes identifiers with both),
-// and a ? touching a letter, digit or _, where the number would merge with it.
+// string literals, and a ? touching a letter, digit or _, where the number
+// would merge with it.
+//
+// SQLite also quotes identifiers with backticks and [...]. There, and only
+// there, a statement fails before it runs when the fragment has a backtick, or
+// brackets that nest, do not close at a ] outside quotes or hold unbalanced
+// parentheses: PostgreSQL reads them as an operator, subscripts and arrays.
 func Raw(sql string, args []any) Expr {
 	e := &expr{}
 	if err := e.parse(sql); err != nil {
@@ -64,10 +70,15 @@ func (e *expr) parse(sql string) error {
 	var b strings.Builder
 	depth := 0
 	// SQLite reads [...] as a quoted identifier, PostgreSQL as a subscript
-	// or array: a bracket must close in the fragment, at a ] outside quotes,
-	// so that both see the same span. Parentheses inside it count on
-	// PostgreSQL only, so they must balance inside it: SQLite, which skips
-	// them, then sees the same groups outside brackets.
+	// or array: for SQLite, a bracket must close in the fragment, at a ]
+	// outside quotes, so that both see the same span. Parentheses inside it
+	// count on PostgreSQL only, so they must balance inside it: SQLite, which
+	// skips them, then sees the same groups outside brackets.
+	notSQLite := func(detail string) {
+		if e.sqlite == nil {
+			e.sqlite = rawErr(detail + " on SQLite")
+		}
+	}
 	bracket := false
 	bracketDepth := 0
 	for i := 0; i < len(sql); i++ {
@@ -75,19 +86,18 @@ func (e *expr) parse(sql string) error {
 		switch c {
 		case '[':
 			if bracket {
-				return rawErr("nested brackets")
+				notSQLite("nested brackets")
 			}
 			bracket, bracketDepth = true, depth
 		case ']':
 			if !bracket {
-				return rawErr("unbalanced brackets")
-			}
-			if depth != bracketDepth {
-				return rawErr("parentheses inside brackets must close inside them")
+				notSQLite("unbalanced brackets")
+			} else if depth != bracketDepth {
+				notSQLite("parentheses inside brackets must close inside them")
 			}
 			bracket = false
 		case '`':
-			return rawErr("backticks are not allowed; quote identifiers with \"")
+			notSQLite("backticks are not allowed")
 		case '\'', '"':
 			end := strings.IndexByte(sql[i+1:], c)
 			if end < 0 {
@@ -95,7 +105,7 @@ func (e *expr) parse(sql string) error {
 			}
 			lit := sql[i : i+end+2]
 			if bracket && strings.IndexByte(lit, ']') >= 0 {
-				return rawErr("a quoted ] inside brackets")
+				notSQLite("a quoted ] inside brackets")
 			}
 			if c == '\'' && strings.IndexByte(lit, '\\') >= 0 {
 				return rawErr(`backslash in a string literal; pass the value as an argument`)
@@ -121,7 +131,7 @@ func (e *expr) parse(sql string) error {
 			depth++
 		case ')':
 			if bracket && depth == bracketDepth {
-				return rawErr("parentheses inside brackets must close inside them")
+				notSQLite("parentheses inside brackets must close inside them")
 			}
 			depth--
 			if depth < 0 {
@@ -144,7 +154,7 @@ func (e *expr) parse(sql string) error {
 		return rawErr("unbalanced parentheses")
 	}
 	if bracket {
-		return rawErr("unbalanced brackets")
+		notSQLite("unbalanced brackets")
 	}
 	e.parts = append(e.parts, b.String())
 	return nil
@@ -166,6 +176,9 @@ func (e Expr) Err() error {
 
 // rawExpr writes e, numbering its placeholders with the statement's counter.
 func (w *writer) rawExpr(e *expr) {
+	if w.sqlite == nil {
+		w.sqlite = e.sqlite
+	}
 	for i, p := range e.parts {
 		w.str(p)
 		if i < len(e.args) {

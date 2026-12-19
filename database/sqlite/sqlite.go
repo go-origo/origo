@@ -18,6 +18,13 @@
 // the pool is closed and unreachable: tests get a fresh, isolated database per
 // app. deploy:check warns about an in-memory database.
 //
+// Only WAL, the default of a file database, lets a write run beside an open
+// read. In memory, and with another journal_mode, a write waits for every open
+// read: one made on the pool while a Cursor, or a stream fed by it, is open
+// waits busy_timeout and fails with 40001. Read the rows first (Get, or Chunk,
+// which closes each page before yielding it), or use a WAL file, also in a
+// test: "sqlite://" + t.TempDir() + "/app.db".
+//
 // Every connection sets foreign_keys=ON, busy_timeout=5000 (milliseconds),
 // case_sensitive_like=ON (LIKE matches case as on PostgreSQL), and turns off
 // double-quoted string literals, so a misspelled "column" fails instead of
@@ -35,7 +42,9 @@
 // transaction is what makes ForUpdate, ForShare and SkipLocked, which the
 // module omits on SQLite, keep their guarantee. A BEGIN that cannot take the
 // lock within busy_timeout fails as a retryable conflict (SQLSTATE 40001),
-// which db.Attempts retries. SQLite allows one writer at a time.
+// which db.Attempts retries. SQLite allows one writer at a time, so a write on
+// db.Outside(ctx) inside a transaction waits for that same transaction, and
+// always fails with 40001 after busy_timeout: use db.AfterCommit instead.
 //
 // The URL takes these parameters, each at most once; any other fails:
 //
@@ -285,7 +294,10 @@ func sqlState(err error) string {
 	switch code := e.Code(); {
 	case code == sqlite3.SQLITE_CONSTRAINT_UNIQUE, code == sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY:
 		return "23505"
-	case code == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY:
+	case code == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY,
+		// How SQLite reports ON DELETE or UPDATE RESTRICT; RAISE in a
+		// trigger of the app has the same code and its own message.
+		code == sqlite3.SQLITE_CONSTRAINT_TRIGGER && strings.Contains(e.Error(), "FOREIGN KEY constraint failed"):
 		return "23503"
 	case code == sqlite3.SQLITE_CONSTRAINT_NOTNULL:
 		return "23502"

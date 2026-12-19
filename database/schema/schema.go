@@ -29,6 +29,26 @@
 // reused, and timestamps are text in UTC (DefaultNow writes the same layout
 // as the driver). SQLite itself refuses what it cannot alter, such as adding
 // a UNIQUE column or one with a DefaultNow default to an existing table.
+//
+// Such a change rebuilds the table: create the new one, copy the rows, drop
+// the old one and rename the new one. On SQLite, dropping a table first deletes
+// its rows, which fires ON DELETE CASCADE in the tables that reference it, so
+// Drop refuses a referenced table, as PostgreSQL does. Rebuild the referencing
+// tables in the same migration, and drop them first:
+//
+//	schema.Create(ctx, "posts_new", newPosts)
+//	db.Exec(ctx, `INSERT INTO posts_new (id, title) SELECT id, title FROM posts`)
+//	schema.Create(ctx, "comments_new", func(t *schema.Blueprint) {
+//		t.ID()
+//		t.ForeignID("post_id").References("posts_new", "id").CascadeOnDelete()
+//	})
+//	db.Exec(ctx, `INSERT INTO comments_new (id, post_id) SELECT id, post_id FROM comments`)
+//	schema.Drop(ctx, "comments")
+//	schema.Drop(ctx, "posts")
+//	schema.Rename(ctx, "posts_new", "posts") // comments_new follows the name
+//	schema.Rename(ctx, "comments_new", "comments")
+//
+// A raw DROP TABLE through db.Exec has no such check.
 package schema
 
 import (
@@ -724,12 +744,33 @@ func one(ctx context.Context, verb, table, tail string) error {
 	return err
 }
 
-// Drop drops table.
-func Drop(ctx context.Context, table string) error { return one(ctx, "DROP TABLE ", table, "") }
+// Drop drops table. It fails when another table references it: PostgreSQL
+// refuses that itself, while SQLite would delete or orphan the rows there.
+func Drop(ctx context.Context, table string) error { return drop(ctx, "DROP TABLE ", table) }
 
-// DropIfExists drops table when it exists.
+// DropIfExists drops table when it exists, as Drop does.
 func DropIfExists(ctx context.Context, table string) error {
-	return one(ctx, "DROP TABLE IF EXISTS ", table, "")
+	return drop(ctx, "DROP TABLE IF EXISTS ", table)
+}
+
+func drop(ctx context.Context, verb, table string) error {
+	if plan.DialectOf(ctx) != db.SQLite || !validTable(table) {
+		return one(ctx, verb, table, "")
+	}
+	// One transaction, which holds the write lock: no table can start to
+	// reference this one between the check and the drop.
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		name := table[strings.LastIndexByte(table, '.')+1:]
+		var refs []string
+		if err := db.Select(ctx, &refs, `SELECT DISTINCT m.name FROM sqlite_schema AS m, pragma_foreign_key_list(m.name) AS f
+			WHERE m.type = 'table' AND lower(f."table") = lower($1) AND lower(m.name) <> lower($1) ORDER BY m.name`, name); err != nil {
+			return err
+		}
+		if len(refs) > 0 {
+			return &db.Error{Kind: db.ErrUnsupported, Clause: "schema", Name: table, Detail: "referenced by " + strings.Join(refs, ", ") + ", whose rows SQLite would delete or orphan; drop the referencing tables first (package schema shows a table rebuild)"}
+		}
+		return one(ctx, verb, table, "")
+	})
 }
 
 // Rename renames table to name, an unqualified table name.
