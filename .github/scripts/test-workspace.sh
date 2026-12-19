@@ -16,21 +16,22 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_REDIS_URL:-}" ]; then
 	exit 1
 fi
 
-GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/cache/database" "$PWD/mail" "$PWD/mail/ses" "$PWD/drive" "$PWD/drive/s3" "$PWD/broker/redis" "$PWD/broker/postgres" "$PWD/examples" \
+GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/cache/database" "$PWD/mail" "$PWD/mail/ses" "$PWD/drive" "$PWD/drive/s3" "$PWD/session" "$PWD/session/database" "$PWD/session/redis" "$PWD/broker/redis" "$PWD/broker/postgres" "$PWD/examples" \
 	"$PWD/database/postgres" "$PWD/database/sqlite" "$PWD/database/migrate" "$PWD/database/internal/pgparse" "$PWD/database/internal/sqlitetest" "$PWD/cmd/origo"
 # database/postgres, database/sqlite and database/migrate build only here until
 # a root release ships the database packages they import; so does
-# cache/database, whose root requirement predates db.DialectOf. database/internal/pgparse
+# cache/database, whose root requirement predates db.DialectOf, and session, which
+# needs origo.Module.Middleware, with session/database and session/redis. database/internal/pgparse
 # (the cgo differential test of db.Raw against libpg_query) and
-# database/internal/sqlitetest (database/migrate and cache/database on SQLite)
+# database/internal/sqlitetest (database/migrate, cache/database and session/database on SQLite)
 # are never released and always build here. The PostgreSQL integration tests
 # need ORIGO_TEST_POSTGRES_DSN and skip without it, outside CI; the SQLite ones
 # need no server and always run. cmd/origo
 # (fsnotify) builds only here too, until a root release ships the internal
 # packages it imports.
 export GOWORK="$workspace/go.work"
-workspace_modules=(database/postgres database/sqlite database/migrate database/internal/pgparse database/internal/sqlitetest cmd/origo cache/redis cache/database mail/ses drive/s3 broker/redis broker/postgres)
-go vet ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/... ./cache/redis/... ./cache/database/... ./mail/ses/... ./drive/s3/... ./broker/redis/... ./broker/postgres/...
+workspace_modules=(database/postgres database/sqlite database/migrate database/internal/pgparse database/internal/sqlitetest cmd/origo cache/redis cache/database mail/ses drive/s3 session session/database session/redis broker/redis broker/postgres)
+go vet ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/... ./cache/redis/... ./cache/database/... ./mail/ses/... ./drive/s3/... ./session/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/...
 GOOS=windows go vet ./cmd/origo/...
 
 # These modules have third-party dependencies, as grpc and hash do: lint them and check them for vulnerabilities here too. CI
@@ -57,7 +58,7 @@ for module in "${workspace_modules[@]}"; do
 	fi
 done
 
-go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./cache/database/... ./mail/... ./mail/ses/... ./drive/... ./drive/s3/... ./broker/redis/... ./broker/postgres/... ./examples/... ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/...
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./cache/database/... ./mail/... ./mail/ses/... ./drive/... ./drive/s3/... ./session/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/... ./examples/... ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/...
 
 # examples/blogapp reads DATABASE_URL like any app; give it the test DSN
 # here only, since an empty DATABASE_URL fails startup closed.

@@ -4,15 +4,16 @@ name: Release
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
-#   2. In grpc/, hash/, cache/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
+#   2. In grpc/, hash/, cache/, session/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
-#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
+#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, session/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit. cache/redis and cache/database also require cache, so they come after, by hand:
 #      go get both at vX.Y.Z, merge, tag cache/redis/vX.Y.Z and cache/database/vX.Y.Z. mail/ses requires mail
 #      and drive/s3 requires drive the same way: go get the published mail/drive, merge, then tag
-#      mail/ses/vX.Y.Z and drive/s3/vX.Y.Z. The verify job below rejects a nested tag whose go.mod
+#      mail/ses/vX.Y.Z and drive/s3/vX.Y.Z. So do session/database and session/redis, which require session: their
+#      go.mod gets it for the first time then. The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.
 
@@ -29,6 +30,9 @@ on:
       - "mail/ses/v*"
       - "drive/v*"
       - "drive/s3/v*"
+      - "session/v*"
+      - "session/database/v*"
+      - "session/redis/v*"
       - "broker/redis/v*"
       - "broker/postgres/v*"
       - "database/postgres/v*"
@@ -59,7 +63,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-      # Disposable server for the cache/redis tests, which read only
+      # Disposable server for the cache/redis and session/redis tests, which read only
       # ORIGO_TEST_REDIS_URL.
       redis:
         image: redis:7-alpine
@@ -104,7 +108,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | session/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
