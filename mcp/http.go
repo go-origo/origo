@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"container/list"
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -24,7 +25,9 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPost:
-		s.post(w, r)
+		// A standalone MCP handler can also be mounted inside another HTTP app.
+		ctx := context.WithValue(r.Context(), channel.BrowserSessionKey{}, struct{}{})
+		s.post(w, r.WithContext(ctx))
 	case http.MethodDelete:
 		s.closeSession(w, r)
 	default:

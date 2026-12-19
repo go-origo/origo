@@ -30,6 +30,19 @@ func (s *Server) track(next http.Handler) http.Handler {
 	})
 }
 
+// inApp gives the requests of h the app's modules and clock. Serve already put
+// them in its base context; this covers Handler, mounted on another server.
+func (s *Server) inApp(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ctx := s.appContext(r.Context()); ctx != r.Context() {
+			outer := r
+			r = r.WithContext(ctx)
+			defer func() { outer.Pattern = r.Pattern }() // the router sets it, for the caller to log
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) inFlightCount() int64 {
 	var total int64
 	for i := range s.inFlight {
@@ -60,7 +73,7 @@ func (s *Server) Serve(_ channel.Key, ctx context.Context) error {
 		}
 		_, _ = io.WriteString(out, s.startupBanner(boundAddr, term.ColorEnabled(out)))
 	}
-	reqCtx, cancelReqs := context.WithCancel(context.WithoutCancel(ctx)) // keeps ctx values, such as a logger
+	reqCtx, cancelReqs := context.WithCancel(s.appContext(context.WithoutCancel(ctx))) // keeps ctx values, such as a logger
 	defer cancelReqs()
 	srv := s.httpServer(reqCtx)
 	failed := make(chan error, 1)

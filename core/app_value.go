@@ -1,17 +1,60 @@
 package core
 
-import "context"
+import (
+	"context"
+
+	"github.com/go-origo/origo/internal/channel"
+)
+
+// appCtxKey holds the *shared of the app whose HTTP server handles a request.
+type appCtxKey struct{}
+
+// requestContext starts a new HTTP request without inheriting the caller's
+// invocation, response headers, or clock. Keep cancellation and user values.
+type requestContext struct{ context.Context }
+
+func (c requestContext) Value(key any) any {
+	switch key.(type) {
+	case runCtxKey, currentKey, givenKey, responseHeaderSinkKey, responseHeaderKey,
+		channel.ClockKey, channel.BrowserSessionKey, channel.MCPMatchKey:
+		return nil
+	}
+	return c.Context.Value(key)
+}
+
+// AppContext returns ctx carrying the app, so that AppValue and Now work in code
+// the web channel runs around commands: middleware and mounted handlers. It
+// returns ctx itself when ctx already carries the app.
+func (b *Built) AppContext(_ channel.Key, ctx context.Context) context.Context {
+	s, _ := ctx.Value(appCtxKey{}).(*shared)
+	if rc, _ := ctx.Value(runCtxKey{}).(*runCtx); rc != nil || s != nil && s != b.s {
+		ctx = requestContext{ctx}
+	}
+	if s == b.s {
+		return ctx
+	}
+	return context.WithValue(ctx, appCtxKey{}, b.s)
+}
 
 // AppValue returns the value the app stored under key, when ctx belongs to an
-// invocation of that app: a command, its middleware, or a nested Call. origo
-// stores the state of its modules there, so a module such as origo/hash reads it
-// from ctx instead of a global. Outside an invocation it reports false.
+// invocation of that app (a command, its middleware, or a nested Call) or to a
+// request its HTTP server handles, as in web.Config.Middleware. origo stores the
+// state of its modules there, so a module such as origo/hash reads it from ctx
+// instead of a global. Elsewhere it reports false.
 func AppValue(ctx context.Context, key any) (any, bool) {
 	if ctx == nil {
 		return nil, false
 	}
 	rc, _ := ctx.Value(runCtxKey{}).(*runCtx)
-	if rc == nil || rc.running == nil || rc.running.Command == nil {
+	if rc == nil {
+		s, _ := ctx.Value(appCtxKey{}).(*shared)
+		if s == nil {
+			return nil, false
+		}
+		v, ok := s.values[key]
+		return v, ok
+	}
+	if rc.running == nil || rc.running.Command == nil {
 		return nil, false
 	}
 	v, ok := rc.running.Command.s.values[key]

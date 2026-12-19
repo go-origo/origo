@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -64,6 +65,13 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return errors.New("web: this Server is already attached to an app; call web.New for each app")
 	}
 	s.mux = http.NewServeMux()
+	s.appContext = func(ctx context.Context) context.Context {
+		ctx = b.AppContext(channel.Key{}, ctx)
+		if s.mcpPattern != "" {
+			ctx = context.WithValue(ctx, channel.MCPMatchKey{}, s.matchesMCP)
+		}
+		return ctx
+	}
 	s.paramMountOverlap = [7]bool{}
 	s.mountExact = nil
 	s.mountSubtrees = nil
@@ -168,6 +176,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		if mw != nil {
 			h = mw(h)
 		}
+	}
+	if len(s.cfg.Middleware) > 0 {
+		h = s.inApp(h)
 	}
 	if s.cfg.CrossOrigin != nil {
 		h = s.cfg.CrossOrigin.Handler(h)
