@@ -227,6 +227,8 @@ type state struct {
 	now     func() time.Time
 	report  func(context.Context, error)
 	closed  atomic.Bool
+	// memoryLock is the migration lock of an in-memory database.
+	memoryLock chan struct{}
 	// target names the database without credentials or options.
 	target string
 }
@@ -372,13 +374,13 @@ func start(cfg Config) (*state, error) {
 	if err := validate(cfg); err != nil {
 		return nil, err
 	}
-	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now}
+	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now, memoryLock: make(chan struct{}, 1)}
 	st.app = st
 	if err := st.open(cfg, cfg.URL); err != nil {
 		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
-		n := &state{app: st, report: st.report, maxPage: st.maxPage, now: st.now}
+		n := &state{app: st, report: st.report, maxPage: st.maxPage, now: st.now, memoryLock: make(chan struct{}, 1)}
 		if err := n.open(effectivePool(cfg, name), cfg.Connections[name]); err != nil {
 			_ = st.close()
 			return nil, fmt.Errorf("connection %s: %w", name, err)
@@ -547,6 +549,13 @@ func init() {
 		return Postgres
 	}
 	plan.OpenPool = openPool
+	plan.MemoryLock = func(ctx context.Context) (chan struct{}, error) {
+		st, _, err := resolve(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return st.memoryLock, nil
+	}
 	plan.BindTx = bindTx
 	plan.BindDB = bindDB
 	plan.Target = func(ctx context.Context) (string, error) {

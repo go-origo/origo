@@ -3,6 +3,7 @@ package sqlitetest
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -211,6 +212,73 @@ func TestRawBracketsFailBeforeRunning(t *testing.T) {
 		for _, err := range []error{q.Get(ctx, &rows), derr} {
 			if !errors.Is(err, db.ErrInvalidQuery) || !strings.Contains(err.Error(), "on SQLite") {
 				t.Errorf("on SQLite = %v", err)
+			}
+		}
+		return nil
+	}))
+}
+
+// Apps on separate in-memory databases migrate at the same time, while two
+// runs on one database do not.
+func TestMemoryLockPerDatabase(t *testing.T) {
+	held, release := make(chan struct{}), make(chan struct{})
+	first := newApp(t, sqlite.Memory, migrate.Options{})
+	second := newApp(t, sqlite.Memory, migrate.Options{})
+	// Outside a transaction, so that only the migration lock is held.
+	hold := migrate.Migration{Name: "2026_01_02_000000_hold", NoTransaction: true, Run: func(context.Context) error {
+		close(held)
+		<-release
+		return nil
+	}}
+	up := func(ms ...migrate.Migration) func(context.Context) error {
+		return func(ctx context.Context) error {
+			_, err := migrate.Up(ctx, migrate.Options{LockTimeout: 200 * time.Millisecond, Migrations: ms})
+			return err
+		}
+	}
+	must(t, first.run(t, up(createPosts)))
+	done := make(chan error, 1)
+	same := make(chan error, 1)
+	go func() {
+		done <- first.run(t, func(ctx context.Context) error {
+			running := make(chan error, 1)
+			go func() { running <- up(createPosts, hold)(ctx) }()
+			<-held
+			same <- up(createPosts, hold)(ctx)
+			return <-running
+		})
+	}()
+	if err := <-same; !errors.Is(err, migrate.ErrRefused) {
+		t.Errorf("a second run on the same database = %v, want ErrRefused", err)
+	}
+	other := second.run(t, up(createPosts))
+	close(release)
+	must(t, other, <-done)
+}
+
+// Numeric columns refuse what PostgreSQL's types would.
+func TestNumericColumns(t *testing.T) {
+	a := newApp(t, sqlite.Memory, migrate.Options{})
+	must(t, a.run(t, func(ctx context.Context) error {
+		must(t, schema.Create(ctx, "n", func(b *schema.Blueprint) {
+			b.ID()
+			b.Integer("i").Nullable()
+			b.BigInteger("b").Nullable()
+			b.Float("f").Nullable()
+		}))
+		for _, c := range []struct {
+			column string
+			value  any
+			ok     bool
+		}{
+			{"i", 1<<31 - 1, true}, {"i", -1 << 31, true}, {"i", nil, true}, {"i", "5", true},
+			{"i", int64(1) << 31, false}, {"i", "abc", false}, {"i", 1.5, false},
+			{"b", int64(math.MaxInt64), true}, {"b", nil, true}, {"b", "abc", false}, {"b", 1.5, false},
+			{"f", 1.5, true}, {"f", 2, true}, {"f", nil, true}, {"f", "abc", false},
+		} {
+			err := db.Table("n").Insert(ctx, db.Values{c.column: c.value})
+			if e, _ := errors.AsType[*db.Error](err); (err == nil) != c.ok || err != nil && e.SQLState != "23514" {
+				t.Errorf("%s = %v (%T): %v", c.column, c.value, c.value, err)
 			}
 		}
 		return nil

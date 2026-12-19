@@ -12,21 +12,18 @@ import (
 	"github.com/go-origo/origo/database/internal/plan"
 )
 
-// memoryLock is the migration lock of in-memory SQLite databases, which
-// only this process can open.
-var memoryLock = make(chan struct{}, 1)
-
 // sqliteLocker is the migration lock on SQLite, which has no session
 // locks. A dedicated connection attaches a lock file next to the database
 // and holds a write transaction on it, never on the database: migrations
 // run meanwhile, and a runner that dies releases the file lock with its
-// process.
+// process. An in-memory database, private to one connection of an app, has a
+// lock of that connection.
 type sqliteLocker struct {
 	app     context.Context // of the app, for its pool
 	timeout time.Duration
 	pool    *sql.DB
 	conn    *sql.Conn
-	memory  bool
+	memory  chan struct{} // held
 }
 
 var errLocked = fmt.Errorf("%w: another runner holds the migration lock", ErrRefused)
@@ -39,9 +36,13 @@ func (l *sqliteLocker) Lock(ctx context.Context, pool *sql.DB) error {
 	ctx, cancel := context.WithTimeout(ctx, l.timeout)
 	defer cancel()
 	if file == "" {
+		held, err := plan.MemoryLock(l.app) //nolint:contextcheck // only looks up the lock of the app's connection
+		if err != nil {
+			return err
+		}
 		select {
-		case memoryLock <- struct{}{}:
-			l.memory = true
+		case held <- struct{}{}:
+			l.memory = held
 			return nil
 		case <-ctx.Done():
 			return errLocked
@@ -119,9 +120,9 @@ func busy(err error) bool {
 }
 
 func (l *sqliteLocker) Unlock(ctx context.Context, _ *sql.DB) error {
-	if l.memory {
-		l.memory = false
-		<-memoryLock
+	if l.memory != nil {
+		<-l.memory
+		l.memory = nil
 		return nil
 	}
 	if l.conn == nil {

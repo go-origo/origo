@@ -116,7 +116,7 @@ func TestSQLiteSQL(t *testing.T) {
 			t.Index("user_id", "seen_at")
 		}, []string{
 			`CREATE TABLE "posts" ("id" integer PRIMARY KEY AUTOINCREMENT, ` +
-				`"user_id" bigint NOT NULL REFERENCES "users" ("id") ON DELETE CASCADE, ` +
+				`"user_id" bigint NOT NULL CHECK (typeof("user_id") IN ('integer', 'null')) REFERENCES "users" ("id") ON DELETE CASCADE, ` +
 				`"title" varchar(120) NOT NULL CHECK (length("title") <= 120) UNIQUE, ` +
 				`"published" boolean NOT NULL DEFAULT FALSE CHECK ("published" IN (0, 1)), ` +
 				`"meta" text CHECK (json_valid("meta")), ` +

@@ -50,6 +50,9 @@ var (
 	// AfterCommit and event dispatch fail there, and end invalidates the
 	// context.
 	BindDB func(ctx context.Context, pool *sql.DB) (dbctx context.Context, end func(), err error)
+	// MemoryLock is the migration lock, taken by sending, of the connection
+	// of ctx, for an in-memory database, which only its own pools can open.
+	MemoryLock func(ctx context.Context) (chan struct{}, error)
 	// Target names the database of the app of ctx without credentials.
 	Target func(ctx context.Context) (string, error)
 )

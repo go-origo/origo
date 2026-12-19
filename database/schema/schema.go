@@ -23,9 +23,11 @@
 // no automatic sync.
 //
 // On SQLite, whose column types are only affinities, CHECK constraints keep
-// what PostgreSQL's types enforce: the length of String columns, 0 or 1 in
-// Boolean ones, valid JSON in JSON ones and lower-case 8-4-4-4-12 hex text in
-// UUID ones. ID is an INTEGER PRIMARY KEY AUTOINCREMENT, so ids are never
+// what PostgreSQL's types enforce: integers in range in Integer, BigInteger
+// and ForeignID columns, numbers in Float ones, the length of String columns, 0
+// or 1 in Boolean ones, valid JSON in JSON ones and lower-case 8-4-4-4-12 hex
+// text in UUID ones. A raw numeric column there rounds to a float: keep exact
+// decimals as Text or as a BigInteger of the smallest unit. ID is an INTEGER PRIMARY KEY AUTOINCREMENT, so ids are never
 // reused, and timestamps are text in UTC (DefaultNow writes the same layout
 // as the driver). SQLite itself refuses what it cannot alter, such as adding
 // a UNIQUE column or one with a DefaultNow default to an existing table.
@@ -637,6 +639,22 @@ func sqliteCheck(b *strings.Builder, c *Column, ident func(*strings.Builder, str
 		ident(b, c.name)
 		b.WriteString(") <= ")
 		b.WriteString(strconv.Itoa(c.length))
+		b.WriteString(")")
+	case tBigInt, tInt, tFloat:
+		// A column's affinity converts '5' to 5 before the check, and keeps
+		// what it cannot convert.
+		typ := "integer"
+		if c.typ == tFloat {
+			typ = "real"
+		}
+		b.WriteString(" CHECK (typeof(")
+		ident(b, c.name)
+		b.WriteString(") IN ('" + typ + "', 'null')")
+		if c.typ == tInt {
+			b.WriteString(" AND ")
+			ident(b, c.name)
+			b.WriteString(" BETWEEN -2147483648 AND 2147483647")
+		}
 		b.WriteString(")")
 	case tBool:
 		b.WriteString(" CHECK (")
