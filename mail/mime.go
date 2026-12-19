@@ -94,16 +94,18 @@ func encodeMIME(msg Message, now time.Time) ([]byte, error) {
 	}
 
 	for _, att := range msg.Attachments {
-		ct := att.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
+		// FormatMediaType returns "" for a type that carries parameters.
+		ct, params, err := mime.ParseMediaType(att.ContentType)
+		if err != nil {
+			ct, params = "application/octet-stream", map[string]string{}
 		}
+		params["name"] = att.Filename
 		disp := "attachment"
 		if att.Inline {
 			disp = "inline"
 		}
 		h := make(textproto.MIMEHeader)
-		h.Set("Content-Type", mime.FormatMediaType(ct, map[string]string{"name": att.Filename}))
+		h.Set("Content-Type", mime.FormatMediaType(ct, params))
 		h.Set("Content-Transfer-Encoding", "base64")
 		h.Set("Content-Disposition", mime.FormatMediaType(disp, map[string]string{"filename": att.Filename}))
 		if att.ContentID != "" {

@@ -7,12 +7,12 @@
 //	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}
 //
 //	MAIL_DRIVER=resend
-//	MAIL_URL=resend://re_xxxxxxxx@default
+//	MAIL_URL=resend://re_xxxxxxxx
 //
-// The API key is the URL's user name (percent-encode any reserved character);
-// the host is "default" or empty, since Resend has one API host. Named mailers
-// use MAIL_<NAME>_DRIVER=resend and MAIL_<NAME>_URL the same way. Errors never
-// quote the URL or the key.
+// The URL is the API key after resend://. The longer resend://API_KEY@default
+// also takes a key that does not start with "re_" or has reserved characters,
+// percent-encoded. Named mailers use MAIL_<NAME>_DRIVER=resend and
+// MAIL_<NAME>_URL the same way. Errors never quote the URL or the key.
 //
 // Message.Metadata entries become Resend tags (name and value), and each of
 // Message.Tags becomes a tag whose value is "true": both are limited to ASCII
@@ -74,7 +74,8 @@ var Driver = mail.Driver{Name: Name, Open: open, Validate: validateURL}
 type Option func(*Transport)
 
 // WithHTTPClient sends requests with c instead of a default http.Client. The
-// send ctx (with mail.Config.Timeout) bounds each request either way.
+// send ctx (with mail.Config.Timeout) bounds each request either way. Redirects
+// are not followed unless c sets CheckRedirect.
 func WithHTTPClient(c *http.Client) Option {
 	return func(t *Transport) { t.client = c }
 }
@@ -105,9 +106,16 @@ func NewTransport(apiKey string, opts ...Option) (*Transport, error) {
 	for _, opt := range opts {
 		opt(t)
 	}
-	if t.client == nil {
-		t.client = &http.Client{}
+	client := http.Client{}
+	if t.client != nil {
+		client = *t.client
 	}
+	if client.CheckRedirect == nil {
+		// A followed 302 turns the POST into a GET, whose 200 would report
+		// an email nobody accepted; a 307 would forward the message.
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	t.client = &client
 	u, err := url.Parse(t.baseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("resend: invalid base URL: use http://host[:port][/path] or https://host[:port][/path]")
@@ -131,19 +139,22 @@ func checkKey(key string) error {
 func parseURL(rawURL string) (string, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || !strings.EqualFold(u.Scheme, Name) || u.Opaque != "" {
-		return "", errors.New("resend: invalid URL: use resend://API_KEY@default")
+		return "", errors.New("resend: invalid URL: use resend://API_KEY")
+	}
+	if u.User == nil && strings.HasPrefix(u.Host, "re_") && !strings.Contains(u.Host, ":") {
+		u.User, u.Host = url.User(u.Host), ""
 	}
 	if u.User == nil {
-		return "", errors.New("resend: URL has no API key: use resend://API_KEY@default")
+		return "", errors.New("resend: URL has no API key: use resend://API_KEY, or resend://API_KEY@default for a key that does not start with re_")
 	}
 	if _, hasPassword := u.User.Password(); hasPassword {
-		return "", errors.New("resend: URL must carry only the API key, as resend://API_KEY@default")
+		return "", errors.New("resend: URL must carry only the API key, as resend://API_KEY")
 	}
 	if h := u.Host; h != "" && h != "default" {
 		return "", errors.New(`resend: URL host must be "default"`)
 	}
 	if (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return "", errors.New("resend: URL takes no path, query or fragment: use resend://API_KEY@default")
+		return "", errors.New("resend: URL takes no path, query or fragment: use resend://API_KEY@default, with the key percent-encoded")
 	}
 	key := u.User.Username()
 	if err := checkKey(key); err != nil {
@@ -318,7 +329,9 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(p)
+	// Resend refuses a reused idempotency key with a different payload, so
+	// the same message must encode to the same bytes.
+	body, err := json.Marshal(p, json.Deterministic(true))
 	if err != nil {
 		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "encode", Detail: "encode Resend request", Err: err}
 	}

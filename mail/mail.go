@@ -16,11 +16,49 @@
 //
 // Built-in drivers are "log" (the default for local development), "smtp"
 // (stdlib net/smtp with mandatory STARTTLS by default or implicit TLS via
-// smtps://), and "failover" (tries named mailers in order). Provider drivers
-// register through Config.Drivers: origo/mail/resend (Resend HTTP API, in this
-// module) and origo/mail/ses (Amazon SES v2, a nested module):
+// smtps://), and "failover" (tries named mailers in order).
 //
-//	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}
+// # Providers
+//
+// A provider driver needs two steps: import it and add it to Config.Drivers,
+// then select it by name in the environment. MAIL_DRIVER alone is not enough.
+//
+//	import (
+//		"github.com/go-origo/origo/mail"
+//		"github.com/go-origo/origo/mail/resend" // in this module
+//		"github.com/go-origo/origo/mail/ses"    // a nested module: go get it
+//	)
+//
+//	Configure: func(cfg *origo.Config, env *origo.Env) {
+//		origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver, ses.Driver}
+//	},
+//
+// Resend, with its API key in the URL:
+//
+//	MAIL_DRIVER=resend
+//	MAIL_URL=resend://re_xxxxxxxx
+//	MAIL_FROM_ADDRESS=noreply@example.com
+//
+// Amazon SES, with the credentials of the standard AWS chain, never in the URL:
+//
+//	MAIL_DRIVER=ses
+//	MAIL_URL=ses://default?region=eu-west-1
+//	MAIL_FROM_ADDRESS=noreply@example.com
+//
+// Resend with SES as its backup. Each failover name is a mailer of
+// MAIL_MAILERS, also available as mail.Use("ses"):
+//
+//	MAIL_DRIVER=failover
+//	MAIL_FAILOVER=resend,ses
+//	MAIL_MAILERS=resend,ses
+//	MAIL_RESEND_DRIVER=resend
+//	MAIL_RESEND_URL=resend://re_xxxxxxxx
+//	MAIL_SES_DRIVER=ses
+//	MAIL_SES_URL=ses://default?region=eu-west-1
+//	MAIL_FROM_ADDRESS=noreply@example.com
+//
+// Failover favors delivery: after an ambiguous failure, such as a 5xx or a
+// timeout, the next mailer sends a message the first may have delivered too.
 //
 // Tests capture messages with origo/mail/mailtest.
 package mail
@@ -75,7 +113,8 @@ type Driver struct {
 	Open func(url string) (Transport, error)
 	// Validate checks url without side effects, so that New, env:check and
 	// deploy:check report a bad MAIL_URL before any Start. Its error must never
-	// quote url. Nil only requires a non-empty url.
+	// quote url. An empty url is always refused: Validate then gets "" and its
+	// error should show the expected form. Nil only requires a non-empty url.
 	Validate func(url string) error
 	// Deploy returns deploy:check warnings for a valid url, such as a
 	// clear-text endpoint; each follows the mailer's label ("MAIL_DRIVER: ").
@@ -245,6 +284,11 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 				return fmt.Errorf("%s: driver %q has nil Open", label, d.Name)
 			}
 			if mc.URL == "" {
+				if d.Validate != nil {
+					if err := d.Validate(""); err != nil {
+						return fmt.Errorf("%s: driver %q requires a URL: %w", label, d.Name, err)
+					}
+				}
 				return fmt.Errorf("%s: driver %q requires a URL", label, d.Name)
 			}
 			if d.Validate != nil {
@@ -254,7 +298,11 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 			}
 			return nil
 		}
-		return fmt.Errorf("%s: unknown driver %q", label, mc.Driver)
+		names := []string{Log, SMTP, Failover}
+		for _, d := range cfg.Drivers {
+			names = append(names, d.Name)
+		}
+		return fmt.Errorf("%s: unknown driver %q (available: %s); a provider driver such as resend.Driver or ses.Driver must be added to mail.Config.Drivers in Configure", label, mc.Driver, strings.Join(names, ", "))
 	}
 }
 

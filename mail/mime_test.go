@@ -202,3 +202,25 @@ func TestMIMEFoldsHeaders(t *testing.T) {
 		t.Fatalf("unfoldable address: %v", err)
 	}
 }
+
+// An attachment type with a parameter.
+func TestAttachmentContentType(t *testing.T) {
+	for _, ct := range []string{"text/csv", "text/csv; charset=utf-8", ""} {
+		t.Run(ct, func(t *testing.T) {
+			raw, err := EncodeMIME(t.Context(), Message{
+				From: Addr("a@example.com"), To: []Address{Addr("b@example.com")}, Subject: "s", Text: "t",
+				Attachments: []Attachment{AttachBytes("r.csv", ct, []byte("a,b"))},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "Content-Type: " + ct + "; name=r.csv\r\n"
+			if ct == "" {
+				want = "Content-Type: application/octet-stream; name=r.csv\r\n"
+			}
+			if !strings.Contains(string(raw), want) {
+				t.Errorf("no %q in:\n%s", want, raw)
+			}
+		})
+	}
+}

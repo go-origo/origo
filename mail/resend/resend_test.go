@@ -387,6 +387,12 @@ func TestDriverURL(t *testing.T) {
 		{"resend://" + apiKey + "@default", true},
 		{"resend://" + apiKey + "@", true},
 		{"RESEND://" + apiKey + "@default/", true},
+		{"resend://" + apiKey, true},
+		{"resend://" + apiKey + "/", true},
+		{"resend://" + apiKey + ":443", false},
+		{"resend://" + apiKey + "?region=eu", false},
+		{apiKey, false},
+		{"", false},
 		{"resend://default", false},
 		{"resend://" + apiKey + ":pw@default", false},
 		{"resend://" + apiKey + "@api.example.com", false},
@@ -468,5 +474,71 @@ func TestEnvCheck(t *testing.T) {
 		if code != tc.code || !strings.Contains(all, tc.want) || strings.Contains(all, apiKey) {
 			t.Errorf("%s: code %d: %s", tc.url, code, all)
 		}
+	}
+}
+
+// MAIL_DRIVER=resend without registering resend.Driver in Go.
+func TestUnregisteredDriver(t *testing.T) {
+	_, err := origo.New(origo.Options[core.App]{
+		Env:       origo.NewEnv(map[string]string{"MAIL_DRIVER": "resend", "MAIL_URL": "resend://re_x@default"}),
+		Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[mail.Config](cfg) },
+	})
+	if err == nil {
+		t.Fatal("started")
+	}
+	t.Logf("error: %v", err)
+	if !strings.Contains(err.Error(), "available: log, smtp, failover") || !strings.Contains(err.Error(), "mail.Config.Drivers") {
+		t.Error("the error does not say the driver must be added to mail.Config.Drivers")
+	}
+}
+
+// Same message, same idempotency key: the body must be the same.
+func TestIdempotentBodyIsStable(t *testing.T) {
+	bodies := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies[string(b)]++
+		_, _ = io.WriteString(w, `{"id":"1"}`)
+	}))
+	defer srv.Close()
+	tr, err := resend.NewTransport(apiKey, resend.WithBaseURL(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := message()
+	m.Headers = map[string]string{"X-A": "1", "X-B": "2", "X-C": "3"}
+	for range 50 {
+		if err := tr.Send(resend.WithIdempotencyKey(t.Context(), "welcome/1"), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(bodies) != 1 {
+		for b, n := range bodies {
+			t.Logf("%2dx %s", n, b[strings.Index(b, `"headers"`):])
+		}
+		t.Errorf("50 identical sends produced %d different bodies", len(bodies))
+	}
+}
+
+// A proxy redirecting to a login page must not look like a sent email.
+func TestRedirectIsNotFollowed(t *testing.T) {
+	var log []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log = append(log, r.Method+" "+r.URL.Path)
+		if r.URL.Path == "/emails" {
+			http.Redirect(w, r, "/login", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "<html>please log in</html>")
+	}))
+	defer srv.Close()
+	tr, err := resend.NewTransport(apiKey, resend.WithBaseURL(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tr.Send(t.Context(), message())
+	t.Logf("requests: %v, Send error: %v", log, err)
+	if err == nil {
+		t.Error("Send reported success, but no email was accepted")
 	}
 }

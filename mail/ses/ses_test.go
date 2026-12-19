@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	netmail "net/mail"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -705,5 +706,113 @@ func TestEnvCheck(t *testing.T) {
 		if code != tc.code || !strings.Contains(all, tc.want) || strings.Contains(all, "supersecret") {
 			t.Errorf("%s: code %d: %s", tc.url, code, all)
 		}
+	}
+}
+
+func appOptions(export bool) origo.Options[core.App] {
+	return origo.Options[core.App]{Configure: func(cfg *origo.Config, env *origo.Env) {
+		origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
+		if export {
+			if err := env.Export(); err != nil {
+				panic(err)
+			}
+		}
+	}}
+}
+
+// The AWS SDK does not see the app's .env unless it is exported.
+func TestAWSVariablesInDotEnv(t *testing.T) {
+	for _, export := range []bool{true, false} {
+		name := map[bool]string{true: "exported", false: "not exported"}[export]
+		t.Run(name, func(t *testing.T) {
+			cleanAWSEnv(t)
+			for _, k := range []string{"AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"} {
+				_ = os.Unsetenv(k) // t.Setenv in cleanAWSEnv restores it
+			}
+			for _, k := range []string{"MAIL_DRIVER", "MAIL_URL"} {
+				t.Setenv(k, "")
+				_ = os.Unsetenv(k)
+			}
+			dir := t.TempDir()
+			env := "MAIL_DRIVER=ses\nMAIL_URL=ses://default\nAWS_REGION=eu-west-1\nAWS_ACCESS_KEY_ID=AKIAX\nAWS_SECRET_ACCESS_KEY=y\n"
+			if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(env), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(dir)
+			app, err := origo.New(appOptions(export))
+			if !export {
+				if err == nil || !strings.Contains(err.Error(), "env.Export") {
+					t.Fatalf("the error does not explain .env: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = app.Close(t.Context())
+		})
+	}
+}
+
+// SES answers 500 once: it may already have accepted the email.
+func TestServerErrorIsNotRetried(t *testing.T) {
+	cleanAWSEnv(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", accessKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", secretKey)
+	_ = os.Unsetenv("AWS_MAX_ATTEMPTS")
+	f := newFake(t, reply{status: 500, errorType: "InternalServiceErrorException", body: `{}`})
+	tr, err := ses.Driver.Open("ses://default?region=" + region + "&endpoint=" + f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tr.Send(t.Context(), message())
+	if len(f.requests) != 1 {
+		t.Errorf("one Send made %d SendEmail requests (Send error: %v)", len(f.requests), err)
+	}
+}
+
+// A configuration that cannot start fails the checks too.
+func TestChecksReportMissingRegion(t *testing.T) {
+	cleanAWSEnv(t)
+	opts := appOptions(false)
+	opts.Env = origo.NewEnv(map[string]string{"MAIL_DRIVER": "ses", "MAIL_URL": "ses://default"})
+	_, startErr := origo.New(opts)
+	if startErr == nil {
+		t.Fatal("started without a region")
+	}
+	var out, errOut bytes.Buffer
+	_, code := origo.Builtin(opts, []string{"env:check", "--example", ""}, &out, &errOut)
+	_, deploy := origo.Builtin(opts, []string{"deploy:check"}, &out, &errOut)
+	if code != 1 || deploy != 1 || strings.Count(out.String()+errOut.String(), "region is required") != 2 {
+		t.Errorf("env:check exit %d, deploy:check exit %d, start: %v\n%s%s", code, deploy, startErr, &out, &errOut)
+	}
+}
+
+// No provider of the AWS chain has credentials.
+func TestNoCredentials(t *testing.T) {
+	cleanAWSEnv(t)
+	f := newFake(t)
+	tr, err := ses.Driver.Open("ses://default?region=" + region + "&endpoint=" + f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = tr.Send(t.Context(), message())
+	if !errors.Is(err, mail.ErrUnauthorized) || !strings.Contains(err.Error(), "no AWS credentials") || len(f.requests) != 0 {
+		t.Errorf("%d requests, error %v", len(f.requests), err)
+	}
+}
+
+// The driver retries a throttled request, which SES did not accept.
+func TestDriverRetriesThrottling(t *testing.T) {
+	cleanAWSEnv(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", accessKey)
+	t.Setenv("AWS_SECRET_ACCESS_KEY", secretKey)
+	f := newFake(t, reply{429, "TooManyRequestsException", `{"message":"Maximum sending rate exceeded."}`})
+	tr, err := ses.Driver.Open("ses://default?region=" + region + "&endpoint=" + f.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tr.Send(t.Context(), message()); err != nil || len(f.requests) != 2 {
+		t.Errorf("%d requests, error %v", len(f.requests), err)
 	}
 }

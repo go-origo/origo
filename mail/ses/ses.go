@@ -15,11 +15,16 @@
 // (the SES configuration set for event publishing), and endpoint (an
 // http(s)://host[:port] base endpoint, such as a VPC endpoint or a local SES
 // emulator; deploy:check warns about a plain-http endpoint, which carries the
-// session token and the message in clear text). Credentials always come from the standard AWS chain: environment
-// (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), shared
-// profiles (AWS_PROFILE), web identity, ECS or EC2 instance roles. Named
-// mailers use MAIL_<NAME>_DRIVER=ses and MAIL_<NAME>_URL. Errors never quote
-// the URL.
+// session token and the message in clear text). Credentials always come from
+// the standard AWS chain: environment (AWS_ACCESS_KEY_ID,
+// AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), shared profiles (AWS_PROFILE), web
+// identity, ECS or EC2 instance roles. Named mailers use
+// MAIL_<NAME>_DRIVER=ses and MAIL_<NAME>_URL. Errors never quote the URL.
+//
+// The AWS SDK reads the process environment, not origo's .env file. To keep
+// AWS_* variables there, export it in Configure (and handle the error):
+//
+//	err := env.Export()
 //
 // Message.Metadata entries become SES message tags (name and value), and each
 // of Message.Tags becomes a tag whose value is "true": both are limited to
@@ -32,12 +37,14 @@
 // mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps the
 // SDK error, so errors.AsType[*types.MessageRejected] works. A credential
 // provider error (STS or SSO, before SES sees the request) matches
-// mail.ErrUnauthorized and is never reported as a rejected message. The SDK's
-// retryer retries throttling and transient errors within ctx.
+// mail.ErrUnauthorized and is never reported as a rejected message. Only
+// throttled requests are retried, within ctx: after a 5xx or a lost connection
+// SES may already have accepted the email, and a retry would send it twice.
 //
 // For a custom client (AssumeRole, a custom HTTP client, or tests), pass it to
 // NewTransport and set the result as mail.Config.Transport or
-// MailerConfig.Transport. It is a separate module so AWS SDK v2 stays out of
+// MailerConfig.Transport. Such a client keeps its own retryer; the SDK's
+// default one retries 5xx too. It is a separate module so AWS SDK v2 stays out of
 // apps that do not use it.
 package ses
 
@@ -52,6 +59,7 @@ import (
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awsconfig "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
@@ -128,7 +136,7 @@ func parseURL(rawURL string) (options, error) {
 		return options{}, errors.New("ses: URL must not carry credentials: use the AWS credential chain (AWS_ACCESS_KEY_ID, AWS_PROFILE, IAM roles)")
 	}
 	if h := u.Host; h != "" && h != "default" {
-		return options{}, errors.New(`ses: URL host must be "default"`)
+		return options{}, errors.New(`ses: URL host must be "default": use ses://default?region=REGION`)
 	}
 	if (u.Path != "" && u.Path != "/") || u.Fragment != "" {
 		return options{}, errors.New("ses: URL takes no path or fragment: use ses://default?region=REGION")
@@ -195,8 +203,29 @@ func validName(s string, maxLen int) bool {
 }
 
 func validateURL(rawURL string) error {
-	_, err := parseURL(rawURL)
+	o, err := parseURL(rawURL)
+	if err != nil {
+		return err
+	}
+	_, err = loadConfig(o)
 	return err
+}
+
+// loadConfig reads the environment and the shared config files, without any
+// request: credentials are resolved lazily, on the first send.
+func loadConfig(o options) (aws.Config, error) {
+	var load []func(*awsconfig.LoadOptions) error
+	if o.region != "" {
+		load = append(load, awsconfig.WithRegion(o.region))
+	}
+	cfg, err := awsconfig.LoadDefaultConfig(context.Background(), load...)
+	if err != nil {
+		return aws.Config{}, errors.New("ses: failed to load the AWS configuration (check AWS_PROFILE and the shared config files)")
+	}
+	if cfg.Region == "" {
+		return aws.Config{}, errors.New("ses: region is required: set ?region=... in the URL or AWS_REGION in the process environment (the AWS SDK does not read .env: call env.Export in Configure)")
+	}
+	return cfg, nil
 }
 
 // deploy warns about a plain-http endpoint, which carries the signed request,
@@ -217,20 +246,16 @@ func open(rawURL string) (mail.Transport, error) {
 	if err != nil {
 		return nil, err
 	}
-	var load []func(*awsconfig.LoadOptions) error
-	if o.region != "" {
-		load = append(load, awsconfig.WithRegion(o.region))
-	}
-	// Loading reads the environment and shared config files; credentials are
-	// resolved lazily, on the first send.
-	cfg, err := awsconfig.LoadDefaultConfig(context.Background(), load...)
+	cfg, err := loadConfig(o)
 	if err != nil {
-		return nil, errors.New("ses: failed to load the AWS configuration (check AWS_PROFILE and the shared config files)")
-	}
-	if cfg.Region == "" {
-		return nil, errors.New("ses: region is required: set ?region=... in the URL or AWS_REGION")
+		return nil, err
 	}
 	client := sesv2.NewFromConfig(cfg, func(opts *sesv2.Options) {
+		// SES has no idempotency key: only a throttled request, which it
+		// did not accept, is safe to send again.
+		opts.Retryer = retry.NewStandard(func(so *retry.StandardOptions) {
+			so.Retryables = []retry.IsErrorRetryable{retry.RetryableErrorCode{Codes: retry.DefaultThrottleErrorCodes}}
+		})
 		if o.endpoint != "" {
 			opts.BaseEndpoint = aws.String(o.endpoint)
 		}
@@ -331,6 +356,11 @@ func deliveryError(err error) error {
 	}
 	apiErr, ok := errors.AsType[smithy.APIError](err)
 	if !ok {
+		// The last provider of the AWS chain is the EC2 instance role: its
+		// failure means that no provider had credentials.
+		if op := credentialOperation(err); op != nil && op.ServiceID == "ec2imds" {
+			return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES found no AWS credentials in the process environment, profile or IAM role", Err: errors.Join(mail.ErrUnauthorized, err)}
+		}
 		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES request failed", Err: err}
 	}
 	code := apiErr.ErrorCode()
