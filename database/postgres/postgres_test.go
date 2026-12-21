@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,6 +106,26 @@ func TestInvalidURLHidesSecret(t *testing.T) {
 		_, code := origo.Builtin(opts, args, &out, &errOut)
 		if code != 1 || !strings.Contains(out.String(), "invalid URL for driver postgres") || strings.Contains(out.String()+errOut.String(), "hunter2") {
 			t.Fatalf("env:check exit %d: %s%s", code, &out, &errOut)
+		}
+	}
+}
+
+// pgx decodes a jsonb[] given as text and encodes it again in binary.
+func TestJSONArraysKeepIntegers(t *testing.T) {
+	c, err := postgres.Driver.Connect(testDSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := sql.OpenDB(c)
+	defer pool.Close()
+	for _, typ := range []string{"json", "jsonb"} {
+		var got string
+		const n = "9007199254740993"
+		if err := pool.QueryRowContext(t.Context(), "SELECT ($1::"+typ+"[])[1]::text", "{"+n+"}").Scan(&got); err != nil || got != n {
+			t.Errorf("%s = %q, %v, want %s", typ, got, err, n)
+		}
+		if err := pool.QueryRowContext(t.Context(), "SELECT ($1::"+typ+"[])[1]::text", `{"1 2"}`).Scan(&got); err == nil {
+			t.Errorf("%s accepted two values as %q", typ, got)
 		}
 	}
 }
