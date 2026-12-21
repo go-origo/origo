@@ -296,3 +296,29 @@ func TestCrossOrigin(t *testing.T) {
 		t.Fatalf("same-origin = %d, want 200", rec.Code)
 	}
 }
+
+func TestCrossOriginDefaultAndOptOut(t *testing.T) {
+	type in struct {
+		Name string `json:"name"`
+	}
+	build := func(cfg web.Config) http.Handler {
+		app := boot.New(core.App{}, web.New(cfg))
+		app.HTTP("POST /x").Command(func(_ context.Context, in in) (string, core.NoErrors) { return in.Name, nil })
+		return mustHandler(t, app)
+	}
+	h := build(web.Config{})
+	if rec := doReq(h, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "cross-site"); rec.Code != http.StatusForbidden {
+		t.Fatalf("default cross-site = %d, want 403", rec.Code)
+	}
+	if rec := doReq(h, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "same-origin"); rec.Code != http.StatusOK {
+		t.Fatalf("default same-origin = %d, want 200", rec.Code)
+	}
+	off := build(web.Config{DisableCrossOrigin: true})
+	if rec := doReq(off, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "cross-site"); rec.Code != http.StatusOK {
+		t.Fatalf("disabled cross-site = %d, want 200", rec.Code)
+	}
+	both := boot.New(core.App{}, web.New(web.Config{CrossOrigin: http.NewCrossOriginProtection(), DisableCrossOrigin: true}))
+	if err := both.Build(); err == nil || !strings.Contains(err.Error(), "DisableCrossOrigin") {
+		t.Fatalf("both CrossOrigin and DisableCrossOrigin: %v", err)
+	}
+}

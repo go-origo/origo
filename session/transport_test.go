@@ -15,6 +15,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/session"
+	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
 )
@@ -22,8 +23,13 @@ import (
 // serve runs an app on a real HTTP server, whose connections can be hijacked.
 func serve(t *testing.T, cfg *web.Config, routes func(*core.App)) *httptest.Server {
 	t.Helper()
+	return serveWith(t, origo.NewEnv(nil), nil, cfg, routes)
+}
+
+func serveWith(t *testing.T, env *origo.Env, clock func() time.Time, cfg *web.Config, routes func(*core.App)) *httptest.Server {
+	t.Helper()
 	app, err := origo.New(origo.Options[core.App]{
-		Env: origo.NewEnv(nil), Config: origo.Config{HTTP: cfg, WS: &ws.Config{}}, Routes: routes,
+		Env: env, Config: origo.Config{HTTP: cfg, WS: &ws.Config{}, Clock: clock}, Routes: routes,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +79,14 @@ func TestWebSocketReadsTheHandshakeSession(t *testing.T) {
 	})
 	login := request(t, http.MethodPost, srv.URL+"/login", "")
 	cookie, _, _ := strings.Cut(login.Header.Get("Set-Cookie"), ";")
+	conn := dialWS(t, srv, cookie)
+	if reply := wsCall(t, conn, `{"id":1,"method":"me"}`); !strings.Contains(reply, `"V":"7"`) {
+		t.Errorf("reply = %s", reply)
+	}
+}
 
+func dialWS(t *testing.T, srv *httptest.Server, cookie string) io.ReadWriteCloser {
+	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/ws", http.NoBody)
 	if err != nil {
 		t.Fatal(err)
@@ -91,10 +104,17 @@ func TestWebSocketReadsTheHandshakeSession(t *testing.T) {
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("handshake = %s", res.Status)
 	}
-	conn := res.Body.(io.ReadWriteCloser)
-	defer func() { _ = conn.Close() }()
-	// A masked text frame (RFC 6455) with a zero mask, then the reply's.
-	msg := `{"id":1,"method":"me"}`
+	conn, ok := res.Body.(io.ReadWriteCloser)
+	if !ok {
+		t.Fatalf("upgrade body is %T", res.Body)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// wsCall sends a masked text frame (RFC 6455, zero mask) and reads the text reply.
+func wsCall(t *testing.T, conn io.ReadWriteCloser, msg string) string {
+	t.Helper()
 	if _, err := conn.Write(append([]byte{0x81, 0x80 | byte(len(msg)), 0, 0, 0, 0}, msg...)); err != nil {
 		t.Fatal(err)
 	}
@@ -102,9 +122,96 @@ func TestWebSocketReadsTheHandshakeSession(t *testing.T) {
 	if _, err := io.ReadFull(conn, head[:]); err != nil {
 		t.Fatal(err)
 	}
-	reply := make([]byte, binary.BigEndian.Uint16([]byte{0, head[1]}))
-	if _, err := io.ReadFull(conn, reply); err != nil || !strings.Contains(string(reply), `"V":"7"`) {
-		t.Errorf("reply = %s, %v", reply, err)
+	n := int(head[1] & 0x7f)
+	switch n {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(conn, ext[:]); err != nil {
+			t.Fatal(err)
+		}
+		n = int(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(conn, ext[:]); err != nil {
+			t.Fatal(err)
+		}
+		n = int(binary.BigEndian.Uint64(ext[:]))
+	}
+	reply := make([]byte, n)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		t.Fatal(err)
+	}
+	return string(reply)
+}
+
+func TestWebSocketSessionRevokedByLogout(t *testing.T) {
+	quiet(t)
+	srv := serve(t, &web.Config{}, func(a *core.App) {
+		a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if err := session.SetUser(ctx, "7"); err != nil {
+				t.Error(err)
+			}
+			return core.NoOutput{}, nil
+		})
+		a.HTTP("POST /logout").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if err := session.Invalidate(ctx); err != nil {
+				t.Error(err)
+			}
+			return core.NoOutput{}, nil
+		})
+		a.WS("me").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+			return out{session.UserID(ctx)}, nil
+		})
+	})
+	login := request(t, http.MethodPost, srv.URL+"/login", "")
+	cookie, _, _ := strings.Cut(login.Header.Get("Set-Cookie"), ";")
+	if cookie == "" {
+		t.Fatal("no session cookie")
+	}
+	conn := dialWS(t, srv, cookie)
+	if reply := wsCall(t, conn, `{"id":1,"method":"me"}`); !strings.Contains(reply, `"V":"7"`) {
+		t.Fatalf("before logout reply = %s", reply)
+	}
+	if res := request(t, http.MethodPost, srv.URL+"/logout", cookie); res.StatusCode != http.StatusNoContent {
+		t.Fatalf("logout = %s", res.Status)
+	}
+	if reply := wsCall(t, conn, `{"id":2,"method":"me"}`); !strings.Contains(reply, `"V":""`) {
+		t.Fatalf("after logout reply = %s", reply)
+	}
+}
+
+func TestWebSocketSessionExpires(t *testing.T) {
+	for name, env := range map[string]map[string]string{
+		"memory": {"SESSION_LIFETIME": "1h", "SESSION_ABSOLUTE_LIFETIME": "2h"},
+		"cookie": {"SESSION_DRIVER": "cookie", "SESSION_KEY": key1, "SESSION_LIFETIME": "1h", "SESSION_ABSOLUTE_LIFETIME": "2h"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+			srv := serveWith(t, origo.NewEnv(env), clock.Now, &web.Config{}, func(a *core.App) {
+				a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+					if err := session.SetUser(ctx, "7"); err != nil {
+						t.Error(err)
+					}
+					return core.NoOutput{}, nil
+				})
+				a.WS("me").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+					return out{session.UserID(ctx)}, nil
+				})
+			})
+			login := request(t, http.MethodPost, srv.URL+"/login", "")
+			cookie, _, _ := strings.Cut(login.Header.Get("Set-Cookie"), ";")
+			if cookie == "" {
+				t.Fatal("no session cookie")
+			}
+			conn := dialWS(t, srv, cookie)
+			if reply := wsCall(t, conn, `{"id":1,"method":"me"}`); !strings.Contains(reply, `"V":"7"`) {
+				t.Fatalf("before expiry reply = %s", reply)
+			}
+			clock.Travel(2 * time.Hour)
+			if reply := wsCall(t, conn, `{"id":2,"method":"me"}`); !strings.Contains(reply, `"V":""`) {
+				t.Fatalf("after expiry reply = %s", reply)
+			}
+		})
 	}
 }
 

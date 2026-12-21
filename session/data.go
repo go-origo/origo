@@ -21,6 +21,7 @@ type ctxKey = channel.BrowserSessionKey
 // session is the session of one request.
 type session struct {
 	mu      sync.Mutex
+	st      *state // the module state; nil for a synthetic test session
 	token   string // in the browser's cookie
 	id      string // hashToken(token)
 	user    string
@@ -95,9 +96,48 @@ func from(ctx context.Context) *session {
 	}
 	switch core.Current(ctx).Channel {
 	case "", "http", "ws": // "" is a nested Call, or code outside a command
+		s.revalidate(ctx)
 		return s
 	}
 	return nil
+}
+
+// revalidate ends a hijacked WebSocket snapshot when its session expired or, for a
+// server-side store, was removed or rotated after the handshake. A WebSocket call
+// never saves the session, so without this check logout and rotation elsewhere
+// leave the connection authenticated until it closes.
+func (s *session) revalidate(ctx context.Context) {
+	s.mu.Lock()
+	if s.locked != ErrReadOnly || s.st == nil || !s.loaded {
+		s.mu.Unlock()
+		return
+	}
+	st, id, user := s.st, s.id, s.user
+	created, seen := s.created, s.seen
+	s.mu.Unlock()
+	var valid bool
+	if st.store == nil {
+		// Cookie driver: the data is in the cookie, so expiry is all there is to check.
+		valid = core.Now(ctx).Before(st.expiry(created, seen))
+	} else if raw, ok, err := st.store.Read(ctx, id); err != nil {
+		slog.WarnContext(ctx, "session: revalidating a WebSocket session", "id", id, "error", err)
+	} else if ok {
+		p, err := st.decode(id, raw)
+		if err == nil && p.User == user {
+			valid = core.Now(ctx).Before(st.expiry(time.UnixMilli(p.Created), time.UnixMilli(p.Seen)))
+		}
+	}
+	if valid {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked == ErrReadOnly && s.id == id && s.loaded {
+		s.clear()
+		s.token, s.id = "", ""
+		s.loaded, s.stored = false, false
+		s.created = time.Time{}
+	}
 }
 
 // read runs f on the session of ctx, if any.

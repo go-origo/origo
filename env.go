@@ -434,6 +434,7 @@ func applyEnv(cfg *Config, e *Env) {
 		cfg.HTTP.ShutdownTimeout = envPositiveDuration(e, "HTTP_SHUTDOWN_TIMEOUT", cfg.HTTP.ShutdownTimeout)
 		cfg.HTTP.OpenAPIPath = e.String("HTTP_OPENAPI_PATH", cfg.HTTP.OpenAPIPath)
 		cfg.HTTP.DisableStartupMessage = e.Bool("HTTP_DISABLE_STARTUP_MESSAGE", cfg.HTTP.DisableStartupMessage)
+		cfg.HTTP.DisableCrossOrigin = e.Bool("HTTP_DISABLE_CROSS_ORIGIN", cfg.HTTP.DisableCrossOrigin)
 	}
 
 	if cfg.CLI != nil {

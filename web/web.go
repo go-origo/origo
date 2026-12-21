@@ -55,8 +55,13 @@ type Config struct {
 	// Middleware wraps the whole mux. Middleware[0] is the outermost. The request
 	// context gives it the app's modules and clock (core.Now), as an invocation's does.
 	Middleware []func(http.Handler) http.Handler
-	// CrossOrigin, when set, rejects cross-origin unsafe requests (CSRF) before any Middleware runs.
+	// CrossOrigin rejects cross-origin unsafe requests (CSRF) before any Middleware
+	// runs. Nil uses http.NewCrossOriginProtection(), so protection is on by default;
+	// set a custom value to trust extra origins or bypass patterns.
 	CrossOrigin *http.CrossOriginProtection
+	// DisableCrossOrigin turns off the default CrossOrigin protection. It cannot be
+	// combined with a non-nil CrossOrigin.
+	DisableCrossOrigin bool
 	// OnReady is called once, with the bound address, when the listener is open.
 	OnReady func(addr string)
 }
@@ -129,6 +134,9 @@ func New(cfg Config) *Server {
 	if cfg.OpenAPIPath == "" {
 		cfg.OpenAPIPath = "/openapi.json"
 	}
+	if cfg.CrossOrigin == nil && !cfg.DisableCrossOrigin {
+		cfg.CrossOrigin = http.NewCrossOriginProtection()
+	}
 	return &Server{cfg: cfg}
 }
 
@@ -154,6 +162,9 @@ func (c *Config) validate() error {
 		default:
 			errs = append(errs, fmt.Errorf("web: %s must be nonnegative", f.name))
 		}
+	}
+	if c.DisableCrossOrigin && c.CrossOrigin != nil {
+		errs = append(errs, errors.New("web: DisableCrossOrigin is true while CrossOrigin is set"))
 	}
 	return errors.Join(errs...)
 }

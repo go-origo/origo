@@ -1,7 +1,6 @@
 package origo
 
 import (
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +27,7 @@ func deployOptions(vars map[string]string, cfg Config) Options[core.App] {
 func TestBuiltinDeployCheck(t *testing.T) {
 	const secret = "s3cr3t-deploy-value"
 	open := Config{
-		HTTP: &web.Config{Docs: &web.DocsConfig{}, ReadTimeout: web.NoTimeout},
+		HTTP: &web.Config{Docs: &web.DocsConfig{}, ReadTimeout: web.NoTimeout, DisableCrossOrigin: true},
 		CLI:  &cli.Config{Yes: true},
 		MCP:  &mcp.Config{Path: "/mcp"},
 		WS:   &ws.Config{IdleTimeout: ws.NoTimeout},
@@ -60,7 +59,7 @@ func TestBuiltinDeployCheck(t *testing.T) {
 	}
 
 	ready := Config{
-		HTTP: &web.Config{Addr: ":8080", CrossOrigin: http.NewCrossOriginProtection()},
+		HTTP: &web.Config{Addr: ":8080"},
 		MCP:  &mcp.Config{Path: "/mcp", AllowedHosts: []string{"api.example.com"}, RequireInitialize: true},
 		WS:   &ws.Config{AllowedHosts: []string{"api.example.com"}},
 	}
@@ -85,7 +84,7 @@ func TestBuiltinDeployCheckEnvFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte("APP_ENV=production\nAPP_VERSION=1\nAPI_SECRET=x\nHTTP_ADDR=:80\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o := deployOptions(nil, Config{HTTP: &web.Config{CrossOrigin: http.NewCrossOriginProtection()}})
+	o := deployOptions(nil, Config{HTTP: &web.Config{}})
 	if _, code, out, errOut := runBuiltin(t, o, "deploy:check", "--env-file", file); code != 0 || out != "ready for production\n" {
 		t.Fatalf("--env-file = %d %q %s", code, out, errOut)
 	}

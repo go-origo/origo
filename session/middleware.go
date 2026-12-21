@@ -67,6 +67,7 @@ func (st *state) middleware(next http.Handler) http.Handler {
 // expired, or it can't be read. The ID of a new one never comes from the request.
 func (st *state) load(r *http.Request) (*session, error) {
 	s := newSession()
+	s.st = st
 	cookies := r.CookiesNamed(st.cfg.CookieName)
 	if len(cookies) == 0 {
 		return s, nil

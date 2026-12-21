@@ -608,6 +608,13 @@ func TestDeploy(t *testing.T) {
 			t.Errorf("deploy:check lacks %q:\n%s%s", want, &stdout, &stderr)
 		}
 	}
+	stdout.Reset()
+	stderr.Reset()
+	opts = origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"SESSION_DRIVER": "cookie", "SESSION_KEY": key1})}
+	origo.Builtin(opts, []string{"deploy:check"}, &stdout, &stderr)
+	if !strings.Contains(stdout.String()+stderr.String(), "SESSION_DRIVER is cookie") {
+		t.Errorf("deploy:check lacks the cookie warning:\n%s%s", &stdout, &stderr)
+	}
 }
 
 func TestRegenerateAfterConcurrentLogout(t *testing.T) {

@@ -25,7 +25,8 @@
 // the same time do not wait for each other: the last write wins. For server-side
 // stores only the first request to remove an ID can replace it. If creating its
 // replacement fails, the old ID stays revoked. The cookie driver cannot revoke
-// copies of a cookie before expiry.
+// copies of a cookie before expiry; use a server-side store when logout must
+// revoke stolen cookies (deploy:check warns about the cookie driver).
 //
 // # Logging in
 //
@@ -39,16 +40,18 @@
 // Invalidate logs out. A session also ends after Config.Lifetime without requests,
 // and Config.AbsoluteLifetime after it started, on the app's clock (core.Now).
 //
-// The cookie is SameSite=Lax. Set web.Config.CrossOrigin too, which refuses unsafe
-// cross-origin requests: the package has no CSRF tokens of its own.
+// The cookie is SameSite=Lax and web.Config.CrossOrigin is on by default, which
+// refuses unsafe cross-origin requests: the package has no CSRF tokens of its own.
 //
 // # Channels
 //
-// WebSocket commands read the session of the handshake, as it was then: logging out
-// elsewhere does not change it, so close or check long connections yourself. They
-// can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. The other
-// channels have no session: reads find nothing, changes are ignored, and those three
-// return ErrNoSession.
+// WebSocket commands read the session loaded at the handshake, as it was then, and
+// can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. On every
+// read or change they check that the session has not expired and, with a server-side
+// store, that it was not removed or rotated since the handshake: logging out elsewhere
+// ends it. The cookie driver can only enforce expiry, so close long connections
+// yourself when revocation matters. The other channels have no session: reads find
+// nothing, changes are ignored, and those three return ErrNoSession.
 package session
 
 import (
@@ -349,6 +352,9 @@ func deploy(c Config) []string {
 	if c.Store == nil && c.Driver == Memory {
 		warns = append(warns, "SESSION_DRIVER is memory: a restart logs everyone out and instances do not share sessions")
 	}
+	if c.Store == nil && c.Driver == Cookie {
+		warns = append(warns, "SESSION_DRIVER is cookie: a copied session cookie stays valid until it expires, even after logout; use a server-side store when logout must revoke copies")
+	}
 	if !c.Secure {
 		warns = append(warns, "SESSION_SECURE_COOKIE is false: the session cookie also travels over plain HTTP")
 	}
@@ -356,7 +362,7 @@ func deploy(c Config) []string {
 		warns = append(warns, "SESSION_HTTP_ONLY is false: scripts of the page can read the session cookie")
 	}
 	if c.SameSite == "none" {
-		warns = append(warns, "SESSION_SAME_SITE is none: requests from other sites carry the session, so set web.Config.CrossOrigin")
+		warns = append(warns, "SESSION_SAME_SITE is none: requests from other sites carry the session, so keep web.Config.CrossOrigin enabled")
 	}
 	return warns
 }
