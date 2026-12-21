@@ -286,6 +286,30 @@ func (c *Info) EncodeInput(_ channel.Key, ch string, in any) ([]byte, error) {
 	return channel.MarshalJSON(out, json.Deterministic(true))
 }
 
+// DecodeInput returns the c.In that EncodeInput encoded, without the fields that
+// resolvers fill.
+func (c *Info) DecodeInput(_ channel.Key, data []byte) (any, error) {
+	v := reflect.New(c.In).Elem()
+	var values map[string]jsontext.Value
+	if err := channel.UnmarshalJSON(data, &values); err != nil {
+		return nil, fmt.Errorf("origo: %s: %w", c.At, err)
+	}
+	if c.input == nil {
+		return v.Interface(), nil
+	}
+	for i := range c.input.fields {
+		f := &c.input.fields[i]
+		value, ok := values[f.Name]
+		if !ok || f.isExt || f.Name == "" {
+			continue
+		}
+		if err := channel.UnmarshalJSON(value, v.FieldByIndex(f.index).Addr().Interface()); err != nil {
+			return nil, fmt.Errorf("origo: %s: %q: %w", c.At, f.Name, err)
+		}
+	}
+	return v.Interface(), nil
+}
+
 // UsesExt reports whether the base view uses the given resolver.
 func (c *Info) UsesExt(name string, t reflect.Type) bool {
 	v, ok := c.viewPtr("")

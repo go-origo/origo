@@ -14,8 +14,8 @@ import (
 
 // Address is an email address with an optional display name.
 type Address struct {
-	Name  string
-	Email string
+	Name  string `json:"name,omitzero"`
+	Email string `json:"email"`
 }
 
 // Addr returns an Address with no display name.
@@ -40,11 +40,11 @@ type Addresser interface {
 
 // Attachment is a file attached to a Message.
 type Attachment struct {
-	Filename    string
-	ContentType string
-	Data        []byte
-	Inline      bool
-	ContentID   string
+	Filename    string `json:"filename"`
+	ContentType string `json:"content_type,omitzero"`
+	Data        []byte `json:"data"`
+	Inline      bool   `json:"inline,omitzero"`
+	ContentID   string `json:"content_id,omitzero"`
 }
 
 // AttachBytes returns an Attachment from raw bytes.
@@ -79,18 +79,18 @@ func AttachFS(fsys fs.FS, filePath, filename, contentType string) (Attachment, e
 // Message is one email ready to send. Message implements Mailable so callers
 // can pass it directly to Send or Pending.Send.
 type Message struct {
-	From        Address
-	To          []Address
-	Cc          []Address
-	Bcc         []Address
-	ReplyTo     []Address
-	Subject     string
-	Text        string
-	HTML        string
-	Headers     map[string]string
-	Attachments []Attachment
-	Tags        []string
-	Metadata    map[string]string
+	From        Address           `json:"from"`
+	To          []Address         `json:"to,omitzero"`
+	Cc          []Address         `json:"cc,omitzero"`
+	Bcc         []Address         `json:"bcc,omitzero"`
+	ReplyTo     []Address         `json:"reply_to,omitzero"`
+	Subject     string            `json:"subject,omitzero"`
+	Text        string            `json:"text,omitzero"`
+	HTML        string            `json:"html,omitzero"`
+	Headers     map[string]string `json:"headers,omitzero"`
+	Attachments []Attachment      `json:"attachments,omitzero"`
+	Tags        []string          `json:"tags,omitzero"`
+	Metadata    map[string]string `json:"metadata,omitzero"`
 }
 
 // Build implements Mailable.

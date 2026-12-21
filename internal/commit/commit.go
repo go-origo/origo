@@ -49,6 +49,30 @@ type SQL struct {
 	Release func()
 }
 
+// QueryRow runs a query in the transaction, or on the pool outside one.
+func (c SQL) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	if c.Tx != nil {
+		return c.Tx.QueryRowContext(ctx, query, args...)
+	}
+	return c.Pool.QueryRowContext(ctx, query, args...)
+}
+
+// Query is QueryRow for many rows.
+func (c SQL) Query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	if c.Tx != nil {
+		return c.Tx.QueryContext(ctx, query, args...)
+	}
+	return c.Pool.QueryContext(ctx, query, args...)
+}
+
+// Exec is QueryRow for a statement without rows.
+func (c SQL) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	if c.Tx != nil {
+		return c.Tx.ExecContext(ctx, query, args...)
+	}
+	return c.Pool.ExecContext(ctx, query, args...)
+}
+
 // AcquireSQL returns the database of the app and connection ctx selects. Package
 // database sets it.
 var AcquireSQL func(ctx context.Context) (SQL, error)

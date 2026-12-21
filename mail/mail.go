@@ -656,42 +656,8 @@ func sendTime(ctx context.Context) time.Time {
 // Send builds m, merges p's recipients and the app's defaults, validates the
 // message, and delivers it through the selected mailer.
 func (p Pending) Send(ctx context.Context, m Mailable) error {
-	if m == nil {
-		return fail(ErrInvalidMessage, p.mailer, "send", "mailable is nil", nil)
-	}
-	st, err := module.From(ctx)
+	st, entry, msg, err := p.build(ctx, m)
 	if err != nil {
-		return err
-	}
-	entry := st.defaultMailer
-	if p.mailer != "" {
-		var ok bool
-		entry, ok = st.mailers[p.mailer]
-		if !ok {
-			return fail(ErrUnknownMailer, p.mailer, "send", fmt.Sprintf("mailer %q is not configured", p.mailer), nil)
-		}
-	}
-	msg, err := m.Build(ctx)
-	if err != nil {
-		return err
-	}
-	msg = msg.clone()
-	if len(p.to) > 0 {
-		msg.To = append(msg.To, p.to...)
-	}
-	if len(p.cc) > 0 {
-		msg.Cc = append(msg.Cc, p.cc...)
-	}
-	if len(p.bcc) > 0 {
-		msg.Bcc = append(msg.Bcc, p.bcc...)
-	}
-	if msg.From.Email == "" {
-		msg.From = st.from
-	}
-	if len(msg.ReplyTo) == 0 && st.replyTo.Email != "" {
-		msg.ReplyTo = []Address{st.replyTo}
-	}
-	if err := validateMessage(msg, st.maxAttach); err != nil {
 		return err
 	}
 	if st.alwaysTo.Email != "" {
@@ -701,4 +667,41 @@ func (p Pending) Send(ctx context.Context, m Mailable) error {
 	}
 	sendCtx := context.WithValue(ctx, sendTimeKey{}, st.now(ctx))
 	return deliver(sendCtx, entry.transport, st.timeout, msg, m)
+}
+
+// build returns the validated message of m and the mailer that sends it.
+func (p Pending) build(ctx context.Context, m Mailable) (*state, mailerEntry, Message, error) {
+	if m == nil {
+		return nil, mailerEntry{}, Message{}, fail(ErrInvalidMessage, p.mailer, "send", "mailable is nil", nil)
+	}
+	st, err := module.From(ctx)
+	if err != nil {
+		return nil, mailerEntry{}, Message{}, err
+	}
+	entry := st.defaultMailer
+	if p.mailer != "" {
+		var ok bool
+		entry, ok = st.mailers[p.mailer]
+		if !ok {
+			return nil, mailerEntry{}, Message{}, fail(ErrUnknownMailer, p.mailer, "send", fmt.Sprintf("mailer %q is not configured", p.mailer), nil)
+		}
+	}
+	msg, err := m.Build(ctx)
+	if err != nil {
+		return nil, mailerEntry{}, Message{}, err
+	}
+	msg = msg.clone()
+	msg.To = append(msg.To, p.to...)
+	msg.Cc = append(msg.Cc, p.cc...)
+	msg.Bcc = append(msg.Bcc, p.bcc...)
+	if msg.From.Email == "" {
+		msg.From = st.from
+	}
+	if len(msg.ReplyTo) == 0 && st.replyTo.Email != "" {
+		msg.ReplyTo = []Address{st.replyTo}
+	}
+	if err := validateMessage(msg, st.maxAttach); err != nil {
+		return nil, mailerEntry{}, Message{}, err
+	}
+	return st, entry, msg, nil
 }

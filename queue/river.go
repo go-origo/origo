@@ -7,13 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"runtime/debug"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
 	"github.com/riverqueue/river/rivermigrate"
-	"github.com/riverqueue/river/rivertype"
 
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
@@ -38,9 +42,8 @@ type payload struct {
 	data []byte
 }
 
-func (p payload) Kind() string                  { return p.name }
-func (p payload) MarshalJSON() ([]byte, error)  { return p.data, nil }
-func (p *payload) UnmarshalJSON(b []byte) error { p.data = append([]byte(nil), b...); return nil }
+func (p payload) Kind() string                 { return p.name }
+func (p payload) MarshalJSON() ([]byte, error) { return p.data, nil }
 
 // database returns the app's database on its default connection.
 func database(ctx context.Context) (commit.SQL, error) {
@@ -72,8 +75,8 @@ func (st *state) river(pool *sql.DB) (*river.Client[*sql.Tx], error) {
 	return st.client, nil
 }
 
-// workers returns a client that works the queues.
-func (st *state) workers(pool *sql.DB) (*river.Client[*sql.Tx], error) {
+// workers returns a client that works queues, and calls done after each attempt.
+func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*river.Client[*sql.Tx], error) {
 	cfg := &river.Config{
 		FetchPollInterval: st.cfg.PollInterval,
 		JobTimeout:        st.cfg.Timeout,
@@ -90,7 +93,7 @@ func (st *state) workers(pool *sql.DB) (*river.Client[*sql.Tx], error) {
 	for _, j := range st.jobs {
 		longest = max(longest, j.timeout)
 		unlimited = unlimited || j.timeout == NoTimeout
-		river.AddWorkerArgs(cfg.Workers, payload{name: j.name}, &worker{job: j})
+		river.AddWorkerArgs(cfg.Workers, payload{name: j.name}, &worker{st: st, job: j, done: done})
 	}
 	cfg.RescueStuckJobsAfter = longest + time.Hour
 	if unlimited {
@@ -98,7 +101,7 @@ func (st *state) workers(pool *sql.DB) (*river.Client[*sql.Tx], error) {
 		// make this a setting if someone needs longer ones.
 		cfg.RescueStuckJobsAfter = max(cfg.RescueStuckJobsAfter, 24*time.Hour)
 	}
-	for name, n := range st.cfg.Queues {
+	for name, n := range queues {
 		if n > 0 {
 			cfg.Queues[name] = river.QueueConfig{MaxWorkers: n}
 		}
@@ -110,94 +113,66 @@ func (st *state) workers(pool *sql.DB) (*river.Client[*sql.Tx], error) {
 	return client, nil
 }
 
-// retention is how long completed jobs are kept, River's default.
-const retention = 24 * time.Hour
-
-var errForeign = errors.New("queue: Dispatch inside a transaction of another connection: jobs live in the default one, so a rollback would not drop the job; use db.Outside(ctx) to queue it anyway")
-
-func (st *state) insert(ctx context.Context, j *job, d Dispatched, data []byte) error {
-	if st.cfg.insert != nil {
-		// Without a database there is no transaction to check.
-		if c, err := commit.AcquireSQL(db.Connection(ctx, "")); err == nil {
-			c.Release()
-			if c.Foreign {
-				return errForeign
-			}
-		}
-		return db.AfterCommit(ctx, func(ctx context.Context) error { return st.cfg.insert(ctx, d) })
-	}
-	c, err := database(ctx)
-	if err != nil {
-		return err
-	}
-	defer c.Release()
-	if c.Foreign {
-		return errForeign
-	}
-	client, err := st.river(c.Pool)
-	if err != nil {
-		return err
-	}
-	opts := &river.InsertOpts{MaxAttempts: j.attempts, Priority: j.priority, Queue: d.Queue, ScheduledAt: d.At}
-	if d.Unique {
-		opts.UniqueOpts = river.UniqueOpts{ByArgs: true, ByPeriod: d.Within}
-		if d.Within == 0 {
-			opts.UniqueOpts.ByState = []rivertype.JobState{
-				rivertype.JobStateAvailable, rivertype.JobStatePending, rivertype.JobStateRetryable,
-				rivertype.JobStateRunning, rivertype.JobStateScheduled,
-			}
-		}
-	}
-	args := payload{j.name, data}
-	if c.Tx != nil {
-		_, err = client.InsertTx(ctx, c.Tx, args, opts)
-	} else {
-		_, err = client.Insert(ctx, args, opts)
-	}
-	if err != nil {
-		return hint(c.Fail(ctx, err))
-	}
-	return nil
-}
-
 // hint names the likely cause of a missing table.
 func hint(err error) error {
 	if e, ok := errors.AsType[*db.Error](err); ok && e.SQLState == "42P01" {
-		return fmt.Errorf("queue: the tables are missing: call queue.Migrate in a migration: %w", err)
+		return fmt.Errorf("queue: the tables are missing: call queue.Migrate in a new migration: %w", err)
 	}
 	return fmt.Errorf("queue: %w", err)
 }
 
-// busy reports whether this process has jobs to work.
-func (st *state) busy() bool {
-	return st.running() > 0 && len(st.jobs) > 0 && st.cfg.insert == nil
+// workOptions are those of queue:work.
+type workOptions struct {
+	queues        map[string]int // nil for Config.Queues
+	stopWhenEmpty bool
+	maxJobs       int
+	maxTime       time.Duration
 }
 
 // running is how many jobs run at once.
-func (st *state) running() int {
+func running(queues map[string]int) int {
 	n := 0
-	for _, workers := range st.cfg.Queues {
+	for _, workers := range queues {
 		n += workers
 	}
 	return n
 }
 
-// work runs the jobs of the queues with workers until ctx is canceled.
-func (st *state) work(ctx context.Context) error {
-	if !st.busy() {
+// busy reports whether this process has jobs to work in queues.
+func (st *state) busy(queues map[string]int) bool {
+	real := slices.ContainsFunc(slices.Collect(maps.Keys(st.jobs)), func(name string) bool { return !st.faked(name) })
+	return running(queues) > 0 && real
+}
+
+// work runs the jobs of the queues with workers until ctx is canceled or o says so.
+func (st *state) work(ctx context.Context, o workOptions) error {
+	if o.queues == nil {
+		o.queues = st.cfg.Queues
+	}
+	if !st.busy(o.queues) {
 		<-ctx.Done()
 		return nil
 	}
-	ctx = st.built.AppContext(channel.Key{}, ctx)
+	ctx, stop := context.WithCancel(st.built.AppContext(channel.Key{}, ctx))
+	defer stop()
+	if o.maxTime > 0 {
+		defer time.AfterFunc(o.maxTime, stop).Stop()
+	}
+	var jobs atomic.Int64
+	done := func() {
+		if n := jobs.Add(1); o.maxJobs > 0 && n >= int64(o.maxJobs) {
+			stop()
+		}
+	}
 	c, err := database(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.Release()
-	if n, limit := st.running(), c.Pool.Stats().MaxOpenConnections; limit > 0 && n >= limit {
+	if n, limit := running(o.queues), c.Pool.Stats().MaxOpenConnections; limit > 0 && n >= limit {
 		slog.WarnContext(ctx, "queue: jobs can take every database connection and wait for each other: raise DATABASE_MAX_CONNECTIONS above the workers of QUEUE_QUEUES", "workers", n, "connections", limit)
 	}
-	client, err := st.workers(c.Pool)
+	client, err := st.workers(c.Pool, o.queues, done)
 	if err != nil {
 		return err
 	}
@@ -214,6 +189,9 @@ func (st *state) work(ctx context.Context) error {
 		}
 		return hint(c.Fail(ctx, err))
 	}
+	if o.stopWhenEmpty {
+		go stopWhenEmpty(ctx, stop, c, slices.Collect(maps.Keys(o.queues)), st.cfg.PollInterval)
+	}
 	<-client.Stopped()
 	if ctx.Err() == nil {
 		return errors.New("queue: the workers stopped")
@@ -221,42 +199,183 @@ func (st *state) work(ctx context.Context) error {
 	return nil
 }
 
+// stopWhenEmpty calls stop once queues have no job running or ready to run.
+func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues []string, every time.Duration) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		var busy bool
+		err := c.Pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM river_job WHERE queue = ANY(string_to_array($1, ','))
+			AND (state IN ('available', 'running') OR state IN ('scheduled', 'retryable') AND scheduled_at <= now()))`, strings.Join(queues, ",")).Scan(&busy)
+		switch {
+		case err != nil:
+			slog.WarnContext(ctx, "queue: count the jobs left", "error", c.Fail(ctx, err))
+		case !busy:
+			stop()
+		}
+	}
+}
+
 // worker runs one command for River.
 type worker struct {
 	river.WorkerDefaults[payload]
-	job *job
+	st   *state
+	job  *job
+	done func()
 }
 
 // Timeout returns the time limit of the job.
 func (w *worker) Timeout(*river.Job[payload]) time.Duration { return w.job.timeout }
 
-// Work runs the command through its queue view.
+// NextRetry follows Backoff, or River's schedule when it returns zero.
+func (w *worker) NextRetry(rj *river.Job[payload]) time.Time {
+	waits := w.job.backoff
+	if len(waits) == 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(waits[min(len(rj.Errors), len(waits)-1)])
+}
+
+// Work runs the command, then what depends on its outcome.
 func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
-	read, checkEmpty := core.JSONRequest(channel.Key{}, rj.Args.data, w.job.fields)
+	defer w.done()
+	at := Attempt{ID: rj.ID, Job: w.job.name, Queue: rj.Queue, Number: rj.Attempt, Max: rj.MaxAttempts}
+	start := time.Now()
+	var m metadata
+	outcome, wait, err := Retrying, time.Duration(0), channel.UnmarshalJSON(rj.Metadata, &m)
+	next := m.Origo
+	if err == nil && len(next.Chain) > 0 {
+		// Before the job runs: a worker of an older release may not have the next one.
+		_, err = w.st.follow(next.Chain, "")
+	}
+	canceled := false
+	if err == nil && next.Batch != "" {
+		canceled, err = batchCanceled(ctx, next.Batch)
+	}
+	if canceled {
+		outcome = Skipped
+	} else if err == nil {
+		outcome, wait, err = w.st.attempt(ctx, w.job, rj.Args.data, at)
+	}
+
+	// The time limit of the job does not cut what follows it.
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if (outcome == Succeeded || outcome == Skipped) && (next.Batch != "" || len(next.Chain) > 0) {
+		if cerr := w.st.complete(after, rj, next, canceled); cerr != nil {
+			outcome, err = Retrying, fmt.Errorf("queue: the job ran, but what follows it was not queued: %w", cerr)
+		}
+	}
+	if outcome == Retrying && at.Number >= at.Max {
+		outcome = Failed
+	}
+	if err != nil && (outcome == Retrying || outcome == Failed) {
+		slog.ErrorContext(ctx, "queue: job failed", "job", at.Job, "id", at.ID,
+			"attempt", at.Number, "of", at.Max, "final", outcome == Failed, "error", err)
+	}
+	if outcome == Failed {
+		if next.Batch != "" {
+			if berr := w.st.giveUp(after, rj.ID, next.Batch); berr != nil {
+				slog.ErrorContext(ctx, "queue: count a failed job of a batch", "batch", next.Batch, "id", at.ID, "error", berr)
+			}
+		}
+		w.failed(after, rj.Args.data, at, err)
+	}
+	result := Result{Attempt: at, Outcome: outcome, Duration: time.Since(start)}
+	if err != nil && outcome != Snoozed {
+		result.Error = err.Error()
+	}
+	if eerr := Processed.Dispatch(after, result); eerr != nil {
+		slog.ErrorContext(ctx, "queue: a listener of queue.Processed failed", "job", at.Job, "id", at.ID, "error", eerr)
+	}
+	switch outcome {
+	case Succeeded, Skipped:
+		return nil
+	case Snoozed:
+		return river.JobSnooze(wait)
+	case Failed:
+		return river.JobCancel(err)
+	}
+	return err
+}
+
+// failed calls OnFailure.
+func (w *worker) failed(ctx context.Context, data []byte, at Attempt, cause error) {
+	if w.job.failure == nil {
+		return
+	}
+	defer func() {
+		if p := recover(); p != nil {
+			slog.ErrorContext(ctx, "queue: panic in OnFailure", "job", at.Job, "id", at.ID, "panic", p, "stack", string(debug.Stack()))
+		}
+	}()
+	in, err := w.job.cmd.DecodeInput(channel.Key{}, data)
+	if err == nil {
+		err = w.job.failure.run(context.WithValue(ctx, attemptKey{}, at), in, cause)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "queue: OnFailure failed", "job", at.Job, "id", at.ID, "error", err)
+	}
+}
+
+// attempt runs a command once through its queue view. wait is that of a snooze.
+func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (o Outcome, wait time.Duration, cause error) {
+	read, checkEmpty := core.JSONRequest(channel.Key{}, data, j.fields)
 	var raw error
-	_, err := w.job.cmd.Run(channel.Key{}, ctx, "queue", channel.Request{
+	_, err := j.cmd.Run(channel.Key{}, context.WithValue(ctx, attemptKey{}, at), "queue", channel.Request{
 		Read: read, CheckEmpty: checkEmpty,
 		// The public error hides the cause, which operators need in queue:failed.
 		OnRawError: func(err error) { raw = err },
 	})
 	if err == nil {
-		return nil
+		return Succeeded, 0, nil
 	}
-	pub, ok := errors.AsType[*core.Error](err)
-	final := ok && pub.Base() == core.CategoryInvalid
+	pub, _ := errors.AsType[*core.Error](err)
 	err = cmp.Or(raw, err)
 	if snooze, ok := errors.AsType[*river.JobSnoozeError](err); ok {
-		return snooze
+		return Snoozed, snooze.Duration, err
 	}
 	if discard, ok := errors.AsType[*river.JobCancelError](err); ok {
-		final, err = true, cmp.Or(errors.Unwrap(discard), err)
+		return Failed, 0, cmp.Or(errors.Unwrap(discard), err)
 	}
-	slog.ErrorContext(ctx, "queue: job failed", "job", w.job.name, "id", rj.ID,
-		"attempt", rj.Attempt, "of", rj.MaxAttempts, "final", final || rj.Attempt >= rj.MaxAttempts, "error", err)
-	if final {
-		return river.JobCancel(err)
+	if pub != nil {
+		if pub.Base() == core.CategoryInvalid {
+			return Failed, 0, err
+		}
+		if wait := retryAfter(pub); pub.Base() == core.CategoryLimited && wait > 0 {
+			return Snoozed, wait, err
+		}
 	}
-	return err
+	return Retrying, 0, err
+}
+
+// retryAfter returns the Retry-After header of a failure, which is in seconds.
+func retryAfter(e *core.Error) time.Duration {
+	for _, f := range e.Headers() {
+		if _, name, _ := channel.Tag(f.Tag, "http"); strings.EqualFold(name, "Retry-After") {
+			if v := e.Value(f); v.CanInt() {
+				return time.Duration(v.Int()) * time.Second
+			}
+		}
+	}
+	return 0
+}
+
+// fakeAttempt runs a job for queuetest, without storing it.
+func (st *state) fakeAttempt(ctx context.Context, name string, in any, number int) (any, int64, error) {
+	r, err := st.prepare(Pending{job: name, in: in}, false)
+	if err != nil {
+		return Failed, 0, err
+	}
+	at := Attempt{ID: 1, Job: name, Queue: r.d.Queue, Number: number, Max: r.job.attempts}
+	o, wait, err := st.attempt(st.built.AppContext(channel.Key{}, ctx), r.job, r.data, at)
+	if o == Retrying && number >= at.Max {
+		o = Failed
+	}
+	return o, int64(wait), err
 }
 
 // warnings hides River's informational messages, which include failed jobs: Work
@@ -287,6 +406,9 @@ func Migrate(ctx context.Context) error {
 		return fmt.Errorf("queue: %w", err)
 	}
 	if _, err := m.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return fmt.Errorf("queue: %w", c.Fail(ctx, err))
+	}
+	if _, err := c.Pool.ExecContext(ctx, batchTable); err != nil {
 		return fmt.Errorf("queue: %w", c.Fail(ctx, err))
 	}
 	return nil

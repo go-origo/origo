@@ -176,8 +176,10 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		n.listeners = append(n.listeners, &pendingListener{
 			events: evs,
 			info:   info,
-			bind: func(ev EventSpec) (func(context.Context, any) error, error) {
-				return bindEventListener(cmd, ev)
+			bind:   func(ev EventSpec) (func(any) any, error) { return bindEventListener(cmd, ev) },
+			call: func(ctx context.Context, in any) error {
+				_, err := cmd.Call(ctx, in.(I))
+				return err
 			},
 		})
 	}

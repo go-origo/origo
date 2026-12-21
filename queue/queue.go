@@ -50,8 +50,15 @@
 // side effects leaves the job to be run again. A failed job is retried with a growing
 // delay until it used up its Attempts. An error of category invalid is final, since
 // the same input fails again, as is one from Discard; Snooze runs the job later without
-// using up an attempt. The queue:failed and queue:retry commands of Console list and
-// rerun what is left. The error text is stored with the job.
+// using up an attempt, and so does an error of category limited with a Retry-After
+// header, such as the one of cache.Throttle. OnFailure runs when a job is given up. The
+// queue:failed and queue:retry commands of Console list and rerun what is left. The error text is stored with the job.
+//
+// # Events, chains and batches
+//
+// A listener with a job name, a.On(orders.Paid).Queue("orders.invoice").Command(f), runs
+// as a job queued in the transaction that dispatches the event. Chain runs jobs one after
+// another, and Batch runs them together and then others.
 //
 // Tests record the dispatched jobs, without a database, with queuetest.Isolate.
 package queue
@@ -61,6 +68,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -97,33 +105,14 @@ type Config struct {
 	// seconds by default. QUEUE_SHUTDOWN_TIMEOUT.
 	ShutdownTimeout time.Duration
 
-	// insert, when set, receives the dispatched jobs instead of the database, after
-	// the commit of a transaction.
-	insert func(ctx context.Context, d Dispatched) error
+	fake   *seam.Fake
 	envErr error
 }
 
-func init() {
-	seam.SetInsert = func(cfg, insert any) {
-		cfg.(*Config).insert = insert.(func(context.Context, Dispatched) error)
-	}
-}
+func init() { seam.Set = func(cfg any, f *seam.Fake) { cfg.(*Config).fake = f } }
 
 // NoTimeout lets jobs run without a time limit.
 const NoTimeout time.Duration = -1
-
-// Dispatched describes a dispatched job.
-type Dispatched struct {
-	// Job is its name and Queue the queue it waits in.
-	Job, Queue string
-	// Input is the value given to Dispatch.
-	Input any
-	// At is when it may run at the earliest; zero is now.
-	At time.Time
-	// Unique is set by Unique and UniqueFor, and Within is the period of UniqueFor.
-	Unique bool
-	Within time.Duration
-}
 
 var module = origo.Register(origo.Module[Config, *state]{
 	Name: "queue",
@@ -233,6 +222,8 @@ type (
 	attemptsKey struct{}
 	timeoutKey  struct{}
 	priorityKey struct{}
+	backoffKey  struct{}
+	failureKey  struct{}
 )
 
 // On puts the job, or the jobs of a branch, in the named queue of Config.Queues
@@ -255,37 +246,72 @@ func Priority(n int) core.QueueOption {
 	return core.NewQueueOption(channel.Key{}, priorityKey{}, n)
 }
 
-// Option changes one Dispatch.
-type Option struct {
-	apply func(context.Context, *Dispatched)
+// Backoff sets how long a job, or each job of a branch, waits before each retry: the
+// last duration repeats. Without it the wait grows with the fourth power of the number
+// of errors, from a second to about three weeks in all for 25 attempts.
+func Backoff(waits ...time.Duration) core.QueueOption {
+	return core.NewQueueOption(channel.Key{}, backoffKey{}, waits)
 }
 
-// Delay runs the job after d at the earliest, counted from core.Now. Workers compare
-// with the real time, so under a frozen clock check the time in queuetest instead.
-func Delay(d time.Duration) Option {
-	return Option{func(ctx context.Context, x *Dispatched) { x.At = core.Now(ctx).Add(d) }}
+type failureHook struct {
+	in  reflect.Type
+	run func(ctx context.Context, in any, err error) error
 }
 
-// At runs the job at t at the earliest.
-func At(t time.Time) Option {
-	return Option{func(_ context.Context, x *Dispatched) { x.At = t }}
+// OnFailure calls f when a job is given up: after its last attempt, invalid input or
+// Discard. T is the input of the command, or any for a branch of different jobs; the
+// fields resolvers fill are zero. An error of f is logged. f is not called for a job
+// whose worker died during the last attempt, and can run twice if the worker dies
+// right after it.
+func OnFailure[T any](f func(ctx context.Context, in T, err error) error) core.QueueOption {
+	return core.NewQueueOption(channel.Key{}, failureKey{}, &failureHook{reflect.TypeFor[T](), func(ctx context.Context, in any, err error) error {
+		return f(ctx, in.(T), err)
+	}})
 }
 
-// Unique drops the job when one with the same name and input is still waiting,
-// running or to be retried.
-func Unique() Option {
-	return Option{func(_ context.Context, x *Dispatched) { x.Unique, x.Within = true, 0 }}
+// Attempt is the current run of a job.
+type Attempt struct {
+	// ID is the job's ID, as queue:failed shows it.
+	ID    int64  `json:"id"`
+	Job   string `json:"job"`
+	Queue string `json:"queue"`
+	// Number counts the attempts from 1, without snoozes, and Max is the last one.
+	Number int `json:"number"`
+	Max    int `json:"max"`
 }
 
-// UniqueFor drops the job when one with the same name and input, completed ones included
-// but not those given up, is to run in the same period: time is split in periods of d,
-// from 1 second to 24 hours, so two dispatches around a boundary both run.
-func UniqueFor(d time.Duration) Option {
-	if d == 0 {
-		d = -1 // refused, not Unique
-	}
-	return Option{func(_ context.Context, x *Dispatched) { x.Unique, x.Within = true, d }}
+type attemptKey struct{}
+
+// AttemptOf returns the run ctx belongs to, and false outside a job.
+func AttemptOf(ctx context.Context) (Attempt, bool) {
+	a, ok := ctx.Value(attemptKey{}).(Attempt)
+	return a, ok
 }
+
+// Outcome is how an attempt ended.
+type Outcome string
+
+// Outcomes of an attempt.
+const (
+	Succeeded Outcome = "succeeded"
+	Snoozed   Outcome = "snoozed"  // runs later without using up an attempt
+	Retrying  Outcome = "retrying" // failed, to be retried
+	Failed    Outcome = "failed"   // given up
+	Skipped   Outcome = "skipped"  // its batch was canceled
+)
+
+// Result describes a finished attempt.
+type Result struct {
+	Attempt  Attempt       `json:"attempt"`
+	Outcome  Outcome       `json:"outcome"`
+	Duration time.Duration `json:"duration"`
+	// Error is the text of the error, for Retrying and Failed.
+	Error string `json:"error,omitzero"`
+}
+
+// Processed is the event workers dispatch after each attempt, for metrics and alerts:
+// a.On(queue.Processed).Command(ops.RecordJob). Its listeners run on the worker.
+var Processed = core.Event[Result]("queue.processed")
 
 // Discard returns an error that gives up the job at once, whatever attempts it has left:
 // return it from a job's command when err can't be fixed by a retry. queue:failed lists

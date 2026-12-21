@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -32,6 +34,8 @@ type job struct {
 	attempts int
 	priority int
 	timeout  time.Duration
+	backoff  []time.Duration
+	failure  *failureHook
 	fields   *core.FieldSet
 }
 
@@ -62,6 +66,12 @@ func (c *Channel) Attach(k channel.Key, b *core.Built) error {
 		return errors.New("queue: channel already attached: call queue.New for each app")
 	}
 	st.jobs, st.built, c.st = jobs, b, st
+	b.QueueListeners(k, func(ctx context.Context, listener *core.Info, in any) error {
+		return Pending{job: listener.Address("queue"), in: in}.Dispatch(ctx)
+	})
+	if st.cfg.fake != nil {
+		st.cfg.fake.Attempt = st.fakeAttempt
+	}
 	return nil
 }
 
@@ -91,7 +101,18 @@ func (st *state) compile(cmd *core.Info, view core.View) (*job, error) {
 	if v, ok := channel.Setting[time.Duration](cmd, timeoutKey{}); ok {
 		j.timeout = v
 	}
+	j.backoff, _ = channel.Setting[[]time.Duration](cmd, backoffKey{})
+	j.failure, _ = channel.Setting[*failureHook](cmd, failureKey{})
 	var errs []error
+	if slices.Contains(cmd.Events(), Processed.Name()) {
+		errs = append(errs, fmt.Errorf("job %q: a listener of queue.Processed can't be queued: each run would queue another", j.name))
+	}
+	if slices.ContainsFunc(j.backoff, func(d time.Duration) bool { return d < 0 }) {
+		errs = append(errs, fmt.Errorf("job %q: queue.Backoff can't be negative", j.name))
+	}
+	if h := j.failure; h != nil && h.in != cmd.In && h.in != reflect.TypeFor[any]() {
+		errs = append(errs, fmt.Errorf("job %q: queue.OnFailure takes %v, but the command's input is %v", j.name, h.in, cmd.In))
+	}
 	if _, ok := st.cfg.Queues[j.queue]; !ok {
 		errs = append(errs, fmt.Errorf("job %q: queue %q is not in queue.Config.Queues (QUEUE_QUEUES): add it, with 0 workers if another process works it", j.name, j.queue))
 	}
@@ -123,47 +144,5 @@ func (c *Channel) Serve(_ channel.Key, ctx context.Context) error {
 	if c.st == nil {
 		return errors.New("queue: Serve before Build")
 	}
-	return c.st.work(ctx)
-}
-
-// Job is the typed name of a job whose command takes a T. Declare it once, next to
-// the command, and bind the command to the same name with Queue.
-type Job[T any] string
-
-// Dispatch queues the job to run with in. Inside db.Transaction it joins the
-// transaction. It fails, without queuing anything, when no command is bound to the
-// job, when the command's input is not a T, when in breaks its validation rules or sets
-// a field a job does not read, such as one a resolver fills, and inside a transaction of
-// another connection than the default one, whose rollback would not drop the job: use
-// db.Outside there to queue it anyway.
-func (j Job[T]) Dispatch(ctx context.Context, in T, opts ...Option) error {
-	st, err := module.From(ctx)
-	if err != nil {
-		return err
-	}
-	if st.jobs == nil {
-		return errors.New("queue: the app has no queue channel: add queue.New() to origo.Config.Channels")
-	}
-	b := st.jobs[string(j)]
-	if b == nil {
-		return fmt.Errorf("queue: no command is bound to job %q: bind it with Queue", string(j))
-	}
-	if err := b.cmd.CheckInput(channel.Key{}, "queue", in); err != nil {
-		return err
-	}
-	d := Dispatched{Job: b.name, Queue: b.queue, Input: in}
-	for _, o := range opts {
-		if o.apply == nil {
-			return errors.New("queue: zero Option")
-		}
-		o.apply(ctx, &d)
-	}
-	if d.Within != 0 && (d.Within < time.Second || d.Within > retention) {
-		return fmt.Errorf("queue: UniqueFor must be between 1s and %v", retention)
-	}
-	data, err := b.cmd.EncodeInput(channel.Key{}, "queue", in)
-	if err != nil {
-		return fmt.Errorf("queue: job %q: %w", b.name, err)
-	}
-	return st.insert(ctx, b, d, data)
+	return c.st.work(ctx, workOptions{})
 }

@@ -209,7 +209,7 @@ func addModule(f string, next *[]string, mod []byte) {
 	case "drive":
 		*next = append(*next, `drive: call drive.Put, drive.Get or drive.Disk(name) on the invocation ctx from a command; DRIVE_DRIVER, DRIVE_ROOT and DRIVE_* variables configure it.`)
 	case "queue":
-		*next = append(*next, `queue: it needs the db feature. Add queue.New() to Channels in config, a migration with Run: queue.Migrate and NoTransaction: true, and queue.Console[App] embedded in the App type for queue:work, queue:failed and queue:retry, then bind a command with a.Queue("emails.welcome") and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in); QUEUE_QUEUES and QUEUE_* variables configure it. See go doc github.com/go-origo/origo/queue.`)
+		*next = append(*next, `queue: it needs the db feature. Add queue.New() to Channels in config, a migration with Run: queue.Migrate and NoTransaction: true, and queue.Console[App] embedded in the App type for queue:work, queue:stats, queue:failed, queue:retry and the other queue commands, then bind a command with a.Queue("emails.welcome") and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in); QUEUE_QUEUES and QUEUE_* variables configure it. See go doc github.com/go-origo/origo/queue.`)
 	case "session":
 		*next = append(*next, `session: call session.Put, session.Value or, after a login, session.SetUser on the invocation ctx from a command served over HTTP; SESSION_DRIVER and SESSION_* variables configure it. SESSION_DRIVER=database or redis also needs the Driver of origo/session/database or origo/session/redis in session.Config.Drivers: see go doc github.com/go-origo/origo/session.`)
 	}

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -53,6 +54,8 @@ func TestEncodeInput(t *testing.T) {
 			}
 		} else if err != nil || string(got) != tc.want {
 			t.Errorf("EncodeInput = %s, %v, want %s", got, err, tc.want)
+		} else if back, err := c.DecodeInput(channel.Key{}, got); err != nil || !reflect.DeepEqual(back, tc.in) {
+			t.Errorf("DecodeInput(%s) = %+v, %v", got, back, err)
 		}
 	}
 	if !c.ReadsJSON("id") || c.ReadsJSON("Hook") {

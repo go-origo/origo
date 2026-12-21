@@ -83,17 +83,31 @@ type eventDefinition struct {
 // Events runs listeners in registration order, then publishes enabled events.
 // Listener failures do not skip later listeners or prevent publication. Dispatch
 // joins listener, encoding and broker errors. Retrying may repeat side effects.
+//
+// A listener that also has a Queue address runs as a job of origo/queue instead.
+// Dispatch queues it first, in the database transaction of ctx if there is one, and
+// fails without running anything else when it can't: return that error, so that the
+// transaction rolls back.
 type Events struct {
 	s           *shared
 	definitions map[string]eventDefinition
 	listeners   map[string][]func(context.Context, any) error
+	queued      map[string][]queuedListener
+	enqueue     func(ctx context.Context, listener *Info, in any) error
 	broker      Broker
 }
 
 type pendingListener struct {
 	events []EventSpec
 	info   *Info
-	bind   func(ev EventSpec) (func(context.Context, any) error, error)
+	bind   func(ev EventSpec) (input func(payload any) any, err error)
+	call   func(ctx context.Context, in any) error
+}
+
+// queuedListener is a listener with a Queue address: Dispatch queues it as a job.
+type queuedListener struct {
+	info  *Info
+	input func(payload any) any
 }
 
 // NewEvents creates a standalone dispatcher. Only the listed events may
@@ -146,7 +160,11 @@ func dispatch(ctx context.Context, name, key string, payloadType reflect.Type, p
 	if cmd := Current(ctx).Command; cmd != nil {
 		e = cmd.s.events
 	} else if ctx != nil {
-		e, _ = ctx.Value(eventsKey{}).(*Events)
+		if e, _ = ctx.Value(eventsKey{}).(*Events); e == nil {
+			if s, _ := ctx.Value(appCtxKey{}).(*shared); s != nil {
+				e = s.events
+			}
+		}
 	}
 	if e == nil {
 		return errors.New("origo: Dispatch requires a command context or core.WithEvents")
@@ -169,6 +187,14 @@ func dispatch(ctx context.Context, name, key string, payloadType reflect.Type, p
 	}
 	if def.payload != payloadType || def.keyed != (key != "") {
 		return fmt.Errorf("origo: event %q conflicts with declaration at %s", name, def.at)
+	}
+	for _, l := range e.queued[name] {
+		if e.enqueue == nil {
+			return fmt.Errorf("origo: a listener of event %q is queued, but the app has no queue channel", name)
+		}
+		if err := e.enqueue(ctx, l.info, l.input(payload)); err != nil {
+			return fmt.Errorf("origo: queue a listener of event %q: %w", name, err)
+		}
 	}
 	// Inside a database transaction delivery waits for the commit, so a rollback
 	// never reaches listeners or the broker. The payload is kept as is: the
@@ -218,7 +244,8 @@ func (e *Ext[S]) Events() *Events {
 }
 
 // On attaches the chain to a domain event so its Command runs as an in-process
-// listener whenever the event is dispatched.
+// listener whenever the event is dispatched. With Queue in the same chain it runs as a
+// background job instead, which survives a crash and is retried: see Events.
 func (e *Ext[S]) On(event EventSpec) *S {
 	x := e.open()
 	if isNil(event) {
@@ -355,19 +382,30 @@ func (s *shared) validateEvents() error {
 				errs = append(errs, err)
 				continue
 			}
-			run, err := pl.bind(ev)
+			input, err := pl.bind(ev)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("%s: %w", pl.info.At, err))
 				continue
 			}
-			s.events.listeners[name] = append(s.events.listeners[name], run)
+			if pl.info.Address("queue") != "" {
+				if s.events.queued == nil {
+					s.events.queued = map[string][]queuedListener{}
+				}
+				s.events.queued[name] = append(s.events.queued[name], queuedListener{pl.info, input})
+				continue
+			}
+			s.events.listeners[name] = append(s.events.listeners[name], func(ctx context.Context, payload any) error {
+				return pl.call(ctx, input(payload))
+			})
 		}
 	}
 
 	return errors.Join(errs...)
 }
 
-func bindEventListener[I, O any](cmd *Command[I, O], ev EventSpec) (func(context.Context, any) error, error) {
+// bindEventListener returns the function that makes the input of cmd, an I, from the
+// payload of ev.
+func bindEventListener[I, O any](cmd *Command[I, O], ev EventSpec) (func(any) any, error) {
 	name, _, payloadT := ev.eventMeta()
 	if outT := reflect.TypeFor[O](); outT != reflect.TypeFor[NoOutput]() {
 		return nil, fmt.Errorf("event listener for %q must return core.NoOutput, got %v", name, outT)
@@ -375,24 +413,20 @@ func bindEventListener[I, O any](cmd *Command[I, O], ev EventSpec) (func(context
 
 	inT := reflect.TypeFor[I]()
 	if inT == payloadT {
-		return func(ctx context.Context, payload any) error {
-			_, err := cmd.Call(ctx, payload.(I))
-			return err
-		}, nil
+		return func(payload any) any { return payload }, nil
 	}
 
 	if inT == noInputT || (cmd.info.input != nil && cmd.info.input.onlyExt) {
-		return func(ctx context.Context, _ any) error {
+		return func(any) any {
 			var in I
-			_, err := cmd.Call(ctx, in)
-			return err
+			return in
 		}, nil
 	}
 
 	if inT.Kind() == reflect.Struct {
 		embedIdx, ok := findEmbeddedPayloadField(inT, payloadT)
 		if ok {
-			return func(ctx context.Context, payload any) error {
+			return func(payload any) any {
 				var in I
 				dst := reflect.ValueOf(&in).Elem().FieldByIndex(embedIdx)
 				src := reflect.ValueOf(payload)
@@ -405,8 +439,7 @@ func bindEventListener[I, O any](cmd *Command[I, O], ev EventSpec) (func(context
 						}
 					}
 				}
-				_, err := cmd.Call(ctx, in)
-				return err
+				return in
 			}, nil
 		}
 	}

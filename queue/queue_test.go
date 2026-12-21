@@ -49,6 +49,13 @@ func TestBuildErrors(t *testing.T) {
 			a.Branch().Before(func(ctx context.Context, _ tenant) (context.Context, core.NoErrors) { return ctx, nil }).
 				Queue("x.y").Command(nop)
 		},
+		"queue.Backoff can't be negative": func(a *core.App) { a.Queue("x.y", queue.Backoff(-1)).Command(nop) },
+		"queue.OnFailure takes int": func(a *core.App) {
+			a.Queue("x.y", queue.OnFailure(func(context.Context, int, error) error { return nil })).Command(nop)
+		},
+		"a listener of queue.Processed can't be queued": func(a *core.App) {
+			a.On(queue.Processed).Queue("x.y").Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		},
 		"queue can't run a stream command": func(a *core.App) {
 			a.Queue("x.y").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })
 		},
@@ -168,8 +175,8 @@ func TestConsole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Exec(t.Context(), "queue:work"); err == nil { // instead of waiting forever
-		t.Error("queue:work without jobs succeeded")
+	if err := app.Exec(t.Context(), "queue:work"); err == nil || !strings.Contains(err.Error(), "nothing to work") {
+		t.Errorf("queue:work without jobs = %v", err)
 	}
 }
 
