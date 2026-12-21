@@ -108,7 +108,7 @@ func from(ctx context.Context) *session {
 // leave the connection authenticated until it closes.
 func (s *session) revalidate(ctx context.Context) {
 	s.mu.Lock()
-	if s.locked != ErrReadOnly || s.st == nil || !s.loaded {
+	if !errors.Is(s.locked, ErrReadOnly) || s.st == nil || !s.loaded {
 		s.mu.Unlock()
 		return
 	}
@@ -132,7 +132,7 @@ func (s *session) revalidate(ctx context.Context) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.locked == ErrReadOnly && s.id == id && s.loaded {
+	if errors.Is(s.locked, ErrReadOnly) && s.id == id && s.loaded {
 		s.clear()
 		s.token, s.id = "", ""
 		s.loaded, s.stored = false, false
