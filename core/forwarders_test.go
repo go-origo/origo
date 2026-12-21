@@ -54,6 +54,9 @@ func testAddressForwarders(t *testing.T, useCore bool) {
 		}},
 		{"ws", "event.send", forwarding(useCore, app.WS, app.Ext.WS)},
 		{"grpc", "events.Service/Send", forwarding(useCore, app.GRPC, app.Ext.GRPC)},
+		{"queue", "emails.welcome", func(a string) *App {
+			return forwarding(useCore, app.Queue, app.Ext.Queue)(a, QueueOption{opt})
+		}},
 	} {
 		chain := tc.register(tc.address)
 		if len(chain.n.address) != 1 || chain.n.address[tc.channel] != tc.address {
@@ -79,6 +82,7 @@ func testMiddlewareForwarders(t *testing.T, useCore bool) {
 		{"cron", forwarding(useCore, app.WithCron[NoInput, list0], app.Ext.WithCron[NoInput, list0])},
 		{"ws", forwarding(useCore, app.WithWS[NoInput, list0], app.Ext.WithWS[NoInput, list0])},
 		{"grpc", forwarding(useCore, app.WithGRPC[NoInput, list0], app.Ext.WithGRPC[NoInput, list0])},
+		{"queue", forwarding(useCore, app.WithQueue[NoInput, list0], app.Ext.WithQueue[NoInput, list0])},
 	} {
 		want := errors.New("middleware marker")
 		chain := tc.register(func(ctx context.Context, _ NoInput, next Next) NoErrors {

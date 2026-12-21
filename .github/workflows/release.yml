@@ -13,7 +13,8 @@ name: Release
 #      go get both at vX.Y.Z, merge, tag cache/redis/vX.Y.Z and cache/database/vX.Y.Z. mail/ses requires mail
 #      and drive/s3 requires drive the same way: go get the published mail/drive, merge, then tag
 #      mail/ses/vX.Y.Z and drive/s3/vX.Y.Z. So do session/database and session/redis, which require session: their
-#      go.mod gets it for the first time then. The verify job below rejects a nested tag whose go.mod
+#      go.mod gets it for the first time then. queue requires database/postgres and database/migrate for its tests, so it
+#      comes after them too: tag queue/vX.Y.Z. The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.
 
@@ -33,6 +34,7 @@ on:
       - "session/v*"
       - "session/database/v*"
       - "session/redis/v*"
+      - "queue/v*"
       - "broker/redis/v*"
       - "broker/postgres/v*"
       - "database/postgres/v*"
@@ -108,7 +110,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | session/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | session/* | queue/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do

@@ -298,7 +298,7 @@ func (e *Ext[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context
 		}
 	}
 
-	for _, ch := range []string{"http", "cli", "mcp", "cron", "grpc"} {
+	for _, ch := range []string{"http", "cli", "mcp", "cron", "grpc", "queue"} {
 		if _, ok := n.address[ch]; ok {
 			n.fail("Subscribe only supports WS, not %s", strings.ToUpper(ch))
 		}

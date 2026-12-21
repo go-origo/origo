@@ -34,7 +34,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // It reports false when args name another command, and otherwise the exit status.
 // The commands are:
 //
-//	route:list    [--channel=http|cli|mcp|ws|cron|grpc] [--json]
+//	route:list    [--channel=http|cli|mcp|ws|cron|grpc|queue] [--json]
 //	route:show    <command> [--channel=...] [--json]
 //	manifest:dump [-o file]
 //	about         [--json]
@@ -260,12 +260,12 @@ func parse(fs *flag.FlagSet, args []string, w io.Writer) ([]string, error) {
 }
 
 func channelFlag(fs *flag.FlagSet) *string {
-	return fs.String("channel", "", "show only this channel: http, cli, mcp, ws, cron or grpc")
+	return fs.String("channel", "", "show only this channel: http, cli, mcp, ws, cron, grpc or queue")
 }
 
 func checkChannel(ch string) error {
 	if ch != "" && !manifest.KnownChannel(ch) {
-		return usage("unknown channel %q: use http, cli, mcp, ws, cron or grpc", ch)
+		return usage("unknown channel %q: use http, cli, mcp, ws, cron, grpc or queue", ch)
 	}
 	return nil
 }

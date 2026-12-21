@@ -3,7 +3,10 @@
 // package binds a Binding; core's Dispatch checks for one.
 package commit
 
-import "context"
+import (
+	"context"
+	"database/sql"
+)
 
 // Binding queues work until a transaction commits.
 type Binding interface {
@@ -29,3 +32,23 @@ func From(ctx context.Context) Binding {
 	b, _ := ctx.Value(key{}).(Binding)
 	return b
 }
+
+// SQL is the database of an app, for a first-party module whose library writes its
+// own statements, such as origo/queue.
+type SQL struct {
+	Pool *sql.DB
+	// Tx is the transaction of the context, nil outside one.
+	Tx *sql.Tx
+	// Foreign reports that the context is in a transaction of another connection.
+	Foreign bool
+	// Postgres reports the dialect: PostgreSQL, or else SQLite.
+	Postgres bool
+	// Fail maps an error of the driver to a sanitized one.
+	Fail func(ctx context.Context, err error) error
+	// Release ends the operation; Tx must not be used afterwards.
+	Release func()
+}
+
+// AcquireSQL returns the database of the app and connection ctx selects. Package
+// database sets it.
+var AcquireSQL func(ctx context.Context) (SQL, error)

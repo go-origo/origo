@@ -20,6 +20,10 @@ type MCPOption struct{ s setting }
 // Package cron makes them; pass them to Cron.
 type CronOption struct{ s setting }
 
+// QueueOption configures the queued job of a chain, such as queue.Attempts(3).
+// Package queue makes them; pass them to Queue.
+type QueueOption struct{ s setting }
+
 // NewHTTPOption makes an HTTPOption that stores value under key, for Info.Value.
 func NewHTTPOption(_ channel.Key, key, value any) HTTPOption {
 	return HTTPOption{setting{key, value}}
@@ -36,10 +40,16 @@ func NewCronOption(_ channel.Key, key, value any) CronOption {
 	return CronOption{setting{key, value}}
 }
 
-func (o HTTPOption) setting() setting { return o.s }
-func (o CLIOption) setting() setting  { return o.s }
-func (o MCPOption) setting() setting  { return o.s }
-func (o CronOption) setting() setting { return o.s }
+// NewQueueOption makes a QueueOption that stores value under key, for Info.Value.
+func NewQueueOption(_ channel.Key, key, value any) QueueOption {
+	return QueueOption{setting{key, value}}
+}
+
+func (o HTTPOption) setting() setting  { return o.s }
+func (o CLIOption) setting() setting   { return o.s }
+func (o MCPOption) setting() setting   { return o.s }
+func (o CronOption) setting() setting  { return o.s }
+func (o QueueOption) setting() setting { return o.s }
 
 func settings[O interface{ setting() setting }](opts []O) []setting {
 	s := make([]setting, len(opts))

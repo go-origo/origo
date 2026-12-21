@@ -68,6 +68,7 @@ jobs:
             session/go.sum
             session/database/go.sum
             session/redis/go.sum
+            queue/go.sum
             broker/redis/go.sum
             broker/postgres/go.sum
             examples/go.sum

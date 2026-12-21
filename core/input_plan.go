@@ -28,7 +28,7 @@ type inputPlan struct {
 	typ            reflect.Type
 	fields         []Field
 	resolvers      []inputResolver
-	channelArr     [7]inputChannel
+	channelArr     [8]inputChannel
 	extraChannels  map[string]*inputChannel
 	fieldSet       *FieldSet
 	hasInTransform bool
@@ -56,6 +56,8 @@ func channelIndex(ch string) int {
 		return 5
 	case "grpc":
 		return 6
+	case "queue":
+		return 7
 	default:
 		return -1
 	}

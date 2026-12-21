@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"iter"
@@ -51,7 +53,7 @@ type Info struct {
 	In, Out reflect.Type
 	// Stream is true for a stream command, whose Out is the type of each item.
 	Stream     bool
-	viewArr    [7]*View
+	viewArr    [8]*View
 	extraViews map[string]*View
 	n          *node
 	s          *shared
@@ -228,6 +230,60 @@ func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
 	}
 	check(c.input)
 	return errors.Join(errs...)
+}
+
+// CheckInput checks the validation rules of ch on in, a value of type c.In, custom
+// rules included, before a channel stores it to run later. It runs neither InTransform
+// nor Validate, and skips an input with InTransform, which may fix it.
+func (c *Info) CheckInput(_ channel.Key, ch string, in any) error {
+	v := reflect.ValueOf(in)
+	if !v.IsValid() || v.Type() != c.In {
+		return fmt.Errorf("origo: %s: the input is %T, not %v", c.At, in, c.In)
+	}
+	if c.input == nil || c.input.hasInTransform {
+		return nil
+	}
+	return c.input.channel(ch).validate(v, c)
+}
+
+// ReadsJSON reports whether the command's own input, not only its middleware's, has
+// the JSON field name.
+func (c *Info) ReadsJSON(name string) bool {
+	return c.input != nil && slices.ContainsFunc(c.input.fields, func(f Field) bool { return f.Name == name })
+}
+
+// EncodeInput returns the JSON object from which JSONRequest reads in, a value of type
+// c.In, on ch. Each field is encoded as its reader decodes it, by its type alone, and
+// equal inputs give equal JSON. Absent and zero fields are left out, down to nested
+// ones, so a core.Sometimes stays absent. A set field that ch does not read fails.
+func (c *Info) EncodeInput(_ channel.Key, ch string, in any) ([]byte, error) {
+	v := reflect.ValueOf(in)
+	if !v.IsValid() || v.Type() != c.In {
+		return nil, fmt.Errorf("origo: %s: the input is %T, not %v", c.At, in, c.In)
+	}
+	out := map[string]jsontext.Value{}
+	if c.input == nil {
+		return []byte("{}"), nil
+	}
+	for i := range c.input.fields {
+		f := &c.input.fields[i]
+		fv := v.FieldByIndex(f.index)
+		if f.isExt || !f.Normal(ch) {
+			if !fv.IsZero() {
+				return nil, fmt.Errorf("origo: %s: %s does not read the input field %s, which is set", c.At, ch, c.In.FieldByIndex(f.index).Name)
+			}
+			continue
+		}
+		if f.Sometimes() && !fv.Field(sometimesPresent).Bool() || fv.IsZero() && !f.Required {
+			continue
+		}
+		data, err := channel.MarshalJSON(fv.Interface(), json.Deterministic(true), json.OmitZeroStructFields(true))
+		if err != nil {
+			return nil, fmt.Errorf("origo: %s: the input field %q can't be encoded: %w", c.At, f.Name, err)
+		}
+		out[f.Name] = data
+	}
+	return channel.MarshalJSON(out, json.Deterministic(true))
 }
 
 // UsesExt reports whether the base view uses the given resolver.

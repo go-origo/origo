@@ -33,15 +33,16 @@ var kinds = map[string]map[string]Use{
 		"header": Input | Output | Error,
 		"status": Output | ErrorStatus,
 	},
-	"cli":  {"flag": Input},
-	"mcp":  {"header": Input},
-	"cron": {},
-	"ws":   {"header": Input, "cookie": Input},
-	"grpc": {"field": Input | Output, "header": Input},
+	"cli":   {"flag": Input},
+	"mcp":   {"header": Input},
+	"cron":  {},
+	"ws":    {"header": Input, "cookie": Input},
+	"grpc":  {"field": Input | Output, "header": Input},
+	"queue": {},
 }
 
 // Names lists every built-in channel name.
-var Names = []string{"http", "cli", "mcp", "cron", "ws", "grpc"}
+var Names = []string{"http", "cli", "mcp", "cron", "ws", "grpc", "queue"}
 
 // Tag parses a channel tag such as `http:"header=Location"` into its kind and
 // optional target name.
