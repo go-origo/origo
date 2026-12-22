@@ -85,6 +85,9 @@ func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*riv
 		SoftStopTimeout:   st.cfg.ShutdownTimeout,
 		// UniqueFor reaches as far back as completed jobs are kept.
 		CompletedJobRetentionPeriod: retention,
+		// Never delete failed jobs: queue:failed and queue:retry need them.
+		CancelledJobRetentionPeriod: -1,
+		DiscardedJobRetentionPeriod: -1,
 		Workers:                     river.NewWorkers(),
 	}
 	// River takes a job for abandoned after RescueStuckJobsAfter, which must exceed

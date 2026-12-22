@@ -125,10 +125,14 @@ func (in RetryInput) Validate(context.Context) error {
 //   - queue:stats counts the jobs of each queue;
 //   - queue:failed [--limit=50] lists the jobs that were given up, queue:retry --id=N or
 //     --all queues them again, queue:forget --id=N deletes one, and queue:flush
-//     [--older=48h] deletes all, with the batches that ended;
+//     [--older=48h] deletes all, with the batches that ended. Failed jobs are kept until
+//     then, so run it with --older from a cron job;
 //   - queue:pause and queue:resume --queue=a stop and restart the start of new jobs, on
 //     every worker, within seconds ("*" for all queues);
 //   - queue:clear --queue=a deletes the jobs waiting in a queue.
+//
+// A job of a batch that queue:forget, queue:flush or queue:clear deletes counts as given
+// up: Then does not run, Catch and Finally do, and the other jobs go on.
 func Register(app *core.App) {
 	app.CLI("queue:work").
 		Doc(core.Doc{Summary: "Run queued jobs until interrupted"}).
@@ -157,7 +161,7 @@ func Register(app *core.App) {
 	app.CLI("queue:forget").
 		Doc(core.Doc{Summary: "Delete a failed job"}).
 		Command(func(ctx context.Context, in ForgetInput) (core.NoOutput, core.Err[NotFailed]) {
-			n, err := remove(ctx, "DELETE FROM river_job WHERE id = $1 AND state IN ('discarded', 'cancelled')", in.ID)
+			n, err := discard(ctx, "id = $1 AND state IN ('discarded', 'cancelled')", in.ID)
 			if err == nil && n == 0 {
 				err = NotFailed{}
 			}
@@ -166,16 +170,16 @@ func Register(app *core.App) {
 	app.CLI("queue:flush", cli.Confirm("Delete the failed jobs and the batches that ended?")).
 		Doc(core.Doc{Summary: "Delete failed jobs and ended batches"}).
 		Command(func(ctx context.Context, in FlushInput) (DeletedOutput, core.NoErrors) {
-			n, err := remove(ctx, "DELETE FROM river_job WHERE state IN ('discarded', 'cancelled') AND finalized_at <= now() - $1 * interval '1 second'", in.Older.Seconds())
+			n, err := discard(ctx, "state IN ('discarded', 'cancelled') AND finalized_at <= now() - $1 * interval '1 second'", in.Older.Seconds())
 			if err == nil {
-				_, err = remove(ctx, "DELETE FROM queue_batches WHERE finished_at <= now() - $1 * interval '1 second'", in.Older.Seconds())
+				_, err = PruneBatches(ctx, in.Older)
 			}
 			return DeletedOutput{n}, err
 		})
 	app.CLI("queue:clear", cli.Confirm("Delete the jobs waiting in the queue?")).
 		Doc(core.Doc{Summary: "Delete the jobs waiting in a queue"}).
 		Command(func(ctx context.Context, in QueueInput) (DeletedOutput, core.NoErrors) {
-			n, err := remove(ctx, "DELETE FROM river_job WHERE queue = $1 AND state IN ('available', 'pending', 'retryable', 'scheduled')", in.Queue)
+			n, err := discard(ctx, "queue = $1 AND state IN ('available', 'pending', 'retryable', 'scheduled')", in.Queue)
 			return DeletedOutput{n}, err
 		})
 	app.CLI("queue:pause").

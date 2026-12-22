@@ -44,6 +44,11 @@
 // transaction can wait for each other. On shutdown running jobs get QUEUE_SHUTDOWN_TIMEOUT to finish before
 // their context is canceled.
 //
+// A worker takes every job of its queues, also one whose name its app does not bind,
+// such as a job of a newer release: that uses up an attempt without OnFailure,
+// Processed or batch counting. Deploy the workers that know a new job before the code
+// that dispatches it, or put it in a new queue.
+//
 // # Failures
 //
 // A job runs at least once: make it idempotent, since a worker that dies after its
@@ -52,13 +57,16 @@
 // the same input fails again, as is one from Discard; Snooze runs the job later without
 // using up an attempt, and so does an error of category limited with a Retry-After
 // header, such as the one of cache.Throttle. OnFailure runs when a job is given up. The
-// queue:failed and queue:retry commands of Console list and rerun what is left. The error text is stored with the job.
+// queue:failed and queue:retry commands of Console list and rerun what is left. The error
+// text is stored with the job. Failed jobs are kept until queue:flush deletes them: run it
+// with --older from a cron job.
 //
 // # Events, chains and batches
 //
 // A listener with a job name, a.On(orders.Paid).Queue("orders.invoice").Command(f), runs
 // as a job queued in the transaction that dispatches the event. Chain runs jobs one after
-// another, and Batch runs them together and then others.
+// another, and Batch runs them together and then others. A job of a batch that
+// queue:clear, queue:forget or queue:flush deletes counts as given up.
 //
 // Tests record the dispatched jobs, without a database, with queuetest.Isolate.
 package queue

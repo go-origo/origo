@@ -36,7 +36,8 @@ type callbacks struct {
 
 // Dispatch queues the jobs, all or none, and returns the ID of the batch, for FindBatch
 // and CancelBatch. Its tables come from Migrate. A job whose worker dies during its last
-// attempt is never counted, so its batch stays unfinished until queue:retry reruns it.
+// attempt is never counted, so its batch stays unfinished until queue:retry reruns it, or
+// queue:forget or queue:flush deletes it.
 func (b Batch) Dispatch(ctx context.Context) (string, error) {
 	st, err := attached(ctx)
 	if err != nil {
@@ -136,7 +137,7 @@ type BatchStatus struct {
 }
 
 // ErrNoBatch is the error of FindBatch and CancelBatch for an unknown ID, also that of a
-// batch queue:flush deleted.
+// batch queue:flush or PruneBatches deleted.
 var ErrNoBatch = errors.New("queue: no batch has this ID")
 
 // FindBatch returns the progress of a batch.
@@ -222,6 +223,67 @@ func (st *state) giveUp(ctx context.Context, jobID int64, batch string) error {
 	return inTx(ctx, func(ctx context.Context) error {
 		return st.settle(ctx, batch, "UPDATE queue_batches SET failed = array_append(failed, $2) WHERE id = $1 AND NOT $2 = ANY(failed)", jobID)
 	})
+}
+
+// discard deletes the jobs that match where. Those of a batch count as given up, unless
+// they were already.
+func discard(ctx context.Context, where string, arg any) (int64, error) {
+	st, err := attached(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var deleted int64
+	err = inTx(ctx, func(ctx context.Context) error {
+		type group struct {
+			batch, ids string
+			n          int64
+		}
+		var groups []group
+		if err := use(ctx, func(c commit.SQL) error {
+			rows, err := c.Tx.QueryContext(ctx, "WITH d AS (DELETE FROM river_job WHERE "+where+" RETURNING id, metadata->'origo'->>'batch' AS batch) "+ //nolint:gosec // where is a constant of this package
+				"SELECT COALESCE(batch, ''), string_agg(id::text, ','), count(*) FROM d GROUP BY 1 ORDER BY 1", arg)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rows.Close() }()
+			for rows.Next() {
+				var g group
+				if err := rows.Scan(&g.batch, &g.ids, &g.n); err != nil {
+					return err
+				}
+				groups = append(groups, g)
+			}
+			return rows.Err()
+		}); err != nil {
+			return err
+		}
+		// After every delete, so that none takes a callback queued here.
+		for _, g := range groups {
+			deleted += g.n
+			if g.batch == "" {
+				continue
+			}
+			// A job that failed and was retried is in failed already.
+			if err := st.settle(ctx, g.batch, "UPDATE queue_batches SET failed = ARRAY(SELECT DISTINCT unnest(failed || string_to_array($2, ',')::bigint[])) WHERE id = $1", g.ids); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+// PruneBatches deletes the batches that finished more than olderThan ago, and returns how
+// many: run it from a cron job. A failed job of a deleted batch can still be retried, but
+// nothing counts it.
+func PruneBatches(ctx context.Context, olderThan time.Duration) (int64, error) {
+	if olderThan < 0 {
+		return 0, errors.New("queue: PruneBatches needs a duration of zero or more")
+	}
+	return remove(ctx, "DELETE FROM queue_batches WHERE finished_at <= now() - $1 * interval '1 second'", olderThan.Seconds())
 }
 
 // settle applies update to a batch and queues the callbacks it is time for. The row

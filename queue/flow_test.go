@@ -3,6 +3,7 @@ package queue_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -461,4 +462,152 @@ func TestFakeOnlySomeJobs(t *testing.T) {
 		t.Errorf("a job that is not faked = %v, want the missing database", err)
 	}
 	queuetest.AssertCount(t, jobs, 1)
+}
+
+func (h *harness) exec(query string, args ...any) {
+	h.t.Helper()
+	h.must(func(ctx context.Context) error { _, err := db.Exec(ctx, query, args...); return err })
+}
+
+// batch dispatches a batch of steps with a step for each callback.
+func (h *harness) batch(jobs ...step) (id string) {
+	h.t.Helper()
+	h.must(func(ctx context.Context) (err error) {
+		b := queue.Batch{
+			Then:    []queue.Pending{stepJob.With(step{Name: "then"})},
+			Catch:   []queue.Pending{stepJob.With(step{Name: "catch"})},
+			Finally: []queue.Pending{stepJob.With(step{Name: "finally"})},
+		}
+		for _, j := range jobs {
+			b.Jobs = append(b.Jobs, stepJob.With(j))
+		}
+		id, err = b.Dispatch(ctx)
+		return err
+	})
+	return id
+}
+
+func (h *harness) find(id string) (b queue.BatchStatus, err error) {
+	h.t.Helper()
+	err = h.do(func(ctx context.Context) (err error) { b, err = queue.FindBatch(ctx, id); return err })
+	return b, err
+}
+
+func TestFailedJobsAreKept(t *testing.T) {
+	h := start(t, true, steps(&trace{}, nil))
+	h.must(func(ctx context.Context) error {
+		return stepJob.DispatchMany(ctx, []step{{Name: "a", Fail: true}, {Name: "b", Fail: true}})
+	})
+	if _, err := h.cli("queue:work", "--stop-when-empty"); err != nil {
+		t.Fatal(err)
+	}
+	// One as given up by Work, one as River leaves a job whose worker died, both older
+	// than River would keep them by default.
+	h.exec("UPDATE river_job SET finalized_at = now() - interval '8 days', state = CASE WHEN id = 1 THEN 'discarded' ELSE state END")
+	h.serve()
+	// The cleaner runs as soon as the worker is elected leader, within about 3s.
+	for range 30 {
+		time.Sleep(200 * time.Millisecond)
+		h.must(func(ctx context.Context) error {
+			if n, err := db.Table("river_job").Count(ctx); err != nil || n != 2 {
+				t.Fatalf("%d failed jobs left, %v", n, err)
+			}
+			return nil
+		})
+	}
+}
+
+func TestDeletedJobsOfABatch(t *testing.T) {
+	var l trace
+	h := start(t, true, steps(&l, nil))
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := h.cli(args...); err != nil {
+			t.Fatalf("%q: %v", args, err)
+		}
+	}
+	// drain runs what is queued, callbacks included.
+	drain := func() { run("queue:work", "--stop-when-empty") }
+	check := func(id string, pending, failed int, finished bool, then, catch, finally int) {
+		t.Helper()
+		drain()
+		b, err := h.find(id)
+		if err != nil || b.Pending != pending || b.Failed != failed || b.FinishedAt.IsZero() == finished {
+			t.Errorf("batch: %+v, %v", b, err)
+		}
+		if l.count("then") != then || l.count("catch") != catch || l.count("finally") != finally {
+			t.Errorf("callbacks: %q", l.all())
+		}
+	}
+	discard := func(ids string) {
+		h.exec("UPDATE river_job SET state = 'discarded', finalized_at = now() - interval '2 hours' WHERE id IN (" + ids + ")")
+	}
+
+	cleared := h.batch(step{Name: "job"}, step{Name: "job"})
+	run("queue:clear", "--queue=default", "--yes")
+	check(cleared, 0, 2, true, 0, 1, 1)
+
+	retried := h.batch(step{Name: "bad", Fail: true})
+	drain()
+	run("queue:retry", "--all")
+	run("queue:clear", "--queue=default", "--yes")
+	check(retried, 0, 1, true, 0, 2, 2)
+
+	l = trace{}
+	lost := h.batch(step{Name: "job"}, step{Name: "job"})
+	var first int64
+	h.must(func(ctx context.Context) error {
+		var row struct{ ID int64 }
+		err := db.SelectOne(ctx, &row, "SELECT min(id) AS id FROM river_job WHERE state = 'available'")
+		first = row.ID
+		return err
+	})
+	discard(fmt.Sprintf("%d, %d", first, first+1))
+	run("queue:forget", fmt.Sprintf("--id=%d", first))
+	check(lost, 1, 1, false, 0, 1, 0)
+	run("queue:flush", "--older=1h", "--yes")
+	check(lost, 0, 2, true, 0, 1, 1)
+
+	l = trace{}
+	counted := h.batch(step{Name: "bad", Fail: true}, step{Name: "bad", Fail: true})
+	check(counted, 0, 2, true, 0, 1, 1)
+	h.must(func(ctx context.Context) error {
+		var row struct{ ID int64 }
+		err := db.SelectOne(ctx, &row, "SELECT max(id) AS id FROM river_job WHERE state = 'cancelled'")
+		first = row.ID
+		return err
+	})
+	run("queue:forget", fmt.Sprintf("--id=%d", first))
+	h.exec("UPDATE river_job SET finalized_at = now() - interval '2 hours' WHERE state = 'cancelled'")
+	run("queue:flush", "--older=1h", "--yes")
+	check(counted, 0, 2, true, 0, 1, 1)
+}
+
+func TestPruneBatches(t *testing.T) {
+	h := start(t, true, steps(&trace{}, nil))
+	old, recent := h.batch(step{Name: "job"}), h.batch(step{Name: "job"})
+	if _, err := h.cli("queue:work", "--stop-when-empty"); err != nil {
+		t.Fatal(err)
+	}
+	unfinished := h.batch(step{Name: "job"})
+	h.exec("UPDATE queue_batches SET created_at = now() - interval '3 hours'")
+	h.exec("UPDATE queue_batches SET finished_at = now() - interval '2 hours' WHERE id = $1", old)
+	h.must(func(ctx context.Context) error {
+		if _, err := queue.PruneBatches(ctx, -time.Second); err == nil {
+			t.Error("a negative duration was accepted")
+		}
+		n, err := queue.PruneBatches(ctx, time.Hour)
+		if n != 1 {
+			t.Errorf("pruned %d", n)
+		}
+		return err
+	})
+	if _, err := h.find(old); !errors.Is(err, queue.ErrNoBatch) {
+		t.Errorf("old batch: %v", err)
+	}
+	for _, id := range []string{recent, unfinished} {
+		if _, err := h.find(id); err != nil {
+			t.Error(err)
+		}
+	}
 }
