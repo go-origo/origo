@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -213,6 +214,70 @@ func TestWebSocketSessionExpires(t *testing.T) {
 			}
 		})
 	}
+}
+
+// downStore fails reads while down, set from outside the server's goroutines.
+type downStore struct {
+	*fakeStore
+	down atomic.Bool
+}
+
+func (d *downStore) Read(ctx context.Context, id string) ([]byte, bool, error) {
+	if d.down.Load() {
+		return nil, false, errFailed
+	}
+	return d.fakeStore.Read(ctx, id)
+}
+
+// A failed store read hides the session from that call, not from the connection.
+func TestWebSocketSurvivesAFailedRead(t *testing.T) {
+	quiet(t)
+	f := &downStore{fakeStore: &fakeStore{records: map[string]session.Record{}}}
+	app, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{}},
+		Configure: func(c *origo.Config, _ *origo.Env) { origo.Section[session.Config](c).Store = f },
+		Routes: func(a *core.App) {
+			a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				if err := session.SetUser(ctx, "7"); err != nil {
+					t.Error(err)
+				}
+				return core.NoOutput{}, nil
+			})
+			a.WS("me").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+				return out{session.UserID(ctx)}, nil
+			})
+			a.WS("canceled").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+				c, cancel := context.WithCancel(ctx)
+				cancel()
+				return out{session.UserID(c)}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	login := request(t, http.MethodPost, srv.URL+"/login", "")
+	cookie, _, _ := strings.Cut(login.Header.Get("Set-Cookie"), ";")
+	conn := dialWS(t, srv, cookie)
+	expect := func(method, user string) {
+		t.Helper()
+		if reply := wsCall(t, conn, `{"id":1,"method":"`+method+`"}`); !strings.Contains(reply, `"V":"`+user+`"`) {
+			t.Errorf("%s = %s, want user %q", method, reply, user)
+		}
+	}
+	expect("me", "7")
+	f.down.Store(true)
+	expect("me", "")
+	f.down.Store(false)
+	expect("me", "7")
+	expect("canceled", "")
+	expect("me", "7")
 }
 
 // A stream sends the cookie with its first item and flushes every one; later changes

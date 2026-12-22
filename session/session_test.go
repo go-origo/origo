@@ -285,6 +285,30 @@ func TestLifetimes(t *testing.T) {
 	}
 }
 
+// The absolute lifetime of a login does not count the anonymous session before it.
+func TestLoginRestartsTheAbsoluteLifetime(t *testing.T) {
+	for name, env := range drivers(t) {
+		t.Run(name, func(t *testing.T) {
+			env["SESSION_LIFETIME"], env["SESSION_ABSOLUTE_LIFETIME"] = "1h", "3h"
+			a := newApp(t, env, nil)
+			b := sessiontest.NewBrowser(a.Client)
+			wait := func(n int) {
+				for range n { // activity extends it
+					a.clock.Travel(50 * time.Minute)
+					a.do(b, get("x")).OK().JSON("V", "here")
+				}
+			}
+			a.do(b, put("x", "here")).OK()
+			wait(3) // 2h30m
+			a.do(b, func(ctx context.Context) (any, error) { return nil, session.SetUser(ctx, "7") }).OK()
+			wait(3) // 2h30m after the login
+			a.do(b, func(ctx context.Context) (any, error) { return nil, session.Regenerate(ctx) }).OK()
+			a.clock.Travel(30 * time.Minute)
+			a.do(b, get("x")).OK().JSON("V", "none")
+		})
+	}
+}
+
 func TestExpireOnClose(t *testing.T) {
 	a := newApp(t, map[string]string{"SESSION_EXPIRE_ON_CLOSE": "true", "SESSION_COOKIE": "sid", "SESSION_ABSOLUTE_LIFETIME": "-1s"}, nil)
 	b := sessiontest.NewBrowser(a.Client)
@@ -302,9 +326,12 @@ type fakeStore struct {
 	creates, updates, deletes       int
 }
 
-func (f *fakeStore) Read(_ context.Context, id string) ([]byte, bool, error) {
+func (f *fakeStore) Read(ctx context.Context, id string) ([]byte, bool, error) {
 	if f.failRead {
 		return nil, false, errFailed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
 	}
 	r, ok := f.records[id]
 	return r.Payload, ok, nil

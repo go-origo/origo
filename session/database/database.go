@@ -10,7 +10,9 @@
 //	schema.Create(ctx, "sessions", database.Table)
 //
 // It works on PostgreSQL and SQLite. Statements run outside the transaction of their
-// ctx (db.Outside), so rolling back a db.Transaction never undoes a login.
+// ctx (db.Outside), so rolling back a db.Transaction never undoes a login. The
+// store, Prune and DestroyByUser use the default connection, also on a ctx of
+// db.Connection.
 //
 // It is a separate module, so that the session module does not depend on the database
 // packages.
@@ -87,10 +89,13 @@ func values(rec session.Record) db.Values {
 	}
 }
 
+// outside drops the transaction and the named connection of ctx.
+func outside(ctx context.Context) context.Context { return db.Outside(db.Connection(ctx, "")) }
+
 // Read implements session.Store.
 func (s store) Read(ctx context.Context, id string) ([]byte, bool, error) {
 	var row struct{ Payload []byte }
-	err := s.row(id).Select("payload").First(db.Outside(ctx), &row)
+	err := s.row(id).Select("payload").First(outside(ctx), &row)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, false, nil
 	}
@@ -101,25 +106,25 @@ func (s store) Read(ctx context.Context, id string) ([]byte, bool, error) {
 func (s store) Create(ctx context.Context, id string, rec session.Record) error {
 	v := values(rec)
 	v["id"] = id
-	return db.Table(string(s)).Insert(db.Outside(ctx), v)
+	return db.Table(string(s)).Insert(outside(ctx), v)
 }
 
 // Update implements session.Store.
 func (s store) Update(ctx context.Context, id string, rec session.Record) (bool, error) {
-	n, err := s.row(id).Update(db.Outside(ctx), values(rec))
+	n, err := s.row(id).Update(outside(ctx), values(rec))
 	return n > 0, err
 }
 
 // Delete implements session.Store.
 func (s store) Delete(ctx context.Context, id string) (bool, error) {
-	n, err := s.row(id).Delete(db.Outside(ctx))
+	n, err := s.row(id).Delete(outside(ctx))
 	return n > 0, err
 }
 
 // Prune deletes the expired sessions of table and returns how many it deleted. Run it
 // now and then, such as from a daily cron job: they only take space.
 func Prune(ctx context.Context, table string) (int64, error) {
-	return db.Table(table).Where(db.LTE("expires_at", core.Now(ctx))).Delete(db.Outside(ctx))
+	return db.Table(table).Where(db.LTE("expires_at", core.Now(ctx))).Delete(outside(ctx))
 }
 
 // DestroyByUser ends every session in table of the user given to session.SetUser, as
@@ -129,5 +134,5 @@ func DestroyByUser(ctx context.Context, table, userID string) (int64, error) {
 	if userID == "" {
 		return 0, errors.New("database: DestroyByUser needs a user: \"\" would end every session without one")
 	}
-	return db.Table(table).Where(db.Eq("user_id", userID)).Delete(db.Outside(ctx))
+	return db.Table(table).Where(db.Eq("user_id", userID)).Delete(outside(ctx))
 }

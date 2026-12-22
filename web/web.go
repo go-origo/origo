@@ -57,7 +57,9 @@ type Config struct {
 	Middleware []func(http.Handler) http.Handler
 	// CrossOrigin rejects cross-origin unsafe requests (CSRF) before any Middleware
 	// runs. Nil uses http.NewCrossOriginProtection(), so protection is on by default;
-	// set a custom value to trust extra origins or bypass patterns.
+	// set a custom value to trust extra origins or bypass patterns. What it refuses
+	// still reaches a mounted MCP endpoint, which checks Origin itself against the
+	// same host and mcp.Config.AllowedOrigins.
 	CrossOrigin *http.CrossOriginProtection
 	// DisableCrossOrigin turns off the default CrossOrigin protection. It cannot be
 	// combined with a non-nil CrossOrigin.

@@ -96,8 +96,9 @@ func from(ctx context.Context) *session {
 	}
 	switch core.Current(ctx).Channel {
 	case "", "http", "ws": // "" is a nested Call, or code outside a command
-		s.revalidate(ctx)
-		return s
+		if s.revalidate(ctx) {
+			return s
+		}
 	}
 	return nil
 }
@@ -105,12 +106,13 @@ func from(ctx context.Context) *session {
 // revalidate ends a hijacked WebSocket snapshot when its session expired or, for a
 // server-side store, was removed or rotated after the handshake. A WebSocket call
 // never saves the session, so without this check logout and rotation elsewhere
-// leave the connection authenticated until it closes.
-func (s *session) revalidate(ctx context.Context) {
+// leave the connection authenticated until it closes. It reports false when the
+// store can't answer: ctx has no session then, and the snapshot stays for later.
+func (s *session) revalidate(ctx context.Context) bool {
 	s.mu.Lock()
 	if !errors.Is(s.locked, ErrReadOnly) || s.st == nil || !s.loaded {
 		s.mu.Unlock()
-		return
+		return true
 	}
 	st, id, user := s.st, s.id, s.user
 	created, seen := s.created, s.seen
@@ -121,6 +123,7 @@ func (s *session) revalidate(ctx context.Context) {
 		valid = core.Now(ctx).Before(st.expiry(created, seen))
 	} else if raw, ok, err := st.store.Read(ctx, id); err != nil {
 		slog.WarnContext(ctx, "session: revalidating a WebSocket session", "id", id, "error", err)
+		return false
 	} else if ok {
 		p, err := st.decode(id, raw)
 		if err == nil && p.User == user {
@@ -128,7 +131,7 @@ func (s *session) revalidate(ctx context.Context) {
 		}
 	}
 	if valid {
-		return
+		return true
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -138,6 +141,7 @@ func (s *session) revalidate(ctx context.Context) {
 		s.loaded, s.stored = false, false
 		s.created = time.Time{}
 	}
+	return true
 }
 
 // read runs f on the session of ctx, if any.
@@ -342,17 +346,19 @@ func UserID(ctx context.Context) string {
 }
 
 // SetUser records that the session belongs to the user id, and regenerates its ID:
-// call it when a login succeeds. The data stays.
+// call it when a login succeeds. The data stays, and the absolute lifetime starts
+// again, so that a late login does not inherit the age of the anonymous session.
 func SetUser(ctx context.Context, id string) error {
 	return change(ctx, func(s *session) {
 		s.renew()
 		s.user = id
+		s.created = time.Time{} // save sets it
 	})
 }
 
 // Regenerate gives the session a new ID and cookie and ends the old ones, keeping
 // the data and the absolute lifetime. Call it when what the session may do changes;
-// SetUser does it itself.
+// SetUser changes the ID itself.
 func Regenerate(ctx context.Context) error { return change(ctx, (*session).renew) }
 
 // Invalidate ends the session and its data: it is the logout. What is stored after
