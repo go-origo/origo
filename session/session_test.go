@@ -644,6 +644,57 @@ func TestDeploy(t *testing.T) {
 	}
 }
 
+// Only a cross-origin request with the session cookie is refused; one without it, such
+// as an API call with a token, runs but gets no session, so it can't log a browser in.
+func TestCrossOrigin(t *testing.T) {
+	const origin = "https://app.example.com"
+	from := func(site string) origotest.RequestOption { return origotest.Header("Sec-Fetch-Site", site) }
+	login := func(ctx context.Context) (any, error) { return nil, session.SetUser(ctx, "alice") }
+	user := func(ctx context.Context) (any, error) { return session.UserID(ctx), nil }
+	for name, env := range drivers(t) {
+		t.Run(name, func(t *testing.T) {
+			a := newApp(t, env, func(c *session.Config) { c.SaveUninitialized = true })
+			b := sessiontest.NewBrowser(a.Client)
+			a.do(b, login).OK()
+
+			a.step = func(context.Context) (any, error) { t.Error("a refused request ran"); return nil, nil }
+			for _, site := range []string{"cross-site", "same-site"} {
+				b.HTTP("POST /", from(site)).Status(http.StatusForbidden).JSON("code", "forbidden")
+			}
+			a.step = user
+			b.HTTP("POST /", from("same-origin")).OK().JSON("V", "alice")
+
+			a.step = func(ctx context.Context) (any, error) {
+				session.Put(ctx, "x", 1)
+				if err := session.SetUser(ctx, "mallory"); !errors.Is(err, session.ErrNoSession) {
+					t.Errorf("SetUser = %v, want ErrNoSession", err)
+				}
+				return session.HasSession(ctx), nil
+			}
+			res := a.HTTP("POST /", from("cross-site"), origotest.Header("Authorization", "Bearer token")).OK().JSON("V", false)
+			if c := res.Headers.Get("Set-Cookie"); c != "" {
+				t.Errorf("a cross-origin request got a session: %s", c)
+			}
+		})
+	}
+
+	t.Run("trusted", func(t *testing.T) {
+		a := newApp(t, nil, func(c *session.Config) {
+			c.CrossOrigin = http.NewCrossOriginProtection()
+			if err := c.CrossOrigin.AddTrustedOrigin(origin); err != nil {
+				t.Fatal(err)
+			}
+		})
+		b := sessiontest.NewBrowser(a.Client)
+		trusted := origotest.Header("Origin", origin)
+		a.step = login
+		b.HTTP("POST /", from("cross-site"), trusted).OK()
+		a.step = user
+		b.HTTP("POST /", from("cross-site"), trusted).OK().JSON("V", "alice")
+		b.HTTP("POST /", from("cross-site"), origotest.Header("Origin", "https://evil.example")).Status(http.StatusForbidden)
+	})
+}
+
 func TestRegenerateAfterConcurrentLogout(t *testing.T) {
 	for name, env := range drivers(t) {
 		if name == "cookie" {

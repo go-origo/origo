@@ -41,8 +41,22 @@
 // and Config.AbsoluteLifetime after it started or after the last SetUser, on the
 // app's clock (core.Now).
 //
-// The cookie is SameSite=Lax and web.Config.CrossOrigin is on by default, which
-// refuses unsafe cross-origin requests: the package has no CSRF tokens of its own.
+// # Cross-origin requests
+//
+// The package has no CSRF tokens. The cookie is SameSite=Lax, and an unsafe request
+// (such as a POST) that a browser sends from another origin gets a 403 when it carries
+// the session cookie. Without the cookie it runs, so an API called with a token works
+// from any origin, but it has no session: it can't start one either, or another site
+// could log its visitors in to an account of its own. Such a request finds no session,
+// and SetUser returns ErrNoSession. A frontend on another origin that logs in with the
+// session must be trusted:
+//
+//	protection := http.NewCrossOriginProtection()
+//	if err := protection.AddTrustedOrigin("https://app.example.com"); err != nil { ... }
+//	origo.Section[session.Config](cfg).CrossOrigin = protection
+//
+// Set web.Config.CrossOrigin to check every request, whatever it carries. Then both
+// checks apply: give them the same value to trust an origin.
 //
 // # Channels
 //
@@ -82,7 +96,8 @@ const (
 
 var (
 	// ErrNoSession is returned when ctx has no session: the command runs on a
-	// channel other than HTTP and WebSocket.
+	// channel other than HTTP and WebSocket, or for a cross-origin request that
+	// Config.CrossOrigin does not trust.
 	ErrNoSession = errors.New("session: ctx has no session")
 	// ErrReadOnly is returned for a change from a WebSocket command.
 	ErrReadOnly = errors.New("session: the session of a WebSocket connection is read-only")
@@ -200,6 +215,12 @@ type Config struct {
 	SameSite string
 	// Partitioned keeps one cookie per top-level site (SESSION_PARTITIONED_COOKIE).
 	Partitioned bool
+
+	// CrossOrigin decides which unsafe cross-origin requests may use a session. One
+	// it refuses gets its deny handler's response if it carries the session cookie,
+	// and otherwise runs without a session. Nil trusts no other origin; set it to
+	// trust some.
+	CrossOrigin *http.CrossOriginProtection
 }
 
 var _ = origo.Register(origo.Module[Config, *state]{
@@ -320,6 +341,12 @@ func validate(c Config) error {
 }
 
 func start(c Config) (*state, error) {
+	if c.CrossOrigin == nil {
+		c.CrossOrigin = http.NewCrossOriginProtection()
+		c.CrossOrigin.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeProblem(w, r, http.StatusForbidden, crossOriginProblem)
+		}))
+	}
 	st := &state{cfg: c, store: c.Store, about: c.Driver}
 	var err error
 	if st.cipher, err = c.newCipher(); err != nil {
@@ -366,7 +393,7 @@ func deploy(c Config) []string {
 		warns = append(warns, "SESSION_HTTP_ONLY is false: scripts of the page can read the session cookie")
 	}
 	if c.SameSite == "none" {
-		warns = append(warns, "SESSION_SAME_SITE is none: requests from other sites carry the session, so keep web.Config.CrossOrigin enabled")
+		warns = append(warns, "SESSION_SAME_SITE is none: requests from other sites carry the session, so session.Config.CrossOrigin must trust only origins of yours")
 	}
 	return warns
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
@@ -42,15 +43,11 @@ const (
 // ponytail: it loads for every request that carries the cookie, also when next never
 // looks at the session; load on first use if that traffic costs too much.
 func (st *state) middleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if match, ok := r.Context().Value(channel.MCPMatchKey{}).(func(*http.Request) bool); ok && match(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
+	withSession := st.cfg.CrossOrigin.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s, err := st.load(r)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "session: load", "error", err)
-			writeProblem(w, r)
+			writeProblem(w, r, http.StatusInternalServerError, internalProblem)
 			return
 		}
 		rw := &writer{ResponseWriter: w, r: r, st: st, s: s}
@@ -60,6 +57,20 @@ func (st *state) middleware(next http.Handler) http.Handler {
 		if !rw.done {
 			rw.save() //nolint:contextcheck // it uses the request's; net/http sends the headers when the handler returns
 		}
+	}))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if match, ok := r.Context().Value(channel.MCPMatchKey{}).(func(*http.Request) bool); ok && match(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if len(r.CookiesNamed(st.cfg.CookieName)) > 0 || st.cfg.CrossOrigin.Check(r) == nil {
+			withSession.ServeHTTP(w, r)
+			return
+		}
+		// The value hides the session of an app this one is mounted in.
+		inner := r.WithContext(context.WithValue(r.Context(), ctxKey{}, struct{}{}))
+		defer func() { r.Pattern = inner.Pattern }()
+		next.ServeHTTP(w, inner)
 	})
 }
 
@@ -283,7 +294,7 @@ func (w *writer) save() bool {
 		for _, k := range []string{"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "Etag", "Last-Modified", "Location", "Set-Cookie"} {
 			h.Del(k)
 		}
-		writeProblem(w.ResponseWriter, w.r)
+		writeProblem(w.ResponseWriter, w.r, http.StatusInternalServerError, internalProblem)
 		return false
 	}
 	if c != nil {
@@ -352,13 +363,16 @@ func (w *writer) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return conn, rw, nil
 }
 
-var problem = []byte(`{"title":"Internal Server Error","status":500,"code":"internal","detail":"internal error"}` + "\n")
+const (
+	internalProblem    = `{"title":"Internal Server Error","status":500,"code":"internal","detail":"internal error"}` + "\n"
+	crossOriginProblem = `{"title":"Forbidden","status":403,"code":"forbidden","detail":"cross-origin request refused"}` + "\n"
+)
 
-func writeProblem(w http.ResponseWriter, r *http.Request) {
+func writeProblem(w http.ResponseWriter, r *http.Request, status int, problem string) {
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(http.StatusInternalServerError)
+	w.WriteHeader(status)
 	if r.Method != http.MethodHead {
-		_, _ = w.Write(problem)
+		_, _ = io.WriteString(w, problem)
 	}
 }

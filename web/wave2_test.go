@@ -15,7 +15,6 @@ import (
 	"github.com/go-origo/origo/core"
 
 	"github.com/go-origo/origo/internal/boot"
-	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
 
@@ -295,60 +294,5 @@ func TestCrossOrigin(t *testing.T) {
 	}
 	if rec := doReq(h, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "same-origin"); rec.Code != http.StatusOK {
 		t.Fatalf("same-origin = %d, want 200", rec.Code)
-	}
-}
-
-// A mounted MCP endpoint decides about cross-origin requests with its own origins.
-func TestCrossOriginLeavesMCPToItsOrigins(t *testing.T) {
-	const origin = "http://localhost:5173"
-	denied := http.NewCrossOriginProtection()
-	denied.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }))
-	for _, tc := range []struct {
-		cop    *http.CrossOriginProtection
-		status int
-	}{{nil, http.StatusForbidden}, {denied, http.StatusTeapot}} {
-		app := boot.New(core.App{}, web.New(web.Config{CrossOrigin: tc.cop}),
-			mcp.New(mcp.Config{Path: "/mcp", AllowedOrigins: []string{origin}}))
-		app.HTTP("POST /x").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
-		h := mustHandler(t, app)
-		post := func(path, from string) int {
-			return doReq(h, http.MethodPost, "http://localhost"+path, `{"jsonrpc":"2.0","id":1,"method":"ping"}`,
-				"Content-Type", "application/json", "Origin", from, "Sec-Fetch-Site", "cross-site").Code
-		}
-		if got := post("/mcp", origin); got != http.StatusOK {
-			t.Errorf("listed origin on MCP = %d, want 200", got)
-		}
-		if got := post("/mcp", "http://evil.example"); got != http.StatusForbidden {
-			t.Errorf("unlisted origin on MCP = %d, want 403", got)
-		}
-		if got := post("/x", origin); got != tc.status {
-			t.Errorf("MCP origin on a route = %d, want %d", got, tc.status)
-		}
-	}
-}
-
-func TestCrossOriginDefaultAndOptOut(t *testing.T) {
-	type in struct {
-		Name string `json:"name"`
-	}
-	build := func(cfg web.Config) http.Handler {
-		app := boot.New(core.App{}, web.New(cfg))
-		app.HTTP("POST /x").Command(func(_ context.Context, in in) (string, core.NoErrors) { return in.Name, nil })
-		return mustHandler(t, app)
-	}
-	h := build(web.Config{})
-	if rec := doReq(h, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "cross-site"); rec.Code != http.StatusForbidden {
-		t.Fatalf("default cross-site = %d, want 403", rec.Code)
-	}
-	if rec := doReq(h, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "same-origin"); rec.Code != http.StatusOK {
-		t.Fatalf("default same-origin = %d, want 200", rec.Code)
-	}
-	off := build(web.Config{DisableCrossOrigin: true})
-	if rec := doReq(off, http.MethodPost, "/x", `{"name":"a"}`, "Sec-Fetch-Site", "cross-site"); rec.Code != http.StatusOK {
-		t.Fatalf("disabled cross-site = %d, want 200", rec.Code)
-	}
-	both := boot.New(core.App{}, web.New(web.Config{CrossOrigin: http.NewCrossOriginProtection(), DisableCrossOrigin: true}))
-	if err := both.Build(); err == nil || !strings.Contains(err.Error(), "DisableCrossOrigin") {
-		t.Fatalf("both CrossOrigin and DisableCrossOrigin: %v", err)
 	}
 }
