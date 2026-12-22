@@ -33,6 +33,7 @@ type session struct {
 	old, fresh map[string]bool
 
 	invalidated bool   // Invalidate was called, even if new data followed
+	login       bool   // SetUser was called, and no Invalidate after it
 	loaded      bool   // the request brought it
 	stored      bool   // the store has it under id
 	drop        string // original ID to retire
@@ -304,11 +305,13 @@ func UserID(ctx context.Context) string {
 
 // SetUser records that the session belongs to the user id, and regenerates its ID:
 // call it when a login succeeds. The data stays, and the absolute lifetime starts
-// again, so that a late login does not inherit the age of the anonymous session.
+// again, so that a late login does not inherit the age of the anonymous session. It
+// takes effect also when another request ended the old session meanwhile.
 func SetUser(ctx context.Context, id string) error {
 	return change(ctx, func(s *session) {
 		s.renew()
 		s.user = id
+		s.login = true
 		s.created = time.Time{} // save sets it
 	})
 }
@@ -319,13 +322,14 @@ func SetUser(ctx context.Context, id string) error {
 func Regenerate(ctx context.Context) error { return change(ctx, (*session).renew) }
 
 // Invalidate ends the session and its data: it is the logout. What is stored after
-// it starts a new one. The Cookie driver can only ask the browser to drop the
+// it starts a new one. It takes effect also when another request ended or renewed
+// the session meanwhile. The Cookie driver can only ask the browser to drop the
 // cookie: a copy of it works until it expires.
 func Invalidate(ctx context.Context) error {
 	return change(ctx, func(s *session) {
 		s.renew()
 		s.clear()
-		s.invalidated = true
+		s.invalidated, s.login = true, false
 		s.created = time.Time{}
 	})
 }

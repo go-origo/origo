@@ -58,7 +58,9 @@ func (st *state) middleware(next http.Handler) http.Handler {
 		rw := &writer{ResponseWriter: w, r: r, st: st, s: s}
 		ctx := context.WithValue(r.Context(), ctxKey{}, s)
 		inner := r.WithContext(context.WithValue(ctx, channel.CallContextKey{}, s.checked))
-		defer func() { r.Pattern = inner.Pattern }() // the router sets it, for outer middleware to log
+		// The router sets Pattern, for outer middleware to log; net/http removes the
+		// temporary files of MultipartForm only from the request it made.
+		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
 		next.ServeHTTP(rw, inner)
 		if !rw.done {
 			rw.save() //nolint:contextcheck // it uses the request's; net/http sends the headers when the handler returns
@@ -75,7 +77,7 @@ func (st *state) middleware(next http.Handler) http.Handler {
 		}
 		// The value hides the session of an app this one is mounted in.
 		inner := r.WithContext(context.WithValue(r.Context(), ctxKey{}, struct{}{}))
-		defer func() { r.Pattern = inner.Pattern }()
+		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
 		next.ServeHTTP(w, inner)
 	})
 }
@@ -241,10 +243,16 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 	default: // a request that ignored the session leaves the flash data to the next
 		flash = s.old
 	}
-	if !s.stored && len(data) == 0 && s.user == "" && !st.cfg.SaveUninitialized {
-		// The request ended its session, or never had one. A cookie that opened
-		// nothing is left alone: clearing it could undo a login of another request.
-		if removed, err := st.retire(ctx, s); err != nil || !removed || !s.loaded {
+	if !s.stored && len(data) == 0 && s.user == "" && !s.login && !st.cfg.SaveUninitialized {
+		// The request ended its session, or never had one. Unless it logged out, a
+		// cookie that opened nothing is left alone: clearing it could undo a login of
+		// another request.
+		removed, err := st.retire(ctx, s)
+		drop := removed && s.loaded
+		if s.invalidated {
+			drop = len(r.CookiesNamed(st.cfg.CookieName)) > 0
+		}
+		if err != nil || !drop {
 			return nil, err
 		}
 		c := st.cfg.cookie("") //nolint:gosec // G124: the attributes are Config's, checked by validate
@@ -290,10 +298,11 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 				return nil, err
 			}
 		} else {
-			// Claim the old ID before publishing a replacement. A concurrent logout
-			// or rotation wins if it removed the ID first. A failed Create leaves
-			// the old ID revoked, even on stores without multi-key transactions.
-			if removed, err := st.retire(ctx, s); err != nil || !removed {
+			// Claim the old ID before publishing a replacement. A rotation loses to a
+			// logout or rotation that removed the ID first, a login or logout does
+			// not. A failed Create leaves the old ID revoked, even on stores without
+			// multi-key transactions.
+			if removed, err := st.retire(ctx, s); err != nil || !removed && !s.login && !s.invalidated {
 				return nil, err
 			}
 			if err := st.store.Create(ctx, s.id, rec); err != nil {
