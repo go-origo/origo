@@ -22,11 +22,15 @@
 // when a change can't be saved, the response is a 500 problem+json instead of the
 // command's. A change after the headers are sent, as from a stream command that
 // already sent an item, is dropped and logged. Requests of one session that run at
-// the same time do not wait for each other: the last write wins. For server-side
-// stores only the first request to remove an ID can replace it. If creating its
-// replacement fails, the old ID stays revoked. The cookie driver cannot revoke
-// copies of a cookie before expiry; use a server-side store when logout must
-// revoke stolen cookies (deploy:check warns about the cookie driver).
+// the same time do not wait for each other: the last write wins. With a server-side
+// store, Regenerate replaces an ID only if no other request removed it first, so it
+// does not undo a logout; SetUser and Invalidate always take effect. If creating the
+// replacement fails, the old ID stays revoked. A logout that overlaps a Regenerate
+// clears the cookie, but a session Regenerate created first stays in the store until
+// it expires, and the browser keeps the cookie of whichever response arrives last.
+// The cookie driver cannot revoke copies of a cookie before expiry; use a
+// server-side store when logout must revoke stolen cookies (deploy:check warns about
+// the cookie driver).
 //
 // # Logging in
 //
@@ -61,15 +65,18 @@
 // # Channels
 //
 // WebSocket commands read the session loaded at the handshake, as it was then, and
-// can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. On every
-// read or change they check that the session has not expired and, with a server-side
-// store, that it was not removed or rotated since the handshake: logging out elsewhere
-// ends it. Each data function called from a WebSocket command then costs one store
-// read; while that read fails, the call finds no session and those three return
-// ErrNoSession, and a later call finds the session again. The cookie driver can only
-// enforce expiry, so close long connections yourself when revocation matters. The
-// other channels have no session: reads find nothing, changes are ignored, and those
-// three return ErrNoSession.
+// can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. Before each
+// call, and before a subscription is authorized, it is checked once: that it has not
+// expired and, with a server-side store, that it was not removed or rotated since the
+// handshake, so logging out elsewhere ends it. That costs one store read per call. A
+// logout during a running call, such as a long stream, is seen from the next call, and
+// a subscription already made goes on, private events included. When the read fails,
+// the call finds no session and those three return ErrNoSession; the next call checks
+// again. The cookie driver can only enforce expiry, so close long connections yourself
+// when revocation matters. A handler of your own that hijacks the connection sees the handshake
+// snapshot and is never rechecked, so it must close the connection itself. The other
+// channels have no session: reads find nothing, changes are ignored, and those three
+// return ErrNoSession.
 package session
 
 import (
@@ -134,8 +141,8 @@ type Store interface {
 	// that a slow request can't bring back a session deleted meanwhile. The check
 	// and the write are one step.
 	Update(ctx context.Context, id string, rec Record) (bool, error)
-	// Delete atomically removes id and reports whether it existed. Only the
-	// request that removed the old ID may issue a replacement.
+	// Delete atomically removes id and reports whether it existed. A Regenerate
+	// issues a replacement only when its own Delete removed the old ID.
 	Delete(ctx context.Context, id string) (bool, error)
 }
 

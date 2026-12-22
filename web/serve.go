@@ -37,7 +37,9 @@ func (s *Server) inApp(h http.Handler) http.Handler {
 		if ctx := s.appContext(r.Context()); ctx != r.Context() {
 			outer := r
 			r = r.WithContext(ctx)
-			defer func() { outer.Pattern = r.Pattern }() // the router sets it, for the caller to log
+			// The router sets Pattern, for the caller to log; net/http removes the
+			// temporary files of MultipartForm only from the request it made.
+			defer func() { outer.Pattern, outer.MultipartForm = r.Pattern, r.MultipartForm }()
 		}
 		h.ServeHTTP(w, r)
 	})

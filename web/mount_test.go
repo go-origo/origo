@@ -1,13 +1,17 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/go-origo/origo/core"
 
@@ -298,4 +302,55 @@ func TestConfigMountBuildErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With MCP mounted every request is copied to carry the app, and net/http removes the
+// temporary files of a multipart form only from the request it made.
+func TestMountedMultipartFilesAreRemoved(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	files := func() int {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Error(err)
+		}
+		return len(entries)
+	}
+	upload := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1); err != nil {
+			t.Error(err)
+		}
+		if files() == 0 {
+			t.Error("no temporary file")
+		}
+	})
+	app, _ := build(t, Config{Mounts: []Mount{{Path: "/upload", Handler: upload}}}, func(*API) {},
+		&mockMount{"/mcp", http.NotFoundHandler()})
+	srv := httptest.NewServer(handler(t, app))
+	defer srv.Close()
+
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, err := form.CreateFormFile("f", "f.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = part.Write(bytes.Repeat([]byte("x"), 1024))
+	_ = form.Close()
+	res, err := srv.Client().Post(srv.URL+"/upload", form.FormDataContentType(), &body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatal(res.Status)
+	}
+	// The removal may follow the response.
+	for range 200 {
+		if files() == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Errorf("%d temporary files left", files())
 }

@@ -5,7 +5,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -789,5 +791,156 @@ func TestSessionHelpers(t *testing.T) {
 	sessiontest.AssertInvalidated(ctx, t)
 	if !session.Missing(ctx, "n") {
 		t.Fatal("counter survived logout")
+	}
+}
+
+// A login or logout takes effect also when another request removed the old session
+// while it ran.
+func TestLoginAndLogoutAfterConcurrentRemoval(t *testing.T) {
+	login := func(ctx context.Context) error { return session.SetUser(ctx, "bob") }
+	logoutFlash := func(ctx context.Context) error {
+		err := session.Invalidate(ctx)
+		session.Flash(ctx, "msg", "bye")
+		return err
+	}
+	logout := func(ctx context.Context) (any, error) { return nil, session.Invalidate(ctx) }
+	rotate := func(ctx context.Context) (any, error) { return nil, session.Regenerate(ctx) }
+	state := func(ctx context.Context) (any, error) {
+		return session.UserID(ctx) + "," + session.ValueOr(ctx, "msg", "") + "," + session.ValueOr(ctx, "old", ""), nil
+	}
+	for name, env := range drivers(t) {
+		if name == "cookie" {
+			continue
+		}
+		for _, tt := range []struct {
+			name         string
+			during       step // the other request
+			change       func(context.Context) error
+			want         string
+			clearsCookie bool
+		}{
+			{"login", logout, login, "bob,,data", false},
+			{"login and rotation", logout, func(ctx context.Context) error {
+				return errors.Join(login(ctx), session.Regenerate(ctx))
+			}, "bob,,data", false},
+			{"rotation and login", logout, func(ctx context.Context) error {
+				return errors.Join(session.Regenerate(ctx), login(ctx))
+			}, "bob,,data", false},
+			{"logout during rotation", rotate, func(ctx context.Context) error { return session.Invalidate(ctx) }, ",,", true},
+			{"logout with a message", rotate, logoutFlash, ",bye,", false},
+			{"logout with a message after logout", logout, logoutFlash, ",bye,", false},
+		} {
+			t.Run(name+"/"+tt.name, func(t *testing.T) {
+				a := newApp(t, env, nil)
+				b := sessiontest.NewBrowser(a.Client)
+				a.do(b, func(ctx context.Context) (any, error) {
+					session.Put(ctx, "old", "data")
+					return nil, session.SetUser(ctx, "alice")
+				}).OK()
+				res := a.do(b, func(ctx context.Context) (any, error) {
+					err := tt.change(ctx)
+					a.do(b, tt.during).OK()
+					return nil, err
+				}).OK()
+				c := res.Headers.Get("Set-Cookie")
+				if c == "" || strings.Contains(c, "Max-Age=0") != tt.clearsCookie {
+					t.Errorf("Set-Cookie = %q", c)
+				}
+				a.do(b, state).OK().JSON("V", tt.want)
+			})
+		}
+	}
+}
+
+// Invalidate clears the cookie also when it opened no session; other requests leave
+// such a cookie alone.
+func TestInvalidateUnknownCookie(t *testing.T) {
+	for name, env := range drivers(t) {
+		t.Run(name, func(t *testing.T) {
+			a := newApp(t, env, nil)
+			planted := origotest.Cookie(&http.Cookie{Name: "origo_session", Value: strings.Repeat("A", 43)})
+			a.step = get("x")
+			if c := a.HTTP("POST /", planted).OK().Headers.Get("Set-Cookie"); c != "" {
+				t.Errorf("a plain request: Set-Cookie = %q", c)
+			}
+			a.step = func(ctx context.Context) (any, error) { return nil, session.Invalidate(ctx) }
+			if c := a.HTTP("POST /", planted).OK().Headers.Get("Set-Cookie"); !strings.Contains(c, "Max-Age=0") {
+				t.Errorf("Invalidate: Set-Cookie = %q", c)
+			}
+		})
+	}
+}
+
+// net/http removes the temporary files of a multipart form only from the request it
+// made, so the copies of the middleware give the form back to it.
+func TestMultipartFilesAreRemoved(t *testing.T) {
+	for name, site := range map[string]string{"session": "same-origin", "cross-origin": "cross-site"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("TMPDIR", dir)
+			files := func() int {
+				entries, err := os.ReadDir(dir)
+				if err != nil {
+					t.Error(err)
+				}
+				return len(entries)
+			}
+			upload := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if session.HasSession(r.Context()) != (name == "session") {
+					t.Error("wrong path of the middleware")
+				}
+				if err := r.ParseMultipartForm(1); err != nil {
+					t.Error(err)
+				}
+				if files() == 0 {
+					t.Error("no temporary file")
+				}
+			})
+			app, err := origo.New(origo.Options[core.App]{
+				Env:    origo.NewEnv(nil),
+				Config: origo.Config{HTTP: &web.Config{Mounts: []web.Mount{{Path: "/upload", Handler: upload}}}},
+				Routes: func(*core.App) {},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := web.Handler(app)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			part, err := form.CreateFormFile("f", "f.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = part.Write(bytes.Repeat([]byte("x"), 1024))
+			_ = form.Close()
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/upload", &body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", form.FormDataContentType())
+			req.Header.Set("Sec-Fetch-Site", site)
+			res, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = res.Body.Close()
+			if res.StatusCode != http.StatusOK {
+				t.Fatal(res.Status)
+			}
+			// The removal may follow the response.
+			for range 200 {
+				if files() == 0 {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			t.Errorf("%d temporary files left", files())
+		})
 	}
 }

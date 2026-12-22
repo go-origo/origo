@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -32,6 +34,9 @@ const (
 	// saveTimeout bounds a save, which goes on after the client left: a logout must
 	// not depend on it waiting for the answer.
 	saveTimeout = 10 * time.Second
+	// readTimeout bounds the check of a WebSocket session: the call's ctx has no
+	// deadline, so a stuck store would hold its MaxInFlight slot for good.
+	readTimeout = 5 * time.Second
 	// maxCookie is the length of name and value together that browsers accept.
 	maxCookie = 4096
 	// maxUserAgent bounds Record.UserAgent.
@@ -51,8 +56,11 @@ func (st *state) middleware(next http.Handler) http.Handler {
 			return
 		}
 		rw := &writer{ResponseWriter: w, r: r, st: st, s: s}
-		inner := r.WithContext(context.WithValue(r.Context(), ctxKey{}, s))
-		defer func() { r.Pattern = inner.Pattern }() // the router sets it, for outer middleware to log
+		ctx := context.WithValue(r.Context(), ctxKey{}, s)
+		inner := r.WithContext(context.WithValue(ctx, channel.CallContextKey{}, s.checked))
+		// The router sets Pattern, for outer middleware to log; net/http removes the
+		// temporary files of MultipartForm only from the request it made.
+		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
 		next.ServeHTTP(rw, inner)
 		if !rw.done {
 			rw.save() //nolint:contextcheck // it uses the request's; net/http sends the headers when the handler returns
@@ -69,7 +77,7 @@ func (st *state) middleware(next http.Handler) http.Handler {
 		}
 		// The value hides the session of an app this one is mounted in.
 		inner := r.WithContext(context.WithValue(r.Context(), ctxKey{}, struct{}{}))
-		defer func() { r.Pattern = inner.Pattern }()
+		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
 		next.ServeHTTP(w, inner)
 	})
 }
@@ -128,6 +136,59 @@ func (st *state) load(r *http.Request) (*session, error) {
 	return s, nil
 }
 
+// checked returns the ctx of one WebSocket call. Such a call never loads or saves
+// the session, so this is where logout, rotation and expiry reach an open
+// connection. It runs before the call, never from a data function: there a store
+// read could wait for a connection that the command's transaction holds. The
+// session of the connection is left as it is, since its calls share it.
+func (s *session) checked(ctx context.Context) context.Context {
+	s.mu.Lock()
+	snapshot := errors.Is(s.locked, ErrReadOnly) && s.loaded
+	id, user, created, seen := s.id, s.user, s.created, s.seen
+	s.mu.Unlock()
+	if !snapshot {
+		return ctx
+	}
+	valid, err := s.st.valid(ctx, id, user, created, seen)
+	switch {
+	case err != nil:
+		// Without a session, so that a slog.Handler reading it finds none.
+		hidden := context.WithValue(ctx, ctxKey{}, struct{}{})
+		if ctx.Err() == nil { // a client can cancel its calls at will
+			slog.WarnContext(hidden, "session: checking a WebSocket session", "id", id, "error", err)
+		}
+		return hidden
+	case !valid:
+		return context.WithValue(ctx, ctxKey{}, &session{st: s.st, locked: ErrReadOnly})
+	}
+	return ctx
+}
+
+// valid reports whether the session of a handshake still holds. The cookie driver
+// has the data in the cookie, so expiry is all there is to check.
+func (st *state) valid(ctx context.Context, id, user string, created, seen time.Time) (ok bool, err error) {
+	// The command's recover does not cover this: a panicking store would end the process.
+	defer func() {
+		if p := recover(); p != nil {
+			ok, err = false, fmt.Errorf("panic: %v", p)
+		}
+	}()
+	if st.store != nil {
+		readCtx, cancel := context.WithTimeout(context.WithValue(ctx, ctxKey{}, struct{}{}), readTimeout)
+		defer cancel()
+		raw, found, err := st.store.Read(readCtx, id)
+		if err != nil || !found {
+			return false, err
+		}
+		p, err := st.decode(id, raw)
+		if err != nil || p.User != user {
+			return false, nil // a session that can't be read is gone
+		}
+		created, seen = time.UnixMilli(p.Created), time.UnixMilli(p.Seen)
+	}
+	return core.Now(ctx).Before(st.expiry(created, seen)), nil
+}
+
 // expiry is when a session ends that started at created and was last seen at seen.
 func (st *state) expiry(created, seen time.Time) time.Time {
 	idle := seen.Add(st.cfg.Lifetime)
@@ -182,10 +243,16 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 	default: // a request that ignored the session leaves the flash data to the next
 		flash = s.old
 	}
-	if !s.stored && len(data) == 0 && s.user == "" && !st.cfg.SaveUninitialized {
-		// The request ended its session, or never had one. A cookie that opened
-		// nothing is left alone: clearing it could undo a login of another request.
-		if removed, err := st.retire(ctx, s); err != nil || !removed || !s.loaded {
+	if !s.stored && len(data) == 0 && s.user == "" && !s.login && !st.cfg.SaveUninitialized {
+		// The request ended its session, or never had one. Unless it logged out, a
+		// cookie that opened nothing is left alone: clearing it could undo a login of
+		// another request.
+		removed, err := st.retire(ctx, s)
+		drop := removed && s.loaded
+		if s.invalidated {
+			drop = len(r.CookiesNamed(st.cfg.CookieName)) > 0
+		}
+		if err != nil || !drop {
 			return nil, err
 		}
 		c := st.cfg.cookie("") //nolint:gosec // G124: the attributes are Config's, checked by validate
@@ -231,10 +298,11 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 				return nil, err
 			}
 		} else {
-			// Claim the old ID before publishing a replacement. A concurrent logout
-			// or rotation wins if it removed the ID first. A failed Create leaves
-			// the old ID revoked, even on stores without multi-key transactions.
-			if removed, err := st.retire(ctx, s); err != nil || !removed {
+			// Claim the old ID before publishing a replacement. A rotation loses to a
+			// logout or rotation that removed the ID first, a login or logout does
+			// not. A failed Create leaves the old ID revoked, even on stores without
+			// multi-key transactions.
+			if removed, err := st.retire(ctx, s); err != nil || !removed && !s.login && !s.invalidated {
 				return nil, err
 			}
 			if err := st.store.Create(ctx, s.id, rec); err != nil {
