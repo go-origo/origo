@@ -180,25 +180,11 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if len(s.cfg.Middleware) > 0 {
 		h = s.inApp(h)
 	}
-	if cop := s.cfg.CrossOrigin; cop != nil {
-		h = s.crossOrigin(cop, h)
+	if s.cfg.CrossOrigin != nil {
+		h = s.cfg.CrossOrigin.Handler(h)
 	}
 	s.handler = s.track(h)
 	return nil
-}
-
-// crossOrigin is cop.Handler(next), except that what cop refuses still reaches the
-// mounted MCP endpoint, which checks Origin against its own allowed origins.
-func (s *Server) crossOrigin(cop *http.CrossOriginProtection, next http.Handler) http.Handler {
-	protected := cop.Handler(next)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Mount sets mcpPattern after Attach, so it is read per request.
-		if s.mcpPattern != "" && (cop.Check(r) == nil || s.matchesMCP(r)) {
-			next.ServeHTTP(w, r)
-			return
-		}
-		protected.ServeHTTP(w, r)
-	})
 }
 
 func (s *Server) addStaticRoute(method, path string, h http.Handler) {

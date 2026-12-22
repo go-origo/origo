@@ -191,7 +191,6 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 		"HTTP_SHUTDOWN_TIMEOUT":        "30s",
 		"HTTP_OPENAPI_PATH":            "-",
 		"HTTP_DISABLE_STARTUP_MESSAGE": "true",
-		"HTTP_DISABLE_CROSS_ORIGIN":    "true",
 		"CLI_YES":                      "true",
 		"CLI_NO_COLOR":                 "1",
 		"MCP_PATH":                     "/ai",
@@ -225,7 +224,7 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 		cfg.HTTP.ReadHeaderTimeout != 3*time.Second || cfg.HTTP.ReadTimeout != web.NoTimeout ||
 		cfg.HTTP.WriteTimeout != 12*time.Second || cfg.HTTP.IdleTimeout != web.NoTimeout ||
 		cfg.HTTP.ShutdownTimeout != 30*time.Second || cfg.HTTP.OpenAPIPath != "-" ||
-		!cfg.HTTP.DisableStartupMessage || !cfg.HTTP.DisableCrossOrigin {
+		!cfg.HTTP.DisableStartupMessage {
 		t.Errorf("HTTP = %+v", cfg.HTTP)
 	}
 	if !cfg.CLI.Yes || !cfg.CLI.NoColor {

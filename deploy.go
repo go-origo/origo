@@ -115,8 +115,8 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 		if h.Docs != nil {
 			add("warning", "deploy-docs", "the interactive OpenAPI docs are enabled: anyone who reaches the server can browse and call the API")
 		}
-		if h.DisableCrossOrigin {
-			add("warning", "deploy-csrf", "HTTP CrossOrigin protection is disabled: browsers can send unsafe requests from other sites; unset web.Config.DisableCrossOrigin or HTTP_DISABLE_CROSS_ORIGIN")
+		if h.CrossOrigin == nil {
+			add("warning", "deploy-csrf", "HTTP has no CrossOrigin protection: browsers can send unsafe requests from other sites; set web.Config.CrossOrigin")
 		}
 		if h.ReadTimeout == web.NoTimeout {
 			add("warning", "deploy-timeouts", "HTTP_READ_TIMEOUT is disabled: slow clients can hold connections open")
