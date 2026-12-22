@@ -44,15 +44,18 @@
 // transaction can wait for each other. On shutdown running jobs get QUEUE_SHUTDOWN_TIMEOUT to finish before
 // their context is canceled.
 //
-// A worker takes every job of its queues, also one whose name its app does not bind,
-// such as a job of a newer release: that uses up an attempt without OnFailure,
-// Processed or batch counting. Deploy the workers that know a new job before the code
-// that dispatches it, or put it in a new queue.
+// A worker only takes the jobs whose names its app binds, so one of a newer release
+// waits for a worker that has it, without using up an attempt. River's rescuer is the
+// exception: the worker it elects as leader frees the stuck jobs of every queue, and
+// gives up those whose names it does not bind, without OnFailure, Processed or batch
+// counting. So finish a rollout soon, and don't let apps with different jobs share the
+// tables. A chain also needs its next job bound where the one before it runs.
 //
 // # Failures
 //
 // A job runs at least once: make it idempotent, since a worker that dies after its
-// side effects leaves the job to be run again. A failed job is retried with a growing
+// side effects leaves the job to be run again, and so does a batch job that could not be
+// counted as given up, after a few seconds. A failed job is retried with a growing
 // delay until it used up its Attempts. An error of category invalid is final, since
 // the same input fails again, as is one from Discard; Snooze runs the job later without
 // using up an attempt, and so does an error of category limited with a Retry-After

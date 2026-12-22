@@ -151,6 +151,46 @@ func TestDelayUsesTheAppClock(t *testing.T) {
 	}
 }
 
+type reserved struct {
+	Key string `json:"$unique"`
+}
+
+func TestReservedInputField(t *testing.T) {
+	_, err := origo.New(options(nil, func(a *core.App) {
+		a.Queue("reserved").Command(func(context.Context, reserved) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+	}))
+	if err == nil || !strings.Contains(err.Error(), "is reserved by queue.UniqueBy") {
+		t.Errorf("New = %v", err)
+	}
+}
+
+func TestDispatchOptions(t *testing.T) {
+	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) { a.Queue("emails.welcome").Command(nop) }))
+	o.Config.Clock = func() time.Time { return now }
+	if err := call(t, o, func(ctx context.Context) error {
+		in, debounce := welcome{UserID: 1}, queue.Debounce("k", time.Hour, time.Minute)
+		for name, opts := range map[string][]queue.Option{
+			"Delay first": {queue.Delay(time.Second), debounce},
+			"Delay last":  {debounce, queue.Delay(time.Second)},
+			"At first":    {queue.At(now), debounce},
+			"At last":     {debounce, queue.At(now)},
+			"empty key":   {queue.UniqueBy("")},
+		} {
+			if welcomeJob.Dispatch(ctx, in, opts...) == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}
+		return welcomeJob.Dispatch(ctx, in, debounce)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	queuetest.AssertCount(t, jobs, 1)
+	if at := jobs.Jobs()[0].At; !at.Equal(now.Add(time.Minute)) {
+		t.Errorf("the first debounced job runs at %v, not within the limit", at)
+	}
+}
+
 func TestChannelServesOneApp(t *testing.T) {
 	o := options(nil, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
 	if _, err := origo.New(o); err != nil {

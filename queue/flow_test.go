@@ -611,3 +611,129 @@ func TestPruneBatches(t *testing.T) {
 		}
 	}
 }
+
+func TestUnknownJobsWait(t *testing.T) {
+	var l trace
+	h := start(t, true, steps(&l, nil))
+	h.must(func(ctx context.Context) error { return stepJob.Dispatch(ctx, step{Name: "a"}) })
+	// As a newer release dispatched them.
+	h.exec("INSERT INTO river_job (kind, args, max_attempts) VALUES ('newer', '{}', 5)")
+	// Waits neither for that job, nor for a queue without workers or a paused one.
+	h.exec("INSERT INTO river_job (kind, args, max_attempts, queue) VALUES ('step', '{}', 5, 'idle'), ('step', '{}', 5, 'paused')")
+	h.exec("INSERT INTO river_queue (name, paused_at, updated_at) VALUES ('paused', now(), now())")
+	if _, err := h.cli("queue:work", "--stop-when-empty"); err != nil {
+		t.Fatal(err)
+	}
+	h.must(func(ctx context.Context) error {
+		n, err := db.Table("river_job").Where(db.Eq("kind", "newer"), db.Eq("state", "available"), db.Eq("attempt", 0)).Count(ctx)
+		if err != nil || n != 1 || l.count("a") != 1 {
+			t.Errorf("unknown jobs left alone: %d, %v, ran %q", n, err, l.all())
+		}
+		return nil
+	})
+}
+
+// TestStaleAttempt: River rescued a job that still ran, and another attempt took over.
+func TestStaleAttempt(t *testing.T) {
+	for name, fail := range map[string]bool{"success": false, "failure": true} {
+		t.Run(name, func(t *testing.T) {
+			var l trace
+			var broken atomic.Bool
+			broken.Store(fail)
+			release := make(chan struct{})
+			started := make(chan struct{})
+			var once sync.Once
+			h := start(t, true, func(a *core.App) {
+				steps(&l, &broken)(a)
+				a.Queue("slow", queue.Attempts(1)).Command(func(context.Context, step) (core.NoOutput, core.NoErrors) {
+					once.Do(func() { close(started) })
+					<-release
+					if fail {
+						return core.NoOutput{}, queue.Discard(nil)
+					}
+					return core.NoOutput{}, nil
+				})
+				a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+					l.add(r.Attempt.Job + " " + string(r.Outcome))
+					return core.NoOutput{}, nil
+				})
+			})
+			var id string
+			h.must(func(ctx context.Context) (err error) {
+				id, err = queue.Batch{
+					Jobs: []queue.Pending{queue.Chain(queue.Job[step]("slow").With(step{}), stepJob.With(step{Name: "next"}))},
+					Then: []queue.Pending{stepJob.With(step{Name: "then"})},
+				}.Dispatch(ctx)
+				return err
+			})
+			h.serve()
+			<-started
+			// The newer attempt, which this worker does not run.
+			h.exec("UPDATE river_job SET attempt = attempt + 1, max_attempts = 5 WHERE kind = 'slow'")
+			close(release)
+			eventually(t, "the stale attempt", func() bool {
+				if l.count("slow snoozed") != 1 {
+					return false
+				}
+				var n int64
+				h.must(func(ctx context.Context) (err error) {
+					n, err = db.Table("river_job").Where(db.Eq("kind", "slow"), db.In("state", "scheduled", "available")).Count(ctx)
+					return err
+				})
+				return n == 1
+			})
+			if b, err := h.find(id); err != nil || b.Pending != 1 || b.Failed != 0 || l.count("next") != 0 {
+				t.Errorf("batch = %+v, %v, ran %q", b, err, l.all())
+			}
+		})
+	}
+}
+
+func TestPruneKeepsRetriedBatches(t *testing.T) {
+	var l trace
+	var broken atomic.Bool
+	broken.Store(true)
+	h := start(t, true, steps(&l, &broken))
+	id := h.batch(step{Name: "job", Fail: true})
+	stop := h.serve()
+	eventually(t, "the failed batch", func() bool { b, err := h.find(id); return err == nil && !b.FinishedAt.IsZero() })
+	stop()
+	if _, err := h.cli("queue:retry", "--all"); err != nil {
+		t.Fatal(err)
+	}
+	prune := func(want int64) {
+		t.Helper()
+		h.must(func(ctx context.Context) error {
+			if n, err := queue.PruneBatches(ctx, 0); err != nil || n != want {
+				t.Errorf("PruneBatches = %d, %v, want %d", n, err, want)
+			}
+			return nil
+		})
+	}
+	prune(0)
+	broken.Store(false)
+	h.serve()
+	eventually(t, "the retried job and Then", func() bool { return l.count("then") == 1 })
+	prune(1)
+	if l.count("finally") != 1 {
+		t.Errorf("ran %q", l.all())
+	}
+}
+
+// TestBatchCountIsRetried: a job given up while its batch can't count it runs again.
+func TestBatchCountIsRetried(t *testing.T) {
+	var l trace
+	h := start(t, true, steps(&l, nil))
+	id := h.batch(step{Name: "job", Fail: true})
+	// Fails the first update of the batch. A sequence is not rolled back.
+	h.exec("CREATE SEQUENCE settles")
+	h.exec(`CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS
+		'BEGIN IF nextval(''settles'') = 1 THEN RAISE ''transient''; END IF; RETURN NEW; END'`)
+	h.exec("CREATE TRIGGER fail_once BEFORE UPDATE ON queue_batches FOR EACH ROW EXECUTE FUNCTION fail_once()")
+	h.serve()
+	eventually(t, "the failed batch", func() bool { b, err := h.find(id); return err == nil && b.Failed == 1 && b.Pending == 0 })
+	eventually(t, "the callbacks", func() bool { return l.count("catch") == 1 && l.count("finally") == 1 })
+	if l.count("job failed") != 2 {
+		t.Errorf("ran %q", l.all())
+	}
+}

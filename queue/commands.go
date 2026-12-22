@@ -284,20 +284,6 @@ func Sizes(ctx context.Context) ([]Size, error) {
 	return out, nil
 }
 
-// remove runs a DELETE and returns how many rows it deleted.
-func remove(ctx context.Context, query string, arg any) (int64, error) {
-	c, err := database(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer c.Release()
-	res, err := c.Exec(ctx, query, arg)
-	if err != nil {
-		return 0, hint(c.Fail(ctx, err))
-	}
-	return res.RowsAffected()
-}
-
 func pause(ctx context.Context, queue string, on bool) error {
 	c, client, err := client(ctx)
 	if err != nil {
@@ -405,6 +391,10 @@ func retry(ctx context.Context, id int64) error {
 		err = c.Tx.QueryRowContext(ctx, "SELECT id FROM river_job WHERE id = $1 AND state IN ('discarded', 'cancelled') FOR UPDATE", id).Scan(&found)
 		if errors.Is(err, sql.ErrNoRows) {
 			return NotFailed{}
+		}
+		if err == nil {
+			// Against PruneBatches, which would forget a canceled batch.
+			_, err = c.Tx.ExecContext(ctx, "SELECT FROM queue_batches WHERE id = (SELECT metadata->'origo'->>'batch' FROM river_job WHERE id = $1) FOR UPDATE", id)
 		}
 		if err == nil {
 			_, err = client.JobRetryTx(ctx, c.Tx, id)

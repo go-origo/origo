@@ -125,6 +125,9 @@ func (st *state) compile(cmd *core.Info, view core.View) (*job, error) {
 	if j.timeout <= 0 && j.timeout != NoTimeout {
 		errs = append(errs, fmt.Errorf("job %q: queue.Timeout must be positive, or queue.NoTimeout", j.name))
 	}
+	if cmd.ReadsJSON(uniqueField) {
+		errs = append(errs, fmt.Errorf("job %q: the input field %q is reserved by queue.UniqueBy: rename it", j.name, uniqueField))
+	}
 	var fields []core.Field
 	for _, f := range view.Fields {
 		if !f.Normal("queue") {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -255,7 +256,8 @@ func (c *Info) ReadsJSON(name string) bool {
 // EncodeInput returns the JSON object from which JSONRequest reads in, a value of type
 // c.In, on ch. Each field is encoded as its reader decodes it, by its type alone, and
 // equal inputs give equal JSON. Absent and zero fields are left out, down to nested
-// ones, so a core.Sometimes stays absent. A set field that ch does not read fails.
+// ones, so a core.Sometimes stays absent. A set field that ch does not read fails, and
+// so does a sent core.Sometimes that omitempty would leave out.
 func (c *Info) EncodeInput(_ channel.Key, ch string, in any) ([]byte, error) {
 	v := reflect.ValueOf(in)
 	if !v.IsValid() || v.Type() != c.In {
@@ -281,9 +283,71 @@ func (c *Info) EncodeInput(_ channel.Key, ch string, in any) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("origo: %s: the input field %q can't be encoded: %w", c.At, f.Name, err)
 		}
+		// After the marshal, which fails on a cycle.
+		if name := omittedSometimes(fv); name != "" {
+			return nil, fmt.Errorf("origo: %s: the input field %q can't be encoded: omitempty leaves out the sent value of %s, use omitzero", c.At, f.Name, name)
+		}
 		out[f.Name] = data
 	}
 	return channel.MarshalJSON(out, json.Deterministic(true))
+}
+
+// omittedSometimes returns the name of a sent core.Sometimes inside v that omitempty
+// drops, such as Some(""), which would be read back as absent.
+func omittedSometimes(v reflect.Value) string {
+	if _, ok := SometimesElem(v.Type()); ok {
+		if !v.Field(sometimesPresent).Bool() {
+			return ""
+		}
+		return omittedSometimes(v.Field(sometimesValue))
+	}
+	// A custom encoder owns its representation and may hide a cyclic field.
+	if v.Type().Name() != "" {
+		ptr := reflect.PointerTo(v.Type())
+		if ptr.Implements(reflect.TypeFor[encoding.TextMarshaler]()) || slices.ContainsFunc(jsonWriters, ptr.Implements) {
+			return ""
+		}
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return omittedSometimes(v.Elem())
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return ""
+		}
+		for i := range v.Len() {
+			if name := omittedSometimes(v.Index(i)); name != "" {
+				return name
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if name := omittedSometimes(it.Value()); name != "" {
+				return name
+			}
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			sf := v.Type().Field(i)
+			name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
+			if !sf.IsExported() && !sf.Anonymous || name == "-" {
+				continue
+			}
+			fv := v.Field(i)
+			if _, ok := SometimesElem(sf.Type); ok && fv.Field(sometimesPresent).Bool() && slices.Contains(strings.Split(opts, ","), "omitempty") {
+				data, err := channel.MarshalJSON(fv.Interface(), json.OmitZeroStructFields(true))
+				if s := string(data); err == nil && (s == `""` || s == "null" || s == "{}" || s == "[]") {
+					return sf.Name
+				}
+			}
+			if nested := omittedSometimes(fv); nested != "" {
+				return nested
+			}
+		}
+	}
+	return ""
 }
 
 // DecodeInput returns the c.In that EncodeInput encoded, without the fields that

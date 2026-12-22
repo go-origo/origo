@@ -191,6 +191,9 @@ func batchCanceled(ctx context.Context, id string) (bool, error) {
 // transaction queues what comes after it.
 func (st *state) complete(ctx context.Context, rj *river.Job[payload], m meta, skipped bool) error {
 	return inTx(ctx, func(ctx context.Context) error {
+		if err := own(ctx, rj); err != nil {
+			return err
+		}
 		if err := use(ctx, func(c commit.SQL) error {
 			_, err := river.JobCompleteTx[*riverdatabasesql.Driver](ctx, c.Tx, rj)
 			return err
@@ -218,10 +221,36 @@ func (st *state) complete(ctx context.Context, rj *river.Job[payload], m meta, s
 	})
 }
 
+// errStale is that of an attempt River rescued as stuck while it was still running.
+var errStale = errors.New("queue: another attempt took over this job, so the outcome of this one is dropped")
+
+// own locks the job of rj and fails with errStale unless this attempt still runs it,
+// which River's completion does not check. attempted_at tells apart two attempts of the
+// same number, which a snooze gives back.
+func own(ctx context.Context, rj *river.Job[payload]) error {
+	stale := false
+	err := use(ctx, func(c commit.SQL) error {
+		var one int
+		err := c.Tx.QueryRowContext(ctx, "SELECT 1 FROM river_job WHERE id = $1 AND state = 'running' AND attempt = $2 AND attempted_at = $3 FOR UPDATE",
+			rj.ID, rj.Attempt, rj.AttemptedAt).Scan(&one)
+		if errors.Is(err, sql.ErrNoRows) {
+			stale, err = true, nil
+		}
+		return err
+	})
+	if stale {
+		return errStale
+	}
+	return err
+}
+
 // giveUp counts a job of a batch that failed for good, once.
-func (st *state) giveUp(ctx context.Context, jobID int64, batch string) error {
+func (st *state) giveUp(ctx context.Context, rj *river.Job[payload], batch string) error {
 	return inTx(ctx, func(ctx context.Context) error {
-		return st.settle(ctx, batch, "UPDATE queue_batches SET failed = array_append(failed, $2) WHERE id = $1 AND NOT $2 = ANY(failed)", jobID)
+		if err := own(ctx, rj); err != nil {
+			return err
+		}
+		return st.settle(ctx, batch, "UPDATE queue_batches SET failed = array_append(failed, $2) WHERE id = $1 AND NOT $2 = ANY(failed)", rj.ID)
 	})
 }
 
@@ -277,13 +306,32 @@ func discard(ctx context.Context, where string, arg any) (int64, error) {
 }
 
 // PruneBatches deletes the batches that finished more than olderThan ago, and returns how
-// many: run it from a cron job. A failed job of a deleted batch can still be retried, but
-// nothing counts it.
+// many: run it from a cron job. A batch with a job that queue:retry queued again, or what
+// follows it in its chain, is kept until that ends. A failed job of a deleted batch can
+// still be retried, but nothing counts it.
 func PruneBatches(ctx context.Context, olderThan time.Duration) (int64, error) {
 	if olderThan < 0 {
 		return 0, errors.New("queue: PruneBatches needs a duration of zero or more")
 	}
-	return remove(ctx, "DELETE FROM queue_batches WHERE finished_at <= now() - $1 * interval '1 second'", olderThan.Seconds())
+	const ended = " FROM queue_batches WHERE finished_at <= now() - $1 * interval '1 second'"
+	var n int64
+	err := inTx(ctx, func(ctx context.Context) error {
+		return use(ctx, func(c commit.SQL) error {
+			// Locked first: queue:retry holds the row of its batch, so the DELETE, a later
+			// statement, sees the job it queued.
+			if _, err := c.Tx.ExecContext(ctx, "SELECT"+ended+" ORDER BY id FOR UPDATE", olderThan.Seconds()); err != nil {
+				return err
+			}
+			res, err := c.Tx.ExecContext(ctx, "DELETE"+ended+` AND id NOT IN (SELECT metadata->'origo'->>'batch' FROM river_job
+				WHERE state NOT IN ('completed', 'discarded', 'cancelled') AND metadata->'origo'->>'batch' IS NOT NULL)`, olderThan.Seconds())
+			if err != nil {
+				return err
+			}
+			n, err = res.RowsAffected()
+			return err
+		})
+	})
+	return n, err
 }
 
 // settle applies update to a batch and queues the callbacks it is time for. The row

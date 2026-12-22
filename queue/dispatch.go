@@ -39,6 +39,7 @@ type Dispatched struct {
 
 	delay, maxWait time.Duration
 	debounced      bool
+	timed, keyed   bool // by Delay or At, and by UniqueBy
 }
 
 // Option changes one Dispatch.
@@ -48,20 +49,22 @@ type Option struct{ apply func(*Dispatched) }
 // from the end of the previous job. Workers compare with the real time, so under a
 // frozen clock check the time in queuetest instead.
 func Delay(d time.Duration) Option {
-	return Option{func(x *Dispatched) { x.At, x.delay = time.Time{}, d }}
+	return Option{func(x *Dispatched) { x.At, x.delay, x.timed = time.Time{}, d, true }}
 }
 
 // At runs the job at t at the earliest.
-func At(t time.Time) Option { return Option{func(x *Dispatched) { x.At, x.delay = t, 0 }} }
+func At(t time.Time) Option {
+	return Option{func(x *Dispatched) { x.At, x.delay, x.timed = t, 0, true }}
+}
 
 // Unique drops the job when one with the same name and input is still waiting,
 // running or to be retried.
 func Unique() Option { return Option{func(x *Dispatched) { x.Unique = true }} }
 
 // UniqueBy is Unique for jobs with the same name and key, whatever their inputs. With
-// UniqueFor it sets what that one compares.
+// UniqueFor it sets what that one compares. An empty key fails the dispatch.
 func UniqueBy(key string) Option {
-	return Option{func(x *Dispatched) { x.Unique, x.Key = true, key }}
+	return Option{func(x *Dispatched) { x.Unique, x.Key, x.keyed = true, key, true }}
 }
 
 // UniqueFor drops the job when one with the same name and input, completed ones included
@@ -77,7 +80,7 @@ func UniqueFor(d time.Duration) Option {
 // Debounce runs only the last of the jobs with the same name and key dispatched less
 // than wait apart, wait after it: each one replaces the one still waiting. A positive
 // limit is the longest the first of them can be put off, so that a steady stream still
-// runs.
+// runs. It does not combine with Delay or At.
 func Debounce(key string, wait, limit time.Duration) Option {
 	return Option{func(x *Dispatched) {
 		x.At, x.delay, x.maxWait, x.Debounce, x.debounced = time.Time{}, wait, limit, key, true
@@ -210,7 +213,9 @@ func (st *state) prepare(p Pending, later bool) (ready, error) {
 	switch {
 	case d.Within != 0 && (d.Within < time.Second || d.Within > retention):
 		return ready{}, fmt.Errorf("queue: UniqueFor must be between 1s and %v", retention)
-	case d.debounced && (d.delay <= 0 || d.maxWait < 0):
+	case d.keyed && d.Key == "":
+		return ready{}, errors.New("queue: UniqueBy needs a key")
+	case d.debounced && (d.timed || d.delay <= 0 || d.maxWait < 0):
 		return ready{}, errors.New("queue: Debounce needs a positive wait, without another Delay or At")
 	case d.debounced && d.Unique:
 		return ready{}, errors.New("queue: a job can't be both unique and debounced")
@@ -268,7 +273,11 @@ func (st *state) faked(name string) bool { return st.cfg.fake != nil && st.cfg.f
 func (st *state) insert(ctx context.Context, rs []ready) error {
 	for i := range rs {
 		if d := &rs[i].d; d.delay != 0 {
-			d.At = core.Now(ctx).Add(d.delay)
+			wait := d.delay
+			if d.debounced && d.maxWait > 0 {
+				wait = min(wait, d.maxWait)
+			}
+			d.At = core.Now(ctx).Add(wait)
 		}
 	}
 	var stored, faked []ready
@@ -423,6 +432,9 @@ func (r ready) params() (river.InsertManyParams, error) {
 	return river.InsertManyParams{Args: args, InsertOpts: opts}, nil
 }
 
+// uniqueField is the input member that keyed adds, so no job's input can have it.
+const uniqueField = "$unique"
+
 // keyed is a payload whose uniqueness is that of Key, stored as a member of the input
 // that payload removes when it is read.
 type keyed struct {
@@ -439,7 +451,7 @@ func (k keyed) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields["$unique"] = key
+	fields[uniqueField] = key
 	return channel.MarshalJSON(fields)
 }
 
@@ -449,10 +461,10 @@ func (p *payload) UnmarshalJSON(b []byte) error {
 	if err := channel.UnmarshalJSON(b, &fields); err != nil {
 		return err
 	}
-	if _, ok := fields["$unique"]; !ok {
+	if _, ok := fields[uniqueField]; !ok {
 		return nil
 	}
-	delete(fields, "$unique")
+	delete(fields, uniqueField)
 	var err error
 	p.data, err = channel.MarshalJSON(fields)
 	return err

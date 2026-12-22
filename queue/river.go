@@ -78,11 +78,13 @@ func (st *state) river(pool *sql.DB) (*river.Client[*sql.Tx], error) {
 // workers returns a client that works queues, and calls done after each attempt.
 func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*river.Client[*sql.Tx], error) {
 	cfg := &river.Config{
-		FetchPollInterval: st.cfg.PollInterval,
-		JobTimeout:        st.cfg.Timeout,
-		Logger:            logger(),
-		Queues:            map[string]river.QueueConfig{},
-		SoftStopTimeout:   st.cfg.ShutdownTimeout,
+		// A job that only a newer release binds waits for its workers.
+		FetchOnlyKnownKinds: true,
+		FetchPollInterval:   st.cfg.PollInterval,
+		JobTimeout:          st.cfg.Timeout,
+		Logger:              logger(),
+		Queues:              map[string]river.QueueConfig{},
+		SoftStopTimeout:     st.cfg.ShutdownTimeout,
 		// UniqueFor reaches as far back as completed jobs are kept.
 		CompletedJobRetentionPeriod: retention,
 		// Never delete failed jobs: queue:failed and queue:retry need them.
@@ -96,6 +98,9 @@ func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*riv
 	for _, j := range st.jobs {
 		longest = max(longest, j.timeout)
 		unlimited = unlimited || j.timeout == NoTimeout
+		if st.faked(j.name) {
+			continue
+		}
 		river.AddWorkerArgs(cfg.Workers, payload{name: j.name}, &worker{st: st, job: j, done: done})
 	}
 	cfg.RescueStuckJobsAfter = longest + time.Hour
@@ -141,11 +146,13 @@ func running(queues map[string]int) int {
 	return n
 }
 
-// busy reports whether this process has jobs to work in queues.
-func (st *state) busy(queues map[string]int) bool {
-	real := slices.ContainsFunc(slices.Collect(maps.Keys(st.jobs)), func(name string) bool { return !st.faked(name) })
-	return running(queues) > 0 && real
+// kinds returns the names of the jobs this process works, those no test records.
+func (st *state) kinds() []string {
+	return slices.DeleteFunc(slices.Collect(maps.Keys(st.jobs)), st.faked)
 }
+
+// busy reports whether this process has jobs to work in queues.
+func (st *state) busy(queues map[string]int) bool { return running(queues) > 0 && len(st.kinds()) > 0 }
 
 // work runs the jobs of the queues with workers until ctx is canceled or o says so.
 func (st *state) work(ctx context.Context, o workOptions) error {
@@ -193,7 +200,12 @@ func (st *state) work(ctx context.Context, o workOptions) error {
 		return hint(c.Fail(ctx, err))
 	}
 	if o.stopWhenEmpty {
-		go stopWhenEmpty(ctx, stop, c, slices.Collect(maps.Keys(o.queues)), st.cfg.PollInterval)
+		worked := slices.DeleteFunc(slices.Collect(maps.Keys(o.queues)), func(q string) bool { return o.queues[q] == 0 })
+		kinds, err := channel.MarshalJSON(st.kinds())
+		if err != nil {
+			return fmt.Errorf("queue: %w", err)
+		}
+		go stopWhenEmpty(ctx, stop, c, worked, string(kinds), st.cfg.PollInterval)
 	}
 	<-client.Stopped()
 	if ctx.Err() == nil {
@@ -202,8 +214,9 @@ func (st *state) work(ctx context.Context, o workOptions) error {
 	return nil
 }
 
-// stopWhenEmpty calls stop once queues have no job running or ready to run.
-func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues []string, every time.Duration) {
+// stopWhenEmpty calls stop once queues have no job of kinds, a JSON array, running or
+// ready to run. The waiting jobs of a paused queue are not ready.
+func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues []string, kinds string, every time.Duration) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -212,7 +225,9 @@ func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues []stri
 		}
 		var busy bool
 		err := c.Pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM river_job WHERE queue = ANY(string_to_array($1, ','))
-			AND (state IN ('available', 'running') OR state IN ('scheduled', 'retryable') AND scheduled_at <= now()))`, strings.Join(queues, ",")).Scan(&busy)
+			AND kind IN (SELECT jsonb_array_elements_text($2::jsonb))
+			AND (state = 'running' OR (state = 'available' OR state IN ('scheduled', 'retryable') AND scheduled_at <= now())
+				AND queue NOT IN (SELECT name FROM river_queue WHERE paused_at IS NOT NULL)))`, strings.Join(queues, ","), kinds).Scan(&busy)
 		switch {
 		case err != nil:
 			slog.WarnContext(ctx, "queue: count the jobs left", "error", c.Fail(ctx, err))
@@ -221,6 +236,9 @@ func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues []stri
 		}
 	}
 }
+
+// settleRetry is how long a job waits to run again when its batch could not count it.
+const settleRetry = 5 * time.Second
 
 // worker runs one command for River.
 type worker struct {
@@ -269,22 +287,34 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	defer cancel()
 	if (outcome == Succeeded || outcome == Skipped) && (next.Batch != "" || len(next.Chain) > 0) {
 		if cerr := w.st.complete(after, rj, next, canceled); cerr != nil {
-			outcome, err = Retrying, fmt.Errorf("queue: the job ran, but what follows it was not queued: %w", cerr)
+			// River discards a final attempt on a plain error, even if a newer
+			// attempt owns the row. A snooze keeps the job available for recovery.
+			if errors.Is(cerr, errStale) {
+				outcome, wait, err = Snoozed, settleRetry, cerr
+			} else {
+				outcome, err = Retrying, fmt.Errorf("queue: the job ran, but what follows it was not queued: %w", cerr)
+			}
 		}
 	}
 	if outcome == Retrying && at.Number >= at.Max {
 		outcome = Failed
+	}
+	// Before the job is given up for good: one that is not counted would leave its batch
+	// unfinished, so it runs again instead.
+	if outcome == Failed && next.Batch != "" {
+		switch berr := w.st.giveUp(after, rj, next.Batch); {
+		case errors.Is(berr, errStale):
+			outcome, wait, err = Snoozed, settleRetry, berr
+		case berr != nil:
+			slog.ErrorContext(ctx, "queue: count a failed job of a batch, which runs again", "batch", next.Batch, "id", at.ID, "error", berr, "cause", err)
+			outcome, wait = Snoozed, settleRetry
+		}
 	}
 	if err != nil && (outcome == Retrying || outcome == Failed) {
 		slog.ErrorContext(ctx, "queue: job failed", "job", at.Job, "id", at.ID,
 			"attempt", at.Number, "of", at.Max, "final", outcome == Failed, "error", err)
 	}
 	if outcome == Failed {
-		if next.Batch != "" {
-			if berr := w.st.giveUp(after, rj.ID, next.Batch); berr != nil {
-				slog.ErrorContext(ctx, "queue: count a failed job of a batch", "batch", next.Batch, "id", at.ID, "error", berr)
-			}
-		}
 		w.failed(after, rj.Args.data, at, err)
 	}
 	result := Result{Attempt: at, Outcome: outcome, Duration: time.Since(start)}

@@ -20,6 +20,12 @@ type encodeIn struct {
 	Tags  []string          `json:"tags"`
 	Agent string            `http:"header=User-Agent"`
 	Hook  func()            `ext:"hook"`
+	Sub   []encodeSub       `json:"sub"`
+}
+
+type encodeSub struct {
+	Name Sometimes[string]  `json:"name,omitempty"`
+	Note Sometimes[*string] `json:"note,omitempty"`
 }
 
 func TestEncodeInput(t *testing.T) {
@@ -43,6 +49,9 @@ func TestEncodeInput(t *testing.T) {
 		{in: encodeIn{}, want: `{"id":0}`},
 		{in: encodeIn{encodeBase: encodeBase{Page: 2}, ID: 1}, want: `{"id":1,"page":2}`},
 		{in: encodeIn{ID: 1, Email: Some(""), Tags: []string{}}, want: `{"email":"","id":1,"tags":[]}`},
+		{in: encodeIn{ID: 1, Sub: []encodeSub{{Name: Some("a")}, {}}}, want: `{"id":1,"sub":[{"name":"a"},{}]}`},
+		{in: encodeIn{ID: 1, Sub: []encodeSub{{Name: Some("")}}}, err: "omitempty leaves out the sent value of Name"},
+		{in: encodeIn{ID: 1, Sub: []encodeSub{{Note: Some[*string](nil)}}}, err: "omitempty leaves out the sent value of Note"},
 		{in: encodeIn{Hook: func() {}}, err: "Hook, which is set"},
 		{in: encodeIn{Agent: "x"}, err: "Agent, which is set"},
 		{in: 1, err: "the input is int"},
@@ -60,5 +69,19 @@ func TestEncodeInput(t *testing.T) {
 	}
 	if !c.ReadsJSON("id") || c.ReadsJSON("Hook") {
 		t.Error("ReadsJSON is wrong")
+	}
+}
+
+type encodedNode struct {
+	Next *encodedNode
+}
+
+func (encodedNode) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+func TestOmittedSometimesSkipsCustomEncoding(t *testing.T) {
+	node := &encodedNode{}
+	node.Next = node
+	if name := omittedSometimes(reflect.ValueOf(node)); name != "" {
+		t.Errorf("unexpected omitted field %q", name)
 	}
 }
