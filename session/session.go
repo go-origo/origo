@@ -38,7 +38,8 @@
 //	}
 //
 // Invalidate logs out. A session also ends after Config.Lifetime without requests,
-// and Config.AbsoluteLifetime after it started, on the app's clock (core.Now).
+// and Config.AbsoluteLifetime after it started or after the last SetUser, on the
+// app's clock (core.Now).
 //
 // The cookie is SameSite=Lax and web.Config.CrossOrigin is on by default, which
 // refuses unsafe cross-origin requests: the package has no CSRF tokens of its own.
@@ -49,9 +50,12 @@
 // can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. On every
 // read or change they check that the session has not expired and, with a server-side
 // store, that it was not removed or rotated since the handshake: logging out elsewhere
-// ends it. The cookie driver can only enforce expiry, so close long connections
-// yourself when revocation matters. The other channels have no session: reads find
-// nothing, changes are ignored, and those three return ErrNoSession.
+// ends it. Each data function called from a WebSocket command then costs one store
+// read; while that read fails, the call finds no session and those three return
+// ErrNoSession, and a later call finds the session again. The cookie driver can only
+// enforce expiry, so close long connections yourself when revocation matters. The
+// other channels have no session: reads find nothing, changes are ignored, and those
+// three return ErrNoSession.
 package session
 
 import (
@@ -161,9 +165,9 @@ type Config struct {
 	// by default. A request extends it only once a twentieth has passed, to save
 	// writes, so a session can end that much early.
 	Lifetime time.Duration
-	// AbsoluteLifetime ends a session that long after it started, whatever its
-	// activity (SESSION_ABSOLUTE_LIFETIME), 24h by default. A negative value
-	// disables it.
+	// AbsoluteLifetime ends a session that long after it started, or after the last
+	// SetUser, whatever its activity (SESSION_ABSOLUTE_LIFETIME), 24h by default. A
+	// negative value disables it.
 	AbsoluteLifetime time.Duration
 	// ExpireOnClose makes the browser drop the cookie when it closes
 	// (SESSION_EXPIRE_ON_CLOSE). The lifetimes still apply.

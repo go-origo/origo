@@ -171,3 +171,54 @@ func TestDatabaseSessions(t *testing.T) {
 		})
 	}
 }
+
+// The sessions stay in the default database on a ctx of a named connection.
+func TestDatabaseSessionsIgnoreTheNamedConnection(t *testing.T) {
+	dir := filepath.ToSlash(t.TempDir())
+	client := origotest.New(t, origo.Options[core.App]{
+		Env: origo.NewEnv(map[string]string{
+			"DATABASE_URL": "sqlite://" + dir + "/app.db", "DATABASE_CONNECTIONS": "reports",
+			"DATABASE_REPORTS_URL": "sqlite://" + dir + "/reports.db",
+		}),
+		Config: origo.Config{HTTP: &web.Config{}},
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver}
+		},
+		Routes: func(a *core.App) {
+			a.HTTP("POST /x").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				check := func(err error) {
+					t.Helper()
+					if err != nil {
+						t.Error(err)
+					}
+				}
+				check(database.CreateTable(ctx))
+				store, err := database.Driver.Open("", "")
+				check(err)
+				reports := db.Connection(ctx, "reports")
+				now := time.Now().UTC()
+				rec := session.Record{UserID: "7", Payload: []byte("x"), CreatedAt: now, LastActivity: now, ExpiresAt: now}
+				check(store.Create(reports, "id", rec))
+				if _, ok, err := store.Read(reports, "id"); !ok || err != nil {
+					t.Errorf("Read = %v, %v", ok, err)
+				}
+				if ok, err := store.Update(reports, "id", rec); !ok || err != nil {
+					t.Errorf("Update = %v, %v", ok, err)
+				}
+				if ok, err := store.Delete(reports, "id"); !ok || err != nil {
+					t.Errorf("Delete = %v, %v", ok, err)
+				}
+				check(store.Create(reports, "expired", rec))
+				if n, err := database.Prune(reports, "sessions"); n != 1 || err != nil {
+					t.Errorf("Prune = %d, %v", n, err)
+				}
+				check(store.Create(reports, "user", rec))
+				if n, err := database.DestroyByUser(reports, "sessions", "7"); n != 1 || err != nil {
+					t.Errorf("DestroyByUser = %d, %v", n, err)
+				}
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	client.HTTP("POST /x").OK()
+}
