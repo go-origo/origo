@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -32,6 +34,9 @@ const (
 	// saveTimeout bounds a save, which goes on after the client left: a logout must
 	// not depend on it waiting for the answer.
 	saveTimeout = 10 * time.Second
+	// readTimeout bounds the check of a WebSocket session: the call's ctx has no
+	// deadline, so a stuck store would hold its MaxInFlight slot for good.
+	readTimeout = 5 * time.Second
 	// maxCookie is the length of name and value together that browsers accept.
 	maxCookie = 4096
 	// maxUserAgent bounds Record.UserAgent.
@@ -51,7 +56,8 @@ func (st *state) middleware(next http.Handler) http.Handler {
 			return
 		}
 		rw := &writer{ResponseWriter: w, r: r, st: st, s: s}
-		inner := r.WithContext(context.WithValue(r.Context(), ctxKey{}, s))
+		ctx := context.WithValue(r.Context(), ctxKey{}, s)
+		inner := r.WithContext(context.WithValue(ctx, channel.CallContextKey{}, s.checked))
 		defer func() { r.Pattern = inner.Pattern }() // the router sets it, for outer middleware to log
 		next.ServeHTTP(rw, inner)
 		if !rw.done {
@@ -126,6 +132,59 @@ func (st *state) load(r *http.Request) (*session, error) {
 	}
 	s.loaded, s.stored = true, true
 	return s, nil
+}
+
+// checked returns the ctx of one WebSocket call. Such a call never loads or saves
+// the session, so this is where logout, rotation and expiry reach an open
+// connection. It runs before the call, never from a data function: there a store
+// read could wait for a connection that the command's transaction holds. The
+// session of the connection is left as it is, since its calls share it.
+func (s *session) checked(ctx context.Context) context.Context {
+	s.mu.Lock()
+	snapshot := errors.Is(s.locked, ErrReadOnly) && s.loaded
+	id, user, created, seen := s.id, s.user, s.created, s.seen
+	s.mu.Unlock()
+	if !snapshot {
+		return ctx
+	}
+	valid, err := s.st.valid(ctx, id, user, created, seen)
+	switch {
+	case err != nil:
+		// Without a session, so that a slog.Handler reading it finds none.
+		hidden := context.WithValue(ctx, ctxKey{}, struct{}{})
+		if ctx.Err() == nil { // a client can cancel its calls at will
+			slog.WarnContext(hidden, "session: checking a WebSocket session", "id", id, "error", err)
+		}
+		return hidden
+	case !valid:
+		return context.WithValue(ctx, ctxKey{}, &session{st: s.st, locked: ErrReadOnly})
+	}
+	return ctx
+}
+
+// valid reports whether the session of a handshake still holds. The cookie driver
+// has the data in the cookie, so expiry is all there is to check.
+func (st *state) valid(ctx context.Context, id, user string, created, seen time.Time) (ok bool, err error) {
+	// The command's recover does not cover this: a panicking store would end the process.
+	defer func() {
+		if p := recover(); p != nil {
+			ok, err = false, fmt.Errorf("panic: %v", p)
+		}
+	}()
+	if st.store != nil {
+		readCtx, cancel := context.WithTimeout(context.WithValue(ctx, ctxKey{}, struct{}{}), readTimeout)
+		defer cancel()
+		raw, found, err := st.store.Read(readCtx, id)
+		if err != nil || !found {
+			return false, err
+		}
+		p, err := st.decode(id, raw)
+		if err != nil || p.User != user {
+			return false, nil // a session that can't be read is gone
+		}
+		created, seen = time.UnixMilli(p.Created), time.UnixMilli(p.Seen)
+	}
+	return core.Now(ctx).Before(st.expiry(created, seen)), nil
 }
 
 // expiry is when a session ends that started at created and was last seen at seen.

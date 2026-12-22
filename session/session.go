@@ -61,15 +61,18 @@
 // # Channels
 //
 // WebSocket commands read the session loaded at the handshake, as it was then, and
-// can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. On every
-// read or change they check that the session has not expired and, with a server-side
-// store, that it was not removed or rotated since the handshake: logging out elsewhere
-// ends it. Each data function called from a WebSocket command then costs one store
-// read; while that read fails, the call finds no session and those three return
-// ErrNoSession, and a later call finds the session again. The cookie driver can only
-// enforce expiry, so close long connections yourself when revocation matters. The
-// other channels have no session: reads find nothing, changes are ignored, and those
-// three return ErrNoSession.
+// can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. Before each
+// call, and before a subscription is authorized, it is checked once: that it has not
+// expired and, with a server-side store, that it was not removed or rotated since the
+// handshake, so logging out elsewhere ends it. That costs one store read per call. A
+// logout during a running call, such as a long stream, is seen from the next call, and
+// a subscription already made goes on, private events included. When the read fails,
+// the call finds no session and those three return ErrNoSession; the next call checks
+// again. The cookie driver can only enforce expiry, so close long connections yourself
+// when revocation matters. A handler of your own that hijacks the connection sees the handshake
+// snapshot and is never rechecked, so it must close the connection itself. The other
+// channels have no session: reads find nothing, changes are ignored, and those three
+// return ErrNoSession.
 package session
 
 import (

@@ -104,5 +104,9 @@ type ClockKey struct{}
 // BrowserSessionKey carries an HTTP session. MCP masks it at its HTTP boundary.
 type BrowserSessionKey struct{}
 
+// CallContextKey carries a func(context.Context) context.Context that the ws
+// channel applies to the context of each call, before running anything of the app.
+type CallContextKey struct{}
+
 // MCPMatchKey carries a func(*http.Request) bool for the mounted MCP endpoint.
 type MCPMatchKey struct{}

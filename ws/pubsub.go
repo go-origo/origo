@@ -194,7 +194,9 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 	}
 
 	read, checkEmpty := core.JSONRequest(channel.Key{}, p.Input, ts.fieldSet)
-	out, err := ts.sub.Authorizer.Run(channel.Key{}, ctx, "ws", channel.Request{
+	// Only the authorizer is part of this call: the subscription keeps ctx.
+	authCtx := callContext(ctx)
+	out, err := ts.sub.Authorizer.Run(channel.Key{}, authCtx, "ws", channel.Request{
 		Read:       read,
 		CheckEmpty: checkEmpty,
 		Outside: func(kind, name string) ([]string, bool) {
@@ -209,7 +211,7 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 	if ts.sub.Keyed {
 		key, _ = out.(string)
 		if key == "" {
-			slog.ErrorContext(ctx, "keyed topic authorizer returned empty key", "topic", p.Topic)
+			slog.ErrorContext(authCtx, "keyed topic authorizer returned empty key", "topic", p.Topic)
 			return encodeError(req.ID, core.Internal)
 		}
 	}

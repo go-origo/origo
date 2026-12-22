@@ -16,7 +16,7 @@ type requestContext struct{ context.Context }
 func (c requestContext) Value(key any) any {
 	switch key.(type) {
 	case runCtxKey, currentKey, givenKey, responseHeaderSinkKey, responseHeaderKey,
-		channel.ClockKey, channel.BrowserSessionKey, channel.MCPMatchKey:
+		channel.ClockKey, channel.BrowserSessionKey, channel.CallContextKey, channel.MCPMatchKey:
 		return nil
 	}
 	return c.Context.Value(key)

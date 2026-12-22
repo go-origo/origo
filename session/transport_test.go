@@ -2,13 +2,16 @@ package session_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -113,12 +116,23 @@ func dialWS(t *testing.T, srv *httptest.Server, cookie string) io.ReadWriteClose
 	return conn
 }
 
-// wsCall sends a masked text frame (RFC 6455, zero mask) and reads the text reply.
+// wsCall sends msg and reads the reply.
 func wsCall(t *testing.T, conn io.ReadWriteCloser, msg string) string {
+	t.Helper()
+	wsSend(t, conn, msg)
+	return wsRead(t, conn)
+}
+
+// wsSend sends a masked text frame (RFC 6455, zero mask) of at most 125 bytes.
+func wsSend(t *testing.T, conn io.ReadWriteCloser, msg string) {
 	t.Helper()
 	if _, err := conn.Write(append([]byte{0x81, 0x80 | byte(len(msg)), 0, 0, 0, 0}, msg...)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func wsRead(t *testing.T, conn io.ReadWriteCloser) string {
+	t.Helper()
 	var head [2]byte
 	if _, err := io.ReadFull(conn, head[:]); err != nil {
 		t.Fatal(err)
@@ -216,26 +230,77 @@ func TestWebSocketSessionExpires(t *testing.T) {
 	}
 }
 
-// downStore fails reads while down, set from outside the server's goroutines.
-type downStore struct {
+// lockedLog is a log the test reads while the server may still write to it.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func captureLog(t *testing.T) *lockedLog {
+	t.Helper()
+	quiet(t) // restores the logger
+	l := &lockedLog{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(l, nil)))
+	return l
+}
+
+// hookStore counts reads, and runs the hook in place of one.
+type hookStore struct {
 	*fakeStore
-	down atomic.Bool
+	mu    sync.Mutex // the race detector does not see the order of the requests
+	reads atomic.Int32
+	hook  atomic.Pointer[func(context.Context) error]
 }
 
-func (d *downStore) Read(ctx context.Context, id string) ([]byte, bool, error) {
-	if d.down.Load() {
-		return nil, false, errFailed
+func (h *hookStore) Read(ctx context.Context, id string) ([]byte, bool, error) {
+	h.reads.Add(1)
+	if f := h.hook.Load(); f != nil {
+		if err := (*f)(ctx); err != nil {
+			return nil, false, err
+		}
 	}
-	return d.fakeStore.Read(ctx, id)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.fakeStore.Read(ctx, id)
 }
 
-// A failed store read hides the session from that call, not from the connection.
-func TestWebSocketSurvivesAFailedRead(t *testing.T) {
-	quiet(t)
-	f := &downStore{fakeStore: &fakeStore{records: map[string]session.Record{}}}
+func (h *hookStore) Create(ctx context.Context, id string, r session.Record) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.fakeStore.Create(ctx, id, r)
+}
+
+func (h *hookStore) Delete(ctx context.Context, id string) (bool, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.fakeStore.Delete(ctx, id)
+}
+
+func (h *hookStore) onRead(f func(context.Context) error) { h.hook.Store(&f) }
+
+func failRead(context.Context) error { return errFailed }
+
+var userEvent = core.Event[string]("user.changed")
+
+// loggedIn serves an app on a hookStore, logs user 7 in and opens a WebSocket.
+func loggedIn(t *testing.T, routes func(*core.App)) (*hookStore, *httptest.Server, string, io.ReadWriteCloser) {
+	t.Helper()
+	h := &hookStore{fakeStore: &fakeStore{records: map[string]session.Record{}}}
 	app, err := origo.New(origo.Options[core.App]{
-		Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{}},
-		Configure: func(c *origo.Config, _ *origo.Env) { origo.Section[session.Config](c).Store = f },
+		Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{}, Broker: core.NewMemoryBroker()},
+		Configure: func(c *origo.Config, _ *origo.Env) { origo.Section[session.Config](c).Store = h },
 		Routes: func(a *core.App) {
 			a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := session.SetUser(ctx, "7"); err != nil {
@@ -243,41 +308,201 @@ func TestWebSocketSurvivesAFailedRead(t *testing.T) {
 				}
 				return core.NoOutput{}, nil
 			})
+			a.HTTP("POST /logout").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				if err := session.Invalidate(ctx); err != nil {
+					t.Error(err)
+				}
+				return core.NoOutput{}, nil
+			})
 			a.WS("me").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
 				return out{session.UserID(ctx)}, nil
 			})
-			a.WS("canceled").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
-				c, cancel := context.WithCancel(ctx)
-				cancel()
-				return out{session.UserID(c)}, nil
-			})
+			routes(a)
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := web.Handler(app)
+	handler, err := web.Handler(app)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(h)
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	login := request(t, http.MethodPost, srv.URL+"/login", "")
 	cookie, _, _ := strings.Cut(login.Header.Get("Set-Cookie"), ";")
-	conn := dialWS(t, srv, cookie)
-	expect := func(method, user string) {
+	if cookie == "" {
+		t.Fatal("no session cookie")
+	}
+	return h, srv, cookie, dialWS(t, srv, cookie)
+}
+
+func expectUser(t *testing.T, conn io.ReadWriteCloser, method, user string) {
+	t.Helper()
+	if reply := wsCall(t, conn, `{"id":1,"method":"`+method+`"}`); !strings.Contains(reply, `"V":"`+user+`"`) {
+		t.Errorf("%s = %s, want user %q", method, reply, user)
+	}
+}
+
+func TestWebSocketReadsTheStoreOncePerCall(t *testing.T) {
+	quiet(t)
+	store, srv, cookie, conn := loggedIn(t, func(a *core.App) {
+		a.WS("often").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+			session.HasSession(ctx)
+			session.Has(ctx, "x")
+			session.ID(ctx)
+			session.UserID(ctx)
+			return out{session.UserID(ctx)}, nil
+		})
+		a.WS("items").Stream(func(ctx context.Context, _ core.NoInput, s *core.Stream[out]) core.NoErrors {
+			for range 3 {
+				if err := s.Send(out{session.UserID(ctx)}); err != nil {
+					t.Error(err)
+				}
+			}
+			return nil
+		})
+	})
+	items := func(user string) {
 		t.Helper()
-		if reply := wsCall(t, conn, `{"id":1,"method":"`+method+`"}`); !strings.Contains(reply, `"V":"`+user+`"`) {
-			t.Errorf("%s = %s, want user %q", method, reply, user)
+		wsSend(t, conn, `{"id":2,"method":"items"}`)
+		for range 3 {
+			if reply := wsRead(t, conn); !strings.Contains(reply, `"V":"`+user+`"`) {
+				t.Errorf("item = %s, want user %q", reply, user)
+			}
+		}
+		wsRead(t, conn)
+	}
+	reads := func(want int32, f func()) {
+		t.Helper()
+		before := store.reads.Load()
+		f()
+		if n := store.reads.Load() - before; n != want {
+			t.Errorf("reads = %d, want %d", n, want)
 		}
 	}
-	expect("me", "7")
-	f.down.Store(true)
-	expect("me", "")
-	f.down.Store(false)
-	expect("me", "7")
-	expect("canceled", "")
-	expect("me", "7")
+	reads(1, func() { expectUser(t, conn, "often", "7") })
+	reads(1, func() { items("7") })
+	request(t, http.MethodPost, srv.URL+"/logout", cookie)
+	items("")
+	expectUser(t, conn, "often", "")
+}
+
+// A failed store read hides the session from that call, not from the connection.
+func TestWebSocketSurvivesAFailedRead(t *testing.T) {
+	log := captureLog(t)
+	store, _, _, conn := loggedIn(t, func(a *core.App) {
+		a.WS("change").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+			for _, err := range []error{session.SetUser(ctx, "8"), session.Regenerate(ctx), session.Invalidate(ctx)} {
+				if !errors.Is(err, session.ErrNoSession) {
+					t.Errorf("change = %v", err)
+				}
+			}
+			return out{session.UserID(ctx)}, nil
+		})
+	})
+	expectUser(t, conn, "me", "7")
+	store.onRead(failRead)
+	expectUser(t, conn, "me", "")
+	expectUser(t, conn, "change", "")
+	if !strings.Contains(log.String(), "checking a WebSocket session") {
+		t.Errorf("log = %s", log.String())
+	}
+	store.onRead(func(context.Context) error { panic("store") })
+	expectUser(t, conn, "me", "")
+	store.onRead(func(context.Context) error { return nil })
+	expectUser(t, conn, "me", "7")
+}
+
+// userLogger reads the session for each record, as an app's handler that adds the
+// user to its logs does.
+type userLogger struct {
+	slog.Handler
+	depth *atomic.Int32
+}
+
+func (u userLogger) Handle(ctx context.Context, r slog.Record) error {
+	defer u.depth.Add(-1)
+	if u.depth.Add(1) > 5 { // fail instead of overflowing the stack
+		return errFailed
+	}
+	r.AddAttrs(slog.String("user", session.UserID(ctx)))
+	return u.Handler.Handle(ctx, r)
+}
+
+func TestWebSocketFailedReadWithALoggerThatReadsTheSession(t *testing.T) {
+	log := captureLog(t)
+	store, _, _, conn := loggedIn(t, func(*core.App) {})
+	var depth atomic.Int32
+	slog.SetDefault(slog.New(userLogger{slog.Default().Handler(), &depth}))
+	store.onRead(failRead)
+	before := store.reads.Load()
+	expectUser(t, conn, "me", "")
+	if n := store.reads.Load() - before; n != 1 {
+		t.Errorf("reads = %d, want 1", n)
+	}
+	if !strings.Contains(log.String(), "checking a WebSocket session") {
+		t.Errorf("log = %s", log.String())
+	}
+}
+
+func TestWebSocketStoreReadIsBounded(t *testing.T) {
+	log := captureLog(t)
+	store, _, _, conn := loggedIn(t, func(*core.App) {})
+	started := make(chan struct{}, 1)
+	store.onRead(func(ctx context.Context) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("the read has no deadline")
+		} else if session.HasSession(ctx) {
+			t.Error("the read's ctx has the session")
+		}
+		started <- struct{}{}
+		select { // blocked until the client cancels the call
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+			return errors.New("not canceled")
+		}
+	})
+	wsSend(t, conn, `{"id":1,"method":"me"}`)
+	<-started
+	wsSend(t, conn, `{"id":2,"method":"$cancel","input":{"id":1}}`)
+	wsRead(t, conn)
+	wsRead(t, conn)
+	if got := log.String(); got != "" {
+		t.Errorf("a canceled call logged %s", got)
+	}
+	store.onRead(func(context.Context) error { return nil })
+	expectUser(t, conn, "me", "7")
+}
+
+func TestWebSocketSubscriptionAuthorizationChecksTheSession(t *testing.T) {
+	quiet(t)
+	users := make(chan string, 1)
+	store, srv, cookie, conn := loggedIn(t, func(a *core.App) {
+		a.WS("user.changed").Subscribe(userEvent, func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			users <- session.UserID(ctx)
+			return core.NoOutput{}, nil
+		})
+	})
+	subscribe := func(user string) {
+		t.Helper()
+		before := store.reads.Load()
+		wsCall(t, conn, `{"id":1,"method":"$subscribe","input":{"topic":"user.changed"}}`)
+		if got := <-users; got != user {
+			t.Errorf("authorizer's user = %q, want %q", got, user)
+		}
+		if n := store.reads.Load() - before; n != 1 {
+			t.Errorf("reads = %d, want 1", n)
+		}
+	}
+	subscribe("7")
+	store.onRead(failRead)
+	subscribe("")
+	store.onRead(func(context.Context) error { return nil })
+	subscribe("7")
+	request(t, http.MethodPost, srv.URL+"/logout", cookie)
+	subscribe("")
 }
 
 // A stream sends the cookie with its first item and flushes every one; later changes

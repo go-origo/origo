@@ -3,8 +3,12 @@ package sqlitetest
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +24,7 @@ import (
 	"github.com/go-origo/origo/session/sessiontest"
 	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
+	"github.com/go-origo/origo/ws"
 )
 
 // inApp is a store whose calls use the ctx of an app invocation, where the database
@@ -47,22 +52,26 @@ func (s inApp) Update(_ context.Context, id string, rec session.Record) (bool, e
 //nolint:contextcheck // the database module lives in the app ctx
 func (s inApp) Delete(_ context.Context, id string) (bool, error) { return s.Store.Delete(s.ctx, id) }
 
-func TestDatabaseSessions(t *testing.T) {
-	targets := map[string]struct {
-		url    string
-		driver db.Driver
-	}{
+type target struct {
+	url    string
+	driver db.Driver
+}
+
+// sessionTargets are the databases the session tests run on.
+func sessionTargets(t *testing.T) map[string]target {
+	targets := map[string]target{
 		"sqlite file":   {"sqlite://" + filepath.ToSlash(filepath.Join(t.TempDir(), "app.db")), sqlite.Driver},
 		"sqlite memory": {sqlite.Memory, sqlite.Driver},
 	}
 	if dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN"); dsn != "" {
-		targets["postgres"] = struct {
-			url    string
-			driver db.Driver
-		}{dsn, postgres.Driver}
+		targets["postgres"] = target{dsn, postgres.Driver}
 	}
+	return targets
+}
+
+func TestDatabaseSessions(t *testing.T) {
 	type me struct{ User, Theme string }
-	for name, target := range targets {
+	for name, target := range sessionTargets(t) {
 		t.Run(name, func(t *testing.T) {
 			const table = "web_sessions"
 			clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -170,6 +179,111 @@ func TestDatabaseSessions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A session read inside a transaction must not need a second connection, or calls
+// that hold the whole pool wait for each other forever.
+func TestWebSocketSessionInATransaction(t *testing.T) {
+	type out struct{ User string }
+	for name, target := range sessionTargets(t) {
+		t.Run(name, func(t *testing.T) {
+			opts, d := dbtest.Isolate(t, origo.Options[core.App]{
+				Env: origo.NewEnv(map[string]string{
+					"DATABASE_URL": target.url, "DATABASE_MAX_CONNECTIONS": "1", "DATABASE_MAX_IDLE_CONNECTIONS": "1",
+					"SESSION_DRIVER": "database",
+				}),
+				Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{}},
+				Configure: func(cfg *origo.Config, _ *origo.Env) {
+					origo.Section[db.Config](cfg).Drivers = []db.Driver{target.driver}
+					origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver}
+				},
+				Routes: func(a *core.App) {
+					a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+						if err := session.SetUser(ctx, "7"); err != nil {
+							t.Error(err)
+						}
+						return core.NoOutput{}, nil
+					})
+					a.WS("me").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+						var o out
+						if err := db.Transaction(ctx, func(tx context.Context) error {
+							o.User = session.UserID(tx)
+							return nil
+						}); err != nil {
+							t.Error(err)
+						}
+						return o, nil
+					})
+				},
+			})
+			app, err := origo.New(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = app.Close(context.Background()) })
+			if err := d.Run(database.CreateTable); err != nil {
+				t.Fatal(err)
+			}
+			h, err := web.Handler(app)
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := httptest.NewServer(h)
+			t.Cleanup(srv.Close)
+			res := send(t, http.MethodPost, srv.URL+"/login", nil)
+			cookie, _, _ := strings.Cut(res.Header.Get("Set-Cookie"), ";")
+			if reply := wsOnce(t, srv.URL+"/ws", cookie, `{"id":1,"method":"me"}`); !strings.Contains(reply, `"User":"7"`) {
+				t.Errorf("reply = %s", reply)
+			}
+		})
+	}
+}
+
+func send(t *testing.T, method, url string, header map[string]string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range header {
+		req.Header.Set(k, v)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = res.Body.Close() })
+	return res
+}
+
+// wsOnce opens a WebSocket, sends msg as one masked text frame (RFC 6455, zero
+// mask, at most 125 bytes) and returns a reply that short.
+func wsOnce(t *testing.T, url, cookie, msg string) string {
+	t.Helper()
+	res := send(t, http.MethodGet, url, map[string]string{
+		"Cookie": cookie, "Connection": "Upgrade", "Upgrade": "websocket",
+		"Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": "AAAAAAAAAAAAAAAAAAAAAA==",
+	})
+	conn, ok := res.Body.(io.ReadWriteCloser)
+	if !ok {
+		t.Fatalf("handshake = %s", res.Status)
+	}
+	if _, err := conn.Write(append([]byte{0x81, 0x80 | byte(len(msg)), 0, 0, 0, 0}, msg...)); err != nil {
+		t.Fatal(err)
+	}
+	// Closing the connection also ends a call that is stuck.
+	timer := time.AfterFunc(5*time.Second, func() { _ = conn.Close() })
+	defer timer.Stop()
+	var head [2]byte
+	if _, err := io.ReadFull(conn, head[:]); err != nil {
+		t.Fatalf("no reply: %v", err)
+	}
+	reply := make([]byte, head[1]&0x7f)
+	if _, err := io.ReadFull(conn, reply); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	return string(reply)
 }
 
 // The sessions stay in the default database on a ctx of a named connection.
