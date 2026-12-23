@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type resolverKey struct {
@@ -21,6 +23,7 @@ type resolver struct {
 	errs   []Failure
 	inPool atomic.Pointer[sync.Pool]
 	run    func(context.Context, *call) (resolvedValue, error)
+	late   bool // LateResolver: its input may fail to bind without failing the call
 }
 
 // Choose once by kind so named scalars use the same unboxed slots as builtins.
@@ -81,6 +84,29 @@ func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Cont
 			return resolvedValue{}, failed
 		}
 		return pack(v), nil
+	}
+	n.resolvers[key] = r
+	n.resolverList = append(n.resolverList, r)
+}
+
+// LateResolver is Resolver for a first-party extension that binds the input itself, when
+// and if it needs it, and decides what an input that does not bind means. Only the
+// resolvers of the same call can use bind.
+func LateResolver[I, V any](_ channel.Key, app *App, name string, f func(bind func(context.Context) (I, error)) V) {
+	n := app.change()
+	key := resolverKey{name, reflect.TypeFor[V]()}
+	if prev := n.resolvers[key]; prev != nil {
+		n.fail("only one can give ext:%q of type %v: already registered at %s", name, key.t, prev.at)
+		return
+	}
+	r := &resolver{key: key, at: n.caller(), in: reflect.TypeFor[I](), late: true}
+	pack := resolverPacker[V]()
+	r.run = func(_ context.Context, c *call) (resolvedValue, error) {
+		return pack(f(func(ctx context.Context) (I, error) {
+			// The local assignment preserves the interface identity on Go 1.27.4.
+			in, err := fillPooledInput[I](ctx, c.src, c, r.input, &r.inPool)
+			return in, err
+		})), nil
 	}
 	n.resolvers[key] = r
 	n.resolverList = append(n.resolverList, r)
