@@ -3,7 +3,7 @@ module github.com/go-origo/origo/hash
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.3.0
+	github.com/go-origo/origo v0.4.0
 	golang.org/x/crypto v0.61.0
 )
 
