@@ -64,6 +64,7 @@ func (s *Server) request(r *http.Request, m *method, req request) channel.Reques
 }
 
 func (s *Server) call(ctx context.Context, r *http.Request, m *method, req request) []byte {
+	ctx = callContext(ctx)
 	out, err := m.cmd.Run(channel.Key{}, ctx, "ws", s.request(r, m, req))
 	if err != nil {
 		return encodeError(req.ID, err)
@@ -80,9 +81,19 @@ func (s *Server) call(ctx context.Context, r *http.Request, m *method, req reque
 	return reply(req.ID, "output", result)
 }
 
+// callContext applies what HTTP middleware left for each call of the connection,
+// such as session checking that its session still holds.
+func callContext(ctx context.Context) context.Context {
+	if f, ok := ctx.Value(channel.CallContextKey{}).(func(context.Context) context.Context); ok {
+		return f(ctx)
+	}
+	return ctx
+}
+
 // stream writes each item as {"id","item"} and returns the final reply. write reports a
 // dead connection, so Send fails and the command stops.
 func (s *Server) stream(ctx context.Context, r *http.Request, m *method, req request, write func([]byte) bool) []byte {
+	ctx = callContext(ctx)
 	var badItem bool
 	info := m.cmd.Output()
 	// Send is serialized and write consumes the frame before returning.
