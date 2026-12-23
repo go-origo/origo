@@ -64,8 +64,13 @@ func TestOpenAPITS(t *testing.T) {
 			for name, fail := range tc.runners {
 				fakeRunner(t, bin, name, fail)
 			}
-			// PATH holds only the fake runners and what the shell scripts need.
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+"/bin"+string(os.PathListSeparator)+"/usr/bin")
+			// PATH holds only the fake runners and what their shell scripts need: without
+			// runners, not /usr/bin, where a real npx may be.
+			path := bin
+			if len(tc.runners) > 0 {
+				path += string(os.PathListSeparator) + "/bin" + string(os.PathListSeparator) + "/usr/bin"
+			}
+			t.Setenv("PATH", path)
 			r := runFake(t, "", nil, "-C", dir, "openapi:dump", "--ts", "api.d.ts")
 			if r.code != tc.code || !strings.Contains(r.stderr, tc.stderr) {
 				t.Fatalf("%+v", r)
