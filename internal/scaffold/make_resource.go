@@ -126,7 +126,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 			return nil, err
 		}
 		if pkg == "" || !declared[need.decl] {
-			return nil, fmt.Errorf("%s/ has no %s: make:resource works in an app that origo new --with=db created", need.dir, need.what)
+			return nil, fmt.Errorf("%s/ has no %s: make:resource works in an app that origo new --with=db or --with=sqlite created", need.dir, need.what)
 		}
 	}
 
@@ -243,7 +243,11 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 	if len(mr.Channels) == 0 {
 		fmt.Fprintf(&after, "\nThey are bound to no channel yet: --channels=%s adds the bindings.\n", strings.Join(ResourceChannels, ","))
 	}
-	fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in a schema of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=postgres://... go test ./%s\n", r.Package)
+	where, url := "a schema", "postgres://..."
+	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil && requires(mod, "github.com/go-origo/origo/database/sqlite") && !requires(mod, "github.com/go-origo/origo/database/postgres") {
+		where, url = "a file", "sqlite://test.db"
+	}
+	fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in %s of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=%s go test ./%s\n", where, url, r.Package)
 	p.Next = next.String() + after.String()
 	p.After = strings.TrimPrefix(after.String(), "\n")
 	return p, nil

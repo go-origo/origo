@@ -53,7 +53,7 @@ func TestComplete(t *testing.T) {
 		{[]string{"new", "--d"}, []string{"--dry-run"}, ":space"},
 		{[]string{"new", "--with", "c"}, []string{"cli", "cron"}, ":nospace"},
 		{[]string{"new", "--with=cli,m"}, []string{"--with=cli,mcp"}, ":nospace"},
-		{[]string{"new", "--with=http,cli,"}, []string{"--with=http,cli,mcp", "--with=http,cli,ws", "--with=http,cli,cron", "--with=http,cli,db", "--with=http,cli,grpc"}, ":nospace"},
+		{[]string{"new", "--with=http,cli,"}, []string{"--with=http,cli,mcp", "--with=http,cli,ws", "--with=http,cli,cron", "--with=http,cli,db", "--with=http,cli,sqlite", "--with=http,cli,grpc"}, ":nospace"},
 		{[]string{"new", "--replace", ""}, nil, ":dirs"},
 		{[]string{"new", "--dry-run", ""}, nil, ":dirs"},
 		{[]string{"make:resource", "--channels", "w"}, []string{"ws"}, ":nospace"},

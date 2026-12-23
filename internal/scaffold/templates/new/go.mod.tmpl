@@ -6,7 +6,7 @@ require (
 	github.com/go-origo/origo {{.Version}}
 {{- if .DB}}
 	github.com/go-origo/origo/database/migrate {{.Version}}
-	github.com/go-origo/origo/database/postgres {{.Version}}
+	github.com/go-origo/origo/database/{{.Driver}} {{.Version}}
 {{- end}}
 {{- if .GRPC}}
 	github.com/go-origo/origo/grpc {{.Version}}
@@ -18,7 +18,7 @@ replace (
 	github.com/go-origo/origo => {{.ReplacePath ""}}
 {{- if .DB}}
 	github.com/go-origo/origo/database/migrate => {{.ReplacePath "/database/migrate"}}
-	github.com/go-origo/origo/database/postgres => {{.ReplacePath "/database/postgres"}}
+	github.com/go-origo/origo/database/{{.Driver}} => {{.ReplacePath (print "/database/" .Driver)}}
 {{- end}}
 {{- if .GRPC}}
 	github.com/go-origo/origo/grpc => {{.ReplacePath "/grpc"}}

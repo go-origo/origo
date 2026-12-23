@@ -20,8 +20,8 @@ import (
 )
 
 // Test{{.Model}}Commands runs each command against the database of
-// DATABASE_URL, in a schema of its own that the migrations create; without
-// DATABASE_URL it is skipped.
+// DATABASE_URL, in a schema (a file on SQLite) of its own that the migrations
+// fill; without DATABASE_URL it is skipped.
 func Test{{.Model}}Commands(t *testing.T) {
 	var (
 		create *core.Command[{{.Package}}.CreateInput, {{.Package}}.{{.Model}}]
