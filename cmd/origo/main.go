@@ -131,7 +131,7 @@ Commands of origo itself:
   make:test      write a parity test for an existing command (--channels)
   add            add channels or features to an app: http, cli, mcp, ws, cron,
                  db, grpc, hash, cache, mail, drive, session,
-                 queue
+                 queue, auth
                  (see "origo add -h")
   model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and

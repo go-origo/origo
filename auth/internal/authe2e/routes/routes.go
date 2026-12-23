@@ -1,0 +1,26 @@
+// Package routes registers the commands of the app.
+package routes
+
+import (
+	"github.com/go-origo/origo/auth/internal/authe2e/app"
+	"github.com/go-origo/origo/auth/internal/authe2e/posts"
+	"github.com/go-origo/origo/auth/internal/authe2e/users"
+)
+
+// Register registers every command.
+func Register(a *app.App) {
+	guest := a.Public().Branch()
+	guest.HTTP("POST /register").Command(users.Register)
+	guest.HTTP("POST /login").WS("login").MCP("login").Command(users.Login)
+
+	// The input of these commands takes the user, so they need nothing more.
+	a.HTTP("GET /me").CLI("me").MCP("me").WS("me").Command(users.Me)
+	a.HTTP("POST /posts").MCP("posts_create").Command(posts.Create)
+	a.HTTP("GET /posts/{id}").MCP("posts_get").WS("posts.get").Command(posts.Get)
+
+	member := a.WithAuth().Branch()
+	member.HTTP("POST /logout").WS("logout").Command(users.Logout)
+	member.HTTP("POST /logout-device").Command(users.LogoutDevice)
+	member.HTTP("PUT /password").Command(users.UpdatePassword)
+	member.HTTP("PATCH /posts/{id}").CLI("posts rename").MCP("posts_rename").WS("posts.rename").Command(posts.Rename)
+}

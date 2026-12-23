@@ -35,7 +35,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-      # Disposable server for the cache/redis and session/redis tests, which read only
+      # Disposable server for the cache/redis, session/redis and auth tests, which read only
       # ORIGO_TEST_REDIS_URL.
       redis:
         image: redis:7-alpine
@@ -69,6 +69,7 @@ jobs:
             session/database/go.sum
             session/redis/go.sum
             queue/go.sum
+            auth/go.sum
             broker/redis/go.sum
             broker/postgres/go.sum
             examples/go.sum
@@ -202,6 +203,21 @@ jobs:
           go vet ./...
           go test -race -shuffle=on -count=1 ./...
 
+      - name: Run golangci-lint for auth
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: auth
+
+      # Its tests on a database are in auth/internal/authe2e, which test-workspace.sh runs.
+      - name: Test auth
+        working-directory: auth
+        run: |
+          staticcheck ./...
+          govulncheck ./...
+          go vet ./...
+          go test -race -shuffle=on -count=1 ./...
+
       - name: Run golangci-lint for the gRPC example
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -268,4 +284,5 @@ jobs:
           go -C drive build ./...
           go -C session build ./...
           go -C queue build ./...
+          go -C auth build ./...
           go -C examples build -o /dev/null ./...

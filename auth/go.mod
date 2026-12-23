@@ -1,0 +1,16 @@
+module github.com/go-origo/origo/auth
+
+go 1.27
+
+require (
+	github.com/go-origo/origo v0.4.1-0.20261223141234-e72f884b47bd
+	github.com/go-origo/origo/cache v0.4.0
+	github.com/go-origo/origo/hash v0.4.0
+	github.com/go-origo/origo/session v0.4.1-0.20261223141234-e72f884b47bd
+	golang.org/x/text v0.45.0
+)
+
+require (
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+)
