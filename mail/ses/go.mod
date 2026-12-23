@@ -9,8 +9,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.3
 	github.com/aws/aws-sdk-go-v2/service/sts v1.53.3
 	github.com/aws/smithy-go v1.28.11
-	github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97
-	github.com/go-origo/origo/mail v0.0.0-20261218165705-e3b28487e3e1
+	github.com/go-origo/origo v0.4.0
+	github.com/go-origo/origo/mail v0.4.0
 )
 
 require (

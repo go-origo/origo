@@ -28,7 +28,7 @@ github.com/aws/aws-sdk-go-v2/service/sts v1.53.3 h1:v32GRL6ljBqK/xk7SAnbmFGpgNBb
 github.com/aws/aws-sdk-go-v2/service/sts v1.53.3/go.mod h1:3skcGfglqLhKpz95YNfXrpAZAFZz8OYkj/MH5JxDxkI=
 github.com/aws/smithy-go v1.28.11 h1:2aArhkXe0dFld6IFMlaVy47SbSdU/ZGbDaE7X2DjZkI=
 github.com/aws/smithy-go v1.28.11/go.mod h1:YE2RhdIuDbA5E5bTdciG9KrW3+TiEONeUWCqxX9i1Fc=
-github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97 h1:dLkasRfiulZDmwlCt+z39PHrzbtp+bmfBlxZkF+09O4=
-github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
-github.com/go-origo/origo/mail v0.0.0-20261218165705-e3b28487e3e1 h1:eSrSqEX0/pnfKsVWD0dg12GiZDuVvEoH0I9RhefsEGc=
-github.com/go-origo/origo/mail v0.0.0-20261218165705-e3b28487e3e1/go.mod h1:JWgOizMJx4QVvSq9AhplCEGAPwT1wJjlc1gTbvCQaao=
+github.com/go-origo/origo v0.4.0 h1:vLI1GZfrdNKXoUcoSk8nP9h4z7DcQ+pwo1fr7D//V9Q=
+github.com/go-origo/origo v0.4.0/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo/mail v0.4.0 h1:5ex4Z5g9P6Hp/lZzrzkmdWovGaliGkz6q3Bc0lmojxc=
+github.com/go-origo/origo/mail v0.4.0/go.mod h1:kCvywPC6TntiZA59i0XrtQqsRFsYDdlGWalcK9FC//k=
