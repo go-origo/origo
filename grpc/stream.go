@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/dynamicpb"
 
@@ -34,7 +35,12 @@ func (h *responseHeaders) take() metadata.MD {
 
 func (m *method) channelRequest(ctx context.Context, in *dynamicpb.Message, h *responseHeaders) channel.Request {
 	incoming, _ := metadata.FromIncomingContext(ctx)
+	remote := ""
+	if p, ok := peer.FromContext(ctx); ok && p.Addr != nil {
+		remote = p.Addr.String()
+	}
 	return channel.Request{
+		RemoteAddr: remote,
 		Read: func(name string) (channel.Raw, bool, error) {
 			f, ok := m.fields[name]
 			if !ok {
