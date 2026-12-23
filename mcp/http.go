@@ -9,7 +9,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
@@ -97,21 +96,12 @@ func (s *Server) issueSession(w http.ResponseWriter, r *http.Request) (refused i
 	return 0
 }
 
-// clientKey groups the addresses one client can use at will: the ports of an
-// IPv4 address, or a whole IPv6 /64.
+// clientKey is what MaxSessionsPerClient counts by.
 func clientKey(remoteAddr string) string {
-	ap, err := netip.ParseAddrPort(remoteAddr)
-	addr := ap.Addr()
-	if err != nil {
-		if addr, err = netip.ParseAddr(remoteAddr); err != nil { // RealIP sets no port
-			return remoteAddr
-		}
+	if addr := channel.ParseRemoteAddr(remoteAddr); addr.IsValid() {
+		return channel.ClientNetwork(addr).String()
 	}
-	if addr = addr.Unmap(); addr.Is6() {
-		p, _ := addr.WithZone("").Prefix(64)
-		return p.String()
-	}
-	return addr.String()
+	return remoteAddr
 }
 
 func (s *Server) post(w http.ResponseWriter, r *http.Request) {
@@ -135,9 +125,10 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	ctx := context.WithValue(r.Context(), channel.RemoteAddrKey{}, r.RemoteAddr)
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) > 0 && trimmed[0] == '[' {
-		resp := s.handleBatch(r.Context(), trimmed, r.Header.Values, sid != "")
+		resp := s.handleBatch(ctx, trimmed, r.Header.Values, sid != "")
 		if resp == nil {
 			w.WriteHeader(http.StatusAccepted)
 			return
@@ -154,7 +145,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	resp, initialized := s.reply(r.Context(), req, r.Header.Values, sid != "")
+	resp, initialized := s.reply(ctx, req, r.Header.Values, sid != "")
 	if initialized {
 		if status := s.issueSession(w, r); status != 0 {
 			w.Header().Set("Retry-After", "60")

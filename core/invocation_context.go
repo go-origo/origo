@@ -29,8 +29,9 @@ var (
 
 type runCtx struct {
 	context.Context
-	running *Running
-	hdrs    atomic.Pointer[headerState]
+	running    *Running
+	hdrs       atomic.Pointer[headerState]
+	remoteAddr string
 }
 
 func (r *runCtx) writeHeader(name, value string, add bool) {
@@ -91,6 +92,10 @@ func (r *runCtx) Value(key any) any {
 		if st := r.hdrs.Load(); st != nil && st.hideGiven {
 			return nil
 		}
+	case channel.RemoteAddrKey:
+		if r.remoteAddr != "" {
+			return r.remoteAddr
+		}
 	case currentKey:
 		return *r.running
 	case responseHeaderSinkKey:
@@ -137,8 +142,9 @@ func withRunContextCapture(ctx context.Context, c *Info, ch string, req channel.
 		running = &Running{ch, c}
 	}
 	rc := &runCtx{
-		Context: ctx,
-		running: running,
+		Context:    ctx,
+		running:    running,
+		remoteAddr: req.RemoteAddr,
 	}
 	if !capture {
 		if req.ResponseHeaderSink != nil || req.ResponseHeader != nil {

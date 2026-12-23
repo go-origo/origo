@@ -17,7 +17,7 @@ func (c requestContext) Value(key any) any {
 	switch key.(type) {
 	case runCtxKey, currentKey, givenKey, responseHeaderSinkKey, responseHeaderKey,
 		channel.ClockKey, channel.BrowserSessionKey, channel.CallContextKey,
-		channel.ConnectionSessionKey, channel.MCPMatchKey:
+		channel.ConnectionSessionKey, channel.MCPMatchKey, channel.RemoteAddrKey:
 		return nil
 	}
 	return c.Context.Value(key)

@@ -199,6 +199,7 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 	out, err := ts.sub.Authorizer.Run(channel.Key{}, authCtx, "ws", channel.Request{
 		Read:       read,
 		CheckEmpty: checkEmpty,
+		RemoteAddr: r.RemoteAddr,
 		Outside: func(kind, name string) ([]string, bool) {
 			return handshakeOutside(r, kind, name)
 		},

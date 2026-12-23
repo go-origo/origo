@@ -57,6 +57,9 @@ type Request struct {
 	// Outside retrieves values bound exclusively from transport-specific
 	// sources ("header", "cookie", or "flag").
 	Outside func(kind, name string) ([]string, bool)
+	// RemoteAddr is the client's address, as in http.Request.RemoteAddr. Channels that
+	// leave it empty may put it in the context under RemoteAddrKey.
+	RemoteAddr string
 	// ResponseHeader sets or appends a response header when supported by the channel.
 	ResponseHeader func(name, value string, add bool)
 	// ResponseHeaderSink is an optional allocation-free sink preferred over ResponseHeader when non-nil.

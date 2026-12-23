@@ -48,17 +48,9 @@ func (s *Server) request(r *http.Request, m *method, req request) channel.Reques
 	return channel.Request{
 		Read:       read,
 		CheckEmpty: checkEmpty,
+		RemoteAddr: r.RemoteAddr,
 		Outside: func(kind, name string) ([]string, bool) {
-			var v []string
-			switch kind {
-			case "header":
-				v = r.Header.Values(name)
-			case "cookie":
-				for _, c := range r.CookiesNamed(name) {
-					v = append(v, c.Value)
-				}
-			}
-			return v, len(v) > 0
+			return handshakeOutside(r, kind, name)
 		},
 	}
 }
