@@ -72,7 +72,8 @@
 // session and those three return ErrNoSession; the next call checks again.
 //
 // Invalidate, SetUser and Regenerate also close the WebSocket connections opened with
-// the session they end, with code 1008, which stops their subscriptions and streams.
+// the session they end, and DestroyOtherSessions those of all the user's sessions, with
+// code 1008, which stops their subscriptions and streams.
 // Other instances are told through origo.Config.Broker. A session that expired, or that
 // was removed from the store directly, as DestroyByUser of session/database does, is
 // found within a minute; ws.CloseConnections closes at once by a key of your own, such
@@ -150,6 +151,14 @@ type Store interface {
 	// Delete atomically removes id and reports whether it existed. A Regenerate
 	// issues a replacement only when its own Delete removed the old ID.
 	Delete(ctx context.Context, id string) (bool, error)
+}
+
+// UserSessions is implemented by a Store that can find the sessions of a user, for
+// DestroyOtherSessions.
+type UserSessions interface {
+	// DestroyOthers deletes the sessions of Record.UserID userID, except the one with
+	// the id except.
+	DestroyOthers(ctx context.Context, userID, except string) error
 }
 
 // Driver opens the store of an app. Driver packages, such as origo/session/database,
@@ -417,6 +426,15 @@ func (c *Config) cookie(value string) *http.Cookie {
 		Name: c.CookieName, Value: value, Path: c.Path, Domain: c.Domain,
 		Secure: c.Secure, HttpOnly: c.HTTPOnly, SameSite: sameSites[c.SameSite], Partitioned: c.Partitioned,
 	}
+}
+
+// Cookie returns an empty cookie called name with the attributes of the session
+// cookie. origo/auth reaches it through channel.BrowserSessionKey, for its remember
+// cookie.
+func (s *session) Cookie(name string) *http.Cookie {
+	c := s.st.cfg.cookie("") //nolint:gosec // G124: the attributes are Config's, checked by validate
+	c.Name = name
+	return c
 }
 
 // tokenLen is the length of a token: 32 random bytes in base64.

@@ -121,6 +121,12 @@ func (s store) Delete(ctx context.Context, id string) (bool, error) {
 	return n > 0, err
 }
 
+// DestroyOthers implements session.UserSessions.
+func (s store) DestroyOthers(ctx context.Context, userID, except string) error {
+	_, err := db.Table(string(s)).Where(db.Eq("user_id", userID), db.Ne("id", except)).Delete(outside(ctx))
+	return err
+}
+
 // Prune deletes the expired sessions of table and returns how many it deleted. Run it
 // now and then, such as from a daily cron job: they only take space.
 func Prune(ctx context.Context, table string) (int64, error) {

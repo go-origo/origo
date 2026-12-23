@@ -37,6 +37,7 @@ type session struct {
 	loaded      bool   // the request brought it
 	stored      bool   // the store has it under id
 	drop        string // original ID to retire
+	othersOf    string // the user of DestroyOtherSessions, or ""
 	dirty       bool
 	used        bool  // the app read or changed it
 	locked      error // why it can't change any more
@@ -314,6 +315,14 @@ func SetUser(ctx context.Context, id string) error {
 		s.login = true
 		s.created = time.Time{} // save sets it
 	})
+}
+
+// DestroyOtherSessions ends the other sessions of the user id, the one of SetUser, once
+// this one is saved, as after a password change. A store that implements UserSessions, such
+// as that of origo/session/database, deletes them; with others they stay. With every store
+// the WebSocket connections opened with a session of the user close, this one's included.
+func DestroyOtherSessions(ctx context.Context, id string) error {
+	return change(ctx, func(s *session) { s.othersOf = id })
 }
 
 // Regenerate gives the session a new ID and cookie and ends the old ones, keeping

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/session"
 	"github.com/go-origo/origo/session/sessiontest"
@@ -346,6 +348,20 @@ func (f *fakeStore) Create(ctx context.Context, id string, r session.Record) err
 	f.creates++
 	f.records[id] = r
 	return ctx.Err()
+}
+
+// userStore is a fakeStore that finds the sessions of a user.
+type userStore struct {
+	*fakeStore
+	fail bool
+}
+
+func (s *userStore) DestroyOthers(_ context.Context, userID, except string) error {
+	if s.fail {
+		return errFailed
+	}
+	maps.DeleteFunc(s.records, func(id string, r session.Record) bool { return r.UserID == userID && id != except })
+	return nil
 }
 
 func (f *fakeStore) Update(_ context.Context, id string, r session.Record) (bool, error) {
@@ -943,4 +959,70 @@ func TestMultipartFilesAreRemoved(t *testing.T) {
 			t.Errorf("%d temporary files left", files())
 		})
 	}
+}
+
+func TestDestroyOtherSessions(t *testing.T) {
+	quiet(t)
+	login := func(user string) step {
+		return func(ctx context.Context) (any, error) { return nil, session.SetUser(ctx, user) }
+	}
+	who := func(ctx context.Context) (any, error) { return session.UserID(ctx), nil }
+	destroy := func(ctx context.Context) (any, error) { return nil, session.DestroyOtherSessions(ctx, "7") }
+	rotateAndDestroy := func(ctx context.Context) (any, error) {
+		return nil, errors.Join(session.DestroyOtherSessions(ctx, "7"), session.SetUser(ctx, "7"))
+	}
+	start := func(t *testing.T, store session.Store) (a *testApp, laptop, phone, other *sessiontest.Browser) {
+		a = newApp(t, nil, func(c *session.Config) { c.Store = store })
+		laptop, phone, other = sessiontest.NewBrowser(a.Client), sessiontest.NewBrowser(a.Client), sessiontest.NewBrowser(a.Client)
+		a.do(laptop, login("7")).OK()
+		a.do(phone, login("7")).OK()
+		a.do(other, login("8")).OK()
+		return
+	}
+	for name, f := range map[string]step{"same ID": destroy, "new ID": rotateAndDestroy} {
+		t.Run(name, func(t *testing.T) {
+			store := &userStore{fakeStore: &fakeStore{records: map[string]session.Record{}}}
+			a, laptop, phone, other := start(t, store)
+			a.do(laptop, f).OK()
+			if len(store.records) != 2 {
+				t.Errorf("%d sessions are left, want this one and the other user's", len(store.records))
+			}
+			a.do(laptop, who).OK().JSON("V", "7")
+			a.do(phone, who).OK().JSON("V", "")
+			a.do(other, who).OK().JSON("V", "8")
+		})
+	}
+	t.Run("a store that can't find them", func(t *testing.T) {
+		a, laptop, phone, _ := start(t, nil)
+		a.do(laptop, rotateAndDestroy).OK()
+		a.do(laptop, who).OK().JSON("V", "7")
+		a.do(phone, who).OK().JSON("V", "7")
+	})
+	t.Run("a failure fails the response", func(t *testing.T) {
+		store := &userStore{fakeStore: &fakeStore{records: map[string]session.Record{}}, fail: true}
+		a, laptop, _, _ := start(t, store)
+		a.do(laptop, destroy).Status(500)
+	})
+	if err := session.DestroyOtherSessions(t.Context(), "7"); !errors.Is(err, session.ErrNoSession) {
+		t.Errorf("without a session = %v", err)
+	}
+}
+
+// origo/auth sends its remember cookie with the attributes of the session cookie.
+func TestCookieAttributesForAuth(t *testing.T) {
+	a := newApp(t, map[string]string{"SESSION_DOMAIN": "example.com", "SESSION_PATH": "/app", "SESSION_SAME_SITE": "strict"}, nil)
+	a.do(sessiontest.NewBrowser(a.Client), func(ctx context.Context) (any, error) {
+		s, ok := ctx.Value(channel.BrowserSessionKey{}).(interface {
+			Cookie(name string) *http.Cookie
+		})
+		if !ok {
+			t.Fatal("the session gives no cookie")
+		}
+		c := s.Cookie("remember_web")
+		if c.Name != "remember_web" || c.Value != "" || c.Domain != "example.com" || c.Path != "/app" ||
+			!c.Secure || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+			t.Errorf("cookie = %+v", c)
+		}
+		return nil, nil
+	}).OK()
 }
