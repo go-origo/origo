@@ -28,7 +28,7 @@ Common [`Justfile`](Justfile) recipes:
 - `just fmt-check`: check formatting without modifying files
 - `just staticcheck`: run `staticcheck ./...` using `staticcheck.conf`
 - `just lint`: run `golangci-lint run ./...`
-- `just test`: test each module separately. Use `GOWORK=off just test` to ignore an existing workspace and check the published dependencies.
+- `just test`: test each module separately. Use `GOWORK=off just test` to ignore an existing workspace and check the published dependencies. When `grpc`, `session` or another module here needs root code that no release has, require the pushed commit in its `go.mod` (`GOPROXY=direct go -C session get github.com/go-origo/origo@<commit>`, then `go mod tidy`); the next release replaces it.
 - `just test-workspace`: test gRPC and the examples against this checkout in a temporary Go workspace. The script removes the workspace on exit and leaves the module files unchanged.
 - `just test-race`: run `go test -race -count=1 ./...`
 - `just test-cover`: run race-enabled coverage report (`coverage.out`)
