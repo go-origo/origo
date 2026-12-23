@@ -198,3 +198,8 @@ func (e *Ext[S]) WithWS[I any, L failures](m func(context.Context, I, Next) Resu
 func (e *Ext[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "grpc", m)
 }
+
+// WithQueue adds a middleware that runs, and adds inputs and errors, only on queued jobs.
+func (e *Ext[S]) WithQueue[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, "queue", m)
+}

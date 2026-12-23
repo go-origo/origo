@@ -28,6 +28,9 @@ func (c *Core[S]) WS(name string) *S { return c.Ext.WS(name) }
 // GRPC sets the gRPC method or service prefix.
 func (c *Core[S]) GRPC(method string) *S { return c.Ext.GRPC(method) }
 
+// Queue sets the name or prefix of a queued job.
+func (c *Core[S]) Queue(name string, opts ...QueueOption) *S { return c.Ext.Queue(name, opts...) }
+
 // On attaches the chain to a domain event so its Command runs as an in-process listener.
 func (c *Core[S]) On(event EventSpec) *S { return c.Ext.On(event) }
 
@@ -84,6 +87,11 @@ func (c *Core[S]) WithWS[I any, L failures](m func(context.Context, I, Next) Res
 // WithGRPC adds gRPC middleware.
 func (c *Core[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithGRPC(m)
+}
+
+// WithQueue adds queue middleware.
+func (c *Core[S]) WithQueue[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithQueue(m)
 }
 
 // Timeout sets a per-invocation deadline on the chain.

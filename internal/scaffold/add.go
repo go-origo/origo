@@ -15,7 +15,7 @@ import (
 )
 
 // Features are the values of origo add.
-var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "grpc", "hash", "cache", "mail", "drive", "session"}
+var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "grpc", "hash", "cache", "mail", "drive", "session", "queue"}
 
 // channelEntry is the field of origo.Config a channel adds in config, as
 // origo new writes it.
@@ -90,7 +90,7 @@ func NewAdd(m Module, features []string) (*Plan, error) {
 				return nil, err
 			}
 			continue
-		case "hash", "cache", "mail", "drive", "session":
+		case "hash", "cache", "mail", "drive", "session", "queue":
 			addModule(f, &next, mod)
 			continue
 		}
@@ -192,7 +192,7 @@ set DATABASE_URL=sqlite:///<path>/<app>.db and FreshSchema: "main" in migrate.Op
 	return nil
 }
 
-// addModule prints how to use hash, cache, mail, drive or session: importing the package registers
+// addModule prints how to use hash, cache, mail, drive, session or queue: importing the package registers
 // the module, so a command that calls it is all the wiring it needs.
 func addModule(f string, next *[]string, mod []byte) {
 	dep := "github.com/go-origo/origo/" + f
@@ -208,6 +208,8 @@ func addModule(f string, next *[]string, mod []byte) {
 		*next = append(*next, `mail: call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command; MAIL_DRIVER, MAIL_URL and MAIL_* variables configure it. Resend and Amazon SES also need resend.Driver or ses.Driver in mail.Config.Drivers: see go doc github.com/go-origo/origo/mail.`)
 	case "drive":
 		*next = append(*next, `drive: call drive.Put, drive.Get or drive.Disk(name) on the invocation ctx from a command; DRIVE_DRIVER, DRIVE_ROOT and DRIVE_* variables configure it.`)
+	case "queue":
+		*next = append(*next, `queue: it needs the db feature. Add queue.New() to Channels in config, a migration with Run: queue.Migrate and NoTransaction: true, and queue.Console[App] embedded in the App type for queue:work, queue:stats, queue:failed, queue:retry and the other queue commands, then bind a command with a.Queue("emails.welcome") and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in); QUEUE_QUEUES and QUEUE_* variables configure it. See go doc github.com/go-origo/origo/queue.`)
 	case "session":
 		*next = append(*next, `session: call session.Put, session.Value or, after a login, session.SetUser on the invocation ctx from a command served over HTTP; SESSION_DRIVER and SESSION_* variables configure it. SESSION_DRIVER=database or redis also needs the Driver of origo/session/database or origo/session/redis in session.Config.Drivers: see go doc github.com/go-origo/origo/session.`)
 	}

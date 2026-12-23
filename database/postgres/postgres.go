@@ -10,13 +10,18 @@
 package postgres
 
 import (
+	"bytes"
+	"context"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/stdlib"
 
 	db "github.com/go-origo/origo/database"
@@ -61,7 +66,32 @@ func connect(url string) (driver.Connector, error) {
 		// pgx's message can quote the URL, password included.
 		return nil, errors.New("postgres: invalid URL")
 	}
-	return stdlib.GetConnector(*cfg), nil
+	return stdlib.GetConnector(*cfg, stdlib.OptionAfterConnect(exactJSON)), nil
+}
+
+// exactJSON keeps the numbers of JSON array parameters. pgx decodes a jsonb[] given as
+// text to encode it again in binary, and its default codec reads numbers as float64,
+// which changes integers over 2^53.
+func exactJSON(_ context.Context, c *pgx.Conn) error {
+	unmarshal := func(data []byte, v any) error {
+		d := json.NewDecoder(bytes.NewReader(data))
+		d.UseNumber()
+		if err := d.Decode(v); err != nil {
+			return err
+		}
+		if _, err := d.Token(); !errors.Is(err, io.EOF) {
+			return errors.New("more than one JSON value")
+		}
+		return nil
+	}
+	m := c.TypeMap()
+	js := &pgtype.Type{Name: "json", OID: pgtype.JSONOID, Codec: &pgtype.JSONCodec{Marshal: json.Marshal, Unmarshal: unmarshal}}
+	jsb := &pgtype.Type{Name: "jsonb", OID: pgtype.JSONBOID, Codec: &pgtype.JSONBCodec{Marshal: json.Marshal, Unmarshal: unmarshal}}
+	m.RegisterType(js)
+	m.RegisterType(jsb)
+	m.RegisterType(&pgtype.Type{Name: "_json", OID: pgtype.JSONArrayOID, Codec: &pgtype.ArrayCodec{ElementType: js}})
+	m.RegisterType(&pgtype.Type{Name: "_jsonb", OID: pgtype.JSONBArrayOID, Codec: &pgtype.ArrayCodec{ElementType: jsb}})
+	return nil
 }
 
 func sqlState(err error) string {

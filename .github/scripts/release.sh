@@ -35,7 +35,8 @@ cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
 # cache/redis and cache/database are not here: they require the cache release that this script tags, so
 # bump and tag them by hand afterwards (see release.yml). So are mail/ses and drive/s3, after mail and drive,
-# and session/database and session/redis, after session.
+# and session/database and session/redis, after session, and queue, after database/postgres and
+# database/migrate: it must require the database/postgres that keeps JSON integers exact.
 nested=(grpc hash cache mail drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 export GOWORK=off
 logs=$(mktemp -d)

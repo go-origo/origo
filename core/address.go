@@ -5,8 +5,8 @@ import (
 )
 
 var (
-	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`, "cron": `"@every 1m"`, "ws": `"admin"`, "grpc": `"admin.v1.Admin"`}
-	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_", "cron": "", "ws": ".", "grpc": "/"}
+	examples = map[string]string{"http": `"/admin"`, "cli": `"admin"`, "mcp": `"admin"`, "cron": `"@every 1m"`, "ws": `"admin"`, "grpc": `"admin.v1.Admin"`, "queue": `"admin"`}
+	joins    = map[string]string{"http": "", "cli": " ", "mcp": "_", "cron": "", "ws": ".", "grpc": "/", "queue": "."}
 )
 
 func isRegexSpace(c byte) bool {
@@ -154,7 +154,7 @@ func matchPrefix(ch, s string) bool {
 		return isCLIAddress(s)
 	case "mcp":
 		return isMCPAddress(s)
-	case "ws":
+	case "ws", "queue":
 		return isWSAddress(s)
 	case "grpc":
 		return isGRPCPrefix(s)
@@ -173,7 +173,7 @@ func matchAddress(ch, s string) bool {
 		return isMCPAddress(s)
 	case "cron":
 		return isCronAddress(s)
-	case "ws":
+	case "ws", "queue":
 		return isWSAddress(s)
 	case "grpc":
 		return isGRPCAddress(s)

@@ -127,12 +127,13 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 	for _, ch := range channel.Names {
 		if a, ok := n.address[ch]; ok && !matchAddress(ch, a) {
 			example := map[string]string{
-				"http": `"POST /todos"`,
-				"cli":  `"todo create"`,
-				"mcp":  `"todo_create"`,
-				"cron": `"@every 1m"`,
-				"ws":   `"todo.create"`,
-				"grpc": `"todo.v1.Todos/Create"`,
+				"http":  `"POST /todos"`,
+				"cli":   `"todo create"`,
+				"mcp":   `"todo_create"`,
+				"cron":  `"@every 1m"`,
+				"ws":    `"todo.create"`,
+				"grpc":  `"todo.v1.Todos/Create"`,
+				"queue": `"emails.welcome"`,
 			}[ch]
 			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}
@@ -175,8 +176,10 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 		n.listeners = append(n.listeners, &pendingListener{
 			events: evs,
 			info:   info,
-			bind: func(ev EventSpec) (func(context.Context, any) error, error) {
-				return bindEventListener(cmd, ev)
+			bind:   func(ev EventSpec) (func(any) any, error) { return bindEventListener(cmd, ev) },
+			call: func(ctx context.Context, in any) error {
+				_, err := cmd.Call(ctx, in.(I))
+				return err
 			},
 		})
 	}

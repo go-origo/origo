@@ -106,6 +106,12 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 	return b.s.channelNames[name] != nil
 }
 
+// QueueListeners sets the function with which Dispatch queues the event listeners that
+// have a Queue address.
+func (b *Built) QueueListeners(_ channel.Key, enqueue func(ctx context.Context, listener *Info, in any) error) {
+	b.s.events.enqueue = enqueue
+}
+
 // Broker returns the application broker for client transports.
 func (b *Built) Broker(_ channel.Key) Broker {
 	return b.s.events.broker

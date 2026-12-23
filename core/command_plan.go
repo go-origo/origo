@@ -20,7 +20,7 @@ type plan struct {
 }
 
 func (c *Info) plan() error {
-	c.viewArr = [7]*View{}
+	c.viewArr = [8]*View{}
 	c.extraViews = nil
 	var err error
 	c.input, err = c.s.compileInput(c.In, true)

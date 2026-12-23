@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"iter"
@@ -51,7 +54,7 @@ type Info struct {
 	In, Out reflect.Type
 	// Stream is true for a stream command, whose Out is the type of each item.
 	Stream     bool
-	viewArr    [7]*View
+	viewArr    [8]*View
 	extraViews map[string]*View
 	n          *node
 	s          *shared
@@ -228,6 +231,147 @@ func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
 	}
 	check(c.input)
 	return errors.Join(errs...)
+}
+
+// CheckInput checks the validation rules of ch on in, a value of type c.In, custom
+// rules included, before a channel stores it to run later. It runs neither InTransform
+// nor Validate, and skips an input with InTransform, which may fix it.
+func (c *Info) CheckInput(_ channel.Key, ch string, in any) error {
+	v := reflect.ValueOf(in)
+	if !v.IsValid() || v.Type() != c.In {
+		return fmt.Errorf("origo: %s: the input is %T, not %v", c.At, in, c.In)
+	}
+	if c.input == nil || c.input.hasInTransform {
+		return nil
+	}
+	return c.input.channel(ch).validate(v, c)
+}
+
+// ReadsJSON reports whether the command's own input, not only its middleware's, has
+// the JSON field name.
+func (c *Info) ReadsJSON(name string) bool {
+	return c.input != nil && slices.ContainsFunc(c.input.fields, func(f Field) bool { return f.Name == name })
+}
+
+// EncodeInput returns the JSON object from which JSONRequest reads in, a value of type
+// c.In, on ch. Each field is encoded as its reader decodes it, by its type alone, and
+// equal inputs give equal JSON. Absent and zero fields are left out, down to nested
+// ones, so a core.Sometimes stays absent. A set field that ch does not read fails, and
+// so does a sent core.Sometimes that omitempty would leave out.
+func (c *Info) EncodeInput(_ channel.Key, ch string, in any) ([]byte, error) {
+	v := reflect.ValueOf(in)
+	if !v.IsValid() || v.Type() != c.In {
+		return nil, fmt.Errorf("origo: %s: the input is %T, not %v", c.At, in, c.In)
+	}
+	out := map[string]jsontext.Value{}
+	if c.input == nil {
+		return []byte("{}"), nil
+	}
+	for i := range c.input.fields {
+		f := &c.input.fields[i]
+		fv := v.FieldByIndex(f.index)
+		if f.isExt || !f.Normal(ch) {
+			if !fv.IsZero() {
+				return nil, fmt.Errorf("origo: %s: %s does not read the input field %s, which is set", c.At, ch, c.In.FieldByIndex(f.index).Name)
+			}
+			continue
+		}
+		if f.Sometimes() && !fv.Field(sometimesPresent).Bool() || fv.IsZero() && !f.Required {
+			continue
+		}
+		data, err := channel.MarshalJSON(fv.Interface(), json.Deterministic(true), json.OmitZeroStructFields(true))
+		if err != nil {
+			return nil, fmt.Errorf("origo: %s: the input field %q can't be encoded: %w", c.At, f.Name, err)
+		}
+		// After the marshal, which fails on a cycle.
+		if name := omittedSometimes(fv); name != "" {
+			return nil, fmt.Errorf("origo: %s: the input field %q can't be encoded: omitempty leaves out the sent value of %s, use omitzero", c.At, f.Name, name)
+		}
+		out[f.Name] = data
+	}
+	return channel.MarshalJSON(out, json.Deterministic(true))
+}
+
+// omittedSometimes returns the name of a sent core.Sometimes inside v that omitempty
+// drops, such as Some(""), which would be read back as absent.
+func omittedSometimes(v reflect.Value) string {
+	if _, ok := SometimesElem(v.Type()); ok {
+		if !v.Field(sometimesPresent).Bool() {
+			return ""
+		}
+		return omittedSometimes(v.Field(sometimesValue))
+	}
+	// A custom encoder owns its representation and may hide a cyclic field.
+	if v.Type().Name() != "" {
+		ptr := reflect.PointerTo(v.Type())
+		if ptr.Implements(reflect.TypeFor[encoding.TextMarshaler]()) || slices.ContainsFunc(jsonWriters, ptr.Implements) {
+			return ""
+		}
+	}
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface:
+		if !v.IsNil() {
+			return omittedSometimes(v.Elem())
+		}
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem().Kind() == reflect.Uint8 {
+			return ""
+		}
+		for i := range v.Len() {
+			if name := omittedSometimes(v.Index(i)); name != "" {
+				return name
+			}
+		}
+	case reflect.Map:
+		for it := v.MapRange(); it.Next(); {
+			if name := omittedSometimes(it.Value()); name != "" {
+				return name
+			}
+		}
+	case reflect.Struct:
+		for i := range v.NumField() {
+			sf := v.Type().Field(i)
+			name, opts, _ := strings.Cut(sf.Tag.Get("json"), ",")
+			if !sf.IsExported() && !sf.Anonymous || name == "-" {
+				continue
+			}
+			fv := v.Field(i)
+			if _, ok := SometimesElem(sf.Type); ok && fv.Field(sometimesPresent).Bool() && slices.Contains(strings.Split(opts, ","), "omitempty") {
+				data, err := channel.MarshalJSON(fv.Interface(), json.OmitZeroStructFields(true))
+				if s := string(data); err == nil && (s == `""` || s == "null" || s == "{}" || s == "[]") {
+					return sf.Name
+				}
+			}
+			if nested := omittedSometimes(fv); nested != "" {
+				return nested
+			}
+		}
+	}
+	return ""
+}
+
+// DecodeInput returns the c.In that EncodeInput encoded, without the fields that
+// resolvers fill.
+func (c *Info) DecodeInput(_ channel.Key, data []byte) (any, error) {
+	v := reflect.New(c.In).Elem()
+	var values map[string]jsontext.Value
+	if err := channel.UnmarshalJSON(data, &values); err != nil {
+		return nil, fmt.Errorf("origo: %s: %w", c.At, err)
+	}
+	if c.input == nil {
+		return v.Interface(), nil
+	}
+	for i := range c.input.fields {
+		f := &c.input.fields[i]
+		value, ok := values[f.Name]
+		if !ok || f.isExt || f.Name == "" {
+			continue
+		}
+		if err := channel.UnmarshalJSON(value, v.FieldByIndex(f.index).Addr().Interface()); err != nil {
+			return nil, fmt.Errorf("origo: %s: %q: %w", c.At, f.Name, err)
+		}
+	}
+	return v.Interface(), nil
 }
 
 // UsesExt reports whether the base view uses the given resolver.

@@ -335,6 +335,7 @@ func (s *shared) isInsideFrame(fn string) bool {
 		strings.HasPrefix(fn, modPath+"/cron.") ||
 		strings.HasPrefix(fn, modPath+"/ws.") ||
 		strings.HasPrefix(fn, modPath+"/grpc.") ||
+		strings.HasPrefix(fn, modPath+"/queue.") ||
 		strings.HasPrefix(fn, modPath+"/testing.") {
 		return true
 	}
@@ -421,6 +422,13 @@ func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name, nil) }
 // GRPC is a full method, such as "todo.v1.Todos/Create". Before Branch it is the service, such as
 // "todo.v1.Todos", and commands in the branch name only the method: GRPC("Create").
 func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method, nil) }
+
+// Queue is the name of a background job, such as "emails.welcome", which queue.Job
+// dispatches. Before Branch it is a prefix joined with ".". Options from package queue,
+// such as queue.Attempts, configure the job; before Branch they apply to every job in it.
+func (e *Ext[S]) Queue(name string, opts ...QueueOption) *S {
+	return e.connect("queue", name, settings(opts))
+}
 
 // Doc describes the command.
 func (e *Ext[S]) Doc(d Doc) *S {
@@ -535,7 +543,7 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	if len(n.allEvents()) > 0 {
 		n.fail("Handler cannot be combined with On")
 	}
-	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc"} {
+	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc", "queue"} {
 		if _, ok := n.address[ch]; ok {
 			n.fail("Handler only supports HTTP, not %s", strings.ToUpper(ch))
 		}

@@ -542,6 +542,7 @@ func init() {
 		return core.Now(ctx)
 	}
 	plan.Acquire = acquire
+	commit.AcquireSQL = acquireSQL
 	plan.DialectOf = func(ctx context.Context) Dialect {
 		if st, _, err := resolve(ctx); err == nil {
 			return st.driver.Dialect
@@ -623,6 +624,24 @@ func acquire(ctx context.Context) (plan.Session, error) {
 		return plan.Session{}, err
 	}
 	return plan.Session{Ex: f.root.tx, InTx: true, Dialect: st.driver.Dialect, Fail: f.fail, Release: f.leave}, nil
+}
+
+// acquireSQL is acquire for modules outside database.
+func acquireSQL(ctx context.Context) (commit.SQL, error) {
+	st, f, err := resolve(ctx)
+	if err != nil {
+		return commit.SQL{}, err
+	}
+	c := commit.SQL{Pool: st.poolFor(ctx), Postgres: st.driver.Dialect == Postgres, Fail: st.fail, Release: noop}
+	if f == nil {
+		_, c.Foreign = commit.From(ctx).(*frame)
+	} else {
+		if err := f.enter(); err != nil {
+			return commit.SQL{}, err
+		}
+		c.Tx, c.Fail, c.Release = f.root.tx, f.fail, f.leave
+	}
+	return c, nil
 }
 
 // SQLSTATE classes the module acts on.
