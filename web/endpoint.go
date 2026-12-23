@@ -221,7 +221,7 @@ func (e *endpoint) serveMatched(w http.ResponseWriter, r *http.Request, fastPara
 	for i, v := range fastParams {
 		r.SetPathValue(e.pathNames[i], v)
 	}
-	var req channel.Request
+	req := channel.Request{RemoteAddr: r.RemoteAddr}
 	if e.needsReq {
 		q := getRequest(e, w, r)
 		defer putRequest(q)

@@ -146,9 +146,9 @@ func TestSessionFloodKeepsLiveSessions(t *testing.T) {
 
 func TestClientKey(t *testing.T) {
 	for remote, want := range map[string]string{
-		"192.0.2.1:80":           "192.0.2.1",
-		"192.0.2.1":              "192.0.2.1",
-		"[::ffff:192.0.2.1]:80":  "192.0.2.1",
+		"192.0.2.1:80":           "192.0.2.1/32",
+		"192.0.2.1":              "192.0.2.1/32",
+		"[::ffff:192.0.2.1]:80":  "192.0.2.1/32",
 		"[2001:db8::1]:80":       "2001:db8::/64",
 		"[2001:db8::ffff:2]:443": "2001:db8::/64",
 		"[fe80::1%eth0]:80":      "fe80::/64",

@@ -105,7 +105,7 @@ func putRequest(q *request) {
 }
 
 func (q *request) channelRequestNoSink() channel.Request {
-	var req channel.Request
+	req := channel.Request{RemoteAddr: q.r.RemoteAddr}
 	if q.e.hasPath || q.e.hasQuery || q.e.hasBody {
 		req.Read = q.readFn
 	}
