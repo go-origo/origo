@@ -57,7 +57,11 @@ func (st *state) middleware(next http.Handler) http.Handler {
 		}
 		rw := &writer{ResponseWriter: w, r: r, st: st, s: s}
 		ctx := context.WithValue(r.Context(), ctxKey{}, s)
-		inner := r.WithContext(context.WithValue(ctx, channel.CallContextKey{}, s.checked))
+		ctx = context.WithValue(ctx, channel.CallContextKey{}, s.checked)
+		if s.loaded {
+			ctx = context.WithValue(ctx, channel.ConnectionSessionKey{}, channel.ConnectionSession{ID: s.id, Check: s.check})
+		}
+		inner := r.WithContext(ctx)
 		// The router sets Pattern, for outer middleware to log; net/http removes the
 		// temporary files of MultipartForm only from the request it made.
 		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
@@ -142,26 +146,31 @@ func (st *state) load(r *http.Request) (*session, error) {
 // read could wait for a connection that the command's transaction holds. The
 // session of the connection is left as it is, since its calls share it.
 func (s *session) checked(ctx context.Context) context.Context {
+	out, _, err := s.check(ctx)
+	if err != nil && ctx.Err() == nil { // a client can cancel its calls at will
+		slog.WarnContext(out, "session: checking a WebSocket session", "error", err)
+	}
+	return out
+}
+
+// check is checked, which also reports whether the session still holds. On an error the
+// ctx has no session, so that a slog.Handler reading it finds none.
+func (s *session) check(ctx context.Context) (context.Context, bool, error) {
 	s.mu.Lock()
 	snapshot := errors.Is(s.locked, ErrReadOnly) && s.loaded
 	id, user, created, seen := s.id, s.user, s.created, s.seen
 	s.mu.Unlock()
 	if !snapshot {
-		return ctx
+		return ctx, true, nil
 	}
 	valid, err := s.st.valid(ctx, id, user, created, seen)
 	switch {
 	case err != nil:
-		// Without a session, so that a slog.Handler reading it finds none.
-		hidden := context.WithValue(ctx, ctxKey{}, struct{}{})
-		if ctx.Err() == nil { // a client can cancel its calls at will
-			slog.WarnContext(hidden, "session: checking a WebSocket session", "id", id, "error", err)
-		}
-		return hidden
+		return context.WithValue(ctx, ctxKey{}, struct{}{}), false, fmt.Errorf("session %s: %w", id, err)
 	case !valid:
-		return context.WithValue(ctx, ctxKey{}, &session{st: s.st, locked: ErrReadOnly})
+		return context.WithValue(ctx, ctxKey{}, &session{st: s.st, locked: ErrReadOnly}), false, nil
 	}
-	return ctx
+	return ctx, true, nil
 }
 
 // valid reports whether the session of a handshake still holds. The cookie driver
@@ -317,11 +326,24 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 	return c, nil
 }
 
+// retire ends the session s replaces: its record and its WebSocket connections.
 func (st *state) retire(ctx context.Context, s *session) (bool, error) {
-	if st.store == nil || s.drop == "" {
+	if s.drop == "" {
 		return true, nil
 	}
-	return st.store.Delete(ctx, s.drop)
+	if st.store != nil {
+		if removed, err := st.store.Delete(ctx, s.drop); err != nil || !removed {
+			return removed, err
+		}
+	}
+	// Only now: a client reconnects at once, and must not find the session.
+	v, _ := core.AppValue(ctx, channel.CloseConnectionsKey{})
+	if closeKey, ok := v.(func(context.Context, string) error); ok {
+		if err := closeKey(ctx, channel.SessionConnections(s.drop)); err != nil {
+			slog.ErrorContext(ctx, "session: closing its WebSocket connections", "error", err)
+		}
+	}
+	return true, nil
 }
 
 func clientIP(r *http.Request) string {

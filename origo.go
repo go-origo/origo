@@ -344,7 +344,17 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 			_ = c.unwind()
 		}
 	}()
-	a := boot.NewWith(o.App, values, events, cfg.channels()...)
+	channels := cfg.channels()
+	if cfg.WS != nil || cfg.Broker != nil {
+		var server *ws.Server
+		for _, ch := range channels {
+			if s, ok := ch.(*ws.Server); ok {
+				server = s
+			}
+		}
+		values[channel.CloseConnectionsKey{}] = ws.Closer(channel.Key{}, server, cfg.Broker)
+	}
+	a := boot.NewWith(o.App, values, events, channels...)
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
 	}

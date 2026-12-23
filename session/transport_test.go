@@ -190,8 +190,16 @@ func TestWebSocketSessionRevokedByLogout(t *testing.T) {
 	if res := request(t, http.MethodPost, srv.URL+"/logout", cookie); res.StatusCode != http.StatusNoContent {
 		t.Fatalf("logout = %s", res.Status)
 	}
-	if reply := wsCall(t, conn, `{"id":2,"method":"me"}`); !strings.Contains(reply, `"V":""`) {
-		t.Fatalf("after logout reply = %s", reply)
+	expectRevoked(t, conn)
+}
+
+// expectRevoked reads until the connection closes, with code 1008. Only the last reply of
+// a canceled call may come before, never an event.
+func expectRevoked(t *testing.T, conn io.ReadWriteCloser) {
+	t.Helper()
+	b, err := io.ReadAll(conn)
+	if err != nil || !bytes.HasSuffix(b, []byte("\x03\xf0connection revoked")) || bytes.Contains(b, []byte("secret")) {
+		t.Fatalf("read %q, %v, want a close frame with code 1008", b, err)
 	}
 }
 
@@ -288,6 +296,13 @@ func (h *hookStore) Delete(ctx context.Context, id string) (bool, error) {
 	return h.fakeStore.Delete(ctx, id)
 }
 
+// clear removes every session without a logout, as an admin does in the database.
+func (h *hookStore) clear() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	clear(h.records)
+}
+
 func (h *hookStore) onRead(f func(context.Context) error) { h.hook.Store(&f) }
 
 func failRead(context.Context) error { return errFailed }
@@ -334,7 +349,15 @@ func loggedIn(t *testing.T, routes func(*core.App)) (*hookStore, *httptest.Serve
 	if cookie == "" {
 		t.Fatal("no session cookie")
 	}
-	return h, srv, cookie, dialWS(t, srv, cookie)
+	conn := dialWS(t, srv, cookie)
+	// The handshake reads the store, and so do the connection's own first check and the
+	// one after the subscription to the closes of other instances.
+	for deadline := time.Now().Add(5 * time.Second); h.reads.Load() < 3; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the connection never checked its session")
+		}
+	}
+	return h, srv, cookie, conn
 }
 
 func expectUser(t *testing.T, conn io.ReadWriteCloser, method, user string) {
@@ -346,7 +369,7 @@ func expectUser(t *testing.T, conn io.ReadWriteCloser, method, user string) {
 
 func TestWebSocketReadsTheStoreOncePerCall(t *testing.T) {
 	quiet(t)
-	store, srv, cookie, conn := loggedIn(t, func(a *core.App) {
+	store, _, _, conn := loggedIn(t, func(a *core.App) {
 		a.WS("often").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
 			session.HasSession(ctx)
 			session.Has(ctx, "x")
@@ -383,7 +406,7 @@ func TestWebSocketReadsTheStoreOncePerCall(t *testing.T) {
 	}
 	reads(1, func() { expectUser(t, conn, "often", "7") })
 	reads(1, func() { items("7") })
-	request(t, http.MethodPost, srv.URL+"/logout", cookie)
+	store.clear()
 	items("")
 	expectUser(t, conn, "often", "")
 }
@@ -479,7 +502,7 @@ func TestWebSocketStoreReadIsBounded(t *testing.T) {
 func TestWebSocketSubscriptionAuthorizationChecksTheSession(t *testing.T) {
 	quiet(t)
 	users := make(chan string, 1)
-	store, srv, cookie, conn := loggedIn(t, func(a *core.App) {
+	store, _, _, conn := loggedIn(t, func(a *core.App) {
 		a.WS("user.changed").Subscribe(userEvent, func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			users <- session.UserID(ctx)
 			return core.NoOutput{}, nil
@@ -501,8 +524,122 @@ func TestWebSocketSubscriptionAuthorizationChecksTheSession(t *testing.T) {
 	subscribe("")
 	store.onRead(func(context.Context) error { return nil })
 	subscribe("7")
-	request(t, http.MethodPost, srv.URL+"/logout", cookie)
+	store.clear()
 	subscribe("")
+}
+
+// A logout ends what is already running on the connection, and only on its session's.
+func TestLogoutClosesSubscriptionsAndStreams(t *testing.T) {
+	quiet(t)
+	canceled := make(chan struct{})
+	_, srv, cookie, conn := loggedIn(t, func(a *core.App) {
+		a.WS("user.changed").Subscribe(userEvent, func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+		a.WS("forever").Stream(func(ctx context.Context, _ core.NoInput, s *core.Stream[out]) core.NoErrors {
+			if err := s.Send(out{"first"}); err != nil {
+				t.Error(err)
+			}
+			<-ctx.Done()
+			close(canceled)
+			return nil
+		})
+		a.HTTP("POST /change").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if err := userEvent.Dispatch(ctx, "secret"); err != nil {
+				t.Error(err)
+			}
+			return core.NoOutput{}, nil
+		})
+	})
+	other, _, _ := strings.Cut(request(t, http.MethodPost, srv.URL+"/login", "").Header.Get("Set-Cookie"), ";")
+	device := dialWS(t, srv, other) // the same user, logged in elsewhere
+	for _, c := range []io.ReadWriteCloser{conn, device} {
+		wsCall(t, c, `{"id":1,"method":"$subscribe","input":{"topic":"user.changed"}}`)
+	}
+	wsCall(t, conn, `{"id":2,"method":"forever"}`)
+
+	request(t, http.MethodPost, srv.URL+"/logout", cookie)
+	request(t, http.MethodPost, srv.URL+"/change", "")
+	expectRevoked(t, conn)
+	select {
+	case <-canceled:
+	case <-time.After(5 * time.Second):
+		t.Error("the stream was not canceled")
+	}
+	if got := wsRead(t, device); !strings.Contains(got, "secret") {
+		t.Errorf("the other device read %s", got)
+	}
+	expectUser(t, device, "me", "7")
+}
+
+// A logout between the handshake's read of the session and the registration of the
+// connection finds nothing to close: the connection's own first check must.
+func TestLogoutDuringTheHandshake(t *testing.T) {
+	quiet(t)
+	var logout atomic.Pointer[func()]
+	app, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil),
+		Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{ConnectionKeys: func(context.Context) []string {
+			if f := logout.Swap(nil); f != nil { // the session is loaded, the connection not registered
+				(*f)()
+			}
+			return nil
+		}}},
+		Routes: func(a *core.App) {
+			a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				if err := session.SetUser(ctx, "7"); err != nil {
+					t.Error(err)
+				}
+				return core.NoOutput{}, nil
+			})
+			a.HTTP("POST /logout").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				if err := session.Invalidate(ctx); err != nil {
+					t.Error(err)
+				}
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	cookie, _, _ := strings.Cut(request(t, http.MethodPost, srv.URL+"/login", "").Header.Get("Set-Cookie"), ";")
+	f := func() { request(t, http.MethodPost, srv.URL+"/logout", cookie) }
+	logout.Store(&f)
+	expectRevoked(t, dialWS(t, srv, cookie))
+}
+
+func TestCookieDriverLogoutClosesTheConnection(t *testing.T) {
+	quiet(t)
+	env := origo.NewEnv(map[string]string{"SESSION_DRIVER": "cookie", "SESSION_KEY": key1})
+	srv := serveWith(t, env, nil, &web.Config{}, func(a *core.App) {
+		a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if err := session.SetUser(ctx, "7"); err != nil {
+				t.Error(err)
+			}
+			return core.NoOutput{}, nil
+		})
+		a.HTTP("POST /logout").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if err := session.Invalidate(ctx); err != nil {
+				t.Error(err)
+			}
+			return core.NoOutput{}, nil
+		})
+		a.WS("me").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+			return out{session.UserID(ctx)}, nil
+		})
+	})
+	cookie, _, _ := strings.Cut(request(t, http.MethodPost, srv.URL+"/login", "").Header.Get("Set-Cookie"), ";")
+	conn := dialWS(t, srv, cookie)
+	expectUser(t, conn, "me", "7") // the connection is registered by now
+	request(t, http.MethodPost, srv.URL+"/logout", cookie)
+	expectRevoked(t, conn)
 }
 
 // A stream sends the cookie with its first item and flushes every one; later changes

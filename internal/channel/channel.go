@@ -6,6 +6,7 @@
 package channel
 
 import (
+	"context"
 	"net/http"
 	"reflect"
 )
@@ -107,6 +108,25 @@ type BrowserSessionKey struct{}
 // CallContextKey carries a func(context.Context) context.Context that the ws
 // channel applies to the context of each call, before running anything of the app.
 type CallContextKey struct{}
+
+// ConnectionSessionKey carries the ConnectionSession of a request, for the ws channel to
+// close the connection when its session ends.
+type ConnectionSessionKey struct{}
+
+// ConnectionSession is the session a WebSocket handshake came with.
+type ConnectionSession struct {
+	ID string
+	// Check returns the ctx to read the session from and whether it still holds, or an
+	// error when that can't be told.
+	Check func(context.Context) (context.Context, bool, error)
+}
+
+// CloseConnectionsKey is the app value under which origo stores the func(context.Context,
+// string) error that closes the WebSocket connections with a key, on every instance.
+type CloseConnectionsKey struct{}
+
+// SessionConnections is the key of the connections opened with a session.
+func SessionConnections(id string) string { return "session:" + id }
 
 // MCPMatchKey carries a func(*http.Request) bool for the mounted MCP endpoint.
 type MCPMatchKey struct{}

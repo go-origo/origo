@@ -354,7 +354,7 @@ func TestUnsubscribeWhileDraining(t *testing.T) {
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		ch.serve(httptest.NewRequest(http.MethodGet, "http://localhost/ws", nil), &conn{
+		ch.serve(httptest.NewRequest(http.MethodGet, "http://localhost/ws", nil), nil, &conn{
 			nc: stoppedConn{server, stopped}, br: bufio.NewReader(server),
 			maxMessage: 1 << 10, writeTimeout: 5 * time.Second,
 		})

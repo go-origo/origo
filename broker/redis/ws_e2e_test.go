@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -412,4 +413,75 @@ func TestTwoInstanceWebSocketBrokerRestart(t *testing.T) {
 			}
 		})
 	})
+}
+
+type wsTokenKey struct{}
+
+// A process without the ws channel, such as a worker, closes the connections of a user on
+// another instance.
+func TestTwoInstanceCloseConnections(t *testing.T) {
+	servers(t, func(t *testing.T, url string) { testCloseConnections(t, url, prefix(t)) })
+}
+
+func testCloseConnections(t *testing.T, url, p string) {
+	t.Helper()
+	withToken := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), wsTokenKey{}, r.Header.Get("X-Token"))))
+		})
+	}
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{
+		Broker: open(t, url, p),
+		HTTP:   &web.Config{Middleware: []func(http.Handler) http.Handler{withToken}},
+		WS: &ws.Config{IdleTimeout: ws.NoTimeout, ConnectionKeys: func(ctx context.Context) []string {
+			token, _ := ctx.Value(wsTokenKey{}).(string)
+			return []string{token}
+		}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	var closeUser *core.Command[core.NoInput, core.NoOutput]
+	worker, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: open(t, url, p)}, Routes: func(a *core.App) {
+		closeUser = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if err := ws.CloseConnections(ctx, "alice"); err != nil {
+				t.Error(err)
+			}
+			return core.NoOutput{}, nil
+		})
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worker.Build(); err != nil {
+		t.Fatal(err)
+	}
+
+	alice, bob := dialWS(t, srv, http.Header{"X-Token": {"alice"}}), dialWS(t, srv, http.Header{"X-Token": {"bob"}})
+	_ = alice.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	closed := make(chan string, 1)
+	go func() {
+		b, _ := io.ReadAll(alice.reader)
+		closed <- string(b)
+	}()
+	for {
+		if _, err := closeUser.Call(t.Context(), core.NoInput{}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case got := <-closed:
+			if !strings.HasSuffix(got, "\x03\xf0connection revoked") {
+				t.Fatalf("alice read %q, want a close with code 1008", got)
+			}
+			bob.expectNoPush(t, 100*time.Millisecond)
+			return
+		case <-time.After(20 * time.Millisecond): // the instance may not be subscribed yet
+		}
+	}
 }
