@@ -21,21 +21,21 @@ func repoRoot(t *testing.T) string {
 }
 
 // depsEnv enables the generated projects that need modules other than origo
-// (db: pgx and goose; grpc: grpc-go), which go mod tidy downloads with their
+// (db: pgx and goose; sqlite: modernc.org/sqlite; grpc: grpc-go), which go mod tidy downloads with their
 // test dependencies. test-workspace.sh sets it; without it, the projects use
 // the root module only and build offline.
 const depsEnv = "ORIGO_TEST_GENERATED_DEPS"
 
 func needsDeps(t *testing.T, with []string) {
 	t.Helper()
-	if os.Getenv(depsEnv) == "" && (slices.Contains(with, "db") || slices.Contains(with, "grpc")) {
-		t.Skipf("downloads pgx, goose or grpc-go: set %s=1 (just test-workspace does)", depsEnv)
+	if os.Getenv(depsEnv) == "" && (slices.Contains(with, "db") || slices.Contains(with, "sqlite") || slices.Contains(with, "grpc")) {
+		t.Skipf("downloads pgx, goose, modernc.org/sqlite or grpc-go: set %s=1 (just test-workspace does)", depsEnv)
 	}
 }
 
 // goCmd runs the go command in dir outside any workspace, so a generated
 // project builds from the checkout. It is offline unless depsEnv is set.
-func goCmd(t *testing.T, dir string, args ...string) {
+func goCmd(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", args...)
 	cmd.Dir = dir
@@ -43,16 +43,18 @@ func goCmd(t *testing.T, dir string, args ...string) {
 	if os.Getenv(depsEnv) == "" {
 		cmd.Env = append(cmd.Env, "GOPROXY=off")
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("go %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
+	return string(out)
 }
 
 func TestNewProjectBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds generated projects")
 	}
-	for _, with := range [][]string{nil, {"cli"}, {"http", "cli", "mcp", "ws", "cron"}, {"mcp"}, {"ws"}, {"http", "db", "grpc"}} {
+	for _, with := range [][]string{nil, {"cli"}, {"http", "cli", "mcp", "ws", "cron"}, {"mcp"}, {"ws"}, {"http", "db", "grpc"}, {"http", "sqlite"}} {
 		t.Run(strings.Join(with, ","), func(t *testing.T) {
 			needsDeps(t, with)
 			t.Parallel()

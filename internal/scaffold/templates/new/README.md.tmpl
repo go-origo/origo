@@ -17,5 +17,6 @@ origo --                # serve once, without watching
   generates the next one and registers it in `routes/`.
 {{- if .DB}}
 - `database/migrations/` lists the migrations: `origo make:migration --register create_posts_table`
-  writes one and adds it to `All`, `origo migrate` runs them against `DATABASE_URL`.
+  writes one and adds it to `All`, `origo migrate` runs them against
+  `DATABASE_URL`: copy `.env.example` to `.env` to set it.{{if .SQLite}} The database is a file, so it needs no server.{{end}}
 {{- end}}

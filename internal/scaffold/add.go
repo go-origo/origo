@@ -15,7 +15,7 @@ import (
 )
 
 // Features are the values of origo add.
-var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "grpc", "hash", "cache", "mail", "drive", "session", "queue"}
+var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc", "hash", "cache", "mail", "drive", "session", "queue"}
 
 // channelEntry is the field of origo.Config a channel adds in config, as
 // origo new writes it.
@@ -62,7 +62,10 @@ func NewAdd(m Module, features []string) (*Plan, error) {
 	if want["ws"] {
 		want["http"] = true
 	}
-	if want["db"] {
+	if want["sqlite"] {
+		delete(want, "db")
+	}
+	if want["db"] || want["sqlite"] {
 		want["cli"] = true
 	}
 	cfgFile, cfgSrc, err := findAnchor(m.Root, "config", ConfigOrigo)
@@ -85,8 +88,8 @@ func NewAdd(m Module, features []string) (*Plan, error) {
 			continue
 		}
 		switch f {
-		case "db":
-			if err := addDB(m, p, &next, mod); err != nil {
+		case "db", "sqlite":
+			if err := addDB(m, p, &next, mod, f); err != nil {
 				return nil, err
 			}
 			continue
@@ -145,11 +148,14 @@ func configKeys(name string, src []byte) (map[string]bool, error) {
 
 // addDB writes the migrations package and prints how to wire the database in
 // app and bootstrap, which hold code of the user's that add does not rewrite.
-func addDB(m Module, p *Plan, next *[]string, mod []byte) error {
+func addDB(m Module, p *Plan, next *[]string, mod []byte, feature string) error {
 	const migrations = "database/migrations/migrations.go"
 	switch _, err := os.Stat(filepath.Join(m.Root, filepath.FromSlash(migrations))); {
+	case err == nil && feature == "sqlite" && !requires(mod, "github.com/go-origo/origo/database/sqlite"):
+		*next = append(*next, "sqlite: the app already has a database, in "+migrations+": to move it to SQLite, change the driver in go.mod and bootstrap, and DATABASE_URL.")
+		return nil
 	case err == nil:
-		*next = append(*next, "db: already in "+migrations+".")
+		*next = append(*next, feature+": already in "+migrations+".")
 		return nil
 	case !errors.Is(err, fs.ErrNotExist):
 		return err
@@ -161,12 +167,16 @@ func addDB(m Module, p *Plan, next *[]string, mod []byte) error {
 	if err := p.Add(migrations, body); err != nil {
 		return err
 	}
-	for _, dep := range []string{"github.com/go-origo/origo/database/migrate", "github.com/go-origo/origo/database/postgres"} {
+	driver, url, fresh := "postgres", "postgres://localhost:5432/<app>", ""
+	if feature == "sqlite" {
+		driver, url, fresh = "sqlite", "sqlite://<app>.db", `, FreshSchema: "main"`
+	}
+	for _, dep := range []string{"github.com/go-origo/origo/database/migrate", "github.com/go-origo/origo/database/" + driver} {
 		if !requires(mod, dep) {
 			*next = append(*next, goGet(mod, dep))
 		}
 	}
-	*next = append(*next, fmt.Sprintf(`db: embed the migrate commands in app.App (app/app.go):
+	*next = append(*next, fmt.Sprintf(`%s: embed the migrate commands in app.App (app/app.go):
 
 	migrate.Commands[App]
 
@@ -175,20 +185,18 @@ and in bootstrap.Options (bootstrap/bootstrap.go), importing
 %q,
 db %q and %q:
 
-	App: app.App{Commands: migrate.New[app.App](migrate.Options{Migrations: migrations.All})},
+	App: app.App{Commands: migrate.New[app.App](migrate.Options{Migrations: migrations.All%s})},
 	Configure: func(cfg *origo.Config, _ *origo.Env) {
 		c := origo.Section[db.Config](cfg)
 		c.Models = []db.Model{}
 		if c.URL != "" {
-			c.Drivers = []db.Driver{postgres.Driver}
+			c.Drivers = []db.Driver{%s.Driver}
 		}
 	},
 
-then add DATABASE_URL=postgres://localhost:5432/<app> to .env.example. For SQLite
-instead, require github.com/go-origo/origo/database/sqlite, use sqlite.Driver,
-set DATABASE_URL=sqlite:///<path>/<app>.db and FreshSchema: "main" in migrate.Options.`,
-		"github.com/go-origo/origo/database/migrate", "github.com/go-origo/origo/database/postgres",
-		"github.com/go-origo/origo/database", m.Path+"/database/migrations"))
+then add DATABASE_URL=%s to .env.example.`,
+		feature, "github.com/go-origo/origo/database/migrate", "github.com/go-origo/origo/database/"+driver,
+		"github.com/go-origo/origo/database", m.Path+"/database/migrations", fresh, driver, url))
 	return nil
 }
 

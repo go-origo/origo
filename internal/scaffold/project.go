@@ -36,8 +36,9 @@ var templates = func() *template.Template {
 	return t
 }()
 
-// Channels are the values of origo new --with, in the order they are listed.
-var Channels = []string{"http", "cli", "mcp", "ws", "cron", "db", "grpc"}
+// Channels are the values of origo new --with, in the order they are listed. db is
+// the database module on PostgreSQL, sqlite the same module on SQLite.
+var Channels = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc"}
 
 // DefaultChannels is what origo new uses without --with.
 var DefaultChannels = []string{"http", "cli", "mcp"}
@@ -57,10 +58,19 @@ type Project struct {
 type projectData struct {
 	Project
 	HTTP, CLI, MCP, WS, Cron, DB, GRPC bool
+	SQLite                             bool // the driver of DB, instead of PostgreSQL
 	Hello                              Command
 }
 
 func (d projectData) Snake() string { return Snake(d.Name) }
+
+// Driver is the package of database/ with the driver of DB.
+func (d projectData) Driver() string {
+	if d.SQLite {
+		return "sqlite"
+	}
+	return "postgres"
+}
 
 // ReplacePath is the directory of an origo module in the checkout of Replace.
 func (d projectData) ReplacePath(sub string) string {
@@ -71,7 +81,7 @@ func (d projectData) ReplacePath(sub string) string {
 func (d projectData) ChannelList() string {
 	var names []string
 	for _, ch := range d.With {
-		names = append(names, map[string]string{"http": "HTTP", "cli": "CLI", "mcp": "MCP", "ws": "WebSocket", "cron": "cron", "db": "PostgreSQL", "grpc": "gRPC"}[ch])
+		names = append(names, map[string]string{"http": "HTTP", "cli": "CLI", "mcp": "MCP", "ws": "WebSocket", "cron": "cron", "db": "PostgreSQL", "sqlite": "SQLite", "grpc": "gRPC"}[ch])
 	}
 	if len(names) < 2 {
 		return strings.Join(names, "")
@@ -111,6 +121,8 @@ func NewProject(p Project) (*Plan, error) {
 			d.Cron = true
 		case "db":
 			d.DB = true
+		case "sqlite":
+			d.DB, d.SQLite = true, true
 		case "grpc":
 			d.GRPC = true
 		default:
@@ -126,7 +138,7 @@ func NewProject(p Project) (*Plan, error) {
 		d.HTTP = true
 	}
 	d.With = slices.DeleteFunc(slices.Clone(Channels), func(ch string) bool {
-		return !map[string]bool{"http": d.HTTP, "cli": d.CLI, "mcp": d.MCP, "ws": d.WS, "cron": d.Cron, "db": d.DB, "grpc": d.GRPC}[ch]
+		return !map[string]bool{"http": d.HTTP, "cli": d.CLI, "mcp": d.MCP, "ws": d.WS, "cron": d.Cron, "db": d.DB && !d.SQLite, "sqlite": d.SQLite, "grpc": d.GRPC}[ch]
 	})
 	if !d.HTTP && !d.CLI && !d.MCP && !d.WS && !d.GRPC {
 		return nil, errors.New("--with: add at least one channel that runs commands: http, cli, mcp, ws or grpc")

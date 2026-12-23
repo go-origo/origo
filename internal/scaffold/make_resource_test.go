@@ -119,14 +119,22 @@ func TestNewResourceArticle(t *testing.T) {
 }
 
 // TestNewResourceBuilds generates a resource in a new db app, registers it
-// as printed and runs its test, against ORIGO_TEST_POSTGRES_DSN when set.
+// as printed and runs its test: on SQLite, and on PostgreSQL against
+// ORIGO_TEST_POSTGRES_DSN when set.
 func TestNewResourceBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a generated project")
 	}
 	needsDeps(t, []string{"db"})
-	t.Setenv("DATABASE_URL", os.Getenv("ORIGO_TEST_POSTGRES_DSN"))
-	dir, m := dbProject(t, "http", "cli")
+	t.Run("db", func(t *testing.T) {
+		testResourceBuilds(t, os.Getenv("ORIGO_TEST_POSTGRES_DSN"), "http", "cli")
+	})
+	t.Run("sqlite", func(t *testing.T) { testResourceBuilds(t, "sqlite://test.db", "http", "cli", "sqlite") })
+}
+
+func testResourceBuilds(t *testing.T, dsn string, with ...string) {
+	t.Setenv("DATABASE_URL", dsn)
+	dir, m := dbProject(t, with...)
 	p, err := NewResource(m, MakeResource{Name: "Post", Channels: []string{"http", "cli"}, Now: resourceNow})
 	if err != nil {
 		t.Fatal(err)
@@ -165,7 +173,13 @@ func TestNewResourceBuilds(t *testing.T) {
 	edit("routes/routes.go", "import (", "\n\t\"example.com/demo/posts\"")
 	goCmd(t, dir, "mod", "tidy")
 	goCmd(t, dir, "vet", "./...")
-	goCmd(t, dir, "test", "-count=1", "-v", "-run", "TestPostCommands", "./posts")
+	out := goCmd(t, dir, "test", "-count=1", "-v", "-run", "TestPostCommands", "./posts")
+	if dsn != "" && !strings.Contains(out, "--- PASS: TestPostCommands") {
+		t.Fatalf("the generated test did not run:\n%s", out)
+	}
+	if scheme, _, _ := strings.Cut(dsn, ":"); scheme == "sqlite" && !strings.Contains(p.Next, "DATABASE_URL=sqlite://") {
+		t.Errorf("Next names another database:\n%s", p.Next)
+	}
 	diags, err := check.Analyze(t.Context(), dir, "./...")
 	if err != nil || len(diags) > 0 {
 		t.Fatalf("origo check: %v %v", diags, err)

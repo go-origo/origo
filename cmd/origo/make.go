@@ -294,10 +294,10 @@ const makeResourceUsage = `usage: origo make:resource [flags] <Name>
 make:resource writes the model Name with its migration and factory (as
 --with asks), and a package of commands that create, read, list, change and
 delete its records (Post writes posts/posts.go), with a test that runs them
-against DATABASE_URL in a schema of its own. It then prints their
+against DATABASE_URL in a schema, or SQLite file, of its own. It then prints their
 registration, bound only to the channels --channels selects; --register adds
 it, with the model and the migration, to routes, bootstrap and migrations.All
-instead. It works in an app that "origo new --with=db" created, and never
+instead. It works in an app that "origo new --with=db" or "--with=sqlite" created, and never
 overwrites a file.
 
 Flags:

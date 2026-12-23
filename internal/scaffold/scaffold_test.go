@@ -218,4 +218,22 @@ func TestNewProjectGoMod(t *testing.T) {
 	if !strings.Contains(mod, `github.com/go-origo/origo => "/my checkout"`) || !strings.Contains(mod, `=> "/my checkout/database/postgres"`) {
 		t.Fatalf("go.mod:\n%s", mod)
 	}
+
+	// sqlite is db with another driver, also when both are asked for.
+	p, err = NewProject(Project{Name: "app", Version: "v0.4.0", With: []string{"db", "sqlite"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, f := range p.Files {
+		files[f.Path] = string(f.Body)
+	}
+	for path, want := range map[string]string{
+		"go.mod": "database/sqlite v0.4.0", ".env.example": "DATABASE_URL=sqlite://app.db\n", ".gitignore": "/app.db*\n",
+		"bootstrap/bootstrap.go": `FreshSchema: "main"`, "README.md": "on CLI and SQLite.", "database/migrations/migrations.go": "var All",
+	} {
+		if !strings.Contains(files[path], want) || strings.Contains(files[path], "postgres") {
+			t.Errorf("%s lacks %q or names postgres:\n%s", path, want, files[path])
+		}
+	}
 }

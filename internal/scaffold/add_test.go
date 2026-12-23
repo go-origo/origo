@@ -85,6 +85,11 @@ func TestNewAdd(t *testing.T) {
 		}
 	}
 
+	// SQLite over an app that already has PostgreSQL changes nothing either.
+	if p, err = NewAdd(m, []string{"sqlite"}); err != nil || len(p.Files) != 0 || !strings.Contains(p.Next, "already has a database") {
+		t.Errorf("sqlite over db: %v\n%s", err, p.Next)
+	}
+
 	// Channels the user set without gRPC: add refuses to rewrite them.
 	cfgPath := filepath.Join(dir, "config", "origo.go")
 	b, err := os.ReadFile(cfgPath)
@@ -97,6 +102,29 @@ func TestNewAdd(t *testing.T) {
 	}
 	if _, err := NewAdd(m, []string{"grpc"}); err == nil || !strings.Contains(err.Error(), "already sets Channels") {
 		t.Errorf("grpc over Channels: %v", err)
+	}
+}
+
+func TestNewAddSQLite(t *testing.T) {
+	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Version: "v0.4.0", With: []string{"http"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := plan.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewAdd(Module{Root: dir, Path: "example.com/demo"}, []string{"db", "sqlite"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"go get github.com/go-origo/origo/database/sqlite@v0.4.0", "{sqlite.Driver}", `FreshSchema: "main"`, "DATABASE_URL=sqlite://<app>.db"} {
+		if !strings.Contains(p.Next, want) {
+			t.Errorf("Next lacks %q:\n%s", want, p.Next)
+		}
+	}
+	if strings.Contains(p.Next, "postgres") || strings.Contains(p.Next, "%!") {
+		t.Errorf("Next:\n%s", p.Next)
 	}
 }
 

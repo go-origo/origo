@@ -7,7 +7,7 @@ import (
 {{- if .DB}}
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/migrate"
-	"github.com/go-origo/origo/database/postgres"
+	"github.com/go-origo/origo/database/{{.Driver}}"
 {{- end}}
 
 	"{{.Module}}/app"
@@ -26,6 +26,9 @@ func Options() origo.Options[app.App] {
 			Migrations: migrations.All,
 			// Environment is empty, so migrate asks before it writes; set it from
 			// your deployment, such as "local", once you know where the app runs.
+{{- if .SQLite}}
+			FreshSchema: "main", // the database itself, for migrate:fresh
+{{- end}}
 		})},
 {{- end}}
 		Config: config.Origo(),
@@ -40,7 +43,7 @@ func Options() origo.Options[app.App] {
 			// DATABASE_URL selects the database. Unset, the app starts and the
 			// database stays off; set but empty, the app fails to start.
 			if c.URL != "" {
-				c.Drivers = []db.Driver{postgres.Driver}
+				c.Drivers = []db.Driver{ {{- .Driver}}.Driver}
 			}
 {{- end}}
 		},
