@@ -5,9 +5,9 @@ go 1.27
 // It needs core.QueueOption and commit.AcquireSQL, so it builds only in the
 // workspace until a root release has them: see .github/workflows/release.yml.
 require (
-	github.com/go-origo/origo v0.3.1-0.20261217093755-1e2e0f548d97
-	github.com/go-origo/origo/database/migrate v0.3.0
-	github.com/go-origo/origo/database/postgres v0.3.0
+	github.com/go-origo/origo v0.4.0
+	github.com/go-origo/origo/database/migrate v0.4.0
+	github.com/go-origo/origo/database/postgres v0.4.0
 	github.com/riverqueue/river v0.51.3
 	github.com/riverqueue/river/riverdriver/riverdatabasesql v0.51.3
 	github.com/riverqueue/river/rivertype v0.51.3
