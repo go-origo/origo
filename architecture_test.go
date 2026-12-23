@@ -38,7 +38,7 @@ var allowedImports = map[string][]string{
 	"testing":                   {"", "cli", "core", "internal/channel", "mcp", "web"},
 	"web":                       {"core", "internal/channel", "internal/term", "openapi"},
 	"web/middleware":            {"internal/channel"},
-	"ws":                        {"core", "internal/channel"},
+	"ws":                        {"core", "internal/channel", "internal/commit"},
 }
 
 // TestPackageBoundaries fails when a package imports a module package outside

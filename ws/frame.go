@@ -28,6 +28,7 @@ const (
 	closeProtocol      = 1002
 	closeNoStatus      = 1005
 	closeInvalidData   = 1007
+	closePolicy        = 1008
 	closeTooBig        = 1009
 	closeTryAgainLater = 1013
 

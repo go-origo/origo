@@ -34,6 +34,12 @@
 // Inputs tagged ws:"header=..." or ws:"cookie=..." are read from the handshake request, so
 // browsers can authenticate with a cookie.
 //
+// A connection opened with a session of origo/session closes with 1008 when that session
+// ends, by a logout, a rotation or its expiry. Config.ConnectionKeys gives connections other
+// keys, and CloseConnections closes those with a key. Both stop the subscriptions and cancel
+// the running calls, at once in the same process and through origo.Config.Broker on other
+// instances. What the broker loses, and an expiry, is found by a check every minute.
+//
 // When mounted on the web channel, shutdown drains: connections refuse new calls with
 // "shutting_down", let running ones finish, then close with 1001. Streams see their context
 // canceled as soon as the drain starts; other calls still running when web's ShutdownTimeout
@@ -41,6 +47,7 @@
 package ws
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
@@ -78,6 +85,16 @@ type Config struct {
 	Compression      bool          // negotiate permessage-deflate (RFC 7692) when the client offers it
 	MaxPending       int           // outbound push queue size per connection; default 64, negative is rejected
 	MaxSubscriptions int           // concurrent subscriptions per connection; default 32, negative is rejected
+
+	// ConnectionKeys names a connection for CloseConnections, for example by its user:
+	//
+	//	ConnectionKeys: func(ctx context.Context) []string { return []string{session.UserID(ctx)} }
+	//
+	// ctx is the handshake's, after the HTTP middleware. Empty keys are ignored. It runs
+	// again every minute, concurrently with calls, and the connection closes when a key it
+	// had is missing, so it can also check that a token still holds. Return the same keys
+	// when it can't tell.
+	ConnectionKeys func(ctx context.Context) []string
 }
 
 // Reserved methods. Addresses can't contain '$', so they never shadow a command.
@@ -100,6 +117,9 @@ type Server struct {
 	topicsList []byte // the $topics output, encoded once in Attach
 	drain      chan struct{}
 	drainOnce  sync.Once
+
+	watched      watched
+	recheckEvery time.Duration // the constant, except in tests
 }
 
 type method struct {
@@ -133,7 +153,7 @@ func New(cfg Config) *Server {
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	cfg.Subprotocols = slices.Clone(cfg.Subprotocols)
-	return &Server{cfg: cfg, drain: make(chan struct{})}
+	return &Server{cfg: cfg, drain: make(chan struct{}), recheckEvery: recheckEvery}
 }
 
 func (c *Config) validate() error {
@@ -190,7 +210,10 @@ func (s *Server) MountHTTP(channel.Key) (string, http.Handler) {
 
 // DrainHTTP starts a graceful shutdown: web calls it once, when it stops serving.
 func (s *Server) DrainHTTP(channel.Key) {
-	s.drainOnce.Do(func() { close(s.drain) })
+	s.drainOnce.Do(func() {
+		close(s.drain)
+		s.stopListening()
+	})
 }
 
 func (s *Server) draining() bool {
@@ -314,6 +337,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "server shutting down", http.StatusServiceUnavailable)
 		return
 	}
+	sess, _ := r.Context().Value(channel.ConnectionSessionKey{}).(channel.ConnectionSession)
+	keys := s.connectionKeys(r.Context(), sess)
 	nc, brw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		http.Error(w, "websocket requires HTTP/1.1", http.StatusHTTPVersionNotSupported)
@@ -343,7 +368,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = nc.Close()
 		return
 	}
-	s.serve(r, &conn{br: brw.Reader, nc: nc, maxMessage: s.cfg.MaxMessageBytes, idleTimeout: max(s.cfg.IdleTimeout, 0),
+	s.serve(r, keys, &conn{br: brw.Reader, nc: nc, maxMessage: s.cfg.MaxMessageBytes, idleTimeout: max(s.cfg.IdleTimeout, 0),
 		writeTimeout: max(s.cfg.WriteTimeout, 0), deflate: compress})
 }
 

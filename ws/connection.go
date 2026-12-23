@@ -6,10 +6,11 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-func (s *Server) serve(r *http.Request, c *conn) {
+func (s *Server) serve(r *http.Request, keys []string, c *conn) {
 	defer c.nc.Close()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -66,6 +67,15 @@ func (s *Server) serve(r *http.Request, c *conn) {
 	}
 
 	var wg sync.WaitGroup
+	var revoked atomic.Bool
+	if len(keys) > 0 {
+		w := s.watched.add(keys, func() {
+			revoked.Store(true)
+			cancel()
+			c.stop()
+		})
+		wg.Go(func() { s.watch(ctx, w) })
+	}
 	var subs *connSubs
 	if len(s.topics) > 0 {
 		subs = newConnSubs(s.cfg.MaxPending, cancel, c.stop)
@@ -231,6 +241,10 @@ loop:
 	}
 	shutdown := r.Context().Err() != nil || s.draining()
 	cancel()
+	if revoked.Load() {
+		// Before the wait: nothing that a canceled call still writes may follow.
+		_ = c.close(closePolicy, "connection revoked")
+	}
 	if subs != nil {
 		subs.closeAll()
 	}

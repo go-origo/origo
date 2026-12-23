@@ -68,12 +68,18 @@
 // can't change it: Regenerate, SetUser and Invalidate return ErrReadOnly. Before each
 // call, and before a subscription is authorized, it is checked once: that it has not
 // expired and, with a server-side store, that it was not removed or rotated since the
-// handshake, so logging out elsewhere ends it. That costs one store read per call. A
-// logout during a running call, such as a long stream, is seen from the next call, and
-// a subscription already made goes on, private events included. When the read fails,
-// the call finds no session and those three return ErrNoSession; the next call checks
-// again. The cookie driver can only enforce expiry, so close long connections yourself
-// when revocation matters. A handler of your own that hijacks the connection sees the handshake
+// handshake. That costs one store read per call. When the read fails, the call finds no
+// session and those three return ErrNoSession; the next call checks again.
+//
+// Invalidate, SetUser and Regenerate also close the WebSocket connections opened with
+// the session they end, with code 1008, which stops their subscriptions and streams.
+// Other instances are told through origo.Config.Broker. A session that expired, or that
+// was removed from the store directly, as DestroyByUser of session/database does, is
+// found within a minute; ws.CloseConnections closes at once by a key of your own, such
+// as the user. With the cookie driver a connection opened later with a copy of the cookie
+// lives until the session expires, and so does one whose instance missed the message.
+//
+// A handler of your own that hijacks the connection sees the handshake
 // snapshot and is never rechecked, so it must close the connection itself. The other
 // channels have no session: reads find nothing, changes are ignored, and those three
 // return ErrNoSession.

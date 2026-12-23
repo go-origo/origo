@@ -129,6 +129,7 @@ func Prune(ctx context.Context, table string) (int64, error) {
 
 // DestroyByUser ends every session in table of the user given to session.SetUser, as
 // after a password change, and returns how many there were. The current session also ends.
+// Their WebSocket connections close within a minute, or at once with ws.CloseConnections.
 // Start a new login on a subsequent request, after the revocation.
 func DestroyByUser(ctx context.Context, table, userID string) (int64, error) {
 	if userID == "" {
