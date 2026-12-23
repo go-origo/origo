@@ -127,6 +127,8 @@ func RequestID(opts ...RequestIDOption) func(http.Handler) http.Handler {
 			}
 			w.Header().Set(cfg.header, id)
 			r2 := r.WithContext(channel.WithRequestID(r.Context(), id))
+			// net/http removes the temporary files of MultipartForm only from the request it made.
+			defer func() { r.MultipartForm = r2.MultipartForm }()
 			next.ServeHTTP(w, r2)
 			// Propagate matched route pattern back to outer middlewares (such as Logger).
 			if r2.Pattern != "" {

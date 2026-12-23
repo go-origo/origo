@@ -197,6 +197,8 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		applyResponseHeaders(w, hdrs)
 		ran, applied = true, len(hdrs)
 		rr := r.WithContext(ctx)
+		// net/http removes the temporary files of MultipartForm only from the request it made.
+		defer func() { r.MultipartForm = rr.MultipartForm }()
 		if e.rawMaxBody > 0 && rr.Body != nil {
 			rr.Body = http.MaxBytesReader(rw, rr.Body, e.rawMaxBody)
 		}
