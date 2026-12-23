@@ -4,17 +4,18 @@ name: Release
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
-#   2. In grpc/, hash/, cache/, session/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
+#   2. In grpc/, hash/, cache/, mail/, drive/, session/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
-#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, session/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
+#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, mail/vX.Y.Z, drive/vX.Y.Z, session/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
-#      on that commit. cache/redis and cache/database also require cache, so they come after, by hand:
-#      go get both at vX.Y.Z, merge, tag cache/redis/vX.Y.Z and cache/database/vX.Y.Z. mail/ses requires mail
-#      and drive/s3 requires drive the same way: go get the published mail/drive, merge, then tag
-#      mail/ses/vX.Y.Z and drive/s3/vX.Y.Z. So do session/database and session/redis, which require session: their
-#      go.mod gets it for the first time then. queue requires database/postgres and database/migrate for its tests, so it
-#      comes after them too: tag queue/vX.Y.Z. The verify job below rejects a nested tag whose go.mod
+#      on that commit.
+#   4. cache/redis, cache/database, mail/ses, drive/s3, session/database,
+#      session/redis, queue and examples also require some of those modules
+#      (siblings in release.sh lists which): go get the root and them at
+#      vX.Y.Z in each, and merge.
+#   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
+#      The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.
 

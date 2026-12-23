@@ -6,8 +6,11 @@
 #   2. PR making grpc, hash, cache, session, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
-#   4. PR making examples require the new versions, merged once its checks
-#      and their Release runs pass.
+#   4. PR making the modules that also require one of those (cache/redis,
+#      cache/database, mail/ses, drive/s3, session/database, session/redis and
+#      queue) and examples require the new versions, merged once its checks and
+#      their Release runs pass;
+#   5. tag <module>/vX.Y.Z for each of the seven on that merge commit.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -33,11 +36,22 @@ fi
 
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
-# cache/redis and cache/database are not here: they require the cache release that this script tags, so
-# bump and tag them by hand afterwards (see release.yml). So are mail/ses and drive/s3, after mail and drive,
-# and session/database and session/redis, after session, and queue, after database/postgres and
-# database/migrate: it must require the database/postgres that keeps JSON integers exact.
 nested=(grpc hash cache mail drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
+# These also require a module of nested: siblings says which.
+drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue)
+
+# siblings DIR: the nested modules that DIR requires besides the root.
+siblings() {
+	case $1 in
+	cache/redis) echo cache ;;
+	cache/database) echo cache database/postgres ;;
+	mail/ses) echo mail ;;
+	drive/s3) echo drive ;;
+	session/database | session/redis) echo session ;;
+	queue) echo database/postgres database/migrate ;;
+	examples) echo grpc database/postgres database/migrate ;;
+	esac
+}
 export GOWORK=off
 logs=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$logs"' EXIT
@@ -56,6 +70,15 @@ start=$(git branch --show-current)
 git fetch -q origin main --tags
 
 remote_tag() { git ls-remote --exit-code --tags origin "refs/tags/$1" >/dev/null 2>&1; }
+
+# bumped DIR: whether DIR/go.mod on origin/main requires the root and its siblings at version.
+bumped() {
+	local sibling
+	requires "$1" "$root" "$version" || return 1
+	for sibling in $(siblings "$1"); do
+		requires "$1" "$root/$sibling" "$version" || return 1
+	done
+}
 
 # requires DIR MODULE VERSION: whether DIR/go.mod on origin/main requires MODULE at VERSION.
 requires() {
@@ -124,11 +147,11 @@ wait_proxy() {
 	die "proxy.golang.org does not serve $1@$2 after 10 minutes"
 }
 
-# open_bump BRANCH TITLE "DIRS" MODULE@VERSION...: prints the URL of the open PR on
-# BRANCH, creating it (go get, tidy, vet, test in each of DIRS) when there is none.
+# open_bump BRANCH TITLE DIR...: prints the URL of the open PR on BRANCH, creating it when
+# there is none: in each DIR, go get of the root and its siblings, tidy, vet and test.
 open_bump() {
-	local branch=$1 title=$2 dirs=$3 url dir
-	shift 3
+	local branch=$1 title=$2 url dir sibling modules
+	shift 2
 	url=$(gh pr list --head "$branch" --state open --json url -q '.[0].url // empty')
 	if [[ -n $url ]]; then
 		echo "$url"
@@ -136,14 +159,18 @@ open_bump() {
 	fi
 	say "$title" >&2
 	git switch -q -C "$branch" origin/main
-	for dir in $dirs; do
-		go -C "$dir" get "$@" >&2
+	for dir in "$@"; do
+		modules=("$root@$version")
+		for sibling in $(siblings "$dir"); do
+			modules+=("$root/$sibling@$version")
+		done
+		go -C "$dir" get "${modules[@]}" >&2
 		go -C "$dir" mod tidy
 		go -C "$dir" vet ./... >&2
 		go -C "$dir" test -count=1 ./... >&2
 	done
 	# shellcheck disable=SC2046 # one go.mod and go.sum per directory
-	git add -- $(for dir in $dirs; do printf '%s/go.mod %s/go.sum ' "$dir" "$dir"; done)
+	git add -- $(for dir in "$@"; do printf '%s/go.mod %s/go.sum ' "$dir" "$dir"; done)
 	git commit -q -m "chore(release): $title"
 	git push -q -u origin "$branch"
 	git switch -q --detach origin/main
@@ -172,6 +199,29 @@ land() {
 	git fetch -q origin main
 }
 
+# tag_modules DIR...: tags DIR/version on main for each DIR not tagged yet, and watches the
+# Release runs. One push per tag: GitHub starts no workflow for the tags of a push that
+# carries more than three.
+tag_modules() {
+	local sha dir tag tags=()
+	git fetch -q origin main
+	sha=$(git rev-parse origin/main)
+	for dir in "$@"; do
+		if remote_tag "$dir/$version"; then
+			echo "$dir/$version is already tagged."
+		else
+			git tag -a "$dir/$version" "$sha" -m "origo $dir/$version"
+			tags+=("$dir/$version")
+		fi
+	done
+	((${#tags[@]} > 0)) || return 0
+	say "Tagging ${tags[*]} on main ($(git log -1 --format=%h "$sha"))"
+	for tag in "${tags[@]}"; do
+		git push -q origin "refs/tags/$tag"
+	done
+	watch_releases "${tags[@]}"
+}
+
 # 1. Root tag, its Release run watched in the background.
 if remote_tag "$version"; then
 	echo "$version is already tagged."
@@ -188,11 +238,11 @@ fi
 # 2. Nested modules require the root release; prepared while its Release run goes.
 pending=()
 for dir in "${nested[@]}"; do
-	requires "$dir" "$root" "$version" || pending+=("$dir")
+	bumped "$dir" || pending+=("$dir")
 done
 if ((${#pending[@]} > 0)); then
 	wait_proxy "$root" "$version"
-	url=$(open_bump "release/$version-nested" "require origo $version in ${pending[*]}" "${pending[*]}" "$root@$version")
+	url=$(open_bump "release/$version-nested" "require origo $version in ${pending[*]}" "${pending[@]}")
 	echo "PR: $url"
 	wait_checks "$url"
 	join
@@ -202,46 +252,32 @@ else
 	echo "Nested modules require $root $version."
 fi
 
-# 3. Nested tags, all on the main commit that has the bump, one push each:
-# GitHub starts no workflow for the tags of a push that carries more than three.
-git fetch -q origin main
-sha=$(git rev-parse origin/main)
-tags=()
-for dir in "${nested[@]}"; do
-	if remote_tag "$dir/$version"; then
-		echo "$dir/$version is already tagged."
-	else
-		git tag -a "$dir/$version" "$sha" -m "origo $dir/$version"
-		tags+=("$dir/$version")
-	fi
-done
-if ((${#tags[@]} > 0)); then
-	say "Tagging ${tags[*]} on main ($(git log -1 --format=%h "$sha"))"
-	for tag in "${tags[@]}"; do
-		git push -q origin "refs/tags/$tag"
-	done
-	watch_releases "${tags[@]}"
-fi
+# 3. Nested tags, all on the main commit that has the bump.
+tag_modules "${nested[@]}"
 
-# 4. Examples require the released modules; prepared while the nested Release runs go.
-example_modules=("$root" "$root/grpc" "$root/database/postgres" "$root/database/migrate")
-example_bump=()
-for module in "${example_modules[@]}"; do
-	requires examples "$module" "$version" || example_bump+=("$module@$version")
+# 4. Drivers and examples require the released modules; prepared while the nested Release runs go.
+pending=()
+for dir in "${drivers[@]}" examples; do
+	bumped "$dir" || pending+=("$dir")
 done
-if ((${#example_bump[@]} > 0)); then
-	for module in "${example_modules[@]:1}"; do
-		wait_proxy "$module" "$version"
+if ((${#pending[@]} > 0)); then
+	# shellcheck disable=SC2046 # one module per word
+	for module in $(for dir in "${pending[@]}"; do siblings "$dir"; done | tr ' ' '\n' | sort -u); do
+		wait_proxy "$root/$module" "$version"
 	done
-	url=$(open_bump "release/$version-examples" "require origo $version in examples" examples "${example_bump[@]}")
+	url=$(open_bump "release/$version-drivers" "require the $version modules in ${pending[*]}" "${pending[@]}")
 	echo "PR: $url"
 	wait_checks "$url"
 	join
 	land "$url"
 else
 	join
-	echo "Examples require $root $version."
+	echo "Drivers and examples require the $version modules."
 fi
+
+# 5. Driver tags, on the main commit that has their bump.
+tag_modules "${drivers[@]}"
+join
 
 git switch -q "${start:-main}" 2>/dev/null || git switch -q main
 say "origo $version is released: $(gh release view "$version" --json url -q .url 2>/dev/null || echo "tag $version")"
