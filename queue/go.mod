@@ -2,8 +2,6 @@ module github.com/go-origo/origo/queue
 
 go 1.27
 
-// It needs core.QueueOption and commit.AcquireSQL, so it builds only in the
-// workspace until a root release has them: see .github/workflows/release.yml.
 require (
 	github.com/go-origo/origo v0.4.0
 	github.com/go-origo/origo/database/migrate v0.4.0
