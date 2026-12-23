@@ -337,8 +337,9 @@ func TestClose(t *testing.T) {
 	}
 
 	// Close also releases a Subscribe waiting for a connection.
-	b2, f2 := fakeBroker(t)
-	f2.down(errors.New("down"))
+	f2 := newFake()
+	f2.fail = errors.New("down") // before the broker starts, or it may connect first
+	b2 := newBroker(f2, "events")
 	waiting := make(chan error, 1)
 	go func() {
 		_, err := b2.Subscribe(t.Context(), "t", func([]byte) {})
