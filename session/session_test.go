@@ -1026,3 +1026,67 @@ func TestCookieAttributesForAuth(t *testing.T) {
 		return nil, nil
 	}).OK()
 }
+
+// authSession is what origo/auth uses of the session of a request.
+type authSession interface {
+	Sent() bool
+	Peek(key string) (user string, raw []byte)
+	Vary()
+	Drop() error
+}
+
+func TestPeekIsNoUse(t *testing.T) {
+	a := newApp(t, nil, nil)
+	b := sessiontest.NewBrowser(a.Client)
+	auth := func(ctx context.Context) authSession { return ctx.Value(channel.BrowserSessionKey{}).(authSession) }
+	a.do(b, func(ctx context.Context) (any, error) {
+		if auth(ctx).Sent() {
+			t.Error("a request without a cookie sent one")
+		}
+		session.Flash(ctx, "status", "saved")
+		return nil, session.SetUser(ctx, "7")
+	}).OK()
+	for _, vary := range []bool{false, true} {
+		r := a.do(b, func(ctx context.Context) (any, error) {
+			s := auth(ctx)
+			if user, raw := s.Peek("status"); user != "7" || string(raw) != `"saved"` || !s.Sent() {
+				t.Errorf("Peek = %q, %s; Sent = %v", user, raw, s.Sent())
+			}
+			if vary {
+				s.Vary()
+			}
+			return nil, nil
+		}).OK()
+		if got := r.Headers.Get("Vary") != ""; got != vary {
+			t.Errorf("Vary = %q, want one: %v", r.Headers.Values("Vary"), vary)
+		}
+	}
+	a.do(b, get("status")).OK().JSON("V", "saved")
+}
+
+// A dropped session is gone, but nothing tells the browser: another request may just have
+// sent it a new cookie.
+func TestDrop(t *testing.T) {
+	quiet(t)
+	a, store := newFake(t, nil)
+	b := sessiontest.NewBrowser(a.Client)
+	drop := func(ctx context.Context) error { return ctx.Value(channel.BrowserSessionKey{}).(authSession).Drop() }
+	login := func(ctx context.Context) (any, error) { return nil, session.SetUser(ctx, "7") }
+	a.do(b, login).OK()
+	r := a.do(b, func(ctx context.Context) (any, error) {
+		err := drop(ctx)
+		return session.UserID(ctx), err
+	}).OK().JSON("V", "")
+	if c := r.Headers.Values("Set-Cookie"); len(c) != 0 || len(store.records) != 0 {
+		t.Errorf("Set-Cookie = %q, %d sessions are left", c, len(store.records))
+	}
+	// A login in the same request starts a new session.
+	a.do(b, login).OK()
+	a.do(b, func(ctx context.Context) (any, error) {
+		return nil, errors.Join(drop(ctx), session.SetUser(ctx, "8"))
+	}).OK()
+	a.do(b, func(ctx context.Context) (any, error) { return session.UserID(ctx), nil }).OK().JSON("V", "8")
+	if len(store.records) != 1 {
+		t.Errorf("%d sessions, want the new one", len(store.records))
+	}
+}

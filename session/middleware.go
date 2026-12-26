@@ -95,6 +95,7 @@ func (st *state) load(r *http.Request) (*session, error) {
 	if len(cookies) == 0 {
 		return s, nil
 	}
+	s.sent = true
 	c := cookies[0]
 	var raw []byte
 	var id string
@@ -343,16 +344,17 @@ func (st *state) retire(ctx context.Context, s *session) (bool, error) {
 // destroyOthers does what DestroyOtherSessions asked for, if it was called.
 func (st *state) destroyOthers(ctx context.Context, s *session) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.othersOf == "" {
+	user, id := s.othersOf, s.id
+	s.mu.Unlock()
+	if user == "" {
 		return nil
 	}
 	if store, ok := st.store.(UserSessions); ok {
-		if err := store.DestroyOthers(ctx, s.othersOf, s.id); err != nil {
+		if err := store.DestroyOthers(ctx, user, id); err != nil {
 			return err
 		}
 	}
-	closeConnections(ctx, channel.UserConnections(s.othersOf))
+	closeConnections(ctx, channel.UserConnections(user))
 	return nil
 }
 
@@ -415,7 +417,7 @@ func (w *writer) save() bool {
 		http.SetCookie(w.ResponseWriter, c)
 		h.Add("Cache-Control", `no-cache="Set-Cookie"`)
 	}
-	if c != nil || w.s.wasUsed() {
+	if c != nil || w.s.varies.Load() || w.s.wasUsed() {
 		h.Add("Vary", "Cookie")
 	}
 	return true

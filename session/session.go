@@ -437,6 +437,37 @@ func (s *session) Cookie(name string) *http.Cookie {
 	return c
 }
 
+// The methods below are for origo/auth too, which looks at the session of every request.
+
+// Sent reports whether the request brought a session cookie, even one that opens nothing.
+func (s *session) Sent() bool { return s.sent }
+
+// Peek returns the user and the JSON under key. Unlike UserID and Value it does not count
+// as a use of the session, which would end its flash data.
+func (s *session) Peek(key string) (user string, raw []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.user, s.data[key]
+}
+
+// Vary says that the response depends on the cookies of the request.
+func (s *session) Vary() { s.varies.Store(true) }
+
+// Drop ends the session as another request would have: its record goes and the rest of
+// this request has an empty one, but the browser keeps its cookie. Clearing that, as
+// Invalidate does, could undo the new cookie that the other request sent meanwhile.
+func (s *session) Drop() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked != nil {
+		return s.locked
+	}
+	s.renew()
+	s.clear()
+	s.created, s.loaded = time.Time{}, false
+	return nil
+}
+
 // tokenLen is the length of a token: 32 random bytes in base64.
 const tokenLen = 43
 

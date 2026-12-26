@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-origo/origo/core"
@@ -34,14 +35,16 @@ type session struct {
 
 	invalidated bool   // Invalidate was called, even if new data followed
 	login       bool   // SetUser was called, and no Invalidate after it
+	sent        bool   // the request brought a cookie, even one that opens nothing
 	loaded      bool   // the request brought it
 	stored      bool   // the store has it under id
 	drop        string // original ID to retire
 	othersOf    string // the user of DestroyOtherSessions, or ""
 	dirty       bool
-	used        bool  // the app read or changed it
-	locked      error // why it can't change any more
-	err         error // a change that failed, and so fails the response
+	used        bool        // the app read or changed it
+	varies      atomic.Bool // Vary was called
+	locked      error       // why it can't change any more
+	err         error       // a change that failed, and so fails the response
 }
 
 func newSession() *session {
