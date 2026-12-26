@@ -35,8 +35,9 @@ func (RequestGuard[U]) requestGuard() {}
 //
 //	origo.Section[auth.Config](cfg).Guard = auth.Via(apitokens.User).OrSession()
 //
-// It runs for the commands that take the user or are behind WithAuth. Without a session
-// Attempt, Login, Logout, LogoutCurrentDevice and UpdatePassword return an error.
+// It runs for the commands that take the user or are behind WithAuth, before their
+// middleware. Without a session Attempt, Login, Logout, LogoutCurrentDevice and
+// UpdatePassword return an error.
 func Via[U Authenticatable, I any](user func(ctx context.Context, in I) (*U, error)) RequestGuard[U] {
 	return RequestGuard[U]{}.Or(user)
 }
@@ -67,7 +68,8 @@ func (m RequestGuard[U]) Or[I any](user func(ctx context.Context, in I) (*U, err
 }
 
 // OrSession returns a copy that falls back to the session when no guard finds the user.
-// Public commands then see the user of the session, without running the guards.
+// When one does, the user of the session plays no part in the call. Public commands see the
+// user of the session, without running the guards.
 func (m RequestGuard[U]) OrSession() RequestGuard[U] {
 	m.session = true
 	return m
@@ -100,7 +102,8 @@ func (m RequestGuard[U]) install(app *core.App) error {
 	return nil
 }
 
-// user finds the user of the call once: Calls the command makes share the box.
+// user finds the user of the call once, in the hook of auth.Auth: Calls the command makes
+// share the box.
 func (r requestGuards[U]) user(ctx context.Context) (*U, error) {
 	b, _ := ctx.Value(boxKey{}).(*box)
 	if b == nil {
@@ -108,7 +111,7 @@ func (r requestGuards[U]) user(ctx context.Context) (*U, error) {
 	}
 	b.mu.Lock()
 	g, _ := b.g.(*guard[U])
-	done := b.done || g != nil && g.acting
+	done, load := b.done || g != nil && g.acting, b.load
 	b.mu.Unlock()
 	if !done {
 		for _, find := range []lookup[U]{r.First, r.Second, r.Third, r.Fourth} {
@@ -120,7 +123,7 @@ func (r requestGuards[U]) user(ctx context.Context) (*U, error) {
 				return nil, err
 			}
 			if user != nil {
-				g = &guard[U]{user: user, noSession: session.ErrNoSession}
+				g, load = &guard[U]{user: user, noSession: session.ErrNoSession}, nil
 				break
 			}
 		}
@@ -130,6 +133,11 @@ func (r requestGuards[U]) user(ctx context.Context) (*U, error) {
 		b.mu.Lock()
 		b.g, b.done = g, true
 		b.mu.Unlock()
+		if load != nil {
+			if err := load(ctx); err != nil {
+				return nil, err
+			}
+		}
 	}
 	return g.currentUser(), nil
 }

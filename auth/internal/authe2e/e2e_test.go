@@ -374,8 +374,10 @@ func TestUpdatePasswordEndsOtherSessions(t *testing.T) {
 	laptop.send("GET /me").OK()
 	phone.send("GET /me").Status(401)
 	tablet.send("GET /me").Status(401)
-	if tablet.has(rememberCookie) || tablet.has(sessionCookie) {
-		t.Errorf("cookies of an ended session: %v", tablet.jar)
+	tablet.send("GET /me").Status(401)
+	tablet.forgetSession().send("GET /me").Status(401)
+	if tablet.has(rememberCookie) {
+		t.Error("the dead remember cookie was not removed")
 	}
 	laptop.forgetSession().send("GET /me").OK() // it got a new remember cookie
 	laptop.post("POST /login", users.LoginInput{Email: "ana@example.com", Password: next}).OK()
@@ -547,6 +549,10 @@ func TestPolicies(t *testing.T) {
 		t.Errorf("body = %s", r.Body)
 	}
 
+	if got := auth.DenyWithStatus(419).Error(); got != "Forbidden" {
+		t.Errorf("419 = %q", got)
+	}
+
 	ctx := t.Context()
 	boom := errors.New("boom")
 	var ability auth.Ability[models.User] = func(_ context.Context, u *models.User) error { return auth.Allow(u.Name == "Ana") }
@@ -688,6 +694,15 @@ func TestValidateAndRehash(t *testing.T) {
 	})
 	if !strings.HasPrefix(e.reload(e.ana).Password, old) {
 		t.Fatal("the fixture is not an old hash")
+	}
+	e.db(func(ctx context.Context) error {
+		if u, err := auth.Validate[models.User](ctx, "ana@example.com", password); u == nil || err != nil {
+			t.Errorf("Validate with an old hash = %v, %v", u, err)
+		}
+		return nil
+	})
+	if !strings.HasPrefix(e.reload(e.ana).Password, old) {
+		t.Error("Validate changed the hash, which ends the user's sessions")
 	}
 	b := e.browser().login(true)
 	if got := e.reload(e.ana).Password; strings.HasPrefix(got, old) {

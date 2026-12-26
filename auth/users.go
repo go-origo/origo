@@ -27,7 +27,10 @@ type Authenticatable interface {
 type Users[U Authenticatable] interface {
 	Find(ctx context.Context, id string) (*U, error)
 	FindForLogin(ctx context.Context, login string) (*U, error)
-	UpdatePassword(ctx context.Context, user *U, hash string) error
+	// UpdatePassword stores hash if the user still has the password hash of user, and
+	// otherwise changes nothing and reports false: another request changed the password
+	// meanwhile, and must not be undone. Compare and write in one step.
+	UpdatePassword(ctx context.Context, user *U, hash string) (bool, error)
 	UpdateRememberToken(ctx context.Context, user *U, token string) error
 }
 
@@ -62,8 +65,17 @@ func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, erro
 }
 
 // UpdatePassword implements Users.
-func (ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) error {
-	return model.Update(ctx, user, db.Values{"password": hash})
+func (ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) (updated bool, err error) {
+	// The hashes are compared here, since the column of a user without one may be NULL.
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		stored, err := model.Query[U]().Where(db.Eq("id", (*user).AuthIdentifier())).ForUpdate().First(ctx)
+		if err != nil || stored.AuthPassword() != (*user).AuthPassword() {
+			return err
+		}
+		updated = true
+		return model.Update(ctx, &stored, db.Values{"password": hash})
+	})
+	return updated && err == nil, err
 }
 
 // UpdateRememberToken implements Users. It leaves updated_at alone: logging in and out

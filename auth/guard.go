@@ -22,6 +22,7 @@ import (
 	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/hash"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/session"
 )
 
@@ -46,8 +47,9 @@ const (
 //
 // For wrong credentials it returns a validation error on Config.Username: "These
 // credentials do not match our records." An unknown login takes as long as a wrong
-// password. A login gives the session a new ID, and stores the password hash again when
-// the hash configuration changed. Attempt returns an error where there is no session,
+// password. A login gives the session a new ID. It also stores the password hash again
+// when the hash configuration changed, which ends the user's other sessions and remember
+// cookies as a new password does. Attempt returns an error where there is no session,
 // such as on MCP, or on WebSocket, where it is read-only.
 func Attempt(ctx context.Context, login, password string, remember bool) error {
 	return attempt(ctx, "Attempt", login, password, remember, nil)
@@ -73,13 +75,13 @@ func attempt(ctx context.Context, operation, login, password string, remember bo
 
 // Validate returns the user with this login and password without logging them in, or
 // nil. Follow it with Login to decide yourself what a failed login does. It needs no
-// session.
+// session and never changes the stored hash.
 func Validate[U Authenticatable](ctx context.Context, login, password string) (*U, error) {
 	users, err := usersOf[U](ctx)
 	if err != nil {
 		return nil, err
 	}
-	user, valid, err := validate(ctx, users, login, password)
+	user, valid, err := validate(ctx, users, login, password, false)
 	if !valid {
 		return nil, err
 	}
@@ -87,7 +89,8 @@ func Validate[U Authenticatable](ctx context.Context, login, password string) (*
 }
 
 // Login logs user in with the session without checking a password, such as after a
-// registration. remember is as in Attempt.
+// registration. remember is as in Attempt; without it, a remember cookie of the browser is
+// removed, so that the user it is for does not come back when this session ends.
 func Login[U Authenticatable](ctx context.Context, user *U, remember bool) error {
 	c, err := sessionOf(ctx, "Login")
 	if err != nil {
@@ -123,7 +126,8 @@ func LogoutCurrentDevice(ctx context.Context) error {
 // UpdatePassword stores a new password for the logged-in user. This session stays
 // logged in; every other session and remember cookie stops working, also when the
 // password is the same as before, and the WebSocket connections of all the user's
-// sessions close. It returns Unauthenticated for a guest.
+// sessions close. It returns Unauthenticated for a guest, and when another request changed
+// the password meanwhile, which ended this session.
 func UpdatePassword(ctx context.Context, password string) error {
 	g, err := sessionOf(ctx, "UpdatePassword")
 	if err != nil {
@@ -179,6 +183,9 @@ type guard[U Authenticatable] struct {
 }
 
 func (g *guard[U]) currentUser() *U {
+	if g.visit != nil && g.visit.session != nil {
+		g.visit.session.Vary()
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.user == nil {
@@ -218,12 +225,23 @@ func (g *guard[U]) requireSession(operation string) error {
 // session is read-only: one that no longer holds is a guest's, and the remember cookie
 // is not used, since the handshake's would survive a logout.
 func (g *guard[U]) load(ctx context.Context) error {
-	if id := session.UserID(ctx); id != "" {
+	s, _ := ctx.Value(channel.BrowserSessionKey{}).(browserSession)
+	if s == nil {
+		if g.visit != nil && errors.Is(g.noSession, session.ErrReadOnly) {
+			// The session of a connection hides itself when its store fails. That is not a
+			// guest.
+			return fmt.Errorf("auth: the session of the connection can't be checked: %w", session.ErrNoSession)
+		}
+		return nil
+	}
+	id, raw := s.Peek(fingerprintKey)
+	if id != "" {
 		user, err := g.users.Find(ctx, id)
 		if err != nil {
 			return err
 		}
-		if print, _ := session.Value[string](ctx, fingerprintKey); user != nil && equal(print, fingerprint(*user)) {
+		var print string
+		if user != nil && channel.UnmarshalJSON(raw, &print) == nil && equal(print, fingerprint(*user)) {
 			g.set(user, false, "")
 			dispatch(ctx, UserAuthenticated[U]{User: *user})
 			return nil
@@ -231,8 +249,9 @@ func (g *guard[U]) load(ctx context.Context) error {
 		if g.noSession != nil {
 			return nil //nolint:nilerr // it says that the session can't change, not that this failed
 		}
-		// The user is gone, or their password changed since this session logged in.
-		if err := g.clearSession(ctx); err != nil {
+		// The user is gone, or their password changed since this session logged in. This
+		// may be an old request of the browser that changed it, so its cookies stay.
+		if err := s.Drop(); err != nil {
 			return err
 		}
 		if user != nil {
@@ -247,8 +266,13 @@ func (g *guard[U]) load(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
+	forget := func() {
+		if !s.Sent() { // as above: next to a session cookie, another request may have renewed both
+			g.forgetRememberCookie()
+		}
+	}
 	if sent.Expires <= core.Now(ctx).Unix() {
-		g.forgetRememberCookie()
+		forget()
 		return nil
 	}
 	user, err := g.users.Find(ctx, sent.ID)
@@ -256,7 +280,7 @@ func (g *guard[U]) load(ctx context.Context) error {
 		return err
 	}
 	if user == nil || sent.Token == "" || !equal(sent.Token, (*user).AuthRememberToken()) || !equal(sent.Fingerprint, fingerprint(*user)) {
-		g.forgetRememberCookie()
+		forget()
 		return nil
 	}
 	if err := startSession(ctx, *user); err != nil {
@@ -281,7 +305,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 		}
 	}
 	dispatch(ctx, AttemptingLogin{Login: login, Remember: remember})
-	user, valid, err := validate(ctx, g.users, login, password)
+	user, valid, err := validate(ctx, g.users, login, password, true)
 	if err != nil {
 		return err
 	}
@@ -322,8 +346,9 @@ func foldLogin(login string) string {
 var latin = strings.NewReplacer("ł", "l", "ø", "o", "đ", "d", "ð", "d", "ħ", "h", "ŧ", "t", "ı", "i",
 	"ß", "ss", "æ", "ae", "œ", "oe", "þ", "th")
 
-// validate also returns the account of a wrong password, for LoginFailed.
-func validate[U Authenticatable](ctx context.Context, users Users[U], login, password string) (*U, bool, error) {
+// validate also returns the account of a wrong password, for LoginFailed. rehash renews an
+// old hash, which ends the user's sessions.
+func validate[U Authenticatable](ctx context.Context, users Users[U], login, password string, rehash bool) (*U, bool, error) {
 	user, err := users.FindForLogin(ctx, login)
 	if err != nil {
 		return nil, false, err
@@ -341,22 +366,42 @@ func validate[U Authenticatable](ctx context.Context, users Users[U], login, pas
 	}
 	if old, err := hash.NeedsRehash(ctx, (*user).AuthPassword()); err != nil {
 		return nil, false, err
-	} else if old {
+	} else if old && rehash {
 		// Make refuses only a password too long for bcrypt, whose old hash still works.
-		if rehashed, err := hash.Make(ctx, password); err == nil {
-			if err := users.UpdatePassword(ctx, user, rehashed); err != nil {
+		if hashed, err := hash.Make(ctx, password); err == nil {
+			// When it changes nothing, another request changed the password, or only renewed
+			// the hash as this one does.
+			if _, err := users.UpdatePassword(ctx, user, hashed); err != nil {
 				return nil, false, err
 			}
-			if user, err = users.Find(ctx, (*user).AuthIdentifier()); err != nil || user == nil {
+			fresh, err := users.Find(ctx, (*user).AuthIdentifier())
+			if err != nil || fresh == nil {
 				return nil, false, err
 			}
+			if !stores(ctx, *fresh, hashed, password) {
+				return user, false, nil
+			}
+			user = fresh
 		}
 	}
 	dispatch(ctx, CredentialsValidated[U]{User: *user})
 	return user, true, nil
 }
 
+// stores reports whether user, read after a write of hashed, still has password: another
+// request may have changed it between the two, and nobody may log in with what it is now.
+func stores(ctx context.Context, user Authenticatable, hashed, password string) bool {
+	if user.AuthPassword() == hashed {
+		return true
+	}
+	valid, _ := matches(ctx, user, password)
+	return valid
+}
+
 func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
+	if user == nil {
+		return errors.New("auth: Login needs a user, not nil")
+	}
 	c := *user
 	token, cookie := "", ""
 	if remember {
@@ -380,6 +425,8 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 	}
 	if remember {
 		g.sendRememberCookie(cookie)
+	} else {
+		g.forgetRememberCookie()
 	}
 	g.set(&c, false, token)
 	dispatch(ctx, LoggedIn[U]{User: c, Remember: remember})
@@ -454,8 +501,12 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	if err != nil {
 		return err
 	}
-	if err := g.users.UpdatePassword(ctx, user, hashed); err != nil {
+	updated, err := g.users.UpdatePassword(ctx, user, hashed)
+	if err != nil {
 		return err
+	}
+	if !updated {
+		return Unauthenticated{}
 	}
 	fresh, err := g.users.Find(ctx, (*user).AuthIdentifier())
 	if err != nil {
@@ -463,6 +514,9 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	}
 	if fresh == nil {
 		return g.logout(ctx)
+	}
+	if !stores(ctx, *fresh, hashed, password) {
+		return Unauthenticated{}
 	}
 	// The new fingerprint keeps this session logged in and ends the others, which a store
 	// that knows the user of a session also deletes.

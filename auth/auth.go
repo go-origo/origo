@@ -63,7 +63,12 @@ type Config struct {
 	Guard requestGuard
 }
 
-const defaultRememberFor = 400 * 24 * time.Hour
+const (
+	defaultRememberFor = 400 * 24 * time.Hour
+	// checkTimeout bounds the lookup of the user of an open connection: its ctx has no
+	// deadline, so a stuck database would end the checks. A failed one is tried again.
+	checkTimeout = 5 * time.Second
+)
 
 type state struct {
 	cfg Config
@@ -90,10 +95,19 @@ var module = origo.Register(origo.Module[Config, *state]{
 
 // visit is what a login needs of the HTTP request.
 type visit struct {
-	sent   string // the remember cookie the browser sent
-	mu     sync.Mutex
-	w      http.ResponseWriter
-	cookie *http.Cookie // the attributes of the session cookie, or nil without a session
+	sent    string // the remember cookie the browser sent
+	mu      sync.Mutex
+	w       http.ResponseWriter
+	session browserSession // or nil
+}
+
+// browserSession is what origo/session offers under channel.BrowserSessionKey.
+type browserSession interface {
+	Cookie(name string) *http.Cookie // the attributes of the session cookie
+	Sent() bool
+	Peek(key string) (user string, raw []byte)
+	Vary()
+	Drop() error
 }
 
 type visitKey struct{}
@@ -105,11 +119,7 @@ func (st *state) withVisit(next http.Handler) http.Handler {
 		if c, err := r.Cookie(rememberCookie); err == nil {
 			v.sent = c.Value
 		}
-		if s, ok := r.Context().Value(channel.BrowserSessionKey{}).(interface {
-			Cookie(name string) *http.Cookie
-		}); ok {
-			v.cookie = s.Cookie(rememberCookie)
-		}
+		v.session, _ = r.Context().Value(channel.BrowserSessionKey{}).(browserSession)
 		inner := r.WithContext(st.watchLogin(context.WithValue(r.Context(), visitKey{}, v)))
 		// The router sets Pattern, for outer middleware to log; net/http removes the
 		// temporary files of MultipartForm only from the request it made.
@@ -137,7 +147,9 @@ func (st *state) watchLogin(ctx context.Context) context.Context {
 		if !ok || err != nil || guest {
 			return ctx, ok, err
 		}
-		if ok, err = st.loggedIn(ctx); err == nil && opening {
+		lookup, cancel := context.WithTimeout(ctx, checkTimeout)
+		defer cancel()
+		if ok, err = st.loggedIn(lookup); err == nil && opening {
 			// Opened with a session that logged nobody in already: a guest's, as on HTTP.
 			guest = !ok
 		}
@@ -151,11 +163,12 @@ func (st *state) watchLogin(ctx context.Context) context.Context {
 func (v *visit) remember(value string, maxAge int) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	c := *v.cookie //nolint:gosec // G124: the attributes are those of the session cookie
+	c := v.session.Cookie(rememberCookie) //nolint:gosec // G124: the attributes are those of the session cookie
 	c.Value, c.MaxAge, c.HttpOnly = value, maxAge, true
+	v.session.Vary() // a shared cache must not hand the cookie to others
 	h := v.w.Header()
 	h["Set-Cookie"] = slices.DeleteFunc(h["Set-Cookie"], func(s string) bool { return strings.HasPrefix(s, rememberCookie+"=") })
-	http.SetCookie(v.w, &c)
+	http.SetCookie(v.w, c)
 }
 
 // Auth is the extension an App embeds, once, with its user model U. Embed it before the
@@ -217,9 +230,13 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		return err
 	}
 	fromSession := st.cfg.Guard == nil || via.session
-	//origo:ignore unclosed -- in Setup it runs on every command
-	app.Before(func(ctx context.Context, _ core.NoInput) (context.Context, core.NoErrors) {
-		ctx, err := open(ctx, st, users, fromSession)
+	// The user is known before any middleware or listener asks who it is.
+	core.BeforeResolving[*U](channel.Key{}, app, "auth", func(ctx context.Context, resolve func(context.Context) (bool, error)) (context.Context, error) {
+		ctx, b := open(ctx, st, users, fromSession)
+		used, err := resolve(ctx)
+		if !used && b.load != nil {
+			err = b.load(ctx)
+		}
 		return ctx, err
 	})
 	app.Resolver("auth", func(ctx context.Context, in requestGuards[U]) (*U, core.NoErrors) {
@@ -273,13 +290,14 @@ func takes(in, user reflect.Type) bool {
 
 type boxKey struct{}
 
-// box holds the guard of a call. The hook on every command puts it in ctx and the
-// ext:"auth" resolver may fill it later, so that nested Calls, listeners and policies
-// see the same user.
+// box holds the guard of a call. The hook on every command puts it in ctx and, where the
+// command uses the user, runs the ext:"auth" resolver, which fills it, so that middleware,
+// nested Calls, listeners and policies see the same user.
 type box struct {
 	mu   sync.Mutex
 	g    current
-	done bool // the request guards ran
+	done bool                        // the request guards ran
+	load func(context.Context) error // finds the user of the session, or nil; set by open only
 }
 
 func (b *box) get() (g current, done bool) {
@@ -297,21 +315,20 @@ func find(ctx context.Context) current {
 	return g
 }
 
-// open gives a call its box, and loads the user of the session before the command
-// runs, so that User cannot fail later. A nested Call sees the user of its caller; a call
-// from a channel never does, unless WithUser made it.
-func open[U Authenticatable](ctx context.Context, st *state, users Users[U], fromSession bool) (context.Context, error) {
+// open gives a call its box. A nested Call sees the user of its caller; a call from a
+// channel never does, unless WithUser made it.
+func open[U Authenticatable](ctx context.Context, st *state, users Users[U], fromSession bool) (context.Context, *box) {
 	ch := core.Current(ctx).Channel
 	from, _ := ctx.Value(boxKey{}).(*box)
 	outer, done := from.get()
 	if outer != nil && ch == "" {
 		if done {
-			return ctx, nil
+			return ctx, &box{}
 		}
-		// Middleware or a listener makes this Call before the request guards of the
-		// command ran. They find nobody here, as a Call has no headers, and that must
-		// not count for the command.
-		return context.WithValue(ctx, boxKey{}, &box{g: outer}), nil
+		// The caller did not run its request guards: it is Public. A credential given to
+		// this Call counts for this Call only.
+		b := &box{g: outer}
+		return context.WithValue(ctx, boxKey{}, b), b
 	}
 	b := &box{}
 	ctx = context.WithValue(ctx, boxKey{}, b)
@@ -323,27 +340,23 @@ func open[U Authenticatable](ctx context.Context, st *state, users Users[U], fro
 		if acting != nil {
 			b.g = acting
 		}
-		return ctx, nil
+		return ctx, b
 	}
 	g := &guard[U]{st: st, users: users}
 	g.visit, _ = ctx.Value(visitKey{}).(*visit)
-	if ch == "ws" && acting == nil && g.visit != nil && !session.HasSession(ctx) {
-		// The session hides itself when its store fails. That is not a guest.
-		return nil, fmt.Errorf("auth: the session of the connection can't be checked: %w", session.ErrNoSession)
-	}
 	switch {
 	case ch == "ws":
 		g.noSession = session.ErrReadOnly
-	case !session.HasSession(ctx) || g.visit == nil || g.visit.cookie == nil:
+	case !session.HasSession(ctx) || g.visit == nil || g.visit.session == nil:
 		g.noSession = session.ErrNoSession
 	}
 	b.g = g
 	if acting != nil {
 		g.acting, g.user = true, acting.user
-		return ctx, nil
+		return ctx, b
 	}
-	err := g.load(ctx)
-	return ctx, err
+	b.load = g.load
+	return ctx, b
 }
 
 func currentOf(ctx context.Context) current {

@@ -40,8 +40,8 @@ func (o oneUser) Find(_ context.Context, id string) (*user, error) {
 func (o oneUser) FindForLogin(ctx context.Context, login string) (*user, error) {
 	return o.Find(ctx, login)
 }
-func (oneUser) UpdatePassword(context.Context, *user, string) error      { return nil }
-func (oneUser) UpdateRememberToken(context.Context, *user, string) error { return nil }
+func (oneUser) UpdatePassword(context.Context, *user, string) (bool, error) { return true, nil }
+func (oneUser) UpdateRememberToken(context.Context, *user, string) error    { return nil }
 
 type account = struct {
 	User user `ext:"auth"`

@@ -40,7 +40,13 @@ type Denial struct {
 }
 
 // Error returns the message.
-func (d *Denial) Error() string { return cmp.Or(d.Message, http.StatusText(d.Status)) }
+func (d *Denial) Error() string { return cmp.Or(d.Message, d.name()) }
+
+// name is the standard text of Status. A status without one, such as 419, is a plain
+// "Forbidden".
+func (d *Denial) name() string {
+	return cmp.Or(http.StatusText(d.Status), http.StatusText(http.StatusForbidden))
+}
 
 // Unwrap returns the public error of origo that the channels show.
 func (d *Denial) Unwrap() error {
@@ -58,10 +64,8 @@ func (d *Denial) Unwrap() error {
 	case http.StatusTooManyRequests:
 		category = core.CategoryLimited
 	}
-	// A status without a name, such as 419, is a plain "Forbidden".
-	name := cmp.Or(http.StatusText(d.Status), http.StatusText(http.StatusForbidden))
-	code := strings.NewReplacer(" ", "_", "-", "_", "'", "").Replace(strings.ToLower(name))
-	e := core.ChannelError(channel.Key{}, category, code, cmp.Or(d.Message, name))
+	code := strings.NewReplacer(" ", "_", "-", "_", "'", "").Replace(strings.ToLower(d.name()))
+	e := core.ChannelError(channel.Key{}, category, code, d.Error())
 	e.Tag = reflect.StructTag(fmt.Sprintf(`http:"status=%d"`, d.Status))
 	return e
 }

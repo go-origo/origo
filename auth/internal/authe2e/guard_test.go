@@ -28,9 +28,9 @@ type Viewer struct {
 	User *models.User `ext:"auth"`
 }
 
-// A Call of middleware or a listener has no headers, so its request guards find nobody.
-// That must not decide who the command runs as.
-func TestNestedCallDoesNotDecideForTheCommand(t *testing.T) {
+// Middleware, listeners and the command see one user, also when they make a Call, which has
+// no headers for the request guards.
+func TestNestedCallsAndTheRequestGuard(t *testing.T) {
 	var who *core.Command[viewer, name]
 	var seen []string
 	e := start(t, setup{routes: func(a *app.App) {
@@ -74,11 +74,44 @@ func TestNestedCallDoesNotDecideForTheCommand(t *testing.T) {
 	}
 	bob.send("PATCH /posts/1", token(anaToken), origotest.JSON(name{})).Status(400)
 	bob.send("PATCH /posts/1", token(anaToken), origotest.JSON(map[string]string{"title": "x"})).OK()
-	if strings.Join(seen, " ") != "Bob Bob Bob Bob" { // the listener runs for the session's user
+	if len(seen) != 0 {
+		t.Errorf("with Ana's token the session logged in %q", seen)
+	}
+	bob.send("GET /me2").OK().JSON("name", "Bob")
+	if strings.Join(seen, " ") != "Bob" {
 		t.Errorf("listener saw %q", seen)
 	}
 	bob.send("GET /ask").OK().JSON("name", "Ana Ana, Bob Bob")
 	e.HTTP("GET /ask").OK().JSON("name", "Ana Ana, guest")
+}
+
+// With a session or remember cookie of Bob and a token of Ana, the call is Ana's from the
+// start, whatever happens to Bob.
+func TestRequestGuardComesBeforeTheSession(t *testing.T) {
+	fail := &failNth{}
+	var saw string
+	e := start(t, setup{configure: func(_ *origo.Config, c *auth.Config) { c.Users = failingUsers{failNth: fail} }, routes: func(a *app.App) {
+		a.With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
+			saw = auth.ID(ctx)
+			err := next(ctx)
+			return err
+		}).HTTP("GET /seen").Command(users.Me)
+	}})
+	bob := e.browser()
+	bob.post("POST /login", users.LoginInput{Email: "bob@example.com", Password: password, Remember: true}).OK()
+	for range 2 {
+		fail.n.Store(1) // the next lookup of a session's user
+		r := bob.send("GET /seen", token(anaToken)).OK().JSON("name", "Ana")
+		if saw != "1" || len(r.Headers.Values("Set-Cookie")) != 0 || fail.n.Load() != 1 {
+			t.Errorf("middleware saw %q, Set-Cookie = %q", saw, r.Headers.Values("Set-Cookie"))
+		}
+		fail.n.Store(0)
+		bob.send("GET /seen").OK().JSON("name", "Bob")
+		if saw != "2" {
+			t.Errorf("without the token middleware saw %q", saw)
+		}
+		bob.forgetSession()
+	}
 }
 
 // In Laravel a guard reads the request only at its turn, and one that finds nothing it

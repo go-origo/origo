@@ -3,6 +3,7 @@ package authe2e_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ import (
 	sessiondb "github.com/go-origo/origo/session/database"
 	origotest "github.com/go-origo/origo/testing"
 
+	"github.com/go-origo/origo/auth/internal/authe2e/app"
 	"github.com/go-origo/origo/auth/internal/authe2e/models"
 	"github.com/go-origo/origo/auth/internal/authe2e/users"
 )
@@ -168,5 +170,90 @@ func TestFailedFirstCheckDoesNotMakeAGuest(t *testing.T) {
 			close(b.release)
 			conn.expectRevoked(t)
 		})
+	}
+}
+
+// Looking for the user of a request does not use up the session's flash data, and only a
+// response that depends on the user varies with the cookies.
+func TestPublicCommandsLeaveTheSessionAlone(t *testing.T) {
+	e := start(t, setup{routes: func(a *app.App) {
+		a.Public().HTTP("GET /ping").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.Public().HTTP("POST /flash").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			session.Flash(ctx, "status", "saved")
+			return core.NoOutput{}, nil
+		})
+		a.Public().HTTP("GET /status").Command(func(ctx context.Context, _ core.NoInput) (name, core.NoErrors) {
+			return name{session.ValueOr(ctx, "status", "none")}, nil
+		})
+	}})
+	b := e.browser().login(false)
+	b.send("POST /flash").OK()
+	if got := b.send("GET /ping").OK().Headers.Values("Vary"); len(got) != 0 {
+		t.Errorf("Vary of a command that ignores the user = %q", got)
+	}
+	for _, r := range []*origotest.Result{b.send("GET /me").OK(), e.HTTP("GET /me").Status(401)} {
+		if got := r.Headers.Get("Vary"); got != "Cookie" {
+			t.Errorf("Vary of a command that takes the user = %q", got)
+		}
+	}
+	b.send("GET /status").OK().JSON("name", "saved")
+	b.send("GET /status").OK().JSON("name", "none")
+}
+
+// A request sent before a password change and answered after it must not take away the
+// cookies that the change gave the browser.
+func TestRequestInFlightDuringUpdatePassword(t *testing.T) {
+	for _, driver := range []string{"", "cookie", "database"} {
+		t.Run(driver, func(t *testing.T) {
+			e := start(t, setup{configure: func(c *origo.Config, a *auth.Config) {
+				switch driver {
+				case "database":
+					databaseSessions(c, a)
+				case "cookie":
+					s := origo.Section[session.Config](c)
+					s.Driver, s.URL, s.Key = driver, "", "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+				}
+			}})
+			e.db(sessiondb.CreateTable)
+			b := e.browser().login(true)
+			slow := e.browser()
+			maps.Copy(slow.jar, b.jar)
+			b.post("PUT /password", users.UpdatePasswordInput{CurrentPassword: password, Password: "battery staple"}).OK()
+			for range 2 {
+				if got := slow.send("GET /me").Status(401).Headers.Values("Set-Cookie"); len(got) != 0 {
+					t.Errorf("Set-Cookie = %q", got)
+				}
+			}
+			b.send("GET /me").OK()
+			b.forgetSession().send("GET /me").OK()
+		})
+	}
+}
+
+// deadlineUsers records whether a lookup had a deadline.
+type deadlineUsers struct {
+	auth.ModelUsers[models.User]
+	bounded *atomic.Bool
+}
+
+func (u deadlineUsers) Find(ctx context.Context, id string) (*models.User, error) {
+	if _, ok := ctx.Deadline(); ok {
+		u.bounded.Store(true)
+	}
+	return u.ModelUsers.Find(ctx, id)
+}
+
+func TestCheckOfAConnectionIsBounded(t *testing.T) {
+	bounded := &atomic.Bool{}
+	e := start(t, setup{configure: func(_ *origo.Config, c *auth.Config) { c.Users = deadlineUsers{bounded: bounded} }})
+	b := e.browser().login(false)
+	srv := httptest.NewServer(handler(t, e.app))
+	defer srv.Close()
+	bounded.Store(false)
+	b.dial(srv)
+	for deadline := time.Now().Add(5 * time.Second); !bounded.Load(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the user was not looked up with a deadline")
+		}
 	}
 }

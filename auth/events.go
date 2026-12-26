@@ -60,7 +60,8 @@ type (
 		User U `json:"-"`
 	}
 	// CurrentDeviceLoggedOut is dispatched by LogoutCurrentDevice, and when a session
-	// ends because the password changed.
+	// ends because the password changed: with the cookie driver, on each request that still
+	// brings it.
 	CurrentDeviceLoggedOut[U any] struct {
 		User U `json:"-"`
 	}
