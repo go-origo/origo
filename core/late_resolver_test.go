@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/go-origo/origo/internal/channel"
@@ -91,4 +92,51 @@ func TestLateResolverTwice(t *testing.T) {
 	lateToken(app, &bound)
 	app.Command(emptyCommand)
 	requireError(t, app.Build(), `only one can give ext:"token"`)
+}
+
+func TestBeforeResolving(t *testing.T) {
+	var order []string
+	var fail error
+	app := New(App{})
+	app.Resolver("user", func(context.Context, NoInput) (string, NoErrors) {
+		order = append(order, "resolver")
+		return "ana", fail
+	})
+	BeforeResolving[string](channel.Key{}, app, "user", func(ctx context.Context, resolve func(context.Context) (bool, error)) (context.Context, error) {
+		used, err := resolve(ctx)
+		if used {
+			order = append(order, "used")
+		}
+		return ctx, err
+	})
+	// core.New has no Setup, whose open chains Build adopts.
+	app.n.setupNodes = len(app.n.nodes)
+	middleware := func(ctx context.Context, _ NoInput, next Next) NoErrors {
+		order = append(order, "middleware")
+		err := next(ctx)
+		return err
+	}
+	type input struct {
+		User string `ext:"user"`
+	}
+	takes := app.With(middleware).Command(func(_ context.Context, in input) (NoOutput, NoErrors) {
+		order = append(order, in.User)
+		return NoOutput{}, nil
+	})
+	ignores := app.With(middleware).Command(emptyCommand)
+	requireBuild(t, app)
+	check := func(err, want error, steps ...string) {
+		t.Helper()
+		if !errors.Is(err, want) || !slices.Equal(order, steps) {
+			t.Errorf("ran %q, %v, want %q, %v", order, err, steps, want)
+		}
+		order = nil
+	}
+	_, err := takes.Call(t.Context(), input{})
+	check(err, nil, "resolver", "used", "middleware", "ana") // resolved once
+	_, err = ignores.Call(t.Context(), NoInput{})
+	check(err, nil, "middleware")
+	fail = errLate
+	_, err = takes.Call(t.Context(), input{})
+	check(err, errLate, "resolver", "used")
 }
