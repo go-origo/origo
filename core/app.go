@@ -62,7 +62,11 @@ type App struct{ Core[App] }
 //
 //	func (a *Auth[S]) WithAuth() *S { return a.With(...) }
 //
-// An extension can have Setup(*core.App) error. New calls it once.
+// An extension can have Setup(*core.App) error. New calls it once. Hooks that Setup adds with
+// app.Before or app.With and leaves without a Command or Branch run on every command, before
+// the app's own and in the order the App embeds its extensions. origo check takes such a chain
+// for a forgotten one, so put //origo:ignore unclosed above it.
+//
 // The chain copies extensions by value in spawn. Keep locks and other
 // state that cannot be copied behind pointers.
 type Ext[S any] struct {
@@ -79,6 +83,7 @@ type shared struct {
 	channels     []Channel
 	channelNames map[string]Channel
 	nodes        []*node
+	setupNodes   int // how many of nodes the extensions' Setup made
 	branches     []*node
 	cmds         []*Info
 	subs         []*Subscription
@@ -219,6 +224,7 @@ func newApp(self any, channels []Channel, values map[any]any, events *Events) bo
 			}
 		}
 	}
+	s.setupNodes = len(s.nodes)
 	return true
 }
 

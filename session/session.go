@@ -72,7 +72,8 @@
 // session and those three return ErrNoSession; the next call checks again.
 //
 // Invalidate, SetUser and Regenerate also close the WebSocket connections opened with
-// the session they end, with code 1008, which stops their subscriptions and streams.
+// the session they end, and DestroyOtherSessions those of all the user's sessions, with
+// code 1008, which stops their subscriptions and streams.
 // Other instances are told through origo.Config.Broker. A session that expired, or that
 // was removed from the store directly, as DestroyByUser of session/database does, is
 // found within a minute; ws.CloseConnections closes at once by a key of your own, such
@@ -150,6 +151,14 @@ type Store interface {
 	// Delete atomically removes id and reports whether it existed. A Regenerate
 	// issues a replacement only when its own Delete removed the old ID.
 	Delete(ctx context.Context, id string) (bool, error)
+}
+
+// UserSessions is implemented by a Store that can find the sessions of a user, for
+// DestroyOtherSessions.
+type UserSessions interface {
+	// DestroyOthers deletes the sessions of Record.UserID userID, except the one with
+	// the id except.
+	DestroyOthers(ctx context.Context, userID, except string) error
 }
 
 // Driver opens the store of an app. Driver packages, such as origo/session/database,
@@ -417,6 +426,46 @@ func (c *Config) cookie(value string) *http.Cookie {
 		Name: c.CookieName, Value: value, Path: c.Path, Domain: c.Domain,
 		Secure: c.Secure, HttpOnly: c.HTTPOnly, SameSite: sameSites[c.SameSite], Partitioned: c.Partitioned,
 	}
+}
+
+// Cookie returns an empty cookie called name with the attributes of the session
+// cookie. origo/auth reaches it through channel.BrowserSessionKey, for its remember
+// cookie.
+func (s *session) Cookie(name string) *http.Cookie {
+	c := s.st.cfg.cookie("") //nolint:gosec // G124: the attributes are Config's, checked by validate
+	c.Name = name
+	return c
+}
+
+// The methods below are for origo/auth too, which looks at the session of every request.
+
+// Sent reports whether the request brought a session cookie, even one that opens nothing.
+func (s *session) Sent() bool { return s.sent }
+
+// Peek returns the user and the JSON under key. Unlike UserID and Value it does not count
+// as a use of the session, which would end its flash data.
+func (s *session) Peek(key string) (user string, raw []byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.user, s.data[key]
+}
+
+// Vary says that the response depends on the cookies of the request.
+func (s *session) Vary() { s.varies.Store(true) }
+
+// Drop ends the session as another request would have: its record goes and the rest of
+// this request has an empty one, but the browser keeps its cookie. Clearing that, as
+// Invalidate does, could undo the new cookie that the other request sent meanwhile.
+func (s *session) Drop() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.locked != nil {
+		return s.locked
+	}
+	s.renew()
+	s.clear()
+	s.created, s.loaded = time.Time{}, false
+	return nil
 }
 
 // tokenLen is the length of a token: 32 random bytes in base64.

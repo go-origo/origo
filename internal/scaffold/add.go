@@ -15,7 +15,7 @@ import (
 )
 
 // Features are the values of origo add.
-var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc", "hash", "cache", "mail", "drive", "session", "queue"}
+var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc", "hash", "cache", "mail", "drive", "session", "queue", "auth"}
 
 // channelEntry is the field of origo.Config a channel adds in config, as
 // origo new writes it.
@@ -93,7 +93,7 @@ func NewAdd(m Module, features []string) (*Plan, error) {
 				return nil, err
 			}
 			continue
-		case "hash", "cache", "mail", "drive", "session", "queue":
+		case "hash", "cache", "mail", "drive", "session", "queue", "auth":
 			addModule(f, &next, mod)
 			continue
 		}
@@ -200,8 +200,8 @@ then add DATABASE_URL=%s to .env.example.`,
 	return nil
 }
 
-// addModule prints how to use hash, cache, mail, drive, session or queue: importing the package registers
-// the module, so a command that calls it is all the wiring it needs.
+// addModule prints how to use hash, cache, mail, drive, session, queue or auth: importing the package registers
+// the module, so a command that calls it is all the wiring most of them need.
 func addModule(f string, next *[]string, mod []byte) {
 	dep := "github.com/go-origo/origo/" + f
 	if !requires(mod, dep) {
@@ -218,6 +218,8 @@ func addModule(f string, next *[]string, mod []byte) {
 		*next = append(*next, `drive: call drive.Put, drive.Get or drive.Disk(name) on the invocation ctx from a command; DRIVE_DRIVER, DRIVE_ROOT and DRIVE_* variables configure it.`)
 	case "queue":
 		*next = append(*next, `queue: it needs the db feature. Add queue.New() to Channels in config, a migration with Run: queue.Migrate and NoTransaction: true, and queue.Console[App] embedded in the App type for queue:work, queue:stats, queue:failed, queue:retry and the other queue commands, then bind a command with a.Queue("emails.welcome") and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in); QUEUE_QUEUES and QUEUE_* variables configure it. See go doc github.com/go-origo/origo/queue.`)
+	case "auth":
+		*next = append(*next, `auth: it needs the db feature. Embed auth.Auth[App, models.User] in the App type (app/app.go), where models.User has the columns id, email, password and remember_token (nullable) and implements auth.Authenticatable. Then every command that clients reach takes the user with ext:"auth", or goes behind WithAuth or Public, or the app does not start. Log users in with auth.Attempt(ctx, email, password, remember) from a command served over HTTP; SESSION_* variables configure the session, HASH_* the password hashes, and remember needs HASH_KEY. See go doc github.com/go-origo/origo/auth.`)
 	case "session":
 		*next = append(*next, `session: call session.Put, session.Value or, after a login, session.SetUser on the invocation ctx from a command served over HTTP; SESSION_DRIVER and SESSION_* variables configure it. SESSION_DRIVER=database or redis also needs the Driver of origo/session/database or origo/session/redis in session.Config.Drivers: see go doc github.com/go-origo/origo/session.`)
 	}

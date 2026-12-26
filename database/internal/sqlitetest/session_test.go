@@ -52,6 +52,11 @@ func (s inApp) Update(_ context.Context, id string, rec session.Record) (bool, e
 //nolint:contextcheck // the database module lives in the app ctx
 func (s inApp) Delete(_ context.Context, id string) (bool, error) { return s.Store.Delete(s.ctx, id) }
 
+//nolint:contextcheck // the database module lives in the app ctx
+func (s inApp) DestroyOthers(_ context.Context, userID, except string) error {
+	return s.Store.(session.UserSessions).DestroyOthers(s.ctx, userID, except)
+}
+
 type target struct {
 	url    string
 	driver db.Driver

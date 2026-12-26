@@ -26,7 +26,7 @@ const (
 	// publishTimeout bounds how long a close waits for the broker.
 	publishTimeout = 3 * time.Second
 
-	// appPrefix keeps the app's keys apart from channel.SessionConnections.
+	// appPrefix keeps the app's keys apart from those of package channel.
 	appPrefix = "app:"
 )
 
@@ -196,6 +196,9 @@ func (s *Server) connectionKeys(ctx context.Context, sess channel.ConnectionSess
 	var keys []string
 	if sess.ID != "" {
 		keys = append(keys, channel.SessionConnections(sess.ID))
+	}
+	if sess.User != "" {
+		keys = append(keys, channel.UserConnections(sess.User))
 	}
 	if s.cfg.ConnectionKeys != nil {
 		for _, key := range s.cfg.ConnectionKeys(ctx) {

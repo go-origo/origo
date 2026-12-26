@@ -59,7 +59,7 @@ func (st *state) middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), ctxKey{}, s)
 		ctx = context.WithValue(ctx, channel.CallContextKey{}, s.checked)
 		if s.loaded {
-			ctx = context.WithValue(ctx, channel.ConnectionSessionKey{}, channel.ConnectionSession{ID: s.id, Check: s.check})
+			ctx = context.WithValue(ctx, channel.ConnectionSessionKey{}, channel.ConnectionSession{ID: s.id, User: s.user, Check: s.check})
 		}
 		inner := r.WithContext(ctx)
 		// The router sets Pattern, for outer middleware to log; net/http removes the
@@ -95,6 +95,7 @@ func (st *state) load(r *http.Request) (*session, error) {
 	if len(cookies) == 0 {
 		return s, nil
 	}
+	s.sent = true
 	c := cookies[0]
 	var raw []byte
 	var id string
@@ -336,14 +337,36 @@ func (st *state) retire(ctx context.Context, s *session) (bool, error) {
 			return removed, err
 		}
 	}
-	// Only now: a client reconnects at once, and must not find the session.
-	v, _ := core.AppValue(ctx, channel.CloseConnectionsKey{})
-	if closeKey, ok := v.(func(context.Context, string) error); ok {
-		if err := closeKey(ctx, channel.SessionConnections(s.drop)); err != nil {
-			slog.ErrorContext(ctx, "session: closing its WebSocket connections", "error", err)
+	closeConnections(ctx, channel.SessionConnections(s.drop))
+	return true, nil
+}
+
+// destroyOthers does what DestroyOtherSessions asked for, if it was called.
+func (st *state) destroyOthers(ctx context.Context, s *session) error {
+	s.mu.Lock()
+	user, id := s.othersOf, s.id
+	s.mu.Unlock()
+	if user == "" {
+		return nil
+	}
+	if store, ok := st.store.(UserSessions); ok {
+		if err := store.DestroyOthers(ctx, user, id); err != nil {
+			return err
 		}
 	}
-	return true, nil
+	closeConnections(ctx, channel.UserConnections(user))
+	return nil
+}
+
+// closeConnections closes the WebSocket connections with key. Call it after the store
+// deleted their sessions: a client reconnects at once, and must not find its own.
+func closeConnections(ctx context.Context, key string) {
+	v, _ := core.AppValue(ctx, channel.CloseConnectionsKey{})
+	if closeKey, ok := v.(func(context.Context, string) error); ok {
+		if err := closeKey(ctx, key); err != nil {
+			slog.ErrorContext(ctx, "session: closing WebSocket connections", "error", err)
+		}
+	}
 }
 
 func clientIP(r *http.Request) string {
@@ -377,6 +400,9 @@ func (w *writer) save() bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(w.r.Context()), saveTimeout)
 	defer cancel()
 	c, err := w.st.save(ctx, w.s, w.r)
+	if err == nil {
+		err = w.st.destroyOthers(ctx, w.s)
+	}
 	h := w.Header()
 	if err != nil {
 		slog.ErrorContext(ctx, "session: save", "error", err)
@@ -391,7 +417,7 @@ func (w *writer) save() bool {
 		http.SetCookie(w.ResponseWriter, c)
 		h.Add("Cache-Control", `no-cache="Set-Cookie"`)
 	}
-	if c != nil || w.s.wasUsed() {
+	if c != nil || w.s.varies.Load() || w.s.wasUsed() {
 		h.Add("Vary", "Cookie")
 	}
 	return true

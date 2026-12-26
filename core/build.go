@@ -304,7 +304,20 @@ func (s *shared) validateBuild() error {
 	return errors.Join(errs...)
 }
 
+// adoptSetupHooks makes the hooks that extensions left on an open chain in Setup run on every
+// command. It waits for Build, since an extension may keep the chain and close it later.
+func (s *shared) adoptSetupHooks() {
+	for _, c := range s.nodes[:s.setupNodes] {
+		root := c.parent
+		hooks := len(c.middlewares) > 0 && len(c.address)+len(c.events)+len(c.meta) == 0 && c.doc.isZero()
+		if hooks && !c.closed && root.parent == nil {
+			root.middlewares, c.closed = append(root.middlewares, c.middlewares...), true
+		}
+	}
+}
+
 func (s *shared) build() error {
+	s.adoptSetupHooks()
 	if err := s.validateBuild(); err != nil {
 		return err
 	}

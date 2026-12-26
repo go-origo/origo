@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,5 +218,22 @@ func TestCloseConnectionsNeedsAnAppAndWaitsForTheCommit(t *testing.T) {
 	}
 	if err := b.run(t.Context()); err != nil || len(closed) != 2 || closed[0] != appPrefix+"ada" {
 		t.Fatalf("closed %v, %v", closed, err)
+	}
+}
+
+// A connection has the keys of its session, of the session's user and of the app.
+func TestConnectionKeys(t *testing.T) {
+	s := New(Config{ConnectionKeys: func(context.Context) []string { return []string{"", "user:7"} }})
+	for _, tc := range []struct {
+		sess channel.ConnectionSession
+		want []string
+	}{
+		{channel.ConnectionSession{}, []string{"app:user:7"}},
+		{channel.ConnectionSession{ID: "a"}, []string{channel.SessionConnections("a"), "app:user:7"}},
+		{channel.ConnectionSession{ID: "a", User: "7"}, []string{channel.SessionConnections("a"), channel.UserConnections("7"), "app:user:7"}},
+	} {
+		if got := s.connectionKeys(t.Context(), tc.sess); !slices.Equal(got, tc.want) {
+			t.Errorf("connectionKeys(%+v) = %q, want %q", tc.sess, got, tc.want)
+		}
 	}
 }

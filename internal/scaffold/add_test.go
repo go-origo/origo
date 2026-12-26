@@ -37,7 +37,7 @@ func TestNewAdd(t *testing.T) {
 		t.Errorf("outside an app: %v", err)
 	}
 
-	p, err := NewAdd(m, []string{"ws", "mcp", "cli", "grpc", "db", "hash"})
+	p, err := NewAdd(m, []string{"ws", "mcp", "cli", "grpc", "db", "hash", "auth"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestNewAdd(t *testing.T) {
 	if len(p.Files) != 1 || p.Files[0].Path != "database/migrations/migrations.go" {
 		t.Errorf("files: %+v", p.Files)
 	}
-	for _, want := range []string{"cli: already in config/origo.go.", "migrate.Commands[App]", "go.mod replaces github.com/go-origo/origo: require and replace github.com/go-origo/origo/hash", "hash.Make(ctx"} {
+	for _, want := range []string{"cli: already in config/origo.go.", "migrate.Commands[App]", "go.mod replaces github.com/go-origo/origo: require and replace github.com/go-origo/origo/hash", "hash.Make(ctx", "auth.Auth[App, models.User]"} {
 		if !strings.Contains(p.Next, want) {
 			t.Errorf("Next lacks %q:\n%s", want, p.Next)
 		}

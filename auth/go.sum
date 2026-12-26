@@ -1,0 +1,14 @@
+github.com/go-origo/origo v0.4.1-0.20261226181029-6984bf448d26 h1:q/8nN032GSIrx5ZOqzDqdOdvqnWct/BEBXQS8sPtMgI=
+github.com/go-origo/origo v0.4.1-0.20261226181029-6984bf448d26/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo/cache v0.4.0 h1:tsoiINg6oBKKBJ17zav2n4W0FwvhAQCB9oXweuolUZY=
+github.com/go-origo/origo/cache v0.4.0/go.mod h1:1dMcQfi7lA5XnP2ziclRI/eiNIDsNp4JYFiAwCDnm0w=
+github.com/go-origo/origo/hash v0.4.0 h1:aaZPOYR7s1+xZ9NiPE8CQ6L8eYbIH3OsE55FFRDlwNA=
+github.com/go-origo/origo/hash v0.4.0/go.mod h1:wxG6Gi2Kn1htSae4dShzYl1RmRpDCADeZrG1j0jMmDk=
+github.com/go-origo/origo/session v0.4.1-0.20261226181029-6984bf448d26 h1:Sd1/06x/PE9/H89i3iAs/A36qDKw84lYK+Oia8RPn5w=
+github.com/go-origo/origo/session v0.4.1-0.20261226181029-6984bf448d26/go.mod h1:rPV9Gw7vsXaUHt8vEeqkzpd2srqWcFOFHaTodAc/Sd4=
+golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
+golang.org/x/crypto v0.61.0/go.mod h1:TGXmdml0XUWQoOrnHpTCpkjJrNiVRC+uPNmK7V7E5Zs=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=

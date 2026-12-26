@@ -642,6 +642,52 @@ func TestCookieDriverLogoutClosesTheConnection(t *testing.T) {
 	expectRevoked(t, conn)
 }
 
+// Whatever the store can do, the connections of all the user's sessions close, and
+// those of other users stay.
+func TestDestroyOtherSessionsClosesTheirConnections(t *testing.T) {
+	quiet(t)
+	for name, env := range drivers(t) {
+		t.Run(name, func(t *testing.T) {
+			srv := serveWith(t, origo.NewEnv(env), nil, &web.Config{}, func(a *core.App) {
+				a.HTTP("POST /login/{user}").Command(func(ctx context.Context, in struct {
+					User string `json:"user"`
+				}) (core.NoOutput, core.NoErrors) {
+					if err := session.SetUser(ctx, in.User); err != nil {
+						t.Error(err)
+					}
+					return core.NoOutput{}, nil
+				})
+				a.HTTP("POST /password").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+					user := session.UserID(ctx)
+					if err := errors.Join(session.SetUser(ctx, user), session.DestroyOtherSessions(ctx, user)); err != nil {
+						t.Error(err)
+					}
+					return core.NoOutput{}, nil
+				})
+				a.WS("me").Command(func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
+					return out{session.UserID(ctx)}, nil
+				})
+			})
+			connect := func(user string) (cookie string, conn io.ReadWriteCloser) {
+				t.Helper()
+				cookie, _, _ = strings.Cut(request(t, http.MethodPost, srv.URL+"/login/"+user, "").Header.Get("Set-Cookie"), ";")
+				conn = dialWS(t, srv, cookie)
+				expectUser(t, conn, "me", user) // the connection is registered by now
+				return cookie, conn
+			}
+			cookie, laptop := connect("7")
+			_, phone := connect("7")
+			_, other := connect("8")
+			if res := request(t, http.MethodPost, srv.URL+"/password", cookie); res.StatusCode != http.StatusNoContent {
+				t.Fatalf("password = %s", res.Status)
+			}
+			expectRevoked(t, laptop)
+			expectRevoked(t, phone)
+			expectUser(t, other, "me", "8")
+		})
+	}
+}
+
 // A stream sends the cookie with its first item and flushes every one; later changes
 // are refused. Outer middleware still sees the route's pattern.
 func TestStream(t *testing.T) {

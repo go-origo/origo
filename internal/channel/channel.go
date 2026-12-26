@@ -118,7 +118,8 @@ type ConnectionSessionKey struct{}
 
 // ConnectionSession is the session a WebSocket handshake came with.
 type ConnectionSession struct {
-	ID string
+	ID   string
+	User string // of session.SetUser, or ""
 	// Check returns the ctx to read the session from and whether it still holds, or an
 	// error when that can't be told.
 	Check func(context.Context) (context.Context, bool, error)
@@ -130,6 +131,9 @@ type CloseConnectionsKey struct{}
 
 // SessionConnections is the key of the connections opened with a session.
 func SessionConnections(id string) string { return "session:" + id }
+
+// UserConnections is the key of the connections opened with any session of a user.
+func UserConnections(id string) string { return "user:" + id }
 
 // MCPMatchKey carries a func(*http.Request) bool for the mounted MCP endpoint.
 type MCPMatchKey struct{}

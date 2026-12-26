@@ -514,3 +514,86 @@ func TestDocTags(t *testing.T) {
 		requireError(t, err, want)
 	}
 }
+
+// hookExtension runs setup with its App.
+type hookExtension[S any] struct {
+	Ext[S]
+	setup func(*App)
+}
+
+func (e *hookExtension[S]) Setup(app *App) error { e.setup(app); return nil }
+
+type HookExtension[S any] = hookExtension[S]
+
+type hookApp struct {
+	Core[hookApp]
+	HookExtension[hookApp]
+}
+
+// Hooks an extension adds in Setup run on every command, before those of the app.
+func TestSetupHooksRunOnEveryCommand(t *testing.T) {
+	var ran []string
+	note := func(name string) func(context.Context, NoInput, Next) NoErrors {
+		return func(ctx context.Context, _ NoInput, next Next) NoErrors {
+			ran = append(ran, name)
+			err := next(ctx)
+			return err
+		}
+	}
+	app := New(hookApp{HookExtension: HookExtension[hookApp]{setup: func(a *App) {
+		a.Before(func(ctx context.Context, _ NoInput) (context.Context, NoErrors) {
+			ran = append(ran, "before")
+			return ctx, nil
+		})
+		a.With(note("first")).With(note("second"))
+		a.With(note("own")).Command(emptyCommand)
+	}}})
+	plain := app.Command(emptyCommand)
+	branched := app.With(note("app")).Branch().Command(emptyCommand)
+	requireBuild(t, app)
+	for cmd, want := range map[*Command[NoInput, NoOutput]][]string{
+		plain:    {"before", "first", "second"},
+		branched: {"before", "first", "second", "app"},
+	} {
+		ran = nil
+		if _, err := cmd.Call(t.Context(), NoInput{}); err != nil || !slices.Equal(ran, want) {
+			t.Errorf("hooks = %q, %v, want %q", ran, err, want)
+		}
+	}
+}
+
+// A chain that Setup began for a command, and forgot, is still a mistake.
+func TestSetupChainWithoutCommand(t *testing.T) {
+	for name, setup := range map[string]func(*App){
+		"address":  func(a *App) { a.HTTP("GET /x").With(passThrough) },
+		"metadata": func(a *App) { a.Set("key", 1).With(passThrough) },
+		"doc":      func(a *App) { a.With(passThrough).Doc(Doc{Summary: "x"}) },
+		"branch":   func(a *App) { a.Branch().With(passThrough) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := New(hookApp{HookExtension: HookExtension[hookApp]{setup: setup}}, &testChannel{name: "http"})
+			app.Command(emptyCommand)
+			requireError(t, app.Build(), "this chain isn't closed")
+		})
+	}
+}
+
+// An extension may keep a chain it opened in Setup and finish it when a route needs it.
+func TestSetupChainFinishedLater(t *testing.T) {
+	ran := 0
+	var saved *App
+	app := New(hookApp{HookExtension: HookExtension[hookApp]{setup: func(a *App) {
+		saved = a.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {
+			ran++
+			err := next(ctx)
+			return err
+		})
+	}}})
+	mine, other := saved.Command(emptyCommand), app.Command(emptyCommand)
+	requireBuild(t, app)
+	for _, cmd := range []*Command[NoInput, NoOutput]{mine, other} {
+		if _, err := cmd.Call(t.Context(), NoInput{}); err != nil || ran != 1 {
+			t.Errorf("the middleware ran %d times, %v, want once, for its own command", ran, err)
+		}
+	}
+}

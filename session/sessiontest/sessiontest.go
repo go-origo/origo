@@ -66,7 +66,8 @@ func (b *Browser) HTTP(target string, opts ...origotest.RequestOption) *origotes
 // Cookie returns the last cookie called name, with its attributes, or nil.
 func (b *Browser) Cookie(name string) *http.Cookie { return b.cookies[name] }
 
-// Run checks that the stores newStore returns follow the contract of session.Store.
+// Run checks that the stores newStore returns follow the contract of session.Store, and
+// that of session.UserSessions if they implement it.
 // Each subtest uses IDs of its own, so they may share what is behind the store.
 func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 	t.Helper()
@@ -77,10 +78,13 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 			CreatedAt: now, LastActivity: now, ExpiresAt: now.Add(time.Hour),
 		}
 	}
-	setup := func(t *testing.T) (session.Store, string) {
+	newID := func() string {
 		raw := make([]byte, 32)
 		_, _ = rand.Read(raw)
-		id := hex.EncodeToString(raw)
+		return hex.EncodeToString(raw)
+	}
+	setup := func(t *testing.T) (session.Store, string) {
+		id := newID()
 		s := newStore(t)
 		t.Cleanup(func() { _, _ = s.Delete(context.Background(), id) })
 		return s, id
@@ -170,6 +174,34 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 		}
 		wg.Wait()
 		want(t, s, id, "", false)
+	})
+	t.Run("the other sessions of a user", func(t *testing.T) {
+		s, id := setup(t)
+		users, ok := s.(session.UserSessions)
+		if !ok {
+			t.Skip("not a session.UserSessions")
+		}
+		user := rand.Text()
+		ids := []string{id, newID(), newID(), newID()}
+		for i, id := range ids {
+			rec := record("x")
+			if rec.UserID = user; i == 3 {
+				rec.UserID = user + "8"
+			}
+			t.Cleanup(func() { _, _ = s.Delete(context.Background(), id) })
+			if err := s.Create(t.Context(), id, rec); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 { // there may be none
+			if err := users.DestroyOthers(t.Context(), user, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want(t, s, ids[0], "x", true)
+		want(t, s, ids[1], "", false)
+		want(t, s, ids[2], "", false)
+		want(t, s, ids[3], "x", true)
 	})
 }
 

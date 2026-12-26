@@ -227,7 +227,9 @@ func (c *Info) CheckZeroInput(_ channel.Key, ch string) error {
 		}
 	}
 	for _, key := range v.ext {
-		check(c.s.resolvers[key].input)
+		if r := c.s.resolvers[key]; !r.late {
+			check(r.input)
+		}
 	}
 	check(c.input)
 	return errors.Join(errs...)

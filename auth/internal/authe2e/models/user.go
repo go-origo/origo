@@ -1,0 +1,43 @@
+// Package models declares the database models of the app.
+package models
+
+import (
+	"strconv"
+	"time"
+)
+
+// User is a row of the users table.
+type User struct {
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	Email         string    `json:"email"`
+	Password      string    `json:"-"`
+	RememberToken *string   `json:"-"`
+	APIToken      *string   `json:"-"` // the SHA-256 of the token
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// AuthIdentifier implements auth.Authenticatable.
+func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+// AuthPassword implements auth.Authenticatable.
+func (u User) AuthPassword() string { return u.Password }
+
+// AuthRememberToken implements auth.Authenticatable.
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+	return *u.RememberToken
+}
+
+// Post is a row of the posts table.
+type Post struct {
+	ID        int64     `json:"id"`
+	UserID    int64     `json:"user_id"`
+	Title     string    `json:"title"`
+	Draft     bool      `json:"draft"`
+	CreatedAt time.Time `json:"-"`
+	UpdatedAt time.Time `json:"-"`
+}
