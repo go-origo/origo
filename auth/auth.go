@@ -21,9 +21,13 @@
 // them out. For requests that carry a credential instead, such as a token, set
 // Config.Guard with Via. Policies are plain functions: see Ability.
 //
+// SendPasswordReset and ResetPassword are for a user who forgot the password. The app
+// delivers the token, and a migration creates the table with
+// CreatePasswordResetTokensTable.
+//
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
-// UpdatePassword those of all the user's sessions. origo.Config.Broker tells the other
+// UpdatePassword and ResetPassword those of all the user's sessions. origo.Config.Broker tells the other
 // instances, which otherwise find out within a minute, except of a logout with the cookie
 // driver. Connections of a Config.Guard credential need keys of their own: see
 // ws.Config.ConnectionKeys.
@@ -61,6 +65,8 @@ type Config struct {
 	// Guard authenticates each request from its own credentials: see Via. By default
 	// only the session does.
 	Guard requestGuard
+	// PasswordReset configures SendPasswordReset and ResetPassword.
+	PasswordReset PasswordResetConfig
 }
 
 const (
@@ -78,8 +84,9 @@ type state struct {
 }
 
 var module = origo.Register(origo.Module[Config, *state]{
-	Name:    "auth",
-	Default: Config{Username: "email"},
+	Name:     "auth",
+	Default:  Config{Username: "email"},
+	Validate: func(c Config) error { return c.PasswordReset.validate() },
 	Start: func(c Config) (*state, error) {
 		if c.Username == "" {
 			c.Username = "email"
@@ -88,6 +95,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.RememberFor = defaultRememberFor
 		}
 		c.RememberFor = max(c.RememberFor, time.Second)
+		c.PasswordReset = c.PasswordReset.withDefaults()
 		return &state{cfg: c}, nil
 	},
 	Middleware: func(st *state) func(http.Handler) http.Handler { return st.withVisit },

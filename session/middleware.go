@@ -349,8 +349,14 @@ func (st *state) destroyOthers(ctx context.Context, s *session) error {
 	if user == "" {
 		return nil
 	}
+	return st.destroyUser(ctx, user, id)
+}
+
+// destroyUser ends the sessions of user except the one with the ID except, and closes the
+// connections of all of them.
+func (st *state) destroyUser(ctx context.Context, user, except string) error {
 	if store, ok := st.store.(UserSessions); ok {
-		if err := store.DestroyOthers(ctx, user, id); err != nil {
+		if err := store.DestroyOthers(ctx, user, except); err != nil {
 			return err
 		}
 	}

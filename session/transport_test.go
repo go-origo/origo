@@ -644,7 +644,7 @@ func TestCookieDriverLogoutClosesTheConnection(t *testing.T) {
 
 // Whatever the store can do, the connections of all the user's sessions close, and
 // those of other users stay.
-func TestDestroyOtherSessionsClosesTheirConnections(t *testing.T) {
+func TestDestroySessionsClosesTheirConnections(t *testing.T) {
 	quiet(t)
 	for name, env := range drivers(t) {
 		t.Run(name, func(t *testing.T) {
@@ -656,6 +656,12 @@ func TestDestroyOtherSessionsClosesTheirConnections(t *testing.T) {
 						t.Error(err)
 					}
 					return core.NoOutput{}, nil
+				})
+				a.HTTP("POST /revoke/{user}").Command(func(ctx context.Context, in struct {
+					User string `json:"user"`
+				}) (core.NoOutput, core.NoErrors) {
+					err := session.DestroyUserSessions(ctx, in.User)
+					return core.NoOutput{}, err
 				})
 				a.HTTP("POST /password").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 					user := session.UserID(ctx)
@@ -683,6 +689,13 @@ func TestDestroyOtherSessionsClosesTheirConnections(t *testing.T) {
 			}
 			expectRevoked(t, laptop)
 			expectRevoked(t, phone)
+			expectUser(t, other, "me", "8")
+
+			_, laptop = connect("7") // a request without a session closes them too
+			if res := request(t, http.MethodPost, srv.URL+"/revoke/7", ""); res.StatusCode != http.StatusNoContent {
+				t.Fatalf("revoke = %s", res.Status)
+			}
+			expectRevoked(t, laptop)
 			expectUser(t, other, "me", "8")
 		})
 	}
