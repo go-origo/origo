@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/go-origo/origo/core"
@@ -87,13 +88,29 @@ func mailError(err error) error {
 			return &Error{Kind: ErrInvalid, Err: err}
 		}
 	}
-	if errors.Is(err, mail.ErrRejected) {
+	if allMailRejected(err) {
 		return &Error{Kind: ErrDelivery, Err: wrappedErr{ErrRejected, err}}
 	}
 	if errors.Is(err, mail.ErrRateLimited) {
 		return &Error{Kind: ErrDelivery, Err: wrappedErr{ErrRateLimited, err}}
 	}
 	return err
+}
+
+// allMailRejected reports whether every failing mailer permanently rejected the message.
+// A failover transport continues past a provider-specific ErrRejected, so a mixed
+// failover with a transient failure on another mailer must stay retryable.
+func allMailRejected(err error) bool {
+	if !errors.Is(err, mail.ErrRejected) {
+		return false
+	}
+	if me, ok := errors.AsType[*mail.Error](err); ok && me.Mailer == mail.Failover {
+		if joined, ok := me.Err.(interface{ Unwrap() []error }); ok {
+			sub := joined.Unwrap()
+			return len(sub) > 0 && !slices.ContainsFunc(sub, func(e error) bool { return !errors.Is(e, mail.ErrRejected) })
+		}
+	}
+	return true
 }
 
 // BroadcastNotification is a Notification that ChannelBroadcast sends to connected clients.
@@ -135,6 +152,9 @@ func prepareBroadcast(ctx context.Context, _ *state, d Delivery, to any, n Notif
 }
 
 func deliverBroadcast(ctx context.Context, _ *state, _ Delivery, b broadcast) error {
+	if _, _, err := splitKey(b.Key); err != nil {
+		return invalid(err.Error())
+	}
 	return Broadcast.Dispatch(ctx, b.Key, b.Message)
 }
 

@@ -156,8 +156,9 @@ var (
 // Pending builds a notification with its recipients. It is immutable: every method returns
 // a new copy.
 type Pending struct {
-	to  []any
-	via []string
+	to     []any
+	via    []string
+	hasVia bool
 }
 
 // To starts a Pending to notifiables.
@@ -169,9 +170,11 @@ func (p Pending) To(notifiables ...any) Pending {
 	return p
 }
 
-// Via sends p over channels, whatever the Via method of the notification returns.
+// Via sends p over channels, whatever the Via method of the notification returns. Calling
+// Via with no channels suppresses delivery.
 func (p Pending) Via(channels ...string) Pending {
-	p.via = slices.Concat([]string{}, channels)
+	p.via = slices.Clone(channels)
+	p.hasVia = true
 	return p
 }
 
@@ -335,7 +338,7 @@ func (p Pending) prepare(ctx context.Context, n Notification, queued bool) (*sta
 		var channels []string
 		a, anonymous := to.(AnonymousNotifiable)
 		switch {
-		case p.via != nil:
+		case p.hasVia:
 			channels = p.via
 		case anonymous:
 			for _, r := range a.routes {
@@ -434,6 +437,9 @@ func describeError(d Delivery, err, kind error) *Error {
 			e.Kind = kind
 		}
 	} else {
+		if inner, ok := errors.AsType[*Error](err); ok && inner.RetryAfter > 0 {
+			e.RetryAfter = inner.RetryAfter
+		}
 		for _, k := range []error{ErrUnknownChannel, ErrNoRoute, ErrUnsupported, ErrNotQueueable, ErrInvalid} {
 			if errors.Is(err, k) {
 				e.Kind = k

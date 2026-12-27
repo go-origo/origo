@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -734,6 +735,7 @@ func TestRetryAfterUsesAppClockAndTrimsSpace(t *testing.T) {
 	}{
 		{"date relative to app clock", dateHeader, 45 * time.Second},
 		{"seconds with whitespace", " 12 ", 12 * time.Second},
+		{"overflowing seconds capped", "99999999999999999999999999", 24 * time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -752,4 +754,104 @@ func TestRetryAfterUsesAppClockAndTrimsSpace(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestViaEmptySuppressesDelivery(t *testing.T) {
+	o, sent := mailtest.Isolate(options(setup{}))
+	run(t, o, func(ctx context.Context) {
+		if err := notifications.To(ana).Via().Send(ctx, paid{via: []string{"mail"}, Amount: 1}); err != nil {
+			t.Fatalf("Via() on Notifiable = %v", err)
+		}
+		if err := notifications.To(notifications.Route("mail", "ops@example.com")).Via().Send(ctx, paid{Amount: 1}); err != nil {
+			t.Fatalf("Via() on Route = %v", err)
+		}
+	})
+	mailtest.AssertSentCount(t, sent, 0)
+}
+
+func TestLiteralPrivateIPRejectedAtPrepareAndValidate(t *testing.T) {
+	// Config validation rejects literal private IP when AllowInsecureURLs is false.
+	if _, err := origo.New(options(setup{env: map[string]string{"NOTIFICATIONS_WEBHOOK_URL": "https://127.0.0.1/hook"}})); err == nil {
+		t.Error("New accepted literal loopback webhook URL")
+	}
+	// Multi-recipient Send rejects literal private IP during prepare so earlier channels send nothing.
+	o, sent := mailtest.Isolate(options(setup{}))
+	run(t, o, func(ctx context.Context) {
+		err := notifications.To(ana, notifications.Route("webhook", "https://169.254.169.254/latest")).
+			Send(ctx, paid{via: []string{"mail"}, Amount: 1})
+		if !errors.Is(err, notifications.ErrInvalid) {
+			t.Fatalf("Send = %v, want ErrInvalid", err)
+		}
+		if _, err := notifications.Route("webhook", "https://127.0.0.1/hook").Queued(ctx, paid{}); !errors.Is(err, notifications.ErrInvalid) {
+			t.Fatalf("Queued = %v, want ErrInvalid", err)
+		}
+	})
+	mailtest.AssertSentCount(t, sent, 0)
+}
+
+func TestDeliverRejectsMalformedQueuedHeadersAndBroadcastKey(t *testing.T) {
+	run(t, options(setup{env: map[string]string{"NOTIFICATIONS_ALLOW_INSECURE_URLS": "true"}}), func(ctx context.Context) {
+		_, err := notifications.Deliver(ctx, notifications.Queued{
+			ID:      "1",
+			Type:    "x",
+			Channel: notifications.ChannelWebhook,
+			Message: []byte(`{"url":"http://127.0.0.1/hook","headers":{"Bad\r\nHeader":"v"},"body":{}}`),
+		})
+		if !errors.Is(err, notifications.ErrInvalid) || !errors.Is(err, notifications.InvalidNotification{}) {
+			t.Errorf("Deliver bad header = %v, want ErrInvalid + InvalidNotification", err)
+		}
+		_, err = notifications.Deliver(ctx, notifications.Queued{
+			ID:      "2",
+			Type:    "x",
+			Channel: notifications.ChannelBroadcast,
+			Message: []byte(`{"key":"no-colon","message":{"id":"2","type":"x","data":{}}}`),
+		})
+		if !errors.Is(err, notifications.ErrInvalid) || !errors.Is(err, notifications.InvalidNotification{}) {
+			t.Errorf("Deliver bad broadcast key = %v, want ErrInvalid + InvalidNotification", err)
+		}
+	})
+}
+
+type wrappedRetryChannel struct{}
+
+func (wrappedRetryChannel) Send(context.Context, any, notifications.Notification) error {
+	return fmt.Errorf("sms provider: %w", &notifications.Error{Kind: notifications.ErrDelivery, RetryAfter: 15 * time.Second})
+}
+
+func TestWrappedRetryAfterPreserved(t *testing.T) {
+	o := options(setup{configure: func(_ *origo.Config, c *notifications.Config) {
+		c.Channels = map[string]notifications.Channel{"sms": wrappedRetryChannel{}}
+	}})
+	run(t, o, func(ctx context.Context) {
+		err := notifications.To(ana).Via("sms").Send(ctx, paid{})
+		e, ok := errors.AsType[*notifications.Error](err)
+		if !ok || e.RetryAfter != 15*time.Second || !errors.Is(err, notifications.RateLimited{RetryAfter: 15}) {
+			t.Fatalf("Send = %v (RetryAfter=%v), want RateLimited{15}", err, e.RetryAfter)
+		}
+	})
+}
+
+func TestFailoverMixedMailErrorsStayRetryable(t *testing.T) {
+	o := options(setup{})
+	configure := o.Configure
+	o.Configure = func(cfg *origo.Config, env *origo.Env) {
+		configure(cfg, env)
+		origo.Section[mail.Config](cfg).Transport = failingMailTransport{
+			&mail.Error{
+				Kind:   mail.ErrDelivery,
+				Mailer: mail.Failover,
+				Op:     "send",
+				Err:    errors.Join(mail.ErrRejected, errors.New("backup smtp timeout")),
+			},
+		}
+	}
+	run(t, o, func(ctx context.Context) {
+		err := notifications.Send(ctx, ana, paid{via: []string{"mail"}, Amount: 1})
+		if errors.Is(err, notifications.ErrRejected) || errors.Is(err, notifications.InvalidNotification{}) {
+			t.Fatalf("mixed failover error was marked permanently rejected: %v", err)
+		}
+		if !errors.Is(err, notifications.DeliveryFailed{}) {
+			t.Errorf("mixed failover error = %v, want DeliveryFailed", err)
+		}
+	})
 }

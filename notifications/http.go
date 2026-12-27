@@ -194,6 +194,9 @@ func checkURL(raw string, insecure bool) error {
 	case u.Scheme == "http" && !insecure:
 		return errors.New("the URL must use https (NOTIFICATIONS_ALLOW_INSECURE_URLS allows http)")
 	}
+	if a, err := netip.ParseAddr(u.Hostname()); err == nil && !insecure && !public(a) {
+		return errPrivateAddress
+	}
 	return nil
 }
 
@@ -205,13 +208,15 @@ func validHeader(name, value string) bool {
 
 var errPrivateAddress = errors.New("the host is not on a public address (NOTIFICATIONS_ALLOW_INSECURE_URLS allows it)")
 
-// special lists the prefixes that netip.Addr has no method for: shared, reserved and
-// benchmarking addresses, and those that carry an IPv4 one.
+// special lists the RFC 6890 non-global prefixes that netip.Addr has no method for:
+// shared, documentation, benchmarking, reserved, and translation/tunneling prefixes.
 var special = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, p := range []string{
-		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
-		"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16", "fec0::/10",
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24",
+		"192.88.99.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"::/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48",
+		"100::/64", "2001::/32", "2001:2::/48", "2001:db8::/32", "2002::/16", "fec0::/10",
 	} {
 		out = append(out, netip.MustParsePrefix(p))
 	}
@@ -233,9 +238,16 @@ func public(a netip.Addr) bool {
 
 func newClient(insecure bool) *http.Client {
 	dialer := &net.Dialer{Timeout: DefaultTimeout}
-	if !insecure {
+	transport := &http.Transport{
+		DialContext: dialer.DialContext, ForceAttemptHTTP2: true,
+		TLSHandshakeTimeout: DefaultTimeout, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 100,
+		MaxResponseHeaderBytes: maxResponseBody,
+	}
+	if insecure {
+		transport.Proxy = http.ProxyFromEnvironment
+	} else {
 		// Checked on the address of each connection, after DNS, so that no name can point
-		// inside the network.
+		// inside the network; proxies are disabled so CONNECT cannot bypass this check.
 		dialer.Control = func(_, address string, _ syscall.RawConn) error {
 			a, err := netip.ParseAddrPort(address)
 			if err != nil || !public(a.Addr()) {
@@ -245,11 +257,7 @@ func newClient(insecure bool) *http.Client {
 		}
 	}
 	return &http.Client{
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment, DialContext: dialer.DialContext, ForceAttemptHTTP2: true,
-			TLSHandshakeTimeout: DefaultTimeout, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 100,
-			MaxResponseHeaderBytes: maxResponseBody,
-		},
+		Transport: transport,
 		// A followed 302 turns the POST into a GET, whose 200 would report a message nobody got.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
@@ -262,9 +270,14 @@ func deliverHTTP(ctx context.Context, st *state, d Delivery, m request) error {
 			return &Error{Kind: ErrNoRoute, Detail: "NOTIFICATIONS_" + strings.ToUpper(d.Channel) + "_URL is not set"}
 		}
 	}
-	// The configuration can have changed since the message was queued.
+	// The configuration or queued payload can have changed since Prepare.
 	if err := checkURL(target, st.cfg.AllowInsecureURLs); err != nil {
 		return invalid(err.Error())
+	}
+	for name, value := range m.Headers {
+		if !validHeader(name, value) {
+			return invalid("invalid header in the webhook message")
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, st.cfg.Timeout)
 	defer cancel()
@@ -316,11 +329,14 @@ func checkResponse(channel string, resp *http.Response, body []byte, now time.Ti
 // without a usable one.
 func retryAfter(header string, now time.Time) time.Duration {
 	header = strings.TrimSpace(header)
-	var wait time.Duration
-	if n, err := strconv.Atoi(header); err == nil {
-		wait = time.Duration(min(n, int(maxRetryAfter/time.Second))) * time.Second
-	} else if t, err := http.ParseTime(header); err == nil {
-		wait = t.Sub(now)
+	if n, err := strconv.ParseUint(header, 10, 64); err == nil {
+		maxSecs := uint64(maxRetryAfter / time.Second)
+		return time.Duration(min(n, maxSecs)) * time.Second
+	} else if errors.Is(err, strconv.ErrRange) {
+		return maxRetryAfter
 	}
-	return min(max(wait, 0), maxRetryAfter)
+	if t, err := http.ParseTime(header); err == nil {
+		return min(max(t.Sub(now), 0), maxRetryAfter)
+	}
+	return 0
 }

@@ -170,8 +170,8 @@ type Config struct {
 	// Timeout caps each webhook and Slack request (NOTIFICATIONS_TIMEOUT). 0 selects
 	// DefaultTimeout. The mail channel has that of origo/mail.
 	Timeout time.Duration
-	// AllowInsecureURLs lets the webhook and slack channels use http:// URLs and reach
-	// loopback, private and link-local addresses, also that of an HTTPS_PROXY
+	// AllowInsecureURLs lets the webhook and slack channels use http:// URLs, honor
+	// HTTP_PROXY/HTTPS_PROXY, and reach loopback, private and link-local addresses
 	// (NOTIFICATIONS_ALLOW_INSECURE_URLS). deploy:check warns when set.
 	AllowInsecureURLs bool
 	// Logger is used by the log channel and for the errors of event listeners. Nil uses
@@ -260,8 +260,15 @@ func deploy(c Config) []string {
 	for _, u := range []struct{ name, url string }{
 		{"NOTIFICATIONS_SLACK_URL", c.SlackURL}, {"NOTIFICATIONS_WEBHOOK_URL", c.WebhookURL},
 	} {
-		if u.url != "" && checkURL(u.url, false) != nil {
-			warns = append(warns, u.name+" is not an https URL")
+		if u.url == "" {
+			continue
+		}
+		if err := checkURL(u.url, false); err != nil {
+			if errors.Is(err, errPrivateAddress) {
+				warns = append(warns, u.name+" points to a non-public address")
+			} else {
+				warns = append(warns, u.name+" is not an https URL")
+			}
 		}
 	}
 	return warns

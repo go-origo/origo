@@ -116,7 +116,11 @@ func (e *Error) Unwrap() []error {
 	case !errors.Is(e.Kind, ErrDelivery), errors.Is(e.Err, ErrRejected):
 		return append(out, InvalidNotification{})
 	case e.RetryAfter > 0:
-		return append(out, RateLimited{RetryAfter: int((e.RetryAfter + time.Second - 1) / time.Second)})
+		secs := e.RetryAfter / time.Second
+		if e.RetryAfter%time.Second > 0 {
+			secs++
+		}
+		return append(out, RateLimited{RetryAfter: int(secs)})
 	}
 	return append(out, DeliveryFailed{})
 }

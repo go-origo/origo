@@ -32,8 +32,9 @@ type Recorded struct {
 	// for a Queued of another app or process.
 	Notifiable   any
 	Notification notifications.Notification
-	// Message is what the channel would send: a mail.Queued for ChannelMail. It is nil
-	// for one of Config.Channels.
+	// Message is what the channel would send: a mail.Queued for ChannelMail, or the queued
+	// jsontext.Value for a queued QueueableChannel. It is nil for direct Send on one of
+	// Config.Channels.
 	Message any
 	// At is the time of the app's clock.
 	At time.Time
@@ -139,7 +140,9 @@ func AssertSentTo[N notifications.Notification](t testing.TB, f *Fake, notifiabl
 	t.Helper()
 	to := func(r Recorded) bool {
 		if k, ok := notifiable.(notifications.Notifiable); ok {
-			return r.Recipient == k.NotificationKey()
+			if key := k.NotificationKey(); key != "" {
+				return r.Recipient == key
+			}
 		}
 		return reflect.DeepEqual(r.Notifiable, notifiable)
 	}
