@@ -1,0 +1,371 @@
+package authe2e_test
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/auth"
+	"github.com/go-origo/origo/auth/authtest"
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/dbtest"
+	"github.com/go-origo/origo/database/model"
+	origotest "github.com/go-origo/origo/testing"
+
+	"github.com/go-origo/origo/auth/internal/authe2e/app"
+	"github.com/go-origo/origo/auth/internal/authe2e/models"
+	"github.com/go-origo/origo/auth/internal/authe2e/users"
+)
+
+const invalidVerificationToken = "This email verification token is invalid."
+
+type verifyInput struct {
+	Token string `json:"token"`
+}
+
+type verifyEnv struct {
+	*env
+	mu      sync.Mutex
+	sent    []string // "<name> <token>"
+	failing error
+}
+
+func startVerify(t *testing.T, s setup) *verifyEnv {
+	t.Helper()
+	v := &verifyEnv{}
+	more := s.routes
+	s.routes = func(a *app.App) {
+		a.HTTP("POST /email/verification-notification").Command(func(ctx context.Context, in struct {
+			User models.User `ext:"auth"`
+		}) (core.NoOutput, core.NoErrors) {
+			err := auth.SendEmailVerification(ctx, &in.User, func(_ context.Context, u *models.User, token string) error {
+				v.mu.Lock()
+				defer v.mu.Unlock()
+				v.sent = append(v.sent, u.Name+" "+token)
+				return v.failing
+			})
+			return core.NoOutput{}, err
+		})
+		a.WithAuth().HTTP("POST /email/verify-auth").Command(func(ctx context.Context, in verifyInput) (struct {
+			Verified bool `json:"verified"`
+		}, core.NoErrors) {
+			u, err := auth.VerifyEmail[models.User](ctx, in.Token)
+			if err != nil {
+				return struct {
+					Verified bool `json:"verified"`
+				}{}, err
+			}
+			// auth.User(ctx) reflects the verified state in the same request.
+			cur := auth.User[models.User](ctx)
+			return struct {
+				Verified bool `json:"verified"`
+			}{Verified: u.EmailVerified() && cur != nil && cur.EmailVerified()}, nil
+		})
+		a.Public().HTTP("POST /email/verify-public").Command(func(ctx context.Context, in verifyInput) (models.User, core.NoErrors) {
+			u, err := auth.VerifyEmail[models.User](ctx, in.Token)
+			if err != nil {
+				return models.User{}, err
+			}
+			return *u, nil
+		})
+		a.Public().HTTP("POST /email/verify-commit").Command(func(ctx context.Context, in verifyInput) (core.NoOutput, core.NoErrors) {
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				_, err := auth.VerifyEmail[models.User](ctx, in.Token)
+				return err
+			})
+			return core.NoOutput{}, err
+		})
+		a.Public().HTTP("POST /email/verify-rollback").Command(func(ctx context.Context, in verifyInput) (core.NoOutput, core.NoErrors) {
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				if _, err := auth.VerifyEmail[models.User](ctx, in.Token); err != nil {
+					return err
+				}
+				return errRollback
+			})
+			if !errors.Is(err, errRollback) {
+				t.Errorf("the transaction = %v", err)
+			}
+			return core.NoOutput{}, nil
+		})
+		a.WithVerified().HTTP("GET /verified-only").Command(func(_ context.Context, _ core.NoInput) (struct {
+			OK bool `json:"ok"`
+		}, core.NoErrors) {
+			return struct {
+				OK bool `json:"ok"`
+			}{OK: true}, nil
+		})
+		if more != nil {
+			more(a)
+		}
+	}
+	v.env = start(t, s)
+	return v
+}
+
+func (v *verifyEnv) sendAs(u models.User) *origotest.Result {
+	v.t.Helper()
+	return v.HTTP("POST /email/verification-notification", authtest.ActingAs(v.t.Context(), &u))
+}
+
+func (v *verifyEnv) tokenFor(u models.User) string {
+	v.t.Helper()
+	v.sendAs(u).OK()
+	v.mu.Lock()
+	last := v.sent[len(v.sent)-1]
+	v.mu.Unlock()
+	name, token, _ := strings.Cut(last, " ")
+	if name != u.Name || token == "" {
+		v.t.Fatalf("sent %q", last)
+	}
+	return token
+}
+
+func TestEmailVerificationFlowAndMiddleware(t *testing.T) {
+	var sentEvents, verifiedEvents atomic.Int64
+	v := startVerify(t, setup{
+		routes: func(a *app.App) {
+			a.On(auth.Event[auth.EmailVerificationSent[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[models.User]) (core.NoOutput, core.NoErrors) {
+				sentEvents.Add(1)
+				return core.NoOutput{}, nil
+			})
+			a.On(auth.Event[auth.EmailVerified[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerified[models.User]) (core.NoOutput, core.NoErrors) {
+				verifiedEvents.Add(1)
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+
+	// Guest gets 401; unverified logged-in user gets 403 EmailUnverified.
+	v.HTTP("GET /verified-only").Status(401).Code("unauthenticated")
+	v.HTTP("GET /verified-only", authtest.ActingAs(t.Context(), &v.ana)).Status(403).Code("email_unverified")
+
+	// Login as Ana with a real browser session.
+	loginRes := v.HTTP("POST /login", origotest.JSON(users.LoginInput{Email: v.ana.Email, Password: password})).OK()
+	cookie, err := http.ParseSetCookie(loginRes.Headers.Get("Set-Cookie"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.HTTP("GET /verified-only", origotest.Cookie(cookie)).Status(403).Code("email_unverified")
+
+	// Request verification token and verify behind WithAuth.
+	token := v.tokenFor(v.ana)
+	if sentEvents.Load() != 1 {
+		t.Fatalf("sentEvents = %d, want 1", sentEvents.Load())
+	}
+
+	// Wrong logged-in user cannot use Ana's token.
+	v.HTTP("POST /email/verify-auth", authtest.ActingAs(t.Context(), &v.bob), origotest.JSON(verifyInput{token})).
+		Status(422).Code("invalid_input").Field("token", invalidVerificationToken)
+
+	// Ana verifies her email; auth.User(ctx) reflects it in the same request.
+	v.HTTP("POST /email/verify-auth", origotest.Cookie(cookie), origotest.JSON(verifyInput{token})).
+		OK().JSON("verified", true)
+	if verifiedEvents.Load() != 1 {
+		t.Fatalf("verifiedEvents = %d, want 1", verifiedEvents.Load())
+	}
+
+	// Subsequent requests pass WithVerified.
+	v.HTTP("GET /verified-only", origotest.Cookie(cookie)).OK().JSON("ok", true)
+
+	// Reload from database confirms email_verified_at is persisted.
+	v.db(func(ctx context.Context) error {
+		u, err := model.Find[models.User](ctx, v.ana.ID)
+		if err != nil {
+			return err
+		}
+		if !u.EmailVerified() {
+			t.Error("database user still has nil EmailVerifiedAt")
+		}
+		return nil
+	})
+
+	// Second click is idempotent and does not re-dispatch EmailVerified.
+	v.HTTP("POST /email/verify-auth", origotest.Cookie(cookie), origotest.JSON(verifyInput{token})).
+		OK().JSON("verified", true)
+	if verifiedEvents.Load() != 1 {
+		t.Fatalf("verifiedEvents after repeat = %d, want 1", verifiedEvents.Load())
+	}
+}
+
+func TestEmailVerificationPublicCrossDevice(t *testing.T) {
+	v := startVerify(t, setup{})
+	token := v.tokenFor(v.ana)
+
+	// No session / no ActingAs: works from another device.
+	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).
+		OK().JSON("email", v.ana.Email)
+
+	// Still refuses when another user is logged in on the browser.
+	tokenBob := v.tokenFor(v.bob)
+	v.HTTP("POST /email/verify-public", authtest.ActingAs(t.Context(), &v.ana), origotest.JSON(verifyInput{tokenBob})).
+		Status(422).Field("token", invalidVerificationToken)
+}
+
+func TestEmailVerificationExpiresAndThrottles(t *testing.T) {
+	clock, opts := frozen()
+	var throttled atomic.Int64
+	v := startVerify(t, setup{
+		options: opts,
+		routes: func(a *app.App) {
+			a.On(auth.Event[auth.EmailVerificationThrottled]()).Command(func(_ context.Context, _ auth.EmailVerificationThrottled) (core.NoOutput, core.NoErrors) {
+				throttled.Add(1)
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+
+	// Delivery failure clears the throttle slot.
+	v.failing = errors.New("mailer down")
+	v.sendAs(v.ana).Status(500)
+	v.failing = nil
+
+	token := v.tokenFor(v.ana)
+	// Immediate resend is throttled with 429 and Retry-After.
+	res := v.sendAs(v.ana).Status(429).Code("email_verification_throttled")
+	if res.Headers.Get("Retry-After") == "" {
+		t.Error("expected Retry-After header on 429")
+	}
+	if throttled.Load() != 1 {
+		t.Errorf("throttled events = %d, want 1", throttled.Load())
+	}
+
+	// Token expires at exactly TTL (1h).
+	clock.Travel(time.Hour)
+	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).
+		Status(422).Field("token", invalidVerificationToken)
+
+	// After throttle window, Ana can request a fresh token and verify just before TTL.
+	token = v.tokenFor(v.ana)
+	clock.Travel(time.Hour - time.Second)
+	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).OK()
+}
+
+func TestEmailVerificationInvalidatedByEmailChangeAndDomainSeparation(t *testing.T) {
+	v := startVerify(t, setup{})
+	token := v.tokenFor(v.ana)
+
+	// Remember cookie encrypted with the same HASH_KEY cannot be used as a verification token.
+	loginRes := v.HTTP("POST /login", origotest.JSON(users.LoginInput{Email: v.ana.Email, Password: password, Remember: true})).OK()
+	for _, c := range loginRes.Headers.Values("Set-Cookie") {
+		cookie, err := http.ParseSetCookie(c)
+		if err == nil && cookie.Name == "remember_web" {
+			v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{cookie.Value})).
+				Status(422).Field("token", invalidVerificationToken)
+		}
+	}
+
+	// Changing Ana's email invalidates the token minted for the old email.
+	v.db(func(ctx context.Context) error {
+		return model.Update(ctx, &v.ana, db.Values{"email": "ana-new@example.com"})
+	})
+	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).
+		Status(422).Field("token", invalidVerificationToken)
+}
+
+func TestEmailVerificationTransactionAndConcurrency(t *testing.T) {
+	var verifiedEvents atomic.Int64
+	v := startVerify(t, setup{
+		routes: func(a *app.App) {
+			a.On(auth.Event[auth.EmailVerified[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerified[models.User]) (core.NoOutput, core.NoErrors) {
+				verifiedEvents.Add(1)
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	token := v.tokenFor(v.ana)
+
+	// Rolled-back transaction neither persists verification nor dispatches EmailVerified.
+	v.HTTP("POST /email/verify-rollback", origotest.JSON(verifyInput{token})).OK()
+	if verifiedEvents.Load() != 0 {
+		t.Fatalf("verifiedEvents after rollback = %d, want 0", verifiedEvents.Load())
+	}
+	v.db(func(ctx context.Context) error {
+		u, err := model.Find[models.User](ctx, v.ana.ID)
+		if err != nil {
+			return err
+		}
+		if u.EmailVerified() {
+			t.Error("rolled-back verification persisted")
+		}
+		return nil
+	})
+
+	// Committed transaction persists and dispatches once.
+	v.HTTP("POST /email/verify-commit", origotest.JSON(verifyInput{token})).OK()
+	if verifiedEvents.Load() != 1 {
+		t.Fatalf("verifiedEvents after commit = %d, want 1", verifiedEvents.Load())
+	}
+
+	// Concurrent clicks on Bob's token dispatch EmailVerified exactly once.
+	bobToken := v.tokenFor(v.bob)
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() {
+			v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{bobToken})).OK()
+		})
+	}
+	wg.Wait()
+	if verifiedEvents.Load() != 2 {
+		t.Fatalf("verifiedEvents after concurrent verify = %d, want 2", verifiedEvents.Load())
+	}
+}
+
+func TestEmailVerificationKeyRotation(t *testing.T) {
+	oldKey := base64.StdEncoding.EncodeToString([]byte("old-key-0123456789abcdef01234567"))
+	newKey := base64.StdEncoding.EncodeToString([]byte("new-key-fedcba9876543210fedcba98"))
+
+	// Mint a token with oldKey.
+	o1 := options(setup{})
+	o1.Env = origo.NewEnv(map[string]string{
+		"DATABASE_URL": target.database, "HASH_DRIVER": "bcrypt", "HASH_BCRYPT_COST": "4",
+		"HASH_KEY": oldKey, "SESSION_DRIVER": target.sessions, "SESSION_URL": target.sessionURL,
+	})
+	var token string
+	o1.Routes = func(a *app.App) {
+		a.Public().HTTP("POST /mint").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			u := models.User{ID: 1, Name: "Ana", Email: "ana@example.com"}
+			err := auth.SendEmailVerification(ctx, &u, func(_ context.Context, _ *models.User, raw string) error {
+				token = raw
+				return nil
+			})
+			return core.NoOutput{}, err
+		})
+	}
+	o1, _ = dbtest.Isolate(t, o1)
+	c1 := origotest.New(t, o1)
+	c1.HTTP("POST /mint").OK()
+
+	// Verify that token on an app rotated to newKey with oldKey in HASH_PREVIOUS_KEYS.
+	o2 := options(setup{})
+	o2.Env = origo.NewEnv(map[string]string{
+		"DATABASE_URL": target.database, "HASH_DRIVER": "bcrypt", "HASH_BCRYPT_COST": "4",
+		"HASH_KEY": newKey, "HASH_PREVIOUS_KEYS": oldKey,
+		"SESSION_DRIVER": target.sessions, "SESSION_URL": target.sessionURL,
+	})
+	o2.Routes = func(a *app.App) {
+		a.Public().HTTP("POST /verify").Command(func(ctx context.Context, in verifyInput) (models.User, core.NoErrors) {
+			u, err := auth.VerifyEmail[models.User](ctx, in.Token)
+			if err != nil {
+				return models.User{}, err
+			}
+			return *u, nil
+		})
+	}
+	o2, d2 := dbtest.Isolate(t, o2)
+	c2 := origotest.New(t, o2)
+	c2.CLI("migrate", "--yes").OK()
+	if err := d2.Setup(func(ctx context.Context) error {
+		return model.Create(ctx, &models.User{Name: "Ana", Email: "ana@example.com", Password: "x"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c2.HTTP("POST /verify", origotest.JSON(verifyInput{token})).OK().JSON("email", "ana@example.com")
+}

@@ -201,6 +201,15 @@ func (g *guard[U]) set(user *U, remembered bool, token string) {
 	g.user, g.remembered, g.token = user, remembered, token
 }
 
+func (g *guard[U]) refresh(user *U) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.user != nil && user != nil && (*g.user).AuthIdentifier() == (*user).AuthIdentifier() {
+		c := *user
+		g.user = &c
+	}
+}
+
 func (g *guard[U]) userID() string {
 	if user := g.currentUser(); user != nil {
 		return (*user).AuthIdentifier()
@@ -324,7 +333,11 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 
 // invalid is a validation error on the login field. Laravel answers those with 422.
 func (st *state) invalid(message string) error {
-	err := core.ValidationErrors(core.FieldError{Field: st.cfg.Username, Message: message})
+	return invalidField(st.cfg.Username, message)
+}
+
+func invalidField(field, message string) error {
+	err := core.ValidationErrors(core.FieldError{Field: field, Message: message})
 	if e, ok := errors.AsType[*core.Error](err); ok {
 		e.Tag = `http:"status=422"`
 	}

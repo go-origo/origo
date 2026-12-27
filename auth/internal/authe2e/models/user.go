@@ -8,14 +8,15 @@ import (
 
 // User is a row of the users table.
 type User struct {
-	ID            int64     `json:"id"`
-	Name          string    `json:"name"`
-	Email         string    `json:"email"`
-	Password      string    `json:"-"`
-	RememberToken *string   `json:"-"`
-	APIToken      *string   `json:"-"` // the SHA-256 of the token
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID              int64      `json:"id"`
+	Name            string     `json:"name"`
+	Email           string     `json:"email"`
+	EmailVerifiedAt *time.Time `json:"email_verified_at,omitempty"`
+	Password        string     `json:"-"`
+	RememberToken   *string    `json:"-"`
+	APIToken        *string    `json:"-"` // the SHA-256 of the token
+	CreatedAt       time.Time  `json:"created_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
 }
 
 // AuthIdentifier implements auth.Authenticatable.
@@ -31,6 +32,12 @@ func (u User) AuthRememberToken() string {
 	}
 	return *u.RememberToken
 }
+
+// EmailForVerification implements auth.Verifiable.
+func (u User) EmailForVerification() string { return u.Email }
+
+// EmailVerified implements auth.Verifiable.
+func (u User) EmailVerified() bool { return u.EmailVerifiedAt != nil }
 
 // Post is a row of the posts table.
 type Post struct {
