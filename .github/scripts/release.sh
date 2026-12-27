@@ -8,9 +8,9 @@
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making the modules that also require one of those (cache/redis,
 #      cache/database, mail/ses, drive/s3, session/database, session/redis,
-#      queue and auth) and examples require the new versions, merged once its
+#      queue, auth and notifications) and examples require the new versions, merged once its
 #      checks and their Release runs pass;
-#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit.
+#   5. tag <module>/vX.Y.Z for each of the nine on that merge commit.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -38,14 +38,14 @@ cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
 nested=(grpc hash cache mail drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
-drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth)
+drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth notifications)
 
 # siblings DIR: the nested modules that DIR requires besides the root.
 siblings() {
 	case $1 in
 	cache/redis) echo cache ;;
 	cache/database) echo cache database/postgres ;;
-	mail/ses) echo mail ;;
+	mail/ses | notifications) echo mail ;;
 	drive/s3) echo drive ;;
 	session/database | session/redis) echo session ;;
 	queue) echo database/postgres database/migrate ;;

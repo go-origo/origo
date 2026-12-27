@@ -1,0 +1,321 @@
+package notifications
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	maxResponseBody = 64 << 10
+	maxRetryAfter   = 24 * time.Hour
+	maxSlackBlocks  = 50
+	maxSlackReason  = 200
+)
+
+// WebhookNotification is a Notification that ChannelWebhook posts to a URL.
+type WebhookNotification interface {
+	Notification
+	ToWebhook(ctx context.Context, notifiable any) (WebhookMessage, error)
+}
+
+// WebhookMessage is the request of a webhook.
+type WebhookMessage struct {
+	// Payload is the body, which must encode as JSON.
+	Payload any
+	// Headers are added to the request. The queue stores them with the message.
+	Headers map[string]string
+}
+
+// SlackNotification is a Notification that ChannelSlack posts to a Slack incoming webhook,
+// or a compatible one.
+type SlackNotification interface {
+	Notification
+	ToSlack(ctx context.Context, notifiable any) (SlackMessage, error)
+}
+
+// SlackMessage is a message for a Slack incoming webhook. Its methods append blocks and
+// return a new copy:
+//
+//	notifications.SlackMessage{Text: "Invoice paid"}.
+//		Header("Invoice paid").
+//		Section("*" + notifications.EscapeSlack(customer) + "* paid $42").
+//		Button("Open", invoiceURL)
+type SlackMessage struct {
+	// Text is the message, or what notifications show of one with Blocks. It is mrkdwn: pass
+	// what users wrote through EscapeSlack.
+	Text string `json:"text,omitzero"`
+	// Blocks are Block Kit blocks, at most 50.
+	Blocks []map[string]any `json:"blocks,omitzero"`
+}
+
+func (m SlackMessage) block(b map[string]any) SlackMessage {
+	m.Blocks = append(m.Blocks[:len(m.Blocks):len(m.Blocks)], b)
+	return m
+}
+
+func slackText(kind, text string) map[string]any { return map[string]any{"type": kind, "text": text} }
+
+// Header appends a title in plain text.
+func (m SlackMessage) Header(text string) SlackMessage {
+	return m.block(map[string]any{"type": "header", "text": slackText("plain_text", text)})
+}
+
+// Section appends a paragraph of mrkdwn.
+func (m SlackMessage) Section(text string) SlackMessage {
+	return m.block(map[string]any{"type": "section", "text": slackText("mrkdwn", text)})
+}
+
+// Context appends a line of small mrkdwn.
+func (m SlackMessage) Context(text string) SlackMessage {
+	return m.block(map[string]any{"type": "context", "elements": []any{slackText("mrkdwn", text)}})
+}
+
+// Divider appends a line between blocks.
+func (m SlackMessage) Divider() SlackMessage { return m.block(map[string]any{"type": "divider"}) }
+
+// Button appends a button that opens link.
+func (m SlackMessage) Button(text, link string) SlackMessage {
+	return m.block(map[string]any{"type": "actions", "elements": []any{
+		map[string]any{"type": "button", "text": slackText("plain_text", text), "url": link},
+	}})
+}
+
+var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+// EscapeSlack escapes text for mrkdwn, so that what a user wrote can't mention a channel,
+// as <!channel> does, or disguise a link.
+func EscapeSlack(text string) string { return slackEscaper.Replace(text) }
+
+// request is the message of the webhook and slack channels.
+type request struct {
+	// URL is empty for DefaultRoute, so that the queue does not store it.
+	URL     string            `json:"url,omitzero"`
+	Headers map[string]string `json:"headers,omitzero"`
+	Body    jsontext.Value    `json:"body"`
+}
+
+func prepareWebhook(ctx context.Context, st *state, _ Delivery, to any, n Notification) (request, error) {
+	w, ok := n.(WebhookNotification)
+	if !ok {
+		return request{}, unsupported(n, "ToWebhook")
+	}
+	u, err := st.urlRoute(ChannelWebhook, to)
+	if err != nil {
+		return request{}, err
+	}
+	m, err := w.ToWebhook(ctx, to)
+	if err != nil {
+		return request{}, err
+	}
+	for name, value := range m.Headers {
+		if !validHeader(name, value) {
+			return request{}, invalid("invalid header in the webhook message")
+		}
+	}
+	body, err := toJSON(m.Payload, nil)
+	return request{u, m.Headers, body}, err
+}
+
+func prepareSlack(ctx context.Context, st *state, _ Delivery, to any, n Notification) (request, error) {
+	s, ok := n.(SlackNotification)
+	if !ok {
+		return request{}, unsupported(n, "ToSlack")
+	}
+	u, err := st.urlRoute(ChannelSlack, to)
+	if err != nil {
+		return request{}, err
+	}
+	m, err := s.ToSlack(ctx, to)
+	if err != nil {
+		return request{}, err
+	}
+	if m.Text == "" && len(m.Blocks) == 0 {
+		return request{}, invalid("the Slack message needs a Text or Blocks")
+	}
+	if len(m.Blocks) > maxSlackBlocks {
+		return request{}, invalid(fmt.Sprintf("the Slack message has more than %d blocks", maxSlackBlocks))
+	}
+	body, err := toJSON(m, nil)
+	return request{URL: u, Body: body}, err
+}
+
+func (st *state) defaultURL(channel string) string {
+	if channel == ChannelSlack {
+		return st.cfg.SlackURL
+	}
+	return st.cfg.WebhookURL
+}
+
+// urlRoute returns the checked URL of a recipient, or "" for DefaultRoute.
+func (st *state) urlRoute(channel string, to any) (string, error) {
+	r, err := RouteFor(channel, to)
+	if err != nil {
+		return "", err
+	}
+	switch r := r.(type) {
+	case defaultRoute:
+		if st.defaultURL(channel) == "" {
+			return "", &Error{Kind: ErrNoRoute, Detail: "NOTIFICATIONS_" + strings.ToUpper(channel) + "_URL is not set"}
+		}
+		return "", nil
+	case string:
+		if err := checkURL(r, st.cfg.AllowInsecureURLs); err != nil {
+			return "", invalid(err.Error())
+		}
+		return r, nil
+	default:
+		return "", invalid(fmt.Sprintf("the route must be a URL string or DefaultRoute, not %T", r))
+	}
+}
+
+// checkURL never quotes raw.
+func checkURL(raw string, insecure bool) error {
+	u, err := url.Parse(raw)
+	switch {
+	case err != nil || u.Hostname() == "" || u.Scheme != "https" && u.Scheme != "http":
+		return errors.New("it must be a URL such as https://example.com/hook")
+	case u.User != nil:
+		return errors.New("the URL must not contain credentials")
+	case u.Scheme == "http" && !insecure:
+		return errors.New("the URL must use https (NOTIFICATIONS_ALLOW_INSECURE_URLS allows http)")
+	}
+	return nil
+}
+
+func validHeader(name, value string) bool {
+	const chars = "!#$%&'*+-.^_`|~0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	return name != "" && strings.Trim(name, chars) == "" &&
+		!strings.ContainsFunc(value, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f })
+}
+
+var errPrivateAddress = errors.New("the host is not on a public address (NOTIFICATIONS_ALLOW_INSECURE_URLS allows it)")
+
+// special lists the prefixes that netip.Addr has no method for: shared, reserved and
+// benchmarking addresses, and those that carry an IPv4 one.
+var special = func() []netip.Prefix {
+	var out []netip.Prefix
+	for _, p := range []string{
+		"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
+		"::/96", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32", "2002::/16", "fec0::/10",
+	} {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}()
+
+func public(a netip.Addr) bool {
+	a = a.Unmap().WithZone("")
+	if !a.IsGlobalUnicast() || a.IsPrivate() {
+		return false
+	}
+	for _, p := range special {
+		if p.Contains(a) {
+			return false
+		}
+	}
+	return true
+}
+
+func newClient(insecure bool) *http.Client {
+	dialer := &net.Dialer{Timeout: DefaultTimeout}
+	if !insecure {
+		// Checked on the address of each connection, after DNS, so that no name can point
+		// inside the network.
+		dialer.Control = func(_, address string, _ syscall.RawConn) error {
+			a, err := netip.ParseAddrPort(address)
+			if err != nil || !public(a.Addr()) {
+				return errPrivateAddress
+			}
+			return nil
+		}
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy: http.ProxyFromEnvironment, DialContext: dialer.DialContext, ForceAttemptHTTP2: true,
+			TLSHandshakeTimeout: DefaultTimeout, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 100,
+			MaxResponseHeaderBytes: maxResponseBody,
+		},
+		// A followed 302 turns the POST into a GET, whose 200 would report a message nobody got.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func deliverHTTP(ctx context.Context, st *state, d Delivery, m request) error {
+	target := m.URL
+	if target == "" {
+		if target = st.defaultURL(d.Channel); target == "" {
+			return &Error{Kind: ErrNoRoute, Detail: "NOTIFICATIONS_" + strings.ToUpper(d.Channel) + "_URL is not set"}
+		}
+	}
+	// The configuration can have changed since the message was queued.
+	if err := checkURL(target, st.cfg.AllowInsecureURLs); err != nil {
+		return invalid(err.Error())
+	}
+	ctx, cancel := context.WithTimeout(ctx, st.cfg.Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(m.Body))
+	if err != nil {
+		return invalid("build the request")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "origo-notifications")
+	req.Header.Set("Idempotency-Key", d.ID)
+	for name, value := range m.Headers {
+		req.Header.Set(name, value)
+	}
+	resp, err := st.client.Do(req)
+	if err != nil {
+		if u, ok := errors.AsType[*url.Error](err); ok {
+			err = u.Err // without the URL, which is the secret of a Slack webhook
+		}
+		if errors.Is(err, errPrivateAddress) {
+			return invalid(errPrivateAddress.Error())
+		}
+		return &Error{Kind: ErrDelivery, Detail: "the request failed", Err: err}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	return checkResponse(d.Channel, resp, body)
+}
+
+func checkResponse(channel string, resp *http.Response, body []byte) error {
+	code := resp.StatusCode
+	if code >= 200 && code < 300 {
+		return nil
+	}
+	e := &Error{Kind: ErrDelivery, Detail: "the receiver answered " + strconv.Itoa(code)}
+	if channel == ChannelSlack && len(body) > 0 {
+		// Slack says why in a word, such as invalid_blocks.
+		e.Detail += " " + strconv.Quote(string(body[:min(len(body), maxSlackReason)]))
+	}
+	switch {
+	case code == http.StatusTooManyRequests:
+		e.Err, e.RetryAfter = ErrRateLimited, retryAfter(resp.Header.Get("Retry-After"))
+	case code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooEarly:
+		e.Err = ErrRejected
+	}
+	return e
+}
+
+// retryAfter parses the header, in seconds or as a date, and returns 0 without a usable one.
+func retryAfter(header string) time.Duration {
+	var wait time.Duration
+	if n, err := strconv.Atoi(header); err == nil {
+		wait = time.Duration(min(n, int(maxRetryAfter/time.Second))) * time.Second
+	} else if t, err := http.ParseTime(header); err == nil {
+		wait = time.Until(t)
+	}
+	return min(max(wait, 0), maxRetryAfter)
+}
