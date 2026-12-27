@@ -689,3 +689,67 @@ func TestBroadcastReachesTheBroker(t *testing.T) {
 		t.Errorf("published %q", got)
 	}
 }
+
+type failingMailTransport struct{ err error }
+
+func (f failingMailTransport) Send(context.Context, mail.Message) error { return f.err }
+
+func TestMailProviderErrorsMapToNotificationsSentinels(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		transport error
+		wantErr   error
+		wantFail  error
+	}{
+		{"rejected", mail.ErrRejected, notifications.ErrRejected, notifications.InvalidNotification{}},
+		{"rate limited", mail.ErrRateLimited, notifications.ErrRateLimited, notifications.DeliveryFailed{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := options(setup{})
+			configure := o.Configure
+			o.Configure = func(cfg *origo.Config, env *origo.Env) {
+				configure(cfg, env)
+				origo.Section[mail.Config](cfg).Transport = failingMailTransport{tc.transport}
+			}
+			run(t, o, func(ctx context.Context) {
+				err := notifications.Send(ctx, ana, paid{via: []string{"mail"}, Amount: 1})
+				if !errors.Is(err, notifications.ErrDelivery) || !errors.Is(err, tc.wantErr) || !errors.Is(err, tc.transport) {
+					t.Fatalf("Send = %v, want ErrDelivery + %v + %v", err, tc.wantErr, tc.transport)
+				}
+				if !errors.Is(err, tc.wantFail) {
+					t.Errorf("Send = %v, want failure %T", err, tc.wantFail)
+				}
+			})
+		})
+	}
+}
+
+func TestRetryAfterUsesAppClockAndTrimsSpace(t *testing.T) {
+	frozen := time.Date(2030, 6, 15, 12, 0, 0, 0, time.UTC)
+	dateHeader := frozen.Add(45 * time.Second).Format(http.TimeFormat)
+	for _, tc := range []struct {
+		name   string
+		header string
+		want   time.Duration
+	}{
+		{"date relative to app clock", dateHeader, 45 * time.Second},
+		{"seconds with whitespace", " 12 ", 12 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", tc.header)
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			t.Cleanup(srv.Close)
+			o := options(setup{env: map[string]string{"NOTIFICATIONS_ALLOW_INSECURE_URLS": "true"}})
+			o.Config.Clock = func() time.Time { return frozen }
+			run(t, o, func(ctx context.Context) {
+				err := notifications.Route("webhook", srv.URL).Send(ctx, paid{})
+				e, ok := errors.AsType[*notifications.Error](err)
+				if !ok || !errors.Is(err, notifications.ErrRateLimited) || e.RetryAfter != tc.want {
+					t.Fatalf("Send = %v (RetryAfter=%v), want %v", err, e.RetryAfter, tc.want)
+				}
+			})
+		})
+	}
+}

@@ -82,7 +82,7 @@ func prepareDatabase(ctx context.Context, st *state, _ Delivery, to any, n Notif
 		}
 	}
 	data, err := toJSON(s.ToDatabase(ctx, to))
-	return stored{key, data, core.Now(ctx)}, err
+	return stored{key, data, core.Now(ctx).UTC()}, err
 }
 
 func deliverDatabase(ctx context.Context, _ *state, d Delivery, s stored) error {
@@ -92,7 +92,7 @@ func deliverDatabase(ctx context.Context, _ *state, d Delivery, s stored) error 
 	}
 	// A job that runs again finds its row: writing the type it has leaves read_at alone.
 	return model.Upsert(storage(ctx), &Record{
-		ID: d.ID, NotifiableType: kind, NotifiableID: id, Type: d.Type, Data: s.Data, CreatedAt: s.CreatedAt,
+		ID: d.ID, NotifiableType: kind, NotifiableID: id, Type: d.Type, Data: s.Data, CreatedAt: s.CreatedAt.UTC(),
 	}, db.Conflict("id"), db.UpdateColumns("type"))
 }
 
@@ -177,7 +177,7 @@ func (in Inbox) MarkAsRead(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	n, err := unread.Where(db.Eq("id", id)).Update(storage(ctx), db.Values{"read_at": core.Now(ctx)})
+	n, err := unread.Where(db.Eq("id", id)).Update(storage(ctx), db.Values{"read_at": core.Now(ctx).UTC()})
 	if err != nil || n > 0 {
 		return err
 	}
@@ -192,7 +192,7 @@ func (in Inbox) MarkAllAsRead(ctx context.Context) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	return q.Update(storage(ctx), db.Values{"read_at": core.Now(ctx)})
+	return q.Update(storage(ctx), db.Values{"read_at": core.Now(ctx).UTC()})
 }
 
 // Delete deletes the notification with this ID, or returns NotificationNotFound.
@@ -214,5 +214,5 @@ func Prune(ctx context.Context, age time.Duration) (int64, error) {
 	if age <= 0 {
 		return 0, errors.New("notifications: Prune needs a positive age")
 	}
-	return model.Query[Record]().Where(db.LT("created_at", core.Now(ctx).Add(-age))).Delete(storage(ctx))
+	return model.Query[Record]().Where(db.LT("created_at", core.Now(ctx).Add(-age).UTC())).Delete(storage(ctx))
 }

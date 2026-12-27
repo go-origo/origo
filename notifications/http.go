@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -15,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/go-origo/origo/core"
 )
 
 const (
@@ -125,7 +128,7 @@ func prepareWebhook(ctx context.Context, st *state, _ Delivery, to any, n Notifi
 		}
 	}
 	body, err := toJSON(m.Payload, nil)
-	return request{u, m.Headers, body}, err
+	return request{u, maps.Clone(m.Headers), body}, err
 }
 
 func prepareSlack(ctx context.Context, st *state, _ Delivery, to any, n Notification) (request, error) {
@@ -287,10 +290,10 @@ func deliverHTTP(ctx context.Context, st *state, d Delivery, m request) error {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
-	return checkResponse(d.Channel, resp, body)
+	return checkResponse(d.Channel, resp, body, core.Now(ctx))
 }
 
-func checkResponse(channel string, resp *http.Response, body []byte) error {
+func checkResponse(channel string, resp *http.Response, body []byte, now time.Time) error {
 	code := resp.StatusCode
 	if code >= 200 && code < 300 {
 		return nil
@@ -302,20 +305,22 @@ func checkResponse(channel string, resp *http.Response, body []byte) error {
 	}
 	switch {
 	case code == http.StatusTooManyRequests:
-		e.Err, e.RetryAfter = ErrRateLimited, retryAfter(resp.Header.Get("Retry-After"))
+		e.Err, e.RetryAfter = ErrRateLimited, retryAfter(resp.Header.Get("Retry-After"), now)
 	case code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooEarly:
 		e.Err = ErrRejected
 	}
 	return e
 }
 
-// retryAfter parses the header, in seconds or as a date, and returns 0 without a usable one.
-func retryAfter(header string) time.Duration {
+// retryAfter parses the header, in seconds or as a date relative to now, and returns 0
+// without a usable one.
+func retryAfter(header string, now time.Time) time.Duration {
+	header = strings.TrimSpace(header)
 	var wait time.Duration
 	if n, err := strconv.Atoi(header); err == nil {
 		wait = time.Duration(min(n, int(maxRetryAfter/time.Second))) * time.Second
 	} else if t, err := http.ParseTime(header); err == nil {
-		wait = time.Until(t)
+		wait = t.Sub(now)
 	}
 	return min(max(wait, 0), maxRetryAfter)
 }

@@ -67,12 +67,31 @@ func deliverMail(ctx context.Context, _ *state, _ Delivery, q mail.Queued) error
 	return mailError(mail.Use(q.Mailer).Send(ctx, q.Message))
 }
 
-// mailError marks the errors of a message that no retry can send.
+// wrappedErr attaches a notifications sentinel to a provider error without duplicating text.
+type wrappedErr struct {
+	sentinel error
+	cause    error
+}
+
+func (w wrappedErr) Error() string   { return w.cause.Error() }
+func (w wrappedErr) Unwrap() []error { return []error{w.sentinel, w.cause} }
+
+// mailError maps origo/mail failures to notifications categories so queued deliveries
+// discard permanently rejected messages and surface provider rate limits consistently.
 func mailError(err error) error {
+	if err == nil {
+		return nil
+	}
 	for _, k := range []error{mail.ErrInvalidMessage, mail.ErrNoRecipients, mail.ErrMissingFrom, mail.ErrAttachmentTooLarge, mail.ErrUnknownMailer} {
 		if errors.Is(err, k) {
 			return &Error{Kind: ErrInvalid, Err: err}
 		}
+	}
+	if errors.Is(err, mail.ErrRejected) {
+		return &Error{Kind: ErrDelivery, Err: wrappedErr{ErrRejected, err}}
+	}
+	if errors.Is(err, mail.ErrRateLimited) {
+		return &Error{Kind: ErrDelivery, Err: wrappedErr{ErrRateLimited, err}}
 	}
 	return err
 }
@@ -112,7 +131,7 @@ func prepareBroadcast(ctx context.Context, _ *state, d Delivery, to any, n Notif
 		return broadcast{}, err
 	}
 	data, err := toJSON(b.ToBroadcast(ctx, to))
-	return broadcast{key, BroadcastMessage{d.ID, d.Type, data, core.Now(ctx)}}, err
+	return broadcast{key, BroadcastMessage{d.ID, d.Type, data, core.Now(ctx).UTC()}}, err
 }
 
 func deliverBroadcast(ctx context.Context, _ *state, _ Delivery, b broadcast) error {

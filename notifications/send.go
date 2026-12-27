@@ -299,7 +299,7 @@ func (p Pending) Send(ctx context.Context, n Notification) error {
 	}
 	var failed SendError
 	for _, r := range all {
-		// ponytail: one after another; the queue is the way to send in parallel.
+		// Send one after another; the queue is the way to send in parallel.
 		if err := st.run(ctx, r); err != nil {
 			failed.Failed = append(failed.Failed, err)
 		} else {
