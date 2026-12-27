@@ -187,6 +187,10 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 				if err := auth.SendEmailVerification(ctx, blank, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "email") {
 					t.Errorf("blank email = %v", err)
 				}
+				noID := &verifiableUser{Name: "", Email: "ana@example.com"}
+				if err := auth.SendEmailVerification(ctx, noID, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "identifier") {
+					t.Errorf("empty id = %v", err)
+				}
 				return core.NoOutput{}, nil
 			})
 			verifiedCmd = a.WithVerified().HTTP("GET /verified").Command(func(_ context.Context, _ core.NoInput) (string, core.NoErrors) {
@@ -250,14 +254,84 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 
 func TestWithVerifiedBuildRequiresVerifiable(t *testing.T) {
 	// app embeds auth.Auth[app, user], where user does not implement auth.Verifiable.
+	for name, routes := range map[string]func(*app){
+		"direct": func(a *app) {
+			a.WithVerified().HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				return core.NoOutput{}, nil
+			})
+		},
+		"branch": func(a *app) {
+			b := a.WithVerified().Branch()
+			b.HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				return core.NoOutput{}, nil
+			})
+		},
+		"public": func(a *app) {
+			a.WithVerified().Public().HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				return core.NoOutput{}, nil
+			})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := options(app{}, &user{Name: "ana"}, routes)
+			_, err := origo.New(o)
+			if err == nil || !strings.Contains(err.Error(), "WithVerified") || !strings.Contains(err.Error(), "auth.Verifiable") {
+				t.Fatalf("origo.New with non-Verifiable user = %v, want WithVerified build error", err)
+			}
+		})
+	}
+}
+
+func TestSendEmailVerificationRejectsWrongUserModel(t *testing.T) {
+	// app embeds auth.Auth[app, user]; calling SendEmailVerification[verifiableUser] fails closed.
+	var wrongModelErr error
 	o := options(app{}, &user{Name: "ana"}, func(a *app) {
-		a.WithVerified().HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.CLI("check").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			u := &verifiableUser{Name: "ana", Email: "ana@example.com"}
+			wrongModelErr = auth.SendEmailVerification(ctx, u, func(context.Context, *verifiableUser, string) error { return nil })
 			return core.NoOutput{}, nil
 		})
 	})
-	_, err := origo.New(o)
-	if err == nil || !strings.Contains(err.Error(), "WithVerified") || !strings.Contains(err.Error(), "auth.Verifiable") {
-		t.Fatalf("origo.New with non-Verifiable user = %v, want WithVerified build error", err)
+	o.Config.CLI = &cli.Config{}
+	origotest.New(t, o).CLI("check").OK()
+	if wrongModelErr == nil || !strings.Contains(wrongModelErr.Error(), "embed auth.Auth") {
+		t.Errorf("wrong user model = %v, want embed auth.Auth error", wrongModelErr)
+	}
+}
+
+func TestEmailVerificationDisableThrottle(t *testing.T) {
+	store := &memoryVerifiableUsers{users: map[string]verifiableUser{
+		"ana": {Name: "ana", Email: "ana@example.com", Password: "none"},
+	}}
+	var sent int
+	o := origo.Options[verifiableApp]{
+		Config: origo.Config{CLI: &cli.Config{}},
+		Env: origo.NewEnv(map[string]string{
+			"HASH_DRIVER":      "bcrypt",
+			"HASH_BCRYPT_COST": "4",
+			"HASH_KEY":         testKey(),
+		}),
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			c := origo.Section[auth.Config](cfg)
+			c.Users = store
+			c.EmailVerification.DisableThrottle = true
+		},
+		Routes: func(a *verifiableApp) {
+			a.CLI("send").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				u, _ := store.Find(ctx, "ana")
+				err := auth.SendEmailVerification(ctx, u, func(context.Context, *verifiableUser, string) error {
+					sent++
+					return nil
+				})
+				return core.NoOutput{}, err
+			})
+		},
+	}
+	c := origotest.New(t, o)
+	c.CLI("send").OK()
+	c.CLI("send").OK()
+	if sent != 2 {
+		t.Errorf("sent = %d, want 2 with DisableThrottle", sent)
 	}
 }
 

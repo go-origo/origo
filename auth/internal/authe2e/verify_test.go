@@ -203,10 +203,22 @@ func TestEmailVerificationPublicCrossDevice(t *testing.T) {
 	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).
 		OK().JSON("email", v.ana.Email)
 
-	// Still refuses when another user is logged in on the browser.
+	// Still refuses when another user is logged in via a real browser session cookie.
+	loginRes := v.HTTP("POST /login", origotest.JSON(users.LoginInput{Email: v.ana.Email, Password: password})).OK()
+	cookie, err := http.ParseSetCookie(loginRes.Headers.Get("Set-Cookie"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	tokenBob := v.tokenFor(v.bob)
+	v.HTTP("POST /email/verify-public", origotest.Cookie(cookie), origotest.JSON(verifyInput{tokenBob})).
+		Status(422).Field("token", invalidVerificationToken)
+	// Also refuses with ActingAs.
 	v.HTTP("POST /email/verify-public", authtest.ActingAs(t.Context(), &v.ana), origotest.JSON(verifyInput{tokenBob})).
 		Status(422).Field("token", invalidVerificationToken)
+
+	// Already-verified user calling VerifyEmail with an unverified snapshot in auth.User still refreshes the guard.
+	v.HTTP("POST /email/verify-auth", authtest.ActingAs(t.Context(), &v.ana), origotest.JSON(verifyInput{token})).
+		OK().JSON("verified", true)
 }
 
 func TestEmailVerificationExpiresAndThrottles(t *testing.T) {
@@ -262,7 +274,14 @@ func TestEmailVerificationInvalidatedByEmailChangeAndDomainSeparation(t *testing
 		}
 	}
 
-	// Changing Ana's email invalidates the token minted for the old email.
+	// Changing Ana's email to an accented variant invalidates the token minted for the ASCII email.
+	v.db(func(ctx context.Context) error {
+		return model.Update(ctx, &v.ana, db.Values{"email": "aná@example.com"})
+	})
+	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).
+		Status(422).Field("token", invalidVerificationToken)
+
+	// Changing to an entirely different email also invalidates it.
 	v.db(func(ctx context.Context) error {
 		return model.Update(ctx, &v.ana, db.Values{"email": "ana-new@example.com"})
 	})

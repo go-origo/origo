@@ -37,8 +37,8 @@ type Verifiable interface {
 // verified their email address. ModelUsers implements it on the email_verified_at column.
 type EmailVerifier[U Authenticatable] interface {
 	// MarkEmailVerified sets the user's verification time to at when they are not yet
-	// verified and still have the email address of user, returning true if it changed
-	// the user. Compare and write in one step.
+	// verified and still have the same trimmed, lowercased email address as user,
+	// returning true if it changed the user. Compare and write in one step.
 	MarkEmailVerified(ctx context.Context, user *U, at time.Time) (bool, error)
 }
 
@@ -114,11 +114,14 @@ func (ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token str
 
 // MarkEmailVerified implements EmailVerifier on the email_verified_at column.
 func (ModelUsers[U]) MarkEmailVerified(ctx context.Context, user *U, at time.Time) (updated bool, err error) {
+	if user == nil {
+		return false, errors.New("auth: MarkEmailVerified needs a user, not nil")
+	}
 	want, ok := any(*user).(Verifiable)
 	if !ok {
 		return false, fmt.Errorf("auth: %v does not implement auth.Verifiable", reflect.TypeFor[U]())
 	}
-	wantEmail := foldLogin(want.EmailForVerification())
+	wantEmail := normalizeVerificationEmail(want.EmailForVerification())
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		stored, err := model.Query[U]().Where(db.Eq("id", (*user).AuthIdentifier())).ForUpdate().First(ctx)
 		if errors.Is(err, db.ErrNotFound) {
@@ -128,7 +131,7 @@ func (ModelUsers[U]) MarkEmailVerified(ctx context.Context, user *U, at time.Tim
 			return err
 		}
 		current := any(stored).(Verifiable)
-		if current.EmailVerified() || foldLogin(current.EmailForVerification()) != wantEmail {
+		if current.EmailVerified() || normalizeVerificationEmail(current.EmailForVerification()) != wantEmail {
 			return nil
 		}
 		updated = true
