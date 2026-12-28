@@ -36,8 +36,10 @@
 //
 // BILLING_DRIVER is fake by default: the checkout and the portal are pages of the app, under
 // /billing/fake/, with buttons to pay and to decline. Nobody pays there, so the app starts
-// with it only when APP_ENV is local or testing. The fake keeps subscriptions in memory and,
-// after a restart, goes on from the app's tables; its open checkouts and invoices are gone.
+// with it only when APP_ENV is local or testing. Commands on the CLI, in a worker or on MCP
+// over stdio can open a checkout too: it is paid on the pages of the HTTP server, which must
+// run at BILLING_URL. The fake keeps its state in memory and goes on from the app's tables
+// after a restart or a change by another process; only its invoices are gone then.
 //
 // A real provider needs its driver in the bootstrap, and the environment selects it:
 //
@@ -96,7 +98,7 @@ type Config struct {
 	ReturnURL string
 	// Prices gives the prices of the provider names for the app, as name=price
 	// (BILLING_PRICES, comma-separated). Of a repeated name the first price is sold, and the
-	// others still count for those who have them. Fake also takes names that are not listed.
+	// others still count for those who have them. Without any, Fake takes every name.
 	Prices []string
 	// KeepPastDue keeps the access while the provider tries a failed renewal again
 	// (BILLING_KEEP_PAST_DUE).
@@ -242,7 +244,7 @@ func (st *state) priceID(name string) (string, error) {
 			return p.id, nil
 		}
 	}
-	if st.cfg.Driver == Fake && name != "" {
+	if st.cfg.Driver == Fake && len(st.prices) == 0 && name != "" {
 		return name, nil
 	}
 	return "", fmt.Errorf("billing: BILLING_PRICES has no price named %q", name)

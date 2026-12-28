@@ -28,6 +28,7 @@ type stub struct {
 	mu      sync.Mutex
 	created int
 	subs    func(ctx context.Context) ([]billing.Subscription, error)
+	cancel  func()
 }
 
 func (s *stub) answer(subs func(context.Context) ([]billing.Subscription, error)) {
@@ -64,9 +65,9 @@ func (s *stub) Subscriptions(ctx context.Context, _ string) ([]billing.Subscript
 	return subs(ctx)
 }
 
-func (*stub) Cancel(context.Context, billing.Subscription, bool) error { return nil }
-func (*stub) Resume(context.Context, billing.Subscription) error       { return nil }
-func (*stub) Swap(context.Context, billing.Subscription, string) error { return nil }
+func (s *stub) Cancel(context.Context, billing.Subscription, bool) error { s.cancel(); return nil }
+func (*stub) Resume(context.Context, billing.Subscription) error         { return nil }
+func (*stub) Swap(context.Context, billing.Subscription, string) error   { return nil }
 func (*stub) Invoices(context.Context, string) ([]billing.Invoice, error) {
 	return nil, billing.ErrUnavailable
 }
@@ -273,6 +274,51 @@ func TestSync(t *testing.T) {
 	c.HTTP("GET /reports", as(ana)).Status(402)
 	c.run(func(ctx context.Context) error { return billing.For(ana).Sync(ctx) })
 	c.HTTP("GET /reports", as(ana)).OK()
+}
+
+// The webhook of a payment can be late or lost: the provider knows of it already.
+func TestCheckoutAsksTheProvider(t *testing.T) {
+	c, p, _ := startStub(t, nil)
+	c.HTTP("POST /subscribe", as(ana)).OK()
+	p.answer(func(context.Context) ([]billing.Subscription, error) { return active("price_1"), nil })
+	c.HTTP("GET /reports", as(ana)).Status(402)
+	c.HTTP("POST /subscribe", as(ana)).Status(409).Code("already_subscribed")
+	c.HTTP("GET /reports", as(ana)).OK()
+
+	p.answer(func(context.Context) ([]billing.Subscription, error) { return nil, billing.ErrUnavailable })
+	c.HTTP("POST /subscribe", as(ana)).Status(503).Code("billing_unavailable")
+	c.run(func(ctx context.Context) error {
+		_, err := billing.For(ana).NewSubscription("pro").AllowMultiple().Checkout(ctx)
+		return err
+	})
+}
+
+// A change that the provider made is a success, also when the read after it fails, and the next
+// call corrects the app's copy.
+func TestChangeWithoutTheReadAfterIt(t *testing.T) {
+	c, p, _ := startStub(t, nil)
+	c.HTTP("GET /customer", as(ana)).OK()
+	canceled := active("price_1")
+	canceled[0].EndsAt = new(time.Now().Add(24 * time.Hour))
+	p.answer(func(context.Context) ([]billing.Subscription, error) { return active("price_1"), nil })
+	p.cancel = func() {
+		p.answer(func(context.Context) ([]billing.Subscription, error) { return nil, billing.ErrUnavailable })
+	}
+	c.run(func(ctx context.Context) error { return billing.For(ana).Cancel(ctx) })
+	if s := c.subscription(ana); s == nil || s.Canceled() {
+		t.Fatalf("the read before the change stored %+v", s)
+	}
+
+	p.answer(func(context.Context) ([]billing.Subscription, error) { return canceled, nil })
+	c.run(func(ctx context.Context) error {
+		if err := billing.For(ana).Cancel(ctx); !errors.Is(err, billing.ErrNoSubscription) {
+			t.Errorf("Cancel again = %v, want ErrNoSubscription", err)
+		}
+		return nil
+	})
+	if s := c.subscription(ana); !s.OnGracePeriod() {
+		t.Errorf("after Cancel again the app has %+v", s)
+	}
 }
 
 func TestOneCustomer(t *testing.T) {

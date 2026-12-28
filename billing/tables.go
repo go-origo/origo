@@ -113,6 +113,26 @@ func (st *state) stored(ctx context.Context, column, id string) ([]Subscription,
 	return subs, nil
 }
 
+// appCopy is what the app has of a customer, for the fake.
+type appCopy struct {
+	SyncCount int64          // the version of the last read that began
+	Synced    int64          // the version of subs
+	Subs      []Subscription `db:"-"`
+}
+
+// copyOf returns the copy of a customer of the provider, empty for one the app does not know.
+func (st *state) copyOf(ctx context.Context, providerID string) (a appCopy, err error) {
+	err = db.Table("billing_customers").Select("sync_count", "synced").
+		Where(db.Eq("provider", st.cfg.Driver), db.Eq("provider_id", providerID)).First(ctx, &a)
+	if errors.Is(err, db.ErrNotFound) {
+		return a, nil
+	}
+	if err == nil {
+		a.Subs, err = st.stored(ctx, "provider_id", providerID)
+	}
+	return a, err
+}
+
 func utc(t *time.Time) *time.Time {
 	if t == nil {
 		return nil
@@ -181,13 +201,13 @@ func (st *state) store(ctx context.Context, c *customer, version int64, subs []S
 	return nil
 }
 
-// sync copies the subscriptions of c from the provider.
-func (st *state) sync(ctx context.Context, c *customer) error {
+// sync copies the subscriptions of c from the provider and returns them.
+func (st *state) sync(ctx context.Context, c *customer) ([]Subscription, error) {
 	version, subs, err := st.fetch(ctx, c)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return db.Transaction(ctx, func(ctx context.Context) error { return st.store(ctx, c, version, subs) })
+	return subs, db.Transaction(ctx, func(ctx context.Context) error { return st.store(ctx, c, version, subs) })
 }
 
 // record stores the ID of an event and reports whether it is new.

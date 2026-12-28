@@ -3,6 +3,7 @@ package billing
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/url"
 	"slices"
 
@@ -26,13 +27,19 @@ func (a Account) state(ctx context.Context) (*state, error) {
 	return st, err
 }
 
-// ensure returns the customer, which it creates at the provider the first time.
-func (a Account) ensure(ctx context.Context) (*state, *customer, error) {
+// find returns the customer, or nil for one the app has not created at the provider.
+func (a Account) find(ctx context.Context) (*state, *customer, error) {
 	st, err := a.state(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	c, err := st.findCustomer(ctx, "customer_id", a.customer.ID)
+	return st, c, err
+}
+
+// ensure returns the customer, which it creates at the provider the first time.
+func (a Account) ensure(ctx context.Context) (*state, *customer, error) {
+	st, c, err := a.find(ctx)
 	if c != nil || err != nil {
 		return st, c, err
 	}
@@ -85,19 +92,26 @@ func (b SubscriptionBuilder) AllowMultiple() SubscriptionBuilder { b.multiple = 
 func (b SubscriptionBuilder) ReturnTo(page string) SubscriptionBuilder { b.returnTo = page; return b }
 
 // Checkout opens the page where the customer subscribes. It returns ErrAlreadySubscribed when
-// there is a subscription that has not ended, paid or not, unless AllowMultiple. Two checkouts
-// open at the same time can both be paid.
+// there is a subscription that has not ended, paid or not, unless AllowMultiple. It asks the
+// provider, since the webhook of a payment can be late. Two checkouts open at the same time
+// can both be paid.
 func (b SubscriptionBuilder) Checkout(ctx context.Context) (Checkout, error) {
 	if b.trial < 0 {
 		return Checkout{}, errors.New("billing: TrialDays must not be negative")
 	}
 	if !b.multiple {
-		subs, err := b.account.Subscriptions(ctx)
+		st, c, err := b.account.find(ctx)
 		if err != nil {
 			return Checkout{}, err
 		}
-		if slices.ContainsFunc(subs, Subscription.open) {
-			return Checkout{}, ErrAlreadySubscribed
+		if c != nil {
+			subs, err := st.sync(ctx, c)
+			if err != nil {
+				return Checkout{}, err
+			}
+			if slices.ContainsFunc(st.named(ctx, subs), Subscription.open) {
+				return Checkout{}, ErrAlreadySubscribed
+			}
 		}
 	}
 	return b.account.checkout(ctx, b.price, b.returnTo, CheckoutRequest{
@@ -258,20 +272,16 @@ func (a Account) Resume(ctx context.Context, prices ...string) error {
 }
 
 // change runs do on the subscription for which can is true. It decides on what the provider
-// says now, since the app's copy can be late, and copies the result.
+// says now, since the app's copy can be late, and keeps the copy up to date.
 func (a Account) change(ctx context.Context, prices []string, can func(Subscription) bool, do func(*state, Subscription) error) error {
-	st, err := a.state(ctx)
-	if err != nil {
-		return err
-	}
-	c, err := st.findCustomer(ctx, "customer_id", a.customer.ID)
+	st, c, err := a.find(ctx)
 	if err != nil {
 		return err
 	}
 	if c == nil {
 		return ErrNoSubscription
 	}
-	subs, err := st.current(ctx, c)
+	subs, err := st.sync(ctx, c)
 	if err != nil {
 		return err
 	}
@@ -291,16 +301,16 @@ func (a Account) change(ctx context.Context, prices []string, can func(Subscript
 	if err := do(st, subs[found]); err != nil {
 		return err
 	}
-	return st.sync(ctx, c)
+	if _, err := st.sync(ctx, c); err != nil {
+		// The change is made: an error would say it is not. The webhook brings the copy.
+		slog.WarnContext(ctx, "billing: a subscription was changed, but not copied from the provider yet", "error", err)
+	}
+	return nil
 }
 
 // Invoices returns the customer's invoices from the provider, newest first.
 func (a Account) Invoices(ctx context.Context) ([]Invoice, error) {
-	st, err := a.state(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c, err := st.findCustomer(ctx, "customer_id", a.customer.ID)
+	st, c, err := a.find(ctx)
 	if err != nil || c == nil {
 		return []Invoice{}, err
 	}
@@ -310,11 +320,7 @@ func (a Account) Invoices(ctx context.Context) ([]Invoice, error) {
 // InvoiceURL returns the provider's page of an invoice, or ErrInvoiceNotFound for one the
 // customer does not have.
 func (a Account) InvoiceURL(ctx context.Context, id string) (string, error) {
-	st, err := a.state(ctx)
-	if err != nil {
-		return "", err
-	}
-	c, err := st.findCustomer(ctx, "customer_id", a.customer.ID)
+	st, c, err := a.find(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -327,13 +333,10 @@ func (a Account) InvoiceURL(ctx context.Context, id string) (string, error) {
 // Sync copies the customer's subscriptions from the provider now. The page after the checkout
 // can call it, when the browser may arrive before the webhook.
 func (a Account) Sync(ctx context.Context) error {
-	st, err := a.state(ctx)
-	if err != nil {
-		return err
-	}
-	c, err := st.findCustomer(ctx, "customer_id", a.customer.ID)
+	st, c, err := a.find(ctx)
 	if err != nil || c == nil {
 		return err
 	}
-	return st.sync(ctx, c)
+	_, err = st.sync(ctx, c)
+	return err
 }

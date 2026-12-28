@@ -7,6 +7,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -45,7 +46,7 @@ type fake struct {
 	// Set while the app is built.
 	now     func() time.Time
 	deliver func(http.Header, []byte) error
-	restore func(ctx context.Context, customerID string) ([]Subscription, error)
+	restore func(ctx context.Context, customerID string) (appCopy, error)
 
 	mu        sync.Mutex
 	customers map[string]*fakeCustomer
@@ -58,6 +59,8 @@ type fakeCustomer struct {
 	invoices  []Invoice
 	checkout  string // the last one opened
 	returnURL string // of the portal
+	// seen is the version of the app's copy that subs know of.
+	seen int64
 }
 
 type fakeSubscription struct {
@@ -65,11 +68,19 @@ type fakeSubscription struct {
 	renews time.Time
 }
 
+// fakeCheckout is also in the URL of its page, as JSON, so that the process with the pages knows
+// the checkouts that a command on the CLI or an earlier run of the app opened. It is not
+// signed: whoever sees the page may pay.
 type fakeCheckout struct {
 	CheckoutRequest
 	ID     string
-	Status string // empty while open, then paid or declined
+	Status string `json:"-"` // empty while open, then paid or declined
+	// Unsent is the event of Status until the app takes it.
+	Unsent *fakeEvent `json:"-"`
 }
+
+// subscriptionID returns the ID of the subscription that the checkout starts.
+func (k *fakeCheckout) subscriptionID() string { return "sub_" + strings.TrimPrefix(k.ID, "chk_") }
 
 // NewFake returns the fake provider for billingtest.
 func NewFake(channel.Key) Provider { return newFake("") }
@@ -88,9 +99,7 @@ func (f *fake) attach(app *core.App, st *state) {
 	if clock, ok := app.AppValue(channel.ClockKey{}); ok {
 		f.now = clock.(func() time.Time)
 	}
-	f.restore = func(ctx context.Context, customerID string) ([]Subscription, error) {
-		return st.stored(ctx, "provider_id", customerID)
-	}
+	f.restore = st.copyOf
 	f.deliver = func(header http.Header, body []byte) error { return deliver(app, st.webhook, header, body) }
 }
 
@@ -153,28 +162,42 @@ func (f *fake) CreateCustomer(_ context.Context, c Customer) (string, error) {
 	return id, nil
 }
 
-// customer returns the customer with f.mu locked, also when the call fails. One of an earlier
-// run of the app comes back with the subscriptions of the app's tables.
+// customer returns the customer with f.mu locked, also when the call fails. The subscriptions
+// come from the app's tables for a customer of an earlier run of the app, and when a command in
+// another process, which has a fake of its own, changed them later.
 func (f *fake) customer(ctx context.Context, id string) (*fakeCustomer, error) {
-	f.mu.Lock()
-	if c := f.customers[id]; c != nil || f.restore == nil {
-		return c, nil
+	if f.restore == nil {
+		f.mu.Lock()
+		return f.customers[id], nil
 	}
-	f.mu.Unlock()
-	subs, err := f.restore(ctx, id)
+	app, err := f.restore(ctx, id)
 	f.mu.Lock()
-	if c := f.customers[id]; c != nil || err != nil {
+	c := f.customers[id]
+	if err != nil {
 		return c, err
 	}
-	c := &fakeCustomer{id: id}
-	for _, s := range slices.Backward(subs) {
+	known := c != nil
+	if !known {
+		c = &fakeCustomer{id: id}
+		f.customers[id] = c
+	}
+	later := app.Synced > c.seen
+	// Not Synced: a read that f answers now is stored later, with a version up to SyncCount.
+	c.seen = max(c.seen, app.SyncCount)
+	if known && !later {
+		return c, nil
+	}
+	old := c.subs
+	c.subs = nil
+	for _, s := range slices.Backward(app.Subs) {
 		renews := f.now().AddDate(0, 1, 0)
 		if end := cmp.Or(s.EndsAt, s.TrialEndsAt); end != nil && end.After(f.now()) {
 			renews = *end
+		} else if i := slices.IndexFunc(old, func(o *fakeSubscription) bool { return o.ID == s.ID }); i >= 0 {
+			renews = old[i].renews
 		}
 		c.subs = append(c.subs, &fakeSubscription{s, renews})
 	}
-	f.customers[id] = c
 	return c, nil
 }
 
@@ -190,9 +213,40 @@ func (f *fake) Checkout(ctx context.Context, r CheckoutRequest) (Checkout, error
 	if c == nil {
 		return Checkout{}, errFakeCustomer
 	}
-	id := "chk_" + rand.Text()
-	c.checkout, f.checkouts[id] = id, &fakeCheckout{CheckoutRequest: r, ID: id}
-	return Checkout{ID: id, URL: f.url + fakePath + "checkout/" + id}, nil
+	k := &fakeCheckout{CheckoutRequest: r, ID: "chk_" + rand.Text()}
+	page, err := channel.MarshalJSON(k)
+	if err != nil {
+		return Checkout{}, err
+	}
+	c.checkout, f.checkouts[k.ID] = k.ID, k
+	return Checkout{ID: k.ID, URL: f.url + fakePath + "checkout/" + base64.RawURLEncoding.EncodeToString(page)}, nil
+}
+
+var errFakeCheckout = errors.New("billing: the fake provider has no such checkout: open a new one from the app")
+
+// checkoutAt returns the checkout in the URL of its page. It also updates the customer, for
+// Settle.
+func (f *fake) checkoutAt(ctx context.Context, page string) (fakeCheckout, error) {
+	var k fakeCheckout
+	body, err := base64.RawURLEncoding.DecodeString(page)
+	if err != nil || channel.UnmarshalJSON(body, &k) != nil || k.ID == "" {
+		return k, errFakeCheckout
+	}
+	c, err := f.customer(ctx, k.CustomerID)
+	defer f.mu.Unlock()
+	if err != nil {
+		return k, err
+	}
+	if c == nil {
+		return k, errFakeCheckout
+	}
+	if f.checkouts[k.ID] == nil {
+		if slices.ContainsFunc(c.subs, func(s *fakeSubscription) bool { return s.ID == k.subscriptionID() }) {
+			k.Status = "paid"
+		}
+		f.checkouts[k.ID] = &k
+	}
+	return *f.checkouts[k.ID], nil
 }
 
 // Portal implements Provider.
@@ -316,23 +370,43 @@ func (f *fake) bill(c *fakeCustomer, quantity int, paid bool) Invoice {
 	return i
 }
 
-// Settle pays or declines a checkout, the last one the customer opened when id is empty.
+// Settle pays or declines a checkout, the last one the customer opened when id is empty. When
+// the app did not take the event, another call sends the same one again, as a provider does.
 func (f *fake) Settle(customerID, id string, paid bool) error {
+	status := "declined"
+	if paid {
+		status = "paid"
+	}
 	f.mu.Lock()
 	if c := f.customers[customerID]; c != nil && id == "" {
 		id = c.checkout
 	}
 	k := f.checkouts[id]
-	if k == nil || k.Status != "" {
+	if k == nil || k.Status != "" && (k.Status != status || k.Unsent == nil) {
 		f.mu.Unlock()
 		return errors.New("billing: there is no open checkout at the fake provider")
 	}
-	if !paid {
-		k.Status = "declined"
-		f.mu.Unlock()
-		return f.send(fakeEvent{Type: "checkout.declined", Customer: k.CustomerID})
+	if k.Status == "" {
+		e := newEvent("checkout.declined", k.CustomerID)
+		if paid {
+			e = newEvent("checkout.completed", k.CustomerID)
+			e.Checkout = f.complete(k)
+		}
+		k.Status, k.Unsent = status, &e
 	}
-	k.Status = "paid"
+	e := *k.Unsent
+	f.mu.Unlock()
+	if err := f.send(e); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	k.Unsent = nil
+	f.mu.Unlock()
+	return nil
+}
+
+// complete makes what a paid checkout sells. It needs f.mu.
+func (f *fake) complete(k *fakeCheckout) *CompletedCheckout {
 	c := f.customers[k.CustomerID]
 	done := &CompletedCheckout{
 		ID: k.ID, Price: k.Price, Subscription: k.Subscription, Quantity: k.Quantity,
@@ -344,7 +418,7 @@ func (f *fake) Settle(customerID, id string, paid bool) error {
 	if k.Subscription {
 		now := f.now()
 		s := &fakeSubscription{Subscription: Subscription{
-			ID: "sub_" + rand.Text(), Status: StatusActive, Prices: []string{k.Price}, CreatedAt: now,
+			ID: k.subscriptionID(), Status: StatusActive, Prices: []string{k.Price}, CreatedAt: now,
 		}, renews: now.AddDate(0, 1, 0)}
 		if k.TrialDays > 0 {
 			s.renews = now.AddDate(0, 0, k.TrialDays)
@@ -352,8 +426,7 @@ func (f *fake) Settle(customerID, id string, paid bool) error {
 		}
 		c.subs = append(c.subs, s)
 	}
-	f.mu.Unlock()
-	return f.send(fakeEvent{Type: "checkout.completed", Customer: k.CustomerID, Checkout: done})
+	return done
 }
 
 // simulated maps what can happen at the provider to the type of its event.
@@ -406,7 +479,7 @@ func (f *fake) Simulate(customerID, id, action string) error {
 		s.EndsAt = nil
 	}
 	f.mu.Unlock()
-	return f.send(fakeEvent{Type: event, Customer: customerID})
+	return f.send(newEvent(event, customerID))
 }
 
 func (s *fakeSubscription) renew(now time.Time) {
@@ -421,8 +494,11 @@ type fakeEvent struct {
 	Checkout *CompletedCheckout `json:"checkout,omitzero"`
 }
 
+func newEvent(kind, customerID string) fakeEvent {
+	return fakeEvent{ID: "evt_" + rand.Text(), Type: kind, Customer: customerID}
+}
+
 func (f *fake) send(e fakeEvent) error {
-	e.ID = "evt_" + rand.Text()
 	body, err := channel.MarshalJSON(e)
 	if err != nil {
 		return err

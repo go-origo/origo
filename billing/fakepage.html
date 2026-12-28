@@ -21,6 +21,10 @@ li { margin-bottom: 1rem; }
 <p>{{if .Subscription}}Subscription to {{.Price}}{{with .TrialDays}}, {{.}} days of trial{{end}}{{else}}{{.Quantity}} &times; {{.Price}}{{end}}</p>
 {{- if .Status}}
 <p>This checkout is {{.Status}}.</p>
+{{- if .Unsent}}
+<p>The app did not take the webhook. A real provider sends it again later.</p>
+<form method="post" action="{{$.Path}}/{{if eq .Status "paid"}}pay{{else}}decline{{end}}"><button>Send it again</button></form>
+{{- end}}
 {{- else}}
 <form method="post" action="{{$.Path}}/pay"><button>Pay</button></form>
 <form method="post" action="{{$.Path}}/decline"><button>Decline</button></form>

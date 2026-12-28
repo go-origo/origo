@@ -335,32 +335,55 @@ func TestPages(t *testing.T) {
 	}
 }
 
-// The fake outlives a restart of the app, as origo dev makes all the time.
-func TestFakeAfterRestart(t *testing.T) {
+// localApp returns a function that starts the app with the fake as origo dev does, each time as
+// another process: with a fake of its own on the same database.
+func localApp(t *testing.T) (boot func() *origotest.Client) {
+	t.Helper()
 	if database != "sqlite://app.db" {
 		t.Skip("the database does not matter")
 	}
 	file := "sqlite://" + filepath.Join(t.TempDir(), "app.db")
-	boot := func() *origotest.Client {
+	boot = func() *origotest.Client {
 		o := billinge2e.Options()
 		o.Env = origo.NewEnv(map[string]string{"APP_ENV": "local", "DATABASE_URL": file})
 		routes := o.Routes
 		o.Routes = func(a *billinge2e.App) {
 			routes(a)
-			a.HTTP("POST /cancel").Command(func(ctx context.Context, in billinge2e.SubscribeInput) (core.NoOutput, core.NoErrors) {
-				err := billing.For(in.User).Cancel(ctx)
-				return core.NoOutput{}, err
-			})
+			for name, change := range map[string]func(billing.Account, context.Context) error{
+				"cancel":     func(a billing.Account, ctx context.Context) error { return a.Cancel(ctx) },
+				"cancel-now": func(a billing.Account, ctx context.Context) error { return a.CancelNow(ctx) },
+				"sync":       billing.Account.Sync,
+			} {
+				a.HTTP("POST /" + name).Command(func(ctx context.Context, in billinge2e.SubscribeInput) (core.NoOutput, core.NoErrors) {
+					err := change(billing.For(in.User), ctx)
+					return core.NoOutput{}, err
+				})
+			}
 		}
 		return origotest.New(t, o)
 	}
-	c := boot()
-	c.CLI("migrate", "--yes").OK()
+	boot().CLI("migrate", "--yes").OK()
+	return boot
+}
+
+// openCheckout subscribes ana and returns the path of the checkout.
+func openCheckout(c *origotest.Client) string {
 	var out billinge2e.SubscribeOutput
 	c.HTTP("POST /subscribe", as(ana)).OK().Decode(&out)
-	c.HTTP("POST " + regexp.MustCompile(`/billing/fake/.*`).FindString(out.URL) + "/pay").Status(303)
+	return regexp.MustCompile(`/billing/fake/.*`).FindString(out.URL)
+}
+
+// The fake outlives a restart of the app, as origo dev makes all the time.
+func TestFakeAfterRestart(t *testing.T) {
+	boot := localApp(t)
+	page := openCheckout(boot())
+	c := boot()
+	c.HTTP("POST " + page + "/pay").Status(303)
 
 	c = boot()
+	if body := string(c.HTTP("GET " + page).OK().Body); !strings.Contains(body, "This checkout is paid.") {
+		t.Errorf("after a restart the page of a paid checkout is\n%s", body)
+	}
 	c.HTTP("GET /reports", as(ana)).OK()
 	c.HTTP("POST /cancel", as(ana)).OK()
 	c.HTTP("GET /reports", as(ana)).OK()
@@ -370,6 +393,80 @@ func TestFakeAfterRestart(t *testing.T) {
 	c.HTTP("GET /plan", as(ana)).OK().Decode(&plan)
 	if plan.EndsAt == nil || time.Until(*plan.EndsAt).Round(24*time.Hour) != 14*24*time.Hour {
 		t.Errorf("after a restart Cancel ends the trial at %v", plan.EndsAt)
+	}
+}
+
+// A command on the CLI or in a worker has a fake of its own.
+func TestFakeInSeveralProcesses(t *testing.T) {
+	boot := localApp(t)
+	server, worker := boot(), boot()
+	for range 2 {
+		server.HTTP("POST " + openCheckout(worker) + "/pay").Status(303)
+		worker.HTTP("GET /reports", as(ana)).OK()
+		worker.HTTP("POST /subscribe", as(ana)).Status(409)
+		worker.HTTP("POST /cancel-now", as(ana)).OK()
+		server.HTTP("POST /sync", as(ana)).OK()
+		server.HTTP("GET /reports", as(ana)).Status(402)
+	}
+	if body := string(server.HTTP("GET /billing/fake/portal/cus_1").OK().Body); strings.Count(body, "canceled") != 2 {
+		t.Errorf("the portal shows\n%s", body)
+	}
+}
+
+// As a real provider does, the fake sends an event again that the app did not take.
+func TestFakeSendsAgain(t *testing.T) {
+	o, pay := billingtest.Isolate(billinge2e.Options())
+	routes := o.Routes
+	var completed []string
+	o.Routes = func(a *billinge2e.App) {
+		routes(a)
+		a.On(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
+			completed = append(completed, in.ID)
+			return core.NoOutput{}, nil
+		})
+	}
+	c := start(t, o, nil)
+	rename := func(from, to string) {
+		c.run(func(ctx context.Context) error {
+			_, err := db.Exec(ctx, "ALTER TABLE "+from+" RENAME TO "+to)
+			return err
+		})
+	}
+	page := openCheckout(c.Client)
+	rename("billing_events", "missing")
+	body := string(c.HTTP("POST " + page + "/pay").Status(500).Body)
+	if !strings.Contains(body, "answered 500") || !strings.Contains(body, page+`/pay"><button>Send it again`) {
+		t.Errorf("after a failed webhook the page is\n%s", body)
+	}
+	c.HTTP("POST " + page + "/decline").Status(500)
+	c.HTTP("GET /reports", as(ana)).Status(402)
+	rename("missing", "billing_events")
+	c.HTTP("POST " + page + "/pay").Status(303)
+	c.HTTP("GET /reports", as(ana)).OK()
+	if len(completed) != 1 || c.count("billing_subscriptions") != 1 {
+		t.Errorf("completed %q with %d subscriptions, want one", completed, c.count("billing_subscriptions"))
+	}
+	if body := string(c.HTTP("GET " + page).OK().Body); strings.Contains(body, "Send it again") {
+		t.Errorf("after the webhook the page is\n%s", body)
+	}
+
+	c.HTTP("POST /orders", as(ana), origotest.JSON(map[string]any{"order_id": "42", "quantity": 1})).OK()
+	pay.Pay(t, ana)
+	if len(completed) != 2 {
+		t.Errorf("completed %q, want two", completed)
+	}
+}
+
+// A list of prices is checked with the fake too, so that a typo does not wait for production.
+func TestFakeKnowsTheListedPrices(t *testing.T) {
+	c, _ := startFake(t, map[string]string{"BILLING_PRICES": "pro=price_1"})
+	c.HTTP("POST /subscribe", as(ana)).OK()
+	c.HTTP("POST /orders", as(ana), origotest.JSON(map[string]any{"order_id": "42", "quantity": 1})).Status(500)
+
+	o, _ := billingtest.Isolate(billinge2e.Options())
+	o.Env = origo.NewEnv(map[string]string{"DATABASE_URL": "sqlite://:memory:", "BILLING_PRICES": "team=price_2"})
+	if _, err := origo.New(o); err == nil || !strings.Contains(err.Error(), `BILLING_PRICES has no price named "pro"`) {
+		t.Errorf("New with WithSubscription(\"pro\") = %v", err)
 	}
 }
 
