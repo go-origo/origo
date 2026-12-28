@@ -36,7 +36,9 @@
 //	LOG_LEVEL=info,github.com/acme/shop/billing=debug,acme/mailer=error
 //
 // A JSON line has the keys time (in UTC), level (in lower case) and message, and
-// each attribute at the top level next to them.
+// each attribute at the top level next to them. In both formats, an attribute of
+// the line named time, level, msg or message is written as attr.time, attr.level,
+// attr.msg or attr.message, so that it can't hide what the line says.
 //
 // # Channels
 //
@@ -51,8 +53,9 @@
 //
 // Each HTTP request has an ID, which its lines carry as request_id and the
 // response as X-Request-Id. A request that arrives with that header keeps its
-// ID when it is at most 128 printable ASCII characters without spaces. A line
-// follows each request, with the method, path (never the query), status,
+// ID when it is at most 128 printable ASCII characters without spaces.
+//
+// A line follows each request, with the method, path (never the query), status,
 // duration_ms and bytes. It has the level info when APP_ENV is local and debug
 // elsewhere, where a proxy usually logs requests; LOG_LEVEL=info,web/middleware=debug
 // turns it on.
@@ -387,9 +390,9 @@ func (st *state) open(cfg Config, ch Channel, level slog.Level) (slog.Handler, e
 		return h, nil
 	}
 	if cfg.format(ch) == JSON {
-		return slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: jsonAttr}), nil
+		return ownKeys{slog.NewJSONHandler(w, &slog.HandlerOptions{Level: level, ReplaceAttr: jsonAttr})}, nil
 	}
-	return slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}), nil
+	return ownKeys{slog.NewTextHandler(w, &slog.HandlerOptions{Level: level})}, nil
 }
 
 // stdout is where the channel of that name writes. With arguments, Run executes

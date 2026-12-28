@@ -212,6 +212,67 @@ func callerPackage(pc uintptr) string {
 	return name
 }
 
+// ownKeys writes a top-level attribute of a logger or line under another name
+// when it has one of lineKeys. What With added never has one.
+type ownKeys struct{ slog.Handler }
+
+func (h ownKeys) Handle(ctx context.Context, record slog.Record) error {
+	found := false
+	record.Attrs(func(a slog.Attr) bool {
+		found = needsRename(a)
+		return !found
+	})
+	if found {
+		out := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+		record.Attrs(func(a slog.Attr) bool {
+			out.AddAttrs(rename(a))
+			return true
+		})
+		record = out
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h ownKeys) WithAttrs(attrs []slog.Attr) slog.Handler {
+	if slices.ContainsFunc(attrs, needsRename) {
+		attrs = renameAll(attrs)
+	}
+	return ownKeys{h.Handler.WithAttrs(attrs)}
+}
+
+// WithGroup returns the wrapped handler's: in a group, no key is one of the line.
+func (h ownKeys) WithGroup(name string) slog.Handler {
+	if name == "" {
+		return h
+	}
+	return h.Handler.WithGroup(name)
+}
+
+// needsRename also reports each attribute without a key: the members of such a
+// group are at the top level.
+func needsRename(a slog.Attr) bool { return a.Key == "" || slices.Contains(lineKeys, a.Key) }
+
+func rename(a slog.Attr) slog.Attr {
+	if a.Key != "" {
+		if needsRename(a) {
+			a.Key = "attr." + a.Key
+		}
+		return a
+	}
+	if a.Value = a.Value.Resolve(); a.Value.Kind() == slog.KindGroup {
+		a.Value = slog.GroupValue(renameAll(a.Value.Group())...)
+	}
+	return a
+}
+
+func renameAll(attrs []slog.Attr) []slog.Attr {
+	out := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		out[i] = rename(a)
+	}
+	return out
+}
+
 func jsonAttr(groups []string, a slog.Attr) slog.Attr {
 	if len(groups) > 0 {
 		return a

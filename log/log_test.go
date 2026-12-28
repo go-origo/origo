@@ -155,6 +155,48 @@ func TestContextNeverRepeatsALineKey(t *testing.T) {
 	}
 }
 
+// An attribute of the line or its logger can't hide the message, level or time
+// either. It is written under another name.
+func TestLineNeverRepeatsItsOwnKeys(t *testing.T) {
+	reserved := []any{"time", "noon", "level", "gold", "msg", "m1", "message", "m2"}
+	renamed := map[string]any{"attr.time": "noon", "attr.level": "gold", "attr.msg": "m1", "attr.message": "m2"}
+	for name, tc := range map[string]struct {
+		log  func(*slog.Logger)
+		want map[string]any
+	}{
+		"line":         {func(l *slog.Logger) { l.Info("placed", append(reserved, "order", 42)...) }, renamed},
+		"logger":       {func(l *slog.Logger) { l.With(reserved...).Info("placed", "order", 42) }, renamed},
+		"inline group": {func(l *slog.Logger) { l.Info("placed", slog.Group("", reserved...), "order", 42) }, renamed},
+		"inline value": {func(l *slog.Logger) { l.Info("placed", slog.Any("", inlined(reserved)), "order", 42) }, renamed},
+		"named group":  {func(l *slog.Logger) { l.Info("placed", slog.Group("message", "id", 1.0), "order", 42) }, map[string]any{"attr.message": map[string]any{"id": 1.0}}},
+		"in a group":   {func(l *slog.Logger) { l.With("order", 42).WithGroup("g").Info("placed", "message", "m2") }, map[string]any{"g": map[string]any{"message": "m2"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := dailyConfig(t, JSON)
+			tc.log(open(t, cfg))
+			got := parseJSON(t, lines(t, cfg.Path)[0]) // fails on a repeated name
+			if got["time"] == "noon" || got["level"] != "info" || got["message"] != "placed" || got["order"] != 42.0 {
+				t.Errorf("line = %v", got)
+			}
+			for _, key := range []string{"time", "level", "message", "order"} {
+				delete(got, key)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("attributes = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	cfg := dailyConfig(t, Text)
+	open(t, cfg).Info("placed", reserved...)
+	if got, want := lines(t, cfg.Path)[0], "level=INFO msg=placed attr.time=noon attr.level=gold attr.msg=m1 attr.message=m2\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("line = %q, want %q", got, want)
+	}
+}
+
+type inlined []any
+
+func (v inlined) LogValue() slog.Value { return slog.Group("", v...).Value }
+
 // The attributes of ctx stay at the top level and never repeat a key.
 func TestContextAttributes(t *testing.T) {
 	ctx := With(channel.WithRequestID(t.Context(), "req-1"), "tenant", 7)
