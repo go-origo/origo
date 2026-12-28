@@ -263,10 +263,11 @@ func TestVerifyRefuses(t *testing.T) {
 		change  func(*device.Device)
 		message string
 	}{
-		"another origin":       {func(d *device.Device) { d.Origin = "http://localhost:9999" }, notVerified},
-		"a user it can't tell": {func(d *device.Device) { d.Unverified = true }, notVerified},
-		"no user handle":       {func(d *device.Device) { d.NoUserHandle = true }, ""},
-		"a page inside a page": {func(d *device.Device) { d.TopOrigin = "https://example.org" }, ""},
+		"another origin":         {func(d *device.Device) { d.Origin = "http://localhost:9999" }, notVerified},
+		"a user it can't tell":   {func(d *device.Device) { d.Unverified = true }, notVerified},
+		"no user handle":         {func(d *device.Device) { d.NoUserHandle = true }, ""},
+		"a page inside a page":   {func(d *device.Device) { d.TopOrigin = "https://evil.example" }, notVerified},
+		"inside an unnamed page": {func(d *device.Device) { d.TopOrigin = device.Unnamed }, notVerified},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := &device.Device{Origin: origin}
@@ -303,6 +304,24 @@ func TestVerifyRefuses(t *testing.T) {
 		}
 		b.HTTP(loginRoute, origotest.JSON(map[string]any{})).Status(400)
 	})
+}
+
+func TestEmbedding(t *testing.T) {
+	e := start(t, setup{configure: func(cfg *origo.Config) {
+		origo.Section[passkeys.Config](cfg).AllowedTopOrigins = []string{"https://partner.example"}
+	}})
+	d := &device.Device{Origin: origin, TopOrigin: "https://partner.example"}
+	e.register(&e.ana, d)
+	_, r := e.login(d)
+	r.OK()
+	for _, top := range []string{"https://evil.example", "https://sub.partner.example", "http://partner.example", origin, device.Unnamed} {
+		d.TopOrigin = top
+		_, r := e.login(d)
+		refused(t, r, notVerified)
+	}
+	d.TopOrigin = ""
+	_, r = e.login(d)
+	r.OK()
 }
 
 // TestSelfAttestation uses a device whose answer the browser leaves as it is, although the
@@ -356,6 +375,7 @@ func TestRegisterRefuses(t *testing.T) {
 	b := sessiontest.NewBrowser(e.Client)
 	for name, d := range map[string]*device.Device{
 		"another origin":       {Origin: "https://example.org"},
+		"a page inside a page": {Origin: origin, TopOrigin: "https://evil.example"},
 		"a user it can't tell": {Origin: origin, Unverified: true},
 	} {
 		o := get(t, b, "GET /user/passkeys/options", ana)

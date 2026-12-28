@@ -99,6 +99,10 @@
 // share them between app.example.com and other subdomains, and list the origin of each in
 // PASSKEYS_ALLOWED_ORIGINS.
 //
+// A page in a frame of another origin can't use the passkeys, or that origin could trick the
+// user into a login there. To allow it, list the page around in PASSKEYS_ALLOWED_TOP_ORIGINS;
+// its frame needs the permission publickey-credentials-get too.
+//
 // Devices know a user by an ID made with HASH_KEY, or with PASSKEYS_USER_HANDLE_SECRET. The
 // app does not start without either.
 //
@@ -116,6 +120,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -140,13 +145,19 @@ type Config struct {
 	// https://app.example.com: by default only APP_FRONTEND_URL (PASSKEYS_ALLOWED_ORIGINS,
 	// comma-separated).
 	AllowedOrigins []string
+	// AllowedTopOrigins are the pages of other origins that may embed those of AllowedOrigins
+	// and use the passkeys there: by default none (PASSKEYS_ALLOWED_TOP_ORIGINS,
+	// comma-separated). A browser that does not say which page is around is refused.
+	AllowedTopOrigins []string
 	// UserHandleSecret derives the IDs that devices know the users by
 	// (PASSKEYS_USER_HANDLE_SECRET): HASH_KEY by default. Set it before changing HASH_KEY,
 	// or a device keeps an old passkey next to the new one of the same user. The passkeys
 	// work either way.
 	UserHandleSecret string
 	// Timeout is how long the browser waits for the user: 60 seconds by default
-	// (PASSKEYS_TIMEOUT).
+	// (PASSKEYS_TIMEOUT). The app does not enforce it: the challenge works once and lasts as
+	// long as the session, since the autofill of a login page asks for the options when the
+	// page opens and may use them much later.
 	Timeout time.Duration
 	// Throttle limits the calls of each user, or core.ClientNetwork for a guest, to the
 	// functions of both steps together: six per minute by default, and unlimited for
@@ -161,6 +172,9 @@ var module = origo.Register(origo.Module[Config, Config]{
 		c.RelyingPartyID = env.String("RELYING_PARTY_ID", c.RelyingPartyID)
 		if origins := env.List("ALLOWED_ORIGINS"); origins != nil {
 			c.AllowedOrigins = origins
+		}
+		if origins := env.List("ALLOWED_TOP_ORIGINS"); origins != nil {
+			c.AllowedTopOrigins = origins
 		}
 		c.UserHandleSecret = env.String("USER_HANDLE_SECRET", c.UserHandleSecret)
 		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
@@ -229,16 +243,21 @@ func validate(c Config) error {
 	if protocol.ValidateRPID(c.RelyingPartyID) != nil {
 		errs = append(errs, errors.New("PASSKEYS_RELYING_PARTY_ID, or the host of APP_FRONTEND_URL, must be a domain such as example.com, or localhost: browsers refuse an IP address"))
 	}
-	for _, origin := range c.AllowedOrigins {
-		if u, err := url.Parse(origin); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
-			errs = append(errs, errors.New("PASSKEYS_ALLOWED_ORIGINS must list origins such as https://app.example.com"))
-			break
-		}
+	if slices.ContainsFunc(c.AllowedOrigins, notOrigin) {
+		errs = append(errs, errors.New("PASSKEYS_ALLOWED_ORIGINS must list origins such as https://app.example.com"))
+	}
+	if slices.ContainsFunc(c.AllowedTopOrigins, notOrigin) {
+		errs = append(errs, errors.New("PASSKEYS_ALLOWED_TOP_ORIGINS must list origins such as https://partner.example.com"))
 	}
 	if c.Timeout < time.Millisecond {
 		errs = append(errs, errors.New("PASSKEYS_TIMEOUT must be positive"))
 	}
 	return errors.Join(errs...)
+}
+
+func notOrigin(s string) bool {
+	u, err := url.Parse(s)
+	return err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == ""
 }
 
 // throttle counts a call. The limit is that of the routes of laravel/passkeys.

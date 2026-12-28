@@ -66,6 +66,7 @@ func TestConfiguration(t *testing.T) {
 		{name: "an IP address", env: map[string]string{"APP_FRONTEND_URL": "http://192.0.2.77"}, want: "PASSKEYS_RELYING_PARTY_ID"},
 		{name: "a URL as the domain", env: map[string]string{"PASSKEYS_RELYING_PARTY_ID": "https://s3cret.example.com"}, want: "PASSKEYS_RELYING_PARTY_ID"},
 		{name: "an origin without a scheme", env: map[string]string{"PASSKEYS_ALLOWED_ORIGINS": "s3cret.example.com"}, want: "PASSKEYS_ALLOWED_ORIGINS"},
+		{name: "a page around without a scheme", env: map[string]string{"PASSKEYS_ALLOWED_TOP_ORIGINS": "https://a.example,s3cret.example.com"}, want: "PASSKEYS_ALLOWED_TOP_ORIGINS"},
 		{name: "no time", env: map[string]string{"PASSKEYS_TIMEOUT": "0s"}, want: "PASSKEYS_TIMEOUT"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

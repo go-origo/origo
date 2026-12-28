@@ -122,13 +122,12 @@ func Register[U auth.Authenticatable](ctx context.Context, user *U, name string,
 	if stored.UserHandle != handle {
 		return Passkey{}, invalid(registrationExpired) // another user logged in meanwhile
 	}
-	client := &created.Response.CollectedClientData
-	allowEmbedding(client)
-	_, err = created.Verify(stored.Challenge, c.RelyingPartyID, c.AllowedOrigins, nil, nil, protocol.TopOriginExplicitVerificationMode,
-		true, true, true, nil, algorithms, protocol.AttestationPolicy{}, protocol.SignaturePolicy{})
+	client := created.Response.CollectedClientData
+	_, err = created.Verify(stored.Challenge, c.RelyingPartyID, c.AllowedOrigins, nil, c.AllowedTopOrigins, protocol.TopOriginExplicitVerificationMode,
+		namesTop(client), true, true, nil, algorithms, protocol.AttestationPolicy{}, protocol.SignaturePolicy{})
 	data := created.Response.AttestationObject.AuthData
 	if err = consistent(err, data.Flags); err != nil {
-		return Passkey{}, refused(ctx, err, client.Origin, notRegistered)
+		return Passkey{}, refused(ctx, err, client, notRegistered)
 	}
 	passkey, err := insert(ctx, (*user).AuthIdentifier(), name, created.RawID, record{
 		PublicKey: data.AttData.CredentialPublicKey, SignCount: data.Counter, UserHandle: handle, AAGUID: data.AttData.AAGUID,
@@ -244,10 +243,9 @@ func (c Config) check(ctx context.Context, assertion *protocol.ParsedCredentialA
 	if handle := assertion.Response.UserHandle; len(handle) > 0 && subtle.ConstantTimeCompare(handle, []byte(stored.UserHandle)) != 1 {
 		return invalid(unusable)
 	}
-	client := &assertion.Response.CollectedClientData
-	allowEmbedding(client)
-	err := assertion.Verify(challenge, c.RelyingPartyID, "", c.AllowedOrigins, nil, nil, protocol.TopOriginExplicitVerificationMode,
-		true, true, true, stored.PublicKey, protocol.SignaturePolicy{})
+	client := assertion.Response.CollectedClientData
+	err := assertion.Verify(challenge, c.RelyingPartyID, "", c.AllowedOrigins, nil, c.AllowedTopOrigins, protocol.TopOriginExplicitVerificationMode,
+		namesTop(client), true, true, stored.PublicKey, protocol.SignaturePolicy{})
 	data := assertion.Response.AuthenticatorData
 	err = consistent(err, data.Flags)
 	// Passkeys that sync between devices always count 0.
@@ -255,7 +253,7 @@ func (c Config) check(ctx context.Context, assertion *protocol.ParsedCredentialA
 		err = errors.New("the sign count did not grow: the passkey may be a copy")
 	}
 	if err != nil {
-		return refused(ctx, err, client.Origin, notVerified)
+		return refused(ctx, err, client, notVerified)
 	}
 	stored.SignCount = data.Counter
 	return nil
@@ -272,13 +270,9 @@ func attestable(o protocol.AttestationObject) bool {
 	return o.Format == string(protocol.AttestationFormatNone)
 }
 
-// allowEmbedding accepts an allowed origin also inside a page of another one, as
-// laravel/passkeys does. Browsers ask that page to allow it.
-func allowEmbedding(client *protocol.CollectedClientData) {
-	if client.CrossOrigin {
-		client.TopOrigin = ""
-	}
-}
+// namesTop reports whether the browser says which page is around that of client, so that
+// Verify can compare it with Config.AllowedTopOrigins. Without it a frame is refused.
+func namesTop(client protocol.CollectedClientData) bool { return client.TopOrigin != "" }
 
 // consistent returns err, or an error for flags that contradict each other.
 func consistent(err error, flags protocol.AuthenticatorFlags) error {
@@ -340,8 +334,8 @@ func encode(options any) (Options, error) {
 
 // refused logs why a credential was refused, for the developer, and returns the error for the
 // client. The reason never quotes the challenge.
-func refused(ctx context.Context, reason error, origin, message string) error {
-	slog.InfoContext(ctx, "passkeys: a credential was refused", "reason", reason, "origin", origin)
+func refused(ctx context.Context, reason error, client protocol.CollectedClientData, message string) error {
+	slog.InfoContext(ctx, "passkeys: a credential was refused", "reason", reason, "origin", client.Origin, "top_origin", client.TopOrigin)
 	return invalid(message)
 }
 
