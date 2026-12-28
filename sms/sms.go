@@ -6,6 +6,10 @@
 //
 //	err := sms.To(user.Phone).Send(ctx, "Your code is "+code)
 //
+// Where the caller of a command chooses the number, anybody can run up the bill of the app.
+// Limit such a command with cache.Throttle of origo/cache, once per number, as Normalize
+// returns it, and once per client, with core.ClientNetwork.
+//
 // Queue sends in the background, on a worker of origo/queue that tries again when the
 // provider fails, and needs no wiring:
 //
