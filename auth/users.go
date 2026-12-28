@@ -48,6 +48,9 @@ type EmailVerifier[U Authenticatable] interface {
 type Users[U Authenticatable] interface {
 	Find(ctx context.Context, id string) (*U, error)
 	FindForLogin(ctx context.Context, login string) (*U, error)
+	// FindByEmail finds the user to send a password reset to, also when they log in with
+	// something else, such as a username.
+	FindByEmail(ctx context.Context, email string) (*U, error)
 	// UpdatePassword stores hash if the user still has the password hash of user, and
 	// otherwise changes nothing and reports false: another request changed the password
 	// meanwhile, and must not be undone. Compare and write in one step.
@@ -82,6 +85,12 @@ func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, erro
 		column = "email"
 	}
 	user, err := model.Query[U]().Where(db.Eq(column, login)).First(ctx)
+	return Found(&user, err)
+}
+
+// FindByEmail implements Users on the column email.
+func (ModelUsers[U]) FindByEmail(ctx context.Context, email string) (*U, error) {
+	user, err := model.Query[U]().Where(db.Eq("email", email)).First(ctx)
 	return Found(&user, err)
 }
 

@@ -202,17 +202,16 @@ func TestNewResetTokenReplacesTheOld(t *testing.T) {
 	}
 }
 
-// The answers, and the wait, are the same with and without an account.
+// The answers are the same with and without an account.
 func TestPasswordResetDoesNotTellAccounts(t *testing.T) {
 	clock, options := frozen()
 	r := startReset(t, setup{options: options})
 	var answers [2]string
 	for i, email := range []string{"ana@example.com", "nobody@example.com"} {
-		for range 2 {
+		for range 2 { // the second one inside the wait
 			res := r.forgot(email)
 			answers[i] += http.StatusText(res.StatusCode) + string(res.Body) + "\n"
 		}
-		r.forgot(" "+strings.ToUpper(email)).Status(422).Field("email", "Too many password reset attempts. Please try again in 60 seconds.")
 	}
 	if answers[0] != answers[1] {
 		t.Errorf("the answers tell accounts apart:\n%s\n%s", answers[0], answers[1])
@@ -222,7 +221,40 @@ func TestPasswordResetDoesNotTellAccounts(t *testing.T) {
 	}
 	clock.Travel(time.Minute)
 	r.forgot("ana@example.com").OK()
-	r.forgot("nobody@example.com").OK()
+	if len(r.sent) != 2 || r.tokens() != 1 {
+		t.Errorf("after the wait, sent %q", r.sent)
+	}
+}
+
+// An address that differs only in accents is another one: it takes away neither the wait
+// nor the token of Ana, with an account of its own or without.
+func TestPasswordResetForASimilarAddress(t *testing.T) {
+	r := startReset(t, setup{})
+	r.forgot("áná@example.com").OK()
+	token := r.token()
+	r.db(func(ctx context.Context) error {
+		return model.Update(ctx, &r.bob, db.Values{"email": "áná@example.com"})
+	})
+	r.forgot("áná@example.com").OK()
+	if len(r.sent) != 2 || !strings.HasPrefix(r.sent[1], "Bob ") || r.tokens() != 2 {
+		t.Fatalf("sent %q", r.sent)
+	}
+	r.reset("áná@example.com", token).Status(422).Field("email", invalidToken)
+	r.reset("ana@example.com", token).OK()
+}
+
+// An app whose users log in with something else finds them by email here.
+func TestPasswordResetWithAnotherUsername(t *testing.T) {
+	r := startReset(t, setup{configure: func(_ *origo.Config, c *auth.Config) {
+		c.Username, c.Users = "name", auth.ModelUsers[models.User]{Username: "name"}
+	}})
+	r.forgot("Ana").OK()
+	if len(r.sent) != 0 {
+		t.Fatalf("sent %q", r.sent)
+	}
+	token := r.token()
+	r.reset("ana@example.com", "wrong").Status(422).Field("email", invalidToken)
+	r.reset("ana@example.com", token).OK()
 }
 
 func TestPasswordResetNotDelivered(t *testing.T) {
@@ -275,14 +307,14 @@ func TestConcurrentPasswordResets(t *testing.T) {
 	}
 }
 
-// lateUsers runs then, once, after a user was found for a login.
+// lateUsers runs then, once, after a user was found by email.
 type lateUsers struct {
 	auth.ModelUsers[models.User]
 	then func(context.Context) error
 }
 
-func (u *lateUsers) FindForLogin(ctx context.Context, login string) (*models.User, error) {
-	user, err := u.ModelUsers.FindForLogin(ctx, login)
+func (u *lateUsers) FindByEmail(ctx context.Context, email string) (*models.User, error) {
+	user, err := u.ModelUsers.FindByEmail(ctx, email)
 	if then := u.then; err == nil && then != nil {
 		u.then = nil
 		err = then(ctx)
@@ -491,10 +523,10 @@ func TestPasswordResetEvents(t *testing.T) {
 	}})
 	r.forgot("nobody@example.com").OK()
 	token := r.token()
-	r.forgot("ANA@example.com").Status(422)
+	r.forgot("ana@example.com").OK()
 	r.reset("ana@example.com", "wrong").Status(422)
 	r.reset("ana@example.com", token).OK()
-	if want := []string{"requested Ana", "throttled ANA@example.com 1m0s", "reset Ana"}; !slices.Equal(got, want) {
+	if want := []string{"requested Ana", "throttled ana@example.com 1m0s", "reset Ana"}; !slices.Equal(got, want) {
 		t.Errorf("events = %q, want %q", got, want)
 	}
 }

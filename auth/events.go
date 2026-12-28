@@ -73,8 +73,8 @@ type (
 	PasswordResetRequested[U any] struct {
 		User U `json:"-"`
 	}
-	// PasswordResetThrottled is dispatched when SendPasswordReset refuses a login that
-	// asked too recently.
+	// PasswordResetThrottled is dispatched when SendPasswordReset sends nothing to a user
+	// who got a token too recently. Login is the email address of the request.
 	PasswordResetThrottled struct {
 		Login      string        `json:"login"`
 		IP         string        `json:"ip"`

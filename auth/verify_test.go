@@ -45,6 +45,10 @@ func (m *memoryVerifiableUsers) Find(_ context.Context, id string) (*verifiableU
 	return nil, nil
 }
 
+func (m *memoryVerifiableUsers) FindByEmail(ctx context.Context, email string) (*verifiableUser, error) {
+	return m.Find(ctx, email)
+}
+
 func (m *memoryVerifiableUsers) FindForLogin(ctx context.Context, login string) (*verifiableUser, error) {
 	return m.Find(ctx, login)
 }
@@ -92,6 +96,10 @@ func (m *nonVerifierUsers) Find(_ context.Context, id string) (*verifiableUser, 
 	}
 	return nil, nil
 }
+func (m *nonVerifierUsers) FindByEmail(ctx context.Context, email string) (*verifiableUser, error) {
+	return m.Find(ctx, email)
+}
+
 func (m *nonVerifierUsers) FindForLogin(ctx context.Context, login string) (*verifiableUser, error) {
 	return m.Find(ctx, login)
 }

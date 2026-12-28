@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -21,16 +20,15 @@ const (
 	// resetThrottle is the name of the limit of reset requests in the cache.
 	resetThrottle = "password_reset"
 
-	resetThrottled = "Too many password reset attempts. Please try again in %d seconds."
-	resetInvalid   = "This password reset token is invalid."
+	resetInvalid = "This password reset token is invalid."
 )
 
 // PasswordResetConfig configures SendPasswordReset and ResetPassword.
 type PasswordResetConfig struct {
 	// TTL is how long a token works: 60 minutes by default, and at least a second.
 	TTL time.Duration
-	// Throttle is how long a login waits between two requests for a token: 60 seconds by
-	// default, and at least a second.
+	// Throttle is how long after a token a user gets no other: 60 seconds by default, and
+	// at least a second.
 	Throttle time.Duration
 	// DisableThrottle turns that wait off.
 	DisableThrottle bool
@@ -75,26 +73,30 @@ func (c PasswordResetConfig) withDefaults() PasswordResetConfig {
 	return c
 }
 
-// SendPasswordReset makes a password reset token for the user with this login and gives
-// it to deliver, which sends it, such as in the link of a mail. The token replaces the
-// user's previous one. Only its hash is stored.
+// SendPasswordReset makes a password reset token for the user with this email address and
+// gives it to deliver, which sends it, such as in the link of a mail. The token replaces
+// the user's previous one. Only its hash is stored.
 //
 //	err := auth.SendPasswordReset(ctx, in.Email, func(ctx context.Context, user *models.User, token string) error {
-//		return mail.To(user).Queued(ctx, mails.ResetPassword{Email: user.Email, Token: token})
+//		msg, err := mail.To(user).Queued(ctx, mails.ResetPassword{Email: user.Email, Token: token})
+//		if err != nil {
+//			return err
+//		}
+//		return jobs.SendMail.Dispatch(ctx, msg)
 //	})
 //
 // Send it to the address of user, never to the one of the request: a database may take
-// two spellings for the same login.
+// two spellings for the same address.
 //
-// It returns nil without calling deliver when no account has the login, so answer the
-// same in both cases. Queue the message: a slow deliver, or its error, still tells the
-// accounts apart. When deliver fails, the token is deleted and its error returned, and the
-// user may ask again at once.
+// It returns nil without calling deliver when no account has the address, and when the
+// user got a token less than PasswordResetConfig.Throttle ago, so answer the same in every
+// case. Queue the message: a slow deliver, or its error, still tells the accounts apart.
+// When deliver fails, the token is deleted and its error returned, and the user may ask
+// again at once.
 //
-// A login waits PasswordResetConfig.Throttle between requests, whether it has an account
-// or not; a request that comes too early gets a validation error on Config.Username. It
-// needs no session.
-func SendPasswordReset[U Authenticatable](ctx context.Context, login string, deliver func(ctx context.Context, user *U, token string) error) error {
+// The wait is of the user, so requests for other addresses can't use it up. To limit a
+// client that tries many addresses, put cache.Throttle on the command. It needs no session.
+func SendPasswordReset[U Authenticatable](ctx context.Context, email string, deliver func(ctx context.Context, user *U, token string) error) error {
 	if deliver == nil {
 		return errors.New("auth: SendPasswordReset needs a function that delivers the token, not nil")
 	}
@@ -106,24 +108,26 @@ func SendPasswordReset[U Authenticatable](ctx context.Context, login string, del
 	if err != nil {
 		return err
 	}
-	key := foldLogin(login)
-	if st.cfg.PasswordReset.DisableThrottle {
-		return sendPasswordReset(ctx, st, users, login, key, deliver)
+	user, err := users.FindByEmail(ctx, email)
+	if err != nil || user == nil {
+		return err
 	}
-	// First, so that it says nothing about the account.
-	err = cache.Hit(ctx, resetThrottle, key, cache.Limit{Max: 1, Per: st.cfg.PasswordReset.Throttle})
+	if st.cfg.PasswordReset.DisableThrottle {
+		return sendPasswordReset(ctx, st, user, email, deliver)
+	}
+	id := (*user).AuthIdentifier()
+	err = cache.Hit(ctx, resetThrottle, id, cache.Limit{Max: 1, Per: st.cfg.PasswordReset.Throttle})
 	if e, ok := errors.AsType[cache.TooManyAttempts](err); ok {
-		seconds := max(e.RetryAfter, 1)
-		dispatch(ctx, PasswordResetThrottled{Login: login, IP: clientIP(ctx), RetryAfter: time.Duration(seconds) * time.Second})
-		return st.invalid(fmt.Sprintf(resetThrottled, seconds))
+		dispatch(ctx, PasswordResetThrottled{Login: email, IP: clientIP(ctx), RetryAfter: time.Duration(max(e.RetryAfter, 1)) * time.Second})
+		return nil // an error would say that the account exists
 	}
 	if err != nil {
 		return err
 	}
-	if err := sendPasswordReset(ctx, st, users, login, key, deliver); err != nil {
+	if err := sendPasswordReset(ctx, st, user, email, deliver); err != nil {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
 		defer cancel()
-		if cerr := cache.Clear(clean, resetThrottle, key); cerr != nil {
+		if cerr := cache.Clear(clean, resetThrottle, id); cerr != nil {
 			slog.ErrorContext(ctx, "auth: clear the limit of password resets", "error", cerr)
 		}
 		return err
@@ -131,17 +135,13 @@ func SendPasswordReset[U Authenticatable](ctx context.Context, login string, del
 	return nil
 }
 
-func sendPasswordReset[U Authenticatable](ctx context.Context, st *state, users Users[U], login, key string, deliver func(context.Context, *U, string) error) error {
-	user, err := users.FindForLogin(ctx, login)
-	if err != nil || user == nil {
-		return err
-	}
+func sendPasswordReset[U Authenticatable](ctx context.Context, st *state, user *U, email string, deliver func(context.Context, *U, string) error) error {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw)
 	tokens, now := st.cfg.PasswordReset.Tokens, core.Now(ctx)
 	rec := ResetTokenRecord{
-		Key: key, UserID: (*user).AuthIdentifier(), TokenHash: hashToken(token),
+		UserID: (*user).AuthIdentifier(), Email: email, TokenHash: hashToken(token),
 		CreatedAt: now, ExpiresAt: now.Add(st.cfg.PasswordReset.TTL),
 	}
 	if err := tokens.Put(ctx, rec); err != nil {
@@ -150,7 +150,7 @@ func sendPasswordReset[U Authenticatable](ctx context.Context, st *state, users 
 	if err := deliver(ctx, user, token); err != nil {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
 		defer cancel()
-		if _, derr := tokens.Consume(clean, rec.Key, rec.UserID, rec.TokenHash, rec.CreatedAt.Add(-time.Second)); derr != nil {
+		if _, derr := tokens.Consume(clean, rec.UserID, rec.TokenHash, rec.CreatedAt.Add(-time.Second)); derr != nil {
 			slog.ErrorContext(ctx, "auth: delete a password reset token that was not delivered", "error", derr)
 		}
 		return err
@@ -166,16 +166,17 @@ func clientIP(ctx context.Context) string {
 	return ""
 }
 
-// ResetPassword stores a new password for the user with this login, if token is the one
-// SendPasswordReset made for them, and returns the user. The token works once. For a wrong
-// or expired token, and an unknown login, it returns a validation error on
-// Config.Username: "This password reset token is invalid."
+// ResetPassword stores a new password for the user with this email address, if token is the
+// one SendPasswordReset made for them, and returns the user. The token works once, and no
+// longer once the address it was asked for is not the user's. For a wrong or expired token,
+// and an unknown address, it returns a validation error on "email": "This password reset
+// token is invalid."
 //
 // Every session and remember cookie of the user stops working, and their WebSocket
 // connections close. Nobody is logged in: call Login with the returned user for that. It
 // needs no session. In a database transaction of the caller the sessions end, and
 // PasswordReset is dispatched, once it commits.
-func ResetPassword[U Authenticatable](ctx context.Context, login, token, password string) (*U, error) {
+func ResetPassword[U Authenticatable](ctx context.Context, email, token, password string) (*U, error) {
 	st, err := module.From(ctx)
 	if err != nil {
 		return nil, err
@@ -184,25 +185,36 @@ func ResetPassword[U Authenticatable](ctx context.Context, login, token, passwor
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(login) == "" || token == "" {
-		return nil, st.invalid(resetInvalid)
+	if strings.TrimSpace(email) == "" || token == "" {
+		return nil, invalidField("email", resetInvalid)
 	}
-	tokens, key, tokenHash := st.cfg.PasswordReset.Tokens, foldLogin(login), hashToken(token)
+	user, err := users.FindByEmail(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, invalidField("email", resetInvalid)
+	}
+	id, tokens, tokenHash := (*user).AuthIdentifier(), st.cfg.PasswordReset.Tokens, hashToken(token)
 	// Checked before the password is hashed, which is slow on purpose: a made-up token must
 	// not cost that. Consume decides.
-	rec, err := tokens.Find(ctx, key)
+	rec, err := tokens.Find(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if !rec.opens(tokenHash, core.Now(ctx)) {
-		return nil, st.invalid(resetInvalid)
+		return nil, invalidField("email", resetInvalid)
 	}
-	user, err := users.FindForLogin(ctx, login)
-	if err != nil {
-		return nil, err
-	}
-	if user == nil || (*user).AuthIdentifier() != rec.UserID {
-		return nil, st.invalid(resetInvalid)
+	if rec.Email != email {
+		// Another spelling, or an address the user left: whoever reads the old mailbox must
+		// not reset the password. Only the database knows which spellings are the same.
+		owner, err := users.FindByEmail(ctx, rec.Email)
+		if err != nil {
+			return nil, err
+		}
+		if owner == nil || (*owner).AuthIdentifier() != id {
+			return nil, invalidField("email", resetInvalid)
+		}
 	}
 	hashed, err := hash.Make(ctx, password)
 	if err != nil {
@@ -211,16 +223,15 @@ func ResetPassword[U Authenticatable](ctx context.Context, login, token, passwor
 
 	var fresh *U
 	reset := func(ctx context.Context) error {
-		id := (*user).AuthIdentifier()
-		if ok, err := tokens.Consume(ctx, key, id, tokenHash, core.Now(ctx)); err != nil {
+		if ok, err := tokens.Consume(ctx, id, tokenHash, core.Now(ctx)); err != nil {
 			return err
 		} else if !ok {
-			return st.invalid(resetInvalid)
+			return invalidField("email", resetInvalid)
 		}
 		if ok, err := users.UpdatePassword(ctx, user, hashed); err != nil {
 			return err
 		} else if !ok { // another request changed the password meanwhile
-			return st.invalid(resetInvalid)
+			return invalidField("email", resetInvalid)
 		}
 		if err := users.UpdateRememberToken(ctx, user, newToken()); err != nil {
 			return err
@@ -230,7 +241,7 @@ func ResetPassword[U Authenticatable](ctx context.Context, login, token, passwor
 			return err
 		}
 		if fresh == nil || !stores(ctx, *fresh, hashed, password) {
-			return st.invalid(resetInvalid)
+			return invalidField("email", resetInvalid)
 		}
 		changed := *fresh
 		// After the outermost commit: a rollback must not end the sessions, and a session
