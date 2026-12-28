@@ -470,6 +470,8 @@ func open[U Authenticatable](ctx context.Context, st *state, users Users[U], fro
 	switch {
 	case ch == "ws":
 		g.noSession = session.ErrReadOnly
+	case v.refused(ctx):
+		g.noSession = errCrossOrigin
 	case !session.HasSession(ctx) || g.visit == nil || g.visit.session == nil:
 		g.noSession = session.ErrNoSession
 	}

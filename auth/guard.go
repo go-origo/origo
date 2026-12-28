@@ -59,8 +59,10 @@ var defaultLimit = cache.Limit{Max: 5, Per: time.Minute}
 // password. A login gives the session a new ID. It also stores the password hash again
 // when the hash configuration changed, which ends the user's other sessions and remember
 // cookies as a new password does. Attempt returns an error where there is no session,
-// such as on MCP, or on WebSocket, where it is read-only, and one of core.CategoryInvalid,
-// 400 on HTTP, for a request with an Authorization header in an app with Config.Tokens.
+// such as on MCP, or on WebSocket, where it is read-only. For a request with an
+// Authorization header in an app with Config.Tokens it is one of core.CategoryInvalid, 400
+// on HTTP, and for one from another origin, which session.Config.CrossOrigin does not
+// trust, one of core.CategoryForbidden, 403.
 func Attempt(ctx context.Context, login, password string, remember bool) error {
 	return AttemptThrottled(ctx, login, password, remember, defaultLimit)
 }
@@ -234,6 +236,27 @@ type guard[U Authenticatable] struct {
 // errAuthorization is why an HTTP request has no session although the client could use one.
 var errAuthorization = fmt.Errorf("the request has an Authorization header: %w", session.ErrNoSession)
 
+// errCrossOrigin is why a request that a browser sent from another origin has no session.
+var errCrossOrigin = fmt.Errorf("the request comes from an origin that session.Config.CrossOrigin does not trust: %w", session.ErrNoSession)
+
+// crossOrigin answers it as origo/session does when the request brings the cookie.
+var crossOrigin = core.ChannelError(channel.Key{}, core.CategoryForbidden, "forbidden", "cross-origin request refused")
+
+// RefusedOrigin returns the error for the client when the request of ctx has no session
+// because it comes from another origin, and otherwise nil, for the packages of origo that
+// add logins.
+func RefusedOrigin(_ channel.Key, ctx context.Context) error {
+	if v, _ := ctx.Value(visitKey{}).(*visit); v.refused(ctx) {
+		return crossOrigin
+	}
+	return nil
+}
+
+// refused reports whether origo/session gave an HTTP request no session.
+func (v *visit) refused(ctx context.Context) bool {
+	return v != nil && v.header == nil && v.session == nil && core.Current(ctx).Channel == "http"
+}
+
 // tokenGuard returns the guard of a request with an Authorization header, which
 // authenticate reads.
 func tokenGuard[U Authenticatable](ctx context.Context, users Users[U]) *guard[U] {
@@ -294,6 +317,8 @@ func (g *guard[U]) requireSession(operation string) error {
 		return nil
 	case errors.Is(g.noSession, errAuthorization): // the client's mistake, not the app's
 		return core.ChannelError(channel.Key{}, core.CategoryInvalid, "session_required", "This action uses the session: send the request without an Authorization header.")
+	case errors.Is(g.noSession, errCrossOrigin): // as above: any website can send one
+		return crossOrigin
 	}
 	return needsSession(operation, g.noSession)
 }

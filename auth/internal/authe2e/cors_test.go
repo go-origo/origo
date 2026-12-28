@@ -48,10 +48,12 @@ func TestForeignOriginCannotUseTheSession(t *testing.T) {
 	asked := append(from(evil, "same-site"), origotest.Header("Access-Control-Request-Method", "POST"), origotest.Header("Access-Control-Request-Headers", "content-type"))
 	wantCORS(t, b.send("OPTIONS /api/posts", asked...).Status(204), "*", "")
 	wantCORS(t, b.send("POST /api/posts", append(from(evil, "same-site"), origotest.JSON(map[string]string{"title": "x"}))...).Status(403), "*", "")
-	// Nor can it log its visitor in to an account of its own.
+	// Nor can it log its visitor in to an account of its own. That is no failure of the app,
+	// which any site could fill the error reports with.
 	r := e.HTTP("POST /api/login", append(from(evil, "cross-site"), origotest.JSON(users.LoginInput{Email: "bob@example.com", Password: password}))...)
-	if c := r.Headers.Values("Set-Cookie"); r.StatusCode == http.StatusOK || len(c) > 0 {
-		t.Errorf("login from another origin = %d, cookies %q", r.StatusCode, c)
+	r.Status(http.StatusForbidden).Code("forbidden")
+	if c := r.Headers.Values("Set-Cookie"); len(c) > 0 {
+		t.Errorf("login from another origin: cookies %q", c)
 	}
 }
 
