@@ -218,7 +218,7 @@ func TestNewResetTokenReplacesTheOld(t *testing.T) {
 
 	// Requests for one login at the same time do not fail.
 	var wg sync.WaitGroup
-	for range 6 {
+	for range 20 {
 		wg.Go(func() { r.forgot("ana@example.com").OK() })
 	}
 	wg.Wait()

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -109,20 +110,25 @@ func (s databaseTokens) row(userID string) db.Builder {
 	return db.Table(string(s)).Where(db.Eq("user_id", userID))
 }
 
-// putTries is how many times Put tries again when another Put for the user gets in first.
+// putTries is how many times Put tries again when the row appears or goes away between its
+// two statements. The row of another Put stays, so the next try updates it.
 const putTries = 5
 
 func (s databaseTokens) Put(ctx context.Context, rec ResetTokenRecord) error {
+	values := db.Values{
+		"email": rec.Email, "token": rec.TokenHash,
+		"created_at": rec.CreatedAt.UTC(), "expires_at": rec.ExpiresAt.UTC(),
+	}
 	var err error
 	for range putTries {
 		err = db.Transaction(ctx, func(ctx context.Context) error {
-			if err := s.Delete(ctx, rec.UserID); err != nil {
+			n, err := s.row(rec.UserID).Update(ctx, values)
+			if err != nil || n > 0 {
 				return err
 			}
-			return db.Table(string(s)).Insert(ctx, db.Values{
-				"user_id": rec.UserID, "email": rec.Email, "token": rec.TokenHash,
-				"created_at": rec.CreatedAt.UTC(), "expires_at": rec.ExpiresAt.UTC(),
-			})
+			row := maps.Clone(values)
+			row["user_id"] = rec.UserID
+			return db.Table(string(s)).Insert(ctx, row)
 		})
 		if !errors.Is(err, db.ErrConflict) {
 			break
