@@ -2,6 +2,7 @@ package authe2e_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -160,4 +161,43 @@ func TestPasswordChecksAreThrottled(t *testing.T) {
 	for range 6 {
 		e.HTTP("PUT /password", origotest.JSON(users.UpdatePasswordInput{CurrentPassword: "wrong", Password: password})).Status(401)
 	}
+}
+
+// A command that declares the answers of Attempt has them in the OpenAPI document.
+func TestLoginDocumentsItsErrors(t *testing.T) {
+	e := start(t, setup{})
+	var doc struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Headers map[string]any
+				Content map[string]struct {
+					Schema struct {
+						Properties struct {
+							Code struct{ Enum []string }
+						}
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(e.HTTP("GET /openapi.json").OK().Body, &doc); err != nil {
+		t.Fatal(err)
+	}
+	responses := doc.Paths["/login"]["post"].Responses
+	for status, code := range map[string]string{"422": "invalid_input", "429": "too_many_attempts"} {
+		if !slices.Contains(responses[status].Content["application/problem+json"].Schema.Properties.Code.Enum, code) {
+			t.Errorf("%s = %+v", status, responses[status])
+		}
+	}
+	for path, method := range map[string]string{"/login": "post", "/logout-others": "post", "/password": "put"} {
+		if doc.Paths[path][method].Responses["429"].Headers["Retry-After"] == nil {
+			t.Errorf("%s has no 429 with Retry-After", path)
+		}
+	}
+	b := e.browser()
+	in := users.LoginInput{Email: "ana@example.com", Password: "wrong"}
+	for range 5 {
+		b.post("POST /login", in).Status(422).Code("invalid_input").Field("email", failed)
+	}
+	b.post("POST /login", in).Status(429).Code("too_many_attempts")
 }

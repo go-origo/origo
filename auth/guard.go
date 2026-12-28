@@ -57,7 +57,9 @@ var defaultLimit = cache.Limit{Max: 5, Per: time.Minute}
 // needs HASH_KEY.
 //
 // It allows five attempts per minute for each login and core.ClientNetwork: see
-// AttemptThrottled, which changes the limit.
+// AttemptThrottled, which changes the limit. Behind a reverse proxy, put middleware.RealIP
+// with the proxy's addresses in web.Config.Middleware: without it every client has the
+// network of the proxy, and anyone can keep a login blocked with five attempts per minute.
 //
 // For wrong credentials it returns a validation error on Config.Username: "These
 // credentials do not match our records." An unknown login takes as long as a wrong
@@ -65,6 +67,10 @@ var defaultLimit = cache.Limit{Max: 5, Per: time.Minute}
 // when the hash configuration changed, which ends the user's other sessions and remember
 // cookies as a new password does. Attempt returns an error where there is no session,
 // such as on MCP, or on WebSocket, where it is read-only.
+//
+// A command returns these errors without declaring them, but only declared ones are in the
+// OpenAPI document: declare cache.TooManyAttempts for the 429, and add the 422, whose code
+// is one of origo's own, with OnOpenAPI.
 func Attempt(ctx context.Context, login, password string, remember bool) error {
 	return AttemptThrottled(ctx, login, password, remember, defaultLimit)
 }
