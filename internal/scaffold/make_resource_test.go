@@ -3,6 +3,7 @@ package scaffold
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +131,7 @@ func TestNewResourceBuilds(t *testing.T) {
 		testResourceBuilds(t, os.Getenv("ORIGO_TEST_POSTGRES_DSN"), "http", "cli")
 	})
 	t.Run("sqlite", func(t *testing.T) { testResourceBuilds(t, "sqlite://test.db", "http", "cli", "sqlite") })
+	t.Run("sqlite in memory", func(t *testing.T) { testResourceBuilds(t, "", "http", "cli", "sqlite") })
 }
 
 func testResourceBuilds(t *testing.T, dsn string, with ...string) {
@@ -174,11 +176,11 @@ func testResourceBuilds(t *testing.T, dsn string, with ...string) {
 	goCmd(t, dir, "mod", "tidy")
 	goCmd(t, dir, "vet", "./...")
 	out := goCmd(t, dir, "test", "-count=1", "-v", "-run", "TestPostCommands", "./posts")
-	if dsn != "" && !strings.Contains(out, "--- PASS: TestPostCommands") {
+	if (dsn != "" || slices.Contains(with, "sqlite")) && !strings.Contains(out, "--- PASS: TestPostCommands") {
 		t.Fatalf("the generated test did not run:\n%s", out)
 	}
-	if scheme, _, _ := strings.Cut(dsn, ":"); scheme == "sqlite" && !strings.Contains(p.Next, "DATABASE_URL=sqlite://") {
-		t.Errorf("Next names another database:\n%s", p.Next)
+	if slices.Contains(with, "sqlite") == strings.Contains(p.Next, "DATABASE_URL=postgres://") {
+		t.Errorf("Next names the wrong database:\n%s", p.Next)
 	}
 	diags, err := check.Analyze(t.Context(), dir, "./...")
 	if err != nil || len(diags) > 0 {

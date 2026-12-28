@@ -181,7 +181,17 @@ func TestNewAccountsBuilds(t *testing.T) {
 				}
 			}
 			t.Setenv("DATABASE_URL", "")
-			builds(t, dir)
+			if out := builds(t, dir); !strings.Contains(out, "--- PASS: TestOrderCommands") {
+				t.Errorf("the test of the resource did not run:\n%s", out)
+			}
+			_ = os.Unsetenv("DATABASE_URL") // the file of .env again
+			// .env says APP_ENV=local, where migrate does not ask and migrate:fresh may run.
+			if out := goCmd(t, dir, "run", ".", "migrate"); !strings.Contains(out, "_create_orders_table") {
+				t.Errorf("migrate:\n%s", out)
+			}
+			if out := goCmd(t, dir, "run", ".", "migrate:fresh", "--yes"); !strings.Contains(out, "_create_users_table") || !strings.Contains(out, "_create_orders_table") {
+				t.Errorf("migrate:fresh:\n%s", out)
+			}
 		})
 	}
 }

@@ -3,6 +3,9 @@ package {{.Package}}_test
 import (
 	"context"
 	"errors"
+{{- if .SQLite}}
+	"os"
+{{- end}}
 	"testing"
 {{- if .TestTime}}
 	"time"
@@ -19,9 +22,15 @@ import (
 	"{{.Import}}"
 )
 
+{{- if .SQLite}}
+// Test{{.Model}}Commands runs each command on a database in memory or, in a
+// schema (a file on SQLite) of its own, on that of DATABASE_URL. The migrations
+// fill it.
+{{- else}}
 // Test{{.Model}}Commands runs each command against the database of
-// DATABASE_URL, in a schema (a file on SQLite) of its own that the migrations
-// fill; without DATABASE_URL it is skipped.
+// DATABASE_URL, in a schema of its own that the migrations fill; without
+// DATABASE_URL it is skipped.
+{{- end}}
 func Test{{.Model}}Commands(t *testing.T) {
 	var (
 		create *core.Command[{{.Package}}.CreateInput, {{.Package}}.{{.Model}}]
@@ -38,6 +47,11 @@ func Test{{.Model}}Commands(t *testing.T) {
 		update = a.Command({{.Package}}.Update)
 		del = a.Command({{.Package}}.Delete)
 	}
+{{- if .SQLite}}
+	if os.Getenv("DATABASE_URL") == "" {
+		opts.Env = origo.ReadEnv("").With(map[string]string{"DATABASE_URL": "sqlite://:memory:"})
+	}
+{{- end}}
 	opts, d := dbtest.Isolate(t, opts)
 	a, err := origo.New(opts)
 	if err != nil {

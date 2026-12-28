@@ -173,6 +173,7 @@ func TestNewProjectRejects(t *testing.T) {
 		{Project{Name: "app", Version: "0.3.0"}, "want a module version"},
 		{Project{Name: "app", Version: "v0.3"}, "want a module version"},
 		{Project{Name: "app", Version: "v01.0.0"}, "want a module version"},
+		{Project{Name: "tool", Version: "v1.0.0"}, "a word of the go command"},
 		{Project{Name: "time", Version: "v1.0.0"}, "standard library"},
 		{Project{Name: "net", Version: "v1.0.0"}, "standard library"},
 	} {

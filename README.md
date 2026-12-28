@@ -61,7 +61,7 @@ curl http://127.0.0.1:8080/api/register \
 
 Production changes only the environment, such as `DATABASE_URL=postgres://...`.
 
-`origo new tool --minimal` writes one example command instead, and
+`origo new greeter --minimal` writes one example command instead, and
 `origo new api --with=sqlite,auth,mail` only what you list and what that needs. `origo add`
 installs and wires the rest later, such as `origo add mail/resend session/redis`;
 `origo add -h` lists what there is.

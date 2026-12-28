@@ -78,7 +78,10 @@ origo add mail/resend   # a feature or a driver: files, wiring, variables and mo
   packages with their ctx{{if .DB}}, such as `model.Create(ctx, &order)`{{end}}{{if .Auth}} or `hash.Make(ctx, password)`{{end}}.
 - A new variable is documented in `.env.example`. No secret goes in the repository.
 {{- if .DB}}
-- A migration that ran anywhere is never changed: write another one.
+- A migration that ran on another machine is never changed: write another one. `origo dev --migrate`
+  runs a new one as soon as it is saved with a change in it, and does not run it again after an
+  edit. While it ran only here, edit it and run `origo migrate:fresh`, which drops every table and
+  migrates again{{if .PostgreSQL}} (on PostgreSQL, set `FreshSchema` in `bootstrap/` first){{end}}.
 {{- end}}
 - Tests run the app: `origotest.New(t, bootstrap.Options())` calls its commands over each
   channel, and `origotest.Parity` checks that the channels agree.

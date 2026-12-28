@@ -26,7 +26,8 @@ origo --                # serve once, without watching
 - `origo add auth` adds a feature with its files, wiring and variables; `origo add -h` lists them.
 {{- if .DB}}
 - `database/migrations/` lists the migrations: `origo make:migration --register create_posts_table`
-  writes one and adds it to `All`, `origo migrate` runs them against `DATABASE_URL`.
+  writes one and adds it to `All`, `origo migrate` runs them against `DATABASE_URL`. An edit to
+  one that ran needs `origo migrate:fresh`, which drops the data and runs them all again.
 {{- end}}
 {{- if .Auth}}
 
@@ -53,7 +54,8 @@ user in a field with `ext:"auth"`, or goes behind `WithAuth()` or `Public()` in 
 the variables themselves.
 {{- if .SQLite}}
 
-The database is a file in `storage/`, so it needs no server.
+The database is a file in `storage/`, so it needs no server, but the directory must exist where
+the app runs.
 {{- if .PostgreSQL}} PostgreSQL needs only another URL:
 
 ```sh

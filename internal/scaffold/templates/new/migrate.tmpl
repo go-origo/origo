@@ -1,5 +1,7 @@
 Migrations: migrate.New[app.App](migrate.Options{
 	Migrations: migrations.All,
-	// Environment is empty, so migrate asks before it writes; set it from
-	// your deployment, such as "local", once you know where the app runs.
+	// migrate asks before it writes where APP_ENV is production or not set. Only
+	// where it is listed here may migrate:fresh drop every table; on PostgreSQL that
+	// also needs FreshSchema, such as "public".
+	Disposable: []string{"local"},
 })

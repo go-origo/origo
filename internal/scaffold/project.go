@@ -121,7 +121,10 @@ func NewProject(p Project) (*Plan, error) {
 		return nil, fmt.Errorf("%q: an app name starts with a letter and has only letters, digits, '-' and '_'", p.Name)
 	}
 	if p.Module == "" {
-		if stdPackage(p.Name) {
+		switch {
+		case slices.Contains([]string{"all", "cmd", "std", "tool", "work"}, p.Name):
+			return nil, fmt.Errorf("%q is a word of the go command, so a module of that name cannot build: pass --module, such as example.com/%s", p.Name, p.Name)
+		case stdPackage(p.Name):
 			return nil, fmt.Errorf("%q is a package of the standard library, so a module of that name cannot build: pass --module, such as example.com/%s", p.Name, p.Name)
 		}
 		p.Module = p.Name

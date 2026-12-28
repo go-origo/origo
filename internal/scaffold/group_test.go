@@ -80,11 +80,11 @@ func TestGeneratedAuth(t *testing.T) {
 		channels          []string
 	}{
 		// The command line has no logged-in user, so it is bound only on request.
-		"default":        {bind: `	api.WithAuth().HTTP("POST /todos/archive").` + "\n", note: "WithAuth() lets only logged-in users through."},
+		"default":        {bind: `	api.WithAuth().HTTP("POST /todos/archive").` + "\n", note: "is left out: --with=http,cli binds it too."},
 		"with cli":       {channels: []string{"http", "cli"}, bind: `	api.WithAuth().HTTP("POST /todos/archive").CLI("todos archive").`, note: "so the command line, which has none, is refused"},
 		"only cli":       {channels: []string{"cli"}, bind: `	a.CLI("todos archive").`},
 		"without HTTP":   {channels: []string{"mcp"}, bind: `	a.WithAuth().MCP("todos_archive").`, note: "WithAuth() lets"},
-		"declared group": {group: "api := a.Public().HTTP(\"/api\").Branch()\n", bind: `	api.HTTP("POST /todos/archive").`},
+		"declared group": {group: "api := a.Public().HTTP(\"/api\").Branch()\n", bind: `	api.HTTP("POST /todos/archive").`, note: "The command line, which has no logged-in user, is left out"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, m := newAppFrom(t, Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), Now: addNow})
