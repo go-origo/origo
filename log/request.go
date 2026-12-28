@@ -13,8 +13,12 @@ import (
 )
 
 // requests gives each HTTP request an ID and logs a line when it ends.
-func requests(*state) func(http.Handler) http.Handler {
-	withID := middleware.RequestID(middleware.WithIncomingRequestIDHeader("X-Request-Id"))
+func requests(st *state) func(http.Handler) http.Handler {
+	var opts []middleware.RequestIDOption
+	if st.incomingRequestID {
+		opts = append(opts, middleware.WithIncomingRequestIDHeader("X-Request-Id"))
+	}
+	withID := middleware.RequestID(opts...)
 	return func(next http.Handler) http.Handler {
 		return withID(middleware.Logger(slog.New(requestLine{}))(panics(next)))
 	}

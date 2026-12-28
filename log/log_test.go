@@ -450,12 +450,12 @@ func TestEnv(t *testing.T) {
 	got := read(map[string]string{
 		"LOG_CHANNEL": "stderr, Daily,my-vendor", "LOG_LEVEL": "warning, shop/billing = debug", "LOG_FORMAT": "JSON",
 		"LOG_DAILY_LEVEL": "error", "LOG_DAILY_FORMAT": "text", "LOG_MY_VENDOR_LEVEL": "critical",
-		"LOG_DAILY_DAYS": "0", "LOG_DAILY_PATH": "/var/log/shop",
+		"LOG_DAILY_DAYS": "0", "LOG_DAILY_PATH": "/var/log/shop", "LOG_INCOMING_REQUEST_ID": "true",
 	})
 	want := Config{
 		Channels: []Channel{{Name: Stderr}, {Name: Daily, Level: slog.LevelError, Format: Text}, {Name: "my-vendor", Level: slog.LevelError}},
 		Level:    slog.LevelWarn, Levels: map[string]slog.Level{"shop/billing": slog.LevelDebug},
-		Format: JSON, Path: "/var/log/shop",
+		Format: JSON, Path: "/var/log/shop", IncomingRequestID: true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("config = %+v\nwant     %+v", got, want)

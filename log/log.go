@@ -29,6 +29,7 @@
 //	LOG_<CHANNEL>_FORMAT           the format of one channel, such as LOG_STDERR_FORMAT
 //	LOG_DAILY_PATH=storage/logs    the directory of the daily files
 //	LOG_DAILY_DAYS=14              the days of files to keep, 0 for all of them
+//	LOG_INCOMING_REQUEST_ID=true   keep the X-Request-Id that a request arrives with
 //
 // An entry of LOG_LEVEL names a package by its import path or its last segments,
 // and does not cover the packages below it:
@@ -53,7 +54,10 @@
 //
 // Each HTTP request has an ID, which its lines carry as request_id and the
 // response as X-Request-Id. A request that arrives with that header keeps its
-// ID when it is at most 128 printable ASCII characters without spaces.
+// ID when it is at most 128 printable ASCII characters without spaces, so that one
+// ID follows it from a proxy through every service. Without a proxy that sets the
+// header, a client can choose the ID and use it for many requests: set
+// LOG_INCOMING_REQUEST_ID=false, and each request gets a new one.
 //
 // A line follows each request, with the method, path (never the query), status,
 // duration_ms and bytes. It has the level info when APP_ENV is local and debug
@@ -146,6 +150,10 @@ type Config struct {
 	Days int
 	// Path is the directory of the daily channel (LOG_DAILY_PATH).
 	Path string
+	// IncomingRequestID keeps the X-Request-Id that a request arrives with
+	// (LOG_INCOMING_REQUEST_ID). It is true by default. Set it to false when no
+	// proxy in front of the app sets that header, since a client can then choose it.
+	IncomingRequestID bool
 	// Drivers are channels besides the built-in ones, for LOG_CHANNEL to name.
 	Drivers []Driver
 	// Handler wraps the handler of all the channels, for example to send lines
@@ -167,6 +175,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 		Format:   Text,
 		Days:     14,
 		Path:     "storage/logs",
+
+		IncomingRequestID: true,
 	},
 	Env:        readEnv,
 	Validate:   validate,
@@ -198,6 +208,7 @@ func readEnv(c *Config, env *origo.Env) {
 	c.Format = strings.ToLower(env.String("FORMAT", c.Format))
 	c.Path = env.String("DAILY_PATH", c.Path)
 	c.Days = env.Int("DAILY_DAYS", c.Days)
+	c.IncomingRequestID = env.Bool("INCOMING_REQUEST_ID", c.IncomingRequestID)
 
 	names := []string{Stderr}
 	if list := env.List("CHANNEL"); list != nil {
@@ -323,10 +334,12 @@ type state struct {
 	logger  *slog.Logger
 	about   string
 	closers []io.Closer
+
+	incomingRequestID bool
 }
 
 func start(cfg Config) (_ *state, err error) {
-	st := &state{}
+	st := &state{incomingRequestID: cfg.IncomingRequestID}
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, st.close())

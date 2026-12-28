@@ -162,6 +162,24 @@ func TestRequestID(t *testing.T) {
 	logtest.AssertLogged(t, logs, slog.LevelDebug, "GET /fail 500")
 }
 
+// Without a proxy in front, the app can ignore the ID that a client chose.
+func TestIncomingRequestID(t *testing.T) {
+	t.Parallel()
+	for value, kept := range map[string]bool{"": true, "true": true, "false": false} {
+		env := map[string]string{}
+		if value != "" {
+			env["LOG_INCOMING_REQUEST_ID"] = value
+		}
+		o := options(env)
+		o.Config.HTTP.Middleware = []func(http.Handler) http.Handler{middleware.RequestID()}
+		o, logs := logtest.Isolate(o)
+		origotest.New(t, o).HTTP("GET /raw/cup", origotest.Header("X-Request-Id", "chosen-by-client")).Status(http.StatusTeapot)
+		if got := strings.Contains(logs.String(), "request_id=chosen-by-client"); got != kept || !strings.Contains(logs.String(), "request_id=") {
+			t.Errorf("LOG_INCOMING_REQUEST_ID=%q: %s", value, logs)
+		}
+	}
+}
+
 // The app's own middleware is inside: its lines and the responses it writes have
 // the ID and a request line, and its RequestID keeps the ID.
 func TestMiddlewareOfTheApp(t *testing.T) {
