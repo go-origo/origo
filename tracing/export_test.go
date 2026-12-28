@@ -210,7 +210,8 @@ func TestCollectorDown(t *testing.T) {
 		_, _ = io.WriteString(w, "{body-secret}")
 	}))
 	t.Cleanup(garbled.Close)
-	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // else the client can fail on its write, before it reads the answer
 		conn, _, err := http.NewResponseController(w).Hijack()
 		if err != nil {
 			t.Error(err)
