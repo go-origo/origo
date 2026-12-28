@@ -102,6 +102,7 @@ func TestRetryAfter(t *testing.T) {
 		"negative":             {[]error{limited(-time.Hour)}, 0},
 		"not a rate limit":     {[]error{&mail.Error{Kind: mail.ErrDelivery, Wait: time.Hour}}, 0},
 		"of the cause":         {[]error{&mail.Error{Kind: mail.ErrDelivery, Err: asksToWait(time.Hour)}}, time.Hour},
+		"over the cause":       {[]error{&mail.Error{Kind: mail.ErrDelivery, Err: errors.Join(mail.ErrRateLimited, asksToWait(0)), Wait: time.Hour}}, time.Hour},
 		"the first to be free": {[]error{limited(time.Hour), limited(time.Minute)}, time.Minute},
 		"the only that may":    {[]error{rejected, limited(time.Hour)}, time.Hour},
 		"another may work now": {[]error{limited(time.Hour), down}, 0},

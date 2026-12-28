@@ -127,8 +127,8 @@ func (e *Error) Permanent() bool {
 }
 
 // RetryAfter returns how long to wait before sending the message again, for which origo/queue
-// puts off a queued email without using up an attempt. It is Wait for ErrRateLimited, what a
-// RetryAfter method of the cause returns, or 0. For a failover it is the shortest wait of its
+// puts off a queued email without using up an attempt. It is Wait for ErrRateLimited, else what
+// a RetryAfter method of the cause returns, or 0. For a failover it is the shortest wait of its
 // mailers, and 0 when one that did not ask to wait may work now.
 func (e *Error) RetryAfter() time.Duration {
 	if all, ok := errors.AsType[failures](e); ok {
@@ -147,16 +147,16 @@ func (e *Error) RetryAfter() time.Duration {
 		}
 		return shortest
 	}
+	if e.Wait > 0 && errors.Is(e, ErrRateLimited) {
+		return e.Wait
+	}
 	if cause, ok := errors.AsType[interface {
 		error
 		RetryAfter() time.Duration
 	}](e.Err); ok {
 		return max(cause.RetryAfter(), 0)
 	}
-	if !errors.Is(e, ErrRateLimited) {
-		return 0
-	}
-	return max(e.Wait, 0)
+	return 0
 }
 
 // failures are those of the mailers of a failover, in order.

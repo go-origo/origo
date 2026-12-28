@@ -52,8 +52,9 @@ func (p Pending) Delay(d time.Duration) Pending {
 // A worker tries three times, 10 seconds and then a minute apart, and queue:failed lists
 // what it gives up. An *Error that is Permanent, such as a refused recipient or API key, is
 // given up at once. When the provider limits the rate and says how long to wait, as Resend
-// does, the message waits that long and keeps its attempts. An attempt whose answer was lost can deliver the email twice, except through a
-// provider that knows Message.ID, such as Resend.
+// does, the message waits that long and keeps its attempts. An attempt whose answer was
+// lost can deliver the email twice, except through a provider that knows Message.ID, such
+// as Resend.
 //
 // Without the queue channel Queue sends the message itself, once: after the commit of the
 // transaction of ctx, where a failure goes to db.Config.AfterCommitError, or at once.
