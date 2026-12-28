@@ -15,7 +15,8 @@
 //
 // A command that needs a login but not the user goes behind WithAuth, and one that
 // anybody may call behind Public. The app does not start when a command that clients
-// reach has none of these.
+// reach has none of these. RequirePassword is WithAuth for sensitive actions: the user has to
+// confirm the password first, with ConfirmPassword.
 //
 // Attempt and Login log a user in with the session of origo/session, and Logout logs
 // them out. For requests that carry a credential instead, such as a token, set
@@ -270,7 +271,7 @@ func checkDeclared[U any](cmd *core.Info) error {
 	if len(open) == 0 {
 		return nil
 	}
-	return fmt.Errorf("auth: clients reach this command on %s: take the user with ext:\"auth\", or add WithAuth or Public", strings.Join(open, ", "))
+	return fmt.Errorf("auth: clients reach this command on %s: take the user with ext:\"auth\", or add WithAuth, RequirePassword or Public", strings.Join(open, ", "))
 }
 
 // takes reports whether a command takes user in its own input. A *U that only middleware
