@@ -110,10 +110,18 @@ var permanentKinds = []error{
 }
 
 // Permanent reports whether sending the message again fails again, so that origo/queue
-// gives up a queued email at once. A failover is permanent when each of its mailers is.
+// gives up a queued email at once. A failover is permanent when each of its mailers is. When
+// Err wraps an error with a Permanent method of its own, that one decides, such as for the
+// credentials that origo/mail/ses could not fetch.
 func (e *Error) Permanent() bool {
 	if all, ok := errors.AsType[failures](e); ok {
 		return !slices.ContainsFunc(all, func(f *Error) bool { return !f.Permanent() })
+	}
+	if cause, ok := errors.AsType[interface {
+		error
+		Permanent() bool
+	}](e.Err); ok {
+		return cause.Permanent()
 	}
 	return slices.ContainsFunc(permanentKinds, func(kind error) bool { return errors.Is(e, kind) })
 }

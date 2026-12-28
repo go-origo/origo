@@ -75,6 +75,12 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+// temporary is an error of a driver that knows that a retry can help.
+type temporary struct{}
+
+func (temporary) Error() string   { return "temporary" }
+func (temporary) Permanent() bool { return false }
+
 // asksToWait is an error of a Transport that has its own wait.
 type asksToWait time.Duration
 
@@ -147,6 +153,8 @@ func TestPermanent(t *testing.T) {
 		"every mailer":     {[]error{provider(mail.ErrRejected), provider(mail.ErrUnauthorized)}, true},
 		"one may work":     {[]error{provider(mail.ErrRejected), down}, false},
 		"one is a timeout": {[]error{provider(mail.ErrRejected), context.DeadlineExceeded}, false},
+		"cause may work":   {[]error{provider(errors.Join(mail.ErrUnauthorized, temporary{}))}, false},
+		"one cause may":    {[]error{provider(mail.ErrRejected), provider(errors.Join(mail.ErrUnauthorized, temporary{}))}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			sent := sendFailing(t, tt.mailers)

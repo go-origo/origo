@@ -428,6 +428,9 @@ func TestCredentialProviderErrors(t *testing.T) {
 					t.Errorf("errors.Is(%v) = %v", k, k != tc.kind)
 				}
 			}
+			if e, ok := errors.AsType[*mail.Error](err); !ok || e.Permanent() {
+				t.Error("a failure to get credentials must be retried")
+			}
 			msg := err.Error()
 			if !strings.Contains(msg, "could not obtain AWS credentials (STS "+tc.code+")") || strings.Contains(msg, "arn:aws") || strings.Contains(msg, "verification key") {
 				t.Errorf("message %q", msg)
@@ -515,6 +518,9 @@ func TestWrongCredentials(t *testing.T) {
 			err := transport(t, f).Send(t.Context(), message())
 			if !errors.Is(err, mail.ErrUnauthorized) || strings.Contains(err.Error(), secretKey) || f.badSignatures != 1 {
 				t.Fatalf("got %v after %d rejected signatures", err, f.badSignatures)
+			}
+			if e, ok := errors.AsType[*mail.Error](err); !ok || !e.Permanent() {
+				t.Error("credentials that SES refuses must be permanent")
 			}
 		})
 	}
@@ -801,6 +807,9 @@ func TestNoCredentials(t *testing.T) {
 	err = tr.Send(t.Context(), message())
 	if !errors.Is(err, mail.ErrUnauthorized) || !strings.Contains(err.Error(), "no AWS credentials") || len(f.requests) != 0 {
 		t.Errorf("%d requests, error %v", len(f.requests), err)
+	}
+	if e, ok := errors.AsType[*mail.Error](err); !ok || e.Permanent() {
+		t.Error("the metadata service may answer later: a queued mail must be retried")
 	}
 }
 
