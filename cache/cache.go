@@ -21,6 +21,7 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -224,7 +225,7 @@ func RememberStale[T any](ctx context.Context, key string, fresh, stale time.Dur
 			entry, err := decode[staleEntry[T]](key, raw)
 			if err == nil && entry.FreshUntil != 0 {
 				if s.now(ctx).UnixNano() >= entry.FreshUntil {
-					refreshStale(ctx, s, key, fresh, ttl, load)
+					refreshStale(ctx, s, key, raw, fresh, ttl, load)
 				}
 				return entry.Value, nil
 			}
@@ -290,7 +291,7 @@ func staleLoad[T any](ctx context.Context, s *state, f *flight, key string, fres
 	f.raw, f.err, f.retry = raw, err, err != nil && ctx.Err() != nil
 }
 
-func refreshStale[T any](ctx context.Context, s *state, key string, fresh, ttl time.Duration, load func(context.Context) (T, error)) {
+func refreshStale[T any](ctx context.Context, s *state, key string, raw []byte, fresh, ttl time.Duration, load func(context.Context) (T, error)) {
 	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s.mu.Lock()
 	if _, ok := s.refreshing[key]; ok || s.stopping {
@@ -305,6 +306,10 @@ func refreshStale[T any](ctx context.Context, s *state, key string, fresh, ttl t
 		defer s.wg.Done()
 		defer cancel()
 		defer func() { _ = recover(); s.mu.Lock(); delete(s.refreshing, key); s.mu.Unlock() }()
+		// Another refresh can complete between the caller's read and this one.
+		if current, ok, err := s.store.Get(bg, s.valueKey(key)); err != nil || !ok || !bytes.Equal(current, raw) {
+			return
+		}
 		_, _ = storeStale(bg, s, key, fresh, ttl, load)
 	}()
 }
