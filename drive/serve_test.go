@@ -1,18 +1,23 @@
 package drive_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -440,15 +445,127 @@ func TestServedDisksOnTheirOwnPaths(t *testing.T) {
 
 func TestAppRoutesWinOverServedFiles(t *testing.T) {
 	text := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "route") })
-	f := serveFiles(t, env("DRIVE_VISIBILITY", "public"), func(a *core.App) { a.HTTP("GET /storage/taken").Handler(text) })
-	f.put("", "taken", []byte("file"))
-	f.put("", "free", []byte("file"))
-	for target, want := range map[string]string{"/storage/taken": "route", "/storage/free": "file"} {
-		if r := f.want(200, "GET", target, ""); r.body != want {
-			t.Errorf("GET %s = %q", target, r.body)
-		}
+	for pattern, want := range map[string]map[string]string{
+		"GET /storage/taken":      {"/storage/taken": "route", "/storage/free": "file"},
+		"GET /{path...}":          {"/storage/taken": "file", "/": "route", "/about": "route"},
+		"GET /{a}/{b}":            {"/storage/taken": "route", "/storage/dir/free": "file"},
+		"GET /{tenant}/dir/{id}":  {"/storage/taken": "file", "/storage/dir/free": "route"},
+		"GET /storage/{path...}":  {"/storage/taken": "route"},
+		"GET /{lang}/{path...}":   {"/storage/taken": "file", "/en/about": "route"},
+		"GET /storage/dir/{p...}": {"/storage/taken": "file", "/storage/dir/free": "route"},
+	} {
+		t.Run(pattern, func(t *testing.T) {
+			f := serveFiles(t, env("DRIVE_VISIBILITY", "public"), func(a *core.App) { a.HTTP(pattern).Handler(text) })
+			for _, p := range []string{"taken", "free", "dir/free"} {
+				f.put("", p, []byte("file"))
+			}
+			for target, body := range want {
+				if r := f.want(200, "GET", target, ""); r.body != body {
+					t.Errorf("GET %s = %q, want %q", target, r.body, body)
+				}
+			}
+			f.want(405, "POST", "/storage/taken", "")
+			f.want(204, "PUT", f.upload("taken").URL, "new")
+		})
 	}
-	f.want(405, "POST", "/storage/taken", "")
+}
+
+// A frontend on another origin needs whole URLs, of the other disks too.
+func TestDisksShareTheBaseURL(t *testing.T) {
+	disks := env("DRIVE_DISKS", "public,own", "DRIVE_PUBLIC_VISIBILITY", "public", "DRIVE_OWN_VISIBILITY", "public", "DRIVE_OWN_BASE_URL", "http://api.test/own")
+	for base, want := range map[string]string{
+		"":                       "/storage/logo.png?disk=public",
+		"http://api.test/files/": "http://api.test/files/logo.png?disk=public",
+		"http://api.test":        "/storage/logo.png?disk=public", // where the default disk is not served
+	} {
+		vars := maps.Clone(disks)
+		vars["DRIVE_BASE_URL"] = base
+		f := serveFiles(t, vars)
+		f.put("public", "logo.png", png)
+		f.put("own", "logo.png", png)
+		f.run(func(ctx context.Context) {
+			if got, err := drive.Disk("public").URL(ctx, "logo.png"); err != nil || got != want {
+				t.Errorf("base %q: URL = %q, %v, want %q", base, got, err, want)
+			}
+			if got, err := drive.Disk("own").URL(ctx, "logo.png"); err != nil || got != "http://api.test/own/logo.png?disk=own" {
+				t.Errorf("base %q: URL of a disk with its own = %q, %v", base, got, err)
+			}
+		})
+		f.want(200, "GET", strings.TrimPrefix(want, "http://api.test"), "")
+	}
+	// The address of a bucket is not the app's.
+	var link *core.Command[core.NoInput, string]
+	app, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(env("DRIVE_BASE_URL", "https://cdn.test/a", "DRIVE_DISKS", "public", "DRIVE_PUBLIC_VISIBILITY", "public")),
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[drive.Config](cfg).Store = remoteStore{drive.NewMemoryStore()}
+		},
+		Routes: func(a *core.App) {
+			link = a.Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
+				u, err := drive.Disk("public").URL(ctx, "logo.png")
+				return u, err
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = app.Close(context.Background()) })
+	if got, err := link.Call(t.Context(), core.NoInput{}); err != nil || got != "/storage/logo.png?disk=public" {
+		t.Errorf("beside a remote disk: %q, %v", got, err)
+	}
+}
+
+// A full or unwritable disk leaves a trace without the signature; what a client
+// does wrong leaves none.
+func TestServingFailuresAreLogged(t *testing.T) {
+	if os.Getuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("the permissions of files do not stop this user")
+	}
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	root := t.TempDir()
+	f := serveFiles(t, env("DRIVE_DRIVER", "local", "DRIVE_ROOT", root, "DRIVE_MAX_FILE_BYTES", "100"))
+	f.put("", "dir/a", []byte("a"))
+	f.want(404, "GET", f.temporary("", "absent"), "")
+	f.want(413, "PUT", f.upload("dir/a").URL, strings.Repeat("x", 101))
+	f.want(415, "PUT", f.upload("dir/a", drive.WithAllowedTypes("image/*")).URL, "text")
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(f.url, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	_, _ = fmt.Fprintf(conn, "PUT %s HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n\r\ncut", f.upload("dir/a").URL)
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil || res.StatusCode != http.StatusBadRequest {
+		t.Errorf("an upload that was cut off: %v, %v", res, err)
+	}
+	if log.Len() > 0 {
+		t.Errorf("logged for a client's mistake: %s", &log)
+	}
+
+	link, up := f.temporary("", "dir/a"), f.upload("dir/b")
+	if err := os.Chmod(filepath.Join(root, "dir", "a"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(root, "dir"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(root, "dir"), 0o700) })
+	f.want(500, "GET", link, "")
+	f.want(500, "PUT", up.URL, "b")
+	got := log.String()
+	if strings.Count(got, "level=ERROR") != 2 || strings.Count(got, "permission denied") != 2 || !strings.Contains(got, "path=dir/a") || !strings.Contains(got, "path=dir/b") {
+		t.Errorf("log: %s", got)
+	}
+	if strings.Contains(got, "sig=") || strings.Contains(got, "expires") {
+		t.Errorf("the log has the signed URL: %s", got)
+	}
 }
 
 // An app that serves its files itself, as before this module did, keeps its own handler.
@@ -588,22 +705,41 @@ func avatarUpload(ctx context.Context, user *user) (drive.SignedUpload, core.NoE
 // The frontend uploads straight to the disk: the same command works on S3, and
 // drivetest answers for either.
 func TestAvatarUpload(t *testing.T) {
-	opts, files := drivetest.Isolate(origo.Options[core.App]{
-		Env:    origo.NewEnv(nil),
-		Config: origo.Config{HTTP: &web.Config{}},
-		Routes: func(a *core.App) {
-			a.HTTP("POST /avatar/upload").Command(func(ctx context.Context, _ core.NoInput) (drive.SignedUpload, core.NoErrors) {
-				up, err := avatarUpload(ctx, &user{ID: 1})
-				return up, err
+	for name, vars := range map[string]map[string]string{
+		"no base URL":  nil,
+		"local":        {"DRIVE_BASE_URL": "http://localhost:8080/storage"},
+		"CDN":          {"DRIVE_BASE_URL": "https://cdn.example.com"},
+		"not served":   {"DRIVE_BASE_URL": "https://files.example.com/public", "DRIVE_SERVE": "false"},
+		"signing key":  {"DRIVE_SIGNING_KEY": signingKey},
+		"another disk": {"DRIVE_DISKS": "public", "DRIVE_PUBLIC_BASE_URL": "https://cdn.example.com/", "DRIVE_PUBLIC_SERVE": "false"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			disk := vars["DRIVE_DISKS"]
+			opts, files := drivetest.Isolate(origo.Options[core.App]{
+				Env:    origo.NewEnv(vars),
+				Config: origo.Config{HTTP: &web.Config{}},
+				Routes: func(a *core.App) {
+					a.HTTP("POST /avatar/upload").Command(func(ctx context.Context, _ core.NoInput) (drive.SignedUpload, core.NoErrors) {
+						if disk != "" {
+							up, err := drive.Disk(disk).TemporaryUploadURL(ctx, "avatars/1", time.Minute)
+							return up, err
+						}
+						up, err := avatarUpload(ctx, &user{ID: 1})
+						return up, err
+					})
+				},
 			})
-		},
-	})
-	c := origotest.New(t, opts)
-	var up drive.SignedUpload
-	c.HTTP("POST /avatar/upload").OK().Decode(&up)
-	c.HTTP("PUT "+up.URL, origotest.Body(png)).OK()
-	drivetest.AssertExists(t, files, "avatars/1")
-	drivetest.AssertContent(t, files, "avatars/1", png)
+			if disk != "" {
+				files = files.Disk(disk)
+			}
+			c := origotest.New(t, opts)
+			var up drive.SignedUpload
+			c.HTTP("POST /avatar/upload").OK().Decode(&up)
+			c.HTTP("PUT "+up.URL, origotest.Body(png)).OK()
+			drivetest.AssertExists(t, files, "avatars/1")
+			drivetest.AssertContent(t, files, "avatars/1", png)
+		})
+	}
 }
 
 // No path a client sends reaches a file outside the root, or a dot file.

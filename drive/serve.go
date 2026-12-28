@@ -5,16 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime"
 	"net/http"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-origo/origo/drive/internal/disposition"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
@@ -196,7 +197,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	var g grant
+	g := grant{disk: disk}
 	signed := q.Has("sig")
 	if signed {
 		g, ok = parseGrant(method, disk, p, q)
@@ -218,6 +219,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func download(w http.ResponseWriter, r *http.Request, entry diskEntry, g grant, p string, signed bool) {
 	rc, info, err := entry.store.Open(r.Context(), p)
 	if err != nil && !errors.Is(err, ErrNotFound) {
+		logFailure(r.Context(), "drive: a file can't be served", g.disk, p, entry, err)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -238,18 +240,16 @@ func download(w http.ResponseWriter, r *http.Request, entry diskEntry, g grant, 
 	if ct == "" {
 		ct = "application/octet-stream"
 	}
-	name, kind := path.Base(p), "inline"
+	name, kind := g.inline, "inline"
 	if g.download != "" {
-		name, kind = baseName(g.download, name), "attachment"
-	} else if g.inline != "" {
-		name = baseName(g.inline, name)
+		name, kind = g.download, "attachment"
 	}
 	if active(ct) {
 		kind = "attachment"
 	}
 	h := w.Header()
 	h.Set("Content-Type", ct)
-	h.Set("Content-Disposition", disposition(kind, name))
+	h.Set("Content-Disposition", disposition.Format(kind, name, p))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	if signed {
@@ -278,7 +278,8 @@ func (st *state) receive(w http.ResponseWriter, r *http.Request, entry diskEntry
 		http.Error(w, "the Content-Type is not the signed one", http.StatusForbidden)
 		return
 	}
-	err := st.putEntry(r.Context(), g.disk, entry, g.path, r.Body, PutOptions{
+	body := &requestBody{r: r.Body}
+	err := st.putEntry(r.Context(), g.disk, entry, g.path, body, PutOptions{
 		ContentType:  g.contentType,
 		Visibility:   g.vis,
 		MaxBytes:     g.maxBytes,
@@ -291,9 +292,40 @@ func (st *state) receive(w http.ResponseWriter, r *http.Request, entry diskEntry
 		http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
 	case errors.Is(err, ErrDisallowedType):
 		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
+	case body.failed:
+		http.Error(w, "the upload was cut off", http.StatusBadRequest)
 	default:
+		logFailure(r.Context(), "drive: an upload can't be stored", g.disk, g.path, entry, err)
 		http.Error(w, "upload failed", http.StatusInternalServerError)
 	}
+}
+
+// requestBody remembers that the client, not the disk, ended an upload early.
+type requestBody struct {
+	r      io.Reader
+	failed bool
+}
+
+func (b *requestBody) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.failed = b.failed || err != nil && err != io.EOF
+	return n, err
+}
+
+// logFailure logs why a disk failed, unless the client is gone. It never logs the
+// URL, which holds the signature, and only the cause of a store of this package:
+// that of another may quote an address.
+func logFailure(ctx context.Context, msg, disk, p string, entry diskEntry, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	args := []any{"disk", disk, "path", p, "error", err}
+	if e, ok := errors.AsType[*Error](err); ok && e.Err != nil {
+		if _, own := entry.store.(ownStore); own {
+			args = append(args, "cause", e.Err)
+		}
+	}
+	slog.ErrorContext(ctx, msg, args...)
 }
 
 // active reports whether a browser may run scripts in a document of type ct.
@@ -303,40 +335,4 @@ func active(ct string) bool {
 		mt = strings.ToLower(ct)
 	}
 	return strings.Contains(mt, "html") || strings.Contains(mt, "xml") || mt == "text/xsl"
-}
-
-// baseName is the last element of name, or fallback when there is none.
-func baseName(name, fallback string) string {
-	b := path.Base(strings.ReplaceAll(name, `\`, "/"))
-	if b == "." || b == ".." || b == "/" {
-		return fallback
-	}
-	return b
-}
-
-// disposition formats a Content-Disposition with an ASCII filename and, when that
-// differs from name, the exact one in filename* (RFC 6266).
-func disposition(kind, name string) string {
-	ascii := strings.Map(func(r rune) rune {
-		switch {
-		case r == '%':
-			return -1
-		case r < ' ' || r >= 0x7f || r == '"' || r == '\\':
-			return '_'
-		}
-		return r
-	}, name)
-	value := kind + `; filename="` + ascii + `"`
-	if ascii == name {
-		return value
-	}
-	var exact strings.Builder
-	for _, b := range []byte(name) {
-		if '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' || strings.IndexByte("!#$&+-.^_`|~", b) >= 0 {
-			_ = exact.WriteByte(b)
-		} else {
-			_, _ = fmt.Fprintf(&exact, "%%%02X", b)
-		}
-	}
-	return value + "; filename*=UTF-8''" + exact.String()
 }

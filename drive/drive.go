@@ -22,13 +22,18 @@
 //	// The frontend sends the file with upload.Method to upload.URL.
 //
 // A public disk answers for its public files; everything else needs a signed URL,
-// and so DRIVE_SIGNING_KEY (openssl rand -base64 32). A route of the app at a more
-// specific path wins. For a frontend on another origin:
+// and so DRIVE_SIGNING_KEY (openssl rand -base64 32). A route of the app that
+// matches the same path wins, except a catch-all for a wider one, such as
+// GET /{path...}. For a frontend on another origin:
 //
 //   - Set DRIVE_BASE_URL to the address of the API with a path, such as
-//     https://api.example.com/storage. Without it URLs have no host.
+//     https://api.example.com/storage: without it URLs have no host, and without a
+//     path the app does not serve the files. The other memory and local disks use it
+//     too, unless DRIVE_<NAME>_BASE_URL says otherwise. If the default disk is
+//     remote, set that variable for each of them.
 //   - Let the CORS settings of the app accept PUT and Content-Type from that
-//     origin, or the browser refuses the upload.
+//     origin, or the browser refuses the upload. If web.Config.CrossOrigin is set,
+//     add the origin with its AddTrustedOrigin.
 //   - An upload is held to MaxFileBytes, not to web.Config.MaxBodyBytes, and must
 //     arrive within web.Config.ReadTimeout, 30 seconds by default.
 //
@@ -176,7 +181,8 @@ type Config struct {
 	URL string
 	// BaseURL is the public URL prefix for URL and local signed URLs (DRIVE_BASE_URL).
 	// The app serves a memory or local disk at its path, and at /storage when it is
-	// empty; it does not serve one whose BaseURL has no path.
+	// empty; it does not serve one whose BaseURL has no path. Where it serves this
+	// disk, Disks without a BaseURL share it.
 	BaseURL string
 	// DisableServe keeps the app from serving any disk (DRIVE_SERVE=false), such as
 	// when a reverse proxy does.
@@ -259,13 +265,14 @@ type diskEntry struct {
 	desc       string
 }
 
-// serve sets where the app serves e, when only the app can.
-func (e *diskEntry) serve(disabled bool) {
+// serve sets where the app serves e, when only the app can: at the path of its
+// BaseURL, or of baseURL without one.
+func (e *diskEntry) serve(disabled bool, baseURL string) {
 	if _, own := e.store.(ownStore); !own || disabled {
 		return
 	}
 	if e.baseURL == "" {
-		e.baseURL = defaultBaseURL
+		e.baseURL = baseURL
 	}
 	e.mount = mountPath(e.baseURL)
 }
@@ -463,8 +470,13 @@ func start(cfg Config) (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry.serve(cfg.DisableServe)
+	entry.serve(cfg.DisableServe, defaultBaseURL)
 	st.defaultDisk = entry
+	// The other disks the app serves are on the host of the default one.
+	baseURL := defaultBaseURL
+	if entry.mount != "" {
+		baseURL = entry.baseURL
+	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
 		e, err := openDisk(cfg.Disks[name], cfg.Drivers, now)
@@ -472,7 +484,7 @@ func start(cfg Config) (*state, error) {
 			cleanup()
 			return nil, fmt.Errorf("disk %s: %w", name, err)
 		}
-		e.serve(cfg.DisableServe || cfg.Disks[name].DisableServe)
+		e.serve(cfg.DisableServe || cfg.Disks[name].DisableServe, baseURL)
 		st.disks[name] = e
 	}
 	return st, nil
@@ -511,16 +523,26 @@ func deploy(cfg Config) []string {
 			}
 		}
 	}
+	signs := false
+	checkServed := func(label string, dc DiskConfig) {
+		_, own := dc.Store.(ownStore)
+		if !own && (dc.Store != nil || dc.Driver != "" && dc.Driver != Memory && dc.Driver != Local) {
+			return
+		}
+		served := !cfg.DisableServe && !dc.DisableServe
+		if served && dc.BaseURL != "" && mountPath(dc.BaseURL) == "" {
+			warns = append(warns, label+" BaseURL has no path, so the app does not serve its files: add one, such as /storage, or turn serving off")
+		}
+		signs = signs || served || dc.BaseURL != ""
+	}
 	checkDisk("DRIVE_DRIVER", cfg.Driver, cfg.BaseURL, cfg.Store != nil)
-	hasLocalBase := cfg.BaseURL != "" && (cfg.Driver == "" || cfg.Driver == Memory || cfg.Driver == Local)
+	checkServed("DRIVE_DRIVER", DiskConfig{Driver: cfg.Driver, BaseURL: cfg.BaseURL, Store: cfg.Store})
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
 		dc := cfg.Disks[name]
 		checkDisk("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc.Driver, dc.BaseURL, dc.Store != nil)
-		if dc.BaseURL != "" && (dc.Driver == "" || dc.Driver == Memory || dc.Driver == Local) {
-			hasLocalBase = true
-		}
+		checkServed("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc)
 	}
-	if hasLocalBase && cfg.SigningKey == "" {
+	if signs && cfg.SigningKey == "" {
 		warns = append(warns, "DRIVE_SIGNING_KEY is not set: TemporaryURL and TemporaryUploadURL on local disks will fail")
 	}
 	return warns
