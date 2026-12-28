@@ -22,7 +22,7 @@ type (
 		User U `json:"-"`
 	}
 	// LoginThrottled is dispatched when the limit of Attempt, AttemptThrottled or Validate
-	// refuses an attempt.
+	// refuses an attempt, not for the one of CurrentPassword and LogoutOtherDevices.
 	LoginThrottled struct {
 		Login      string        `json:"login"`
 		IP         string        `json:"ip"`
