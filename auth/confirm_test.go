@@ -10,6 +10,7 @@ import (
 	"github.com/go-origo/origo/auth/authtest"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/hash"
+	"github.com/go-origo/origo/internal/channel"
 	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
 )
@@ -30,6 +31,7 @@ func deleteAccount(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)
 func TestRequirePassword(t *testing.T) {
 	ana := &user{Name: "ana"}
 	var built *app
+	var mark *core.Command[core.NoInput, core.NoOutput]
 	c := origotest.New(t, options(app{}, ana, func(a *app) {
 		built = a
 		a.Public().HTTP("POST /login").Command(func(ctx context.Context, in loginInput) (core.NoOutput, core.NoErrors) {
@@ -41,6 +43,10 @@ func TestRequirePassword(t *testing.T) {
 			return core.NoOutput{}, err
 		})
 		a.WithAuth().HTTP("POST /confirm-password").Command(confirm)
+		mark = a.Public().HTTP("POST /mark").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.Err[auth.Unauthenticated]) {
+			err := auth.MarkPasswordConfirmed(channel.Key{}, ctx)
+			return core.NoOutput{}, err
+		})
 		secure := a.RequirePassword().Branch()
 		secure.HTTP("DELETE /account").Command(deleteAccount)
 	}))
@@ -52,6 +58,16 @@ func TestRequirePassword(t *testing.T) {
 	session := origotest.Header("Cookie", strings.Split(login.Headers.Get("Set-Cookie"), ";")[0])
 	c.HTTP("DELETE /account", session).Status(423)
 	c.HTTP("POST /confirm-password", session, origotest.JSON(confirmInput{"correct horse"})).OK()
+	c.HTTP("DELETE /account", session).OK()
+
+	if _, err := mark.Call(t.Context(), core.NoInput{}); err == nil {
+		t.Error("confirmed without a session")
+	}
+	c.HTTP("POST /mark").Status(401)
+	login = c.HTTP("POST /login", origotest.JSON(loginInput{Name: "ana", Password: "correct horse"})).OK()
+	session = origotest.Header("Cookie", strings.Split(login.Headers.Get("Set-Cookie"), ";")[0])
+	c.HTTP("DELETE /account", session).Status(423)
+	c.HTTP("POST /mark", session).OK()
 	c.HTTP("DELETE /account", session).OK()
 
 	spec, err := web.Spec(built)

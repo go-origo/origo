@@ -9,6 +9,7 @@ import (
 
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/model"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/dbmeta"
 )
 
@@ -62,6 +63,8 @@ type Users[U Authenticatable] interface {
 	// otherwise changes nothing and reports false: another request changed the password
 	// meanwhile, and must not be undone. Compare and write in one step.
 	UpdatePassword(ctx context.Context, user *U, hash string) (bool, error)
+	// UpdateRememberToken stores token if the user still has the remember token of user: a
+	// logout that comes late must not undo what DisableTwoFactor stored.
 	UpdateRememberToken(ctx context.Context, user *U, token string) error
 }
 
@@ -120,12 +123,20 @@ func (ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) (
 //
 // It goes through the table, since an update of the model sets updated_at.
 func (ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token string) error {
+	old := db.Eq("remember_token", (*user).AuthRememberToken())
+	if (*user).AuthRememberToken() == "" {
+		old = db.Or(old, db.IsNull("remember_token"))
+	}
+	_, err := userTable(user).Where(db.Eq("id", (*user).AuthIdentifier()), old).Update(ctx, db.Values{"remember_token": token})
+	return err
+}
+
+func userTable[U any](user *U) db.Builder {
 	table := dbmeta.TableName(reflect.TypeFor[U]().Name())
 	if named, ok := any(*user).(interface{ TableName() string }); ok {
 		table = named.TableName()
 	}
-	_, err := db.Table(table).Where(db.Eq("id", (*user).AuthIdentifier())).Update(ctx, db.Values{"remember_token": token})
-	return err
+	return db.Table(table)
 }
 
 // MarkEmailAsVerified implements EmailVerifier on the email_verified_at column.
@@ -166,4 +177,14 @@ func Found[U any](user *U, err error) (*U, error) {
 		return nil, err
 	}
 	return user, nil
+}
+
+// FindUser returns the user that the Users of the app find by id, or nil, for a package of
+// origo that keeps the IDs of users, such as origo/auth/passkeys.
+func FindUser[U Authenticatable](_ channel.Key, ctx context.Context, id string) (*U, error) {
+	users, err := usersOf[U](ctx)
+	if err != nil {
+		return nil, err
+	}
+	return Found(users.Find(ctx, id))
 }

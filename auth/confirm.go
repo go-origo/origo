@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-origo/origo/auth/internal/testhook"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/session"
 )
 
@@ -23,6 +24,9 @@ const (
 type PasswordConfirmationRequired struct {
 	core.Forbidden[PasswordConfirmationRequired] `message:"Password confirmation required." http:"status=423"`
 }
+
+// passwordKey marks a command behind RequirePassword, which no token passes.
+type passwordKey struct{}
 
 // confirmation is what the session holds. It ends with the login that made it, so a new
 // password ends it too; the user is in it for a call that WithUser makes someone else's.
@@ -42,18 +46,21 @@ type confirmation struct {
 // Zero or a negative duration means three hours, as in Laravel for Go, so check one that
 // comes from a setting: an empty setting would keep the action open for longer than meant.
 //
-// The confirmation is in the session, so a caller without one, such as a user that
-// Config.Guard finds by a token or that WithUser sets, never passes. A user without a
+// The confirmation is in the session, so a caller without one, such as one with a personal
+// access token or a user that Config.Guard or WithUser sets, never passes. A user without a
 // password can't confirm it either. A WebSocket connection has the confirmation of its
 // handshake: connect again after confirming.
 func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 	limit := confirmedWithin("RequirePassword", within)
-	return a.With(func(ctx context.Context, _ signedIn[U], next core.Next) core.Err[PasswordConfirmationRequired] {
-		if !currentOf(ctx).passwordConfirmed(ctx, limit) {
-			return PasswordConfirmationRequired{}
-		}
-		err := next(ctx)
-		return err
+	return a.Chain(func(chain *core.App) {
+		chain.Set(passwordKey{}, true)
+		chain.With(func(ctx context.Context, _ signedIn[U], next core.Next) core.Err[PasswordConfirmationRequired] {
+			if !currentOf(ctx).passwordConfirmed(ctx, limit) {
+				return PasswordConfirmationRequired{}
+			}
+			err := next(ctx)
+			return err
+		})
 	})
 }
 
@@ -106,6 +113,16 @@ func PasswordConfirmed(ctx context.Context, within ...time.Duration) error {
 	return PasswordConfirmationRequired{}
 }
 
+// MarkPasswordConfirmed is ConfirmPassword without a password, for a package of origo that
+// checked in another way that the logged-in user is there, such as origo/auth/passkeys.
+func MarkPasswordConfirmed(_ channel.Key, ctx context.Context) error {
+	g, err := sessionOf(ctx, "MarkPasswordConfirmed")
+	if err != nil {
+		return err
+	}
+	return g.markPasswordConfirmed(ctx)
+}
+
 func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
 	user := g.currentUser()
 	if user == nil {
@@ -118,7 +135,15 @@ func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
 	if !valid {
 		return invalid("password", wrongPassword)
 	}
-	session.Put(ctx, confirmationKey, confirmation{User: (*user).AuthIdentifier(), At: core.Now(ctx).UTC()})
+	return g.markPasswordConfirmed(ctx)
+}
+
+func (g *guard[U]) markPasswordConfirmed(ctx context.Context) error {
+	id := g.userID()
+	if id == "" {
+		return Unauthenticated{}
+	}
+	session.Put(ctx, confirmationKey, confirmation{User: id, At: core.Now(ctx).UTC()})
 	return nil
 }
 
