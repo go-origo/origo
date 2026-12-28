@@ -48,7 +48,7 @@ func failed(err error) error {
 	f := Failed{message: m.Error()}
 	if e, ok := errors.AsType[*db.Error](err); ok {
 		// Unwrap has the category, if any, and then the driver's error, if any.
-		if causes := e.Unwrap(); len(causes) > 0 && causes[len(causes)-1] != e.Kind {
+		if causes := e.Unwrap(); len(causes) > 0 && !errors.Is(causes[len(causes)-1], e.Kind) {
 			f.message += ": " + causes[len(causes)-1].Error()
 		}
 	}
