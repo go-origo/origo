@@ -115,7 +115,7 @@ func TestModuleDeploy(t *testing.T) {
 
 // What a module uses is information: it comes last and never fails, even with --strict.
 func TestModuleUses(t *testing.T) {
-	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1", "API_SECRET": "x"}
+	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1", "APP_URL": "https://api.example.com", "API_SECRET": "x"}
 	o := deployOptions(vars, Config{HTTP: &web.Config{Addr: ":80", CrossOrigin: http.NewCrossOriginProtection()}})
 	message := ""
 	o.Configure = func(cfg *Config, _ *Env) {
