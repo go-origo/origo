@@ -128,7 +128,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 		}
 		c.KeepPastDue = env.Bool("KEEP_PAST_DUE", c.KeepPastDue)
 	},
-	Defaults: func(c *Config, app origo.AppConfig) { c.env = app.Env },
+	Derive:   func(c *Config, app origo.AppConfig) { c.env = app.Env },
 	Validate: validate,
 	Start:    start,
 	Middleware: func(st *state) func(http.Handler) http.Handler {

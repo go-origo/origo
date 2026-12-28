@@ -68,7 +68,7 @@ type AppConfig struct {
 	Description string // web Description
 	// Env names the environment the app runs in, such as "local", "staging" or
 	// "production", from APP_ENV. origo only reads it in deploy:check, which
-	// expects "production"; modules see it in Module.Defaults, and an app may pass
+	// expects "production"; modules see it in Module.Derive, and an app may pass
 	// it on, as to migrate.Options.Environment.
 	Env string
 }
@@ -301,7 +301,7 @@ func Run[S any, P interface {
 }
 
 // configure resolves the environment overrides, the modules' configuration and
-// Configure, then the modules' Defaults, and validates the modules' configuration, without
+// Configure, then the modules' Derive, and validates the modules' configuration, without
 // starting anything. It returns the Env it read, whose lookups env:check reports, with every
 // error at once.
 func configure[S any](o Options[S]) (Config, *Env, error) {

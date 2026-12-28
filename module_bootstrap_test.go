@@ -126,7 +126,7 @@ type derivedConfig struct{ Name, Env string }
 var derivedModule = Register(Module[derivedConfig, derivedConfig]{
 	Name: "derived",
 	Env:  func(c *derivedConfig, env *Env) { c.Name = env.String("NAME", c.Name) },
-	Defaults: func(c *derivedConfig, app AppConfig) {
+	Derive: func(c *derivedConfig, app AppConfig) {
 		c.Name = cmp.Or(c.Name, app.Name)
 		c.Env = app.Env
 	},
@@ -139,7 +139,7 @@ var derivedModule = Register(Module[derivedConfig, derivedConfig]{
 	Start: func(c derivedConfig) (derivedConfig, error) { return c, nil },
 })
 
-func TestModuleDefaults(t *testing.T) {
+func TestModuleDerive(t *testing.T) {
 	configure := func(cfg *Config, _ *Env) { cfg.App.Env = strings.ToLower(cfg.App.Env) }
 	for _, tc := range []struct {
 		name string
@@ -163,6 +163,6 @@ func TestModuleDefaults(t *testing.T) {
 	}
 	_, err := New(Options[core.App]{Env: NewEnv(map[string]string{"APP_ENV": "broken"})})
 	if err == nil || !strings.Contains(err.Error(), "origo: derived: not in this environment") {
-		t.Fatalf("New = %v, want Validate to see what Defaults set", err)
+		t.Fatalf("New = %v, want Validate to see what Derive set", err)
 	}
 }
