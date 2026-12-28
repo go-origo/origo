@@ -76,9 +76,10 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // --force.
 //
 // schedule:list shows the cron jobs with their next run; an @every job has none
-// until the scheduler starts. schedule:run runs one job now, through the cron
-// channel as the scheduler would, with the modules started: it is the only
-// built-in that runs the app's own code, and it exits with the job's status.
+// until the scheduler starts. It warns when cron.OnOneRunner or
+// cron.WithoutOverlapping lock on the memory cache. schedule:run runs one job now,
+// through the cron channel as the scheduler would, with the modules started: it is
+// the only built-in that runs the app's own code, and it exits with the job's status.
 //
 // env:check stops earlier, after Configure: it starts no module, so it reports every
 // missing or invalid variable the configuration reads (with its source but never its
@@ -107,7 +108,7 @@ func Builtin[S any, P interface {
 	case "proto:dump":
 		err = protoDump[S, P](o, args[1:], stdout)
 	case "schedule:list":
-		err = scheduleList[S, P](o, args[1:], stdout)
+		err = scheduleList[S, P](o, args[1:], stdout, stderr)
 	case "schedule:run":
 		err = scheduleRun[S, P](o, args[1:], stdout)
 	case "about":

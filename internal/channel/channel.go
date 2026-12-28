@@ -115,6 +115,9 @@ type CloseKey struct{}
 // also as a ctx value that a channel sets for callbacks outside an invocation.
 type ClockKey struct{}
 
+// AppEnvKey is the app value with origo.AppConfig.Env, a string.
+type AppEnvKey struct{}
+
 // BrowserSessionKey carries an HTTP session. MCP masks it at its HTTP boundary.
 type BrowserSessionKey struct{}
 

@@ -67,9 +67,9 @@ type AppConfig struct {
 	Version     string // web Version, mcp Version
 	Description string // web Description
 	// Env names the environment the app runs in, such as "local", "staging" or
-	// "production", from APP_ENV. origo only reads it in deploy:check, which
-	// expects "production"; modules see it in Module.Defaults, and an app may pass
-	// it on, as to migrate.Options.Environment.
+	// "production", from APP_ENV. deploy:check expects "production", cron leaves out a
+	// warning about the memory cache for "local" and "testing", and modules see it in
+	// Module.Defaults; an app may pass it on, as to migrate.Options.Environment.
 	Env string
 	// URL is the public address of the app, from APP_URL: http or https, with an optional
 	// path. The default, http://localhost with the port of HTTP_ADDR (8080 without an HTTP

@@ -13,6 +13,7 @@ import (
 	"github.com/go-origo/origo/cache/cachetest"
 	"github.com/go-origo/origo/cache/database"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/cron"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/dbtest"
 	"github.com/go-origo/origo/database/postgres"
@@ -50,19 +51,25 @@ func TestTable(t *testing.T) {
 // for a transaction, one for the cache statements outside it.
 func isolated(t *testing.T) *dbtest.DB {
 	t.Helper()
+	_, d := isolatedApp(t, origo.Options[core.App]{})
+	return d
+}
+
+// isolatedApp is isolated for the channels and routes of o.
+func isolatedApp(t *testing.T, o origo.Options[core.App]) (*core.App, *dbtest.DB) {
+	t.Helper()
 	dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 	}
-	opts, d := dbtest.Isolate(t, origo.Options[core.App]{
-		Env: origo.NewEnv(map[string]string{"DATABASE_URL": dsn, "CACHE_DRIVER": "database", "CACHE_URL": "cache"}),
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			c := origo.Section[db.Config](cfg)
-			c.Drivers = []db.Driver{postgres.Driver}
-			c.MaxConnections = 2
-			origo.Section[cache.Config](cfg).Drivers = []cache.Driver{database.Driver}
-		},
-	})
+	o.Env = origo.NewEnv(map[string]string{"DATABASE_URL": dsn, "CACHE_DRIVER": "database", "CACHE_URL": "cache"})
+	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
+		c := origo.Section[db.Config](cfg)
+		c.Drivers = []db.Driver{postgres.Driver}
+		c.MaxConnections = 2
+		origo.Section[cache.Config](cfg).Drivers = []cache.Driver{database.Driver}
+	}
+	opts, d := dbtest.Isolate(t, o)
 	app, err := origo.New(opts)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +78,40 @@ func isolated(t *testing.T) *dbtest.DB {
 	if err := d.Setup(func(ctx context.Context) error { return schema.Create(ctx, "cache", database.Table) }); err != nil {
 		t.Fatal(err)
 	}
-	return d
+	return app, d
+}
+
+// cron takes its locks outside an invocation, where the store still finds the
+// database of the app.
+func TestCronOverlapLock(t *testing.T) {
+	locks := func(ctx context.Context) int {
+		var n int
+		if err := db.SelectOne(ctx, &n, `SELECT count(*) FROM cache WHERE key LIKE 'lock:cron:%:overlap'`); err != nil {
+			t.Error(err)
+		}
+		return n
+	}
+	during := 0
+	app, d := isolatedApp(t, origo.Options[core.App]{
+		Config: origo.Config{Cron: &cron.Config{}},
+		Routes: func(a *core.App) {
+			a.Cron("@yearly", cron.WithoutOverlapping()).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				during = locks(ctx)
+				return core.NoOutput{}, nil
+			})
+		},
+	})
+	if err := cron.Trigger(t.Context(), app, app.Commands()[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Run(func(ctx context.Context) error {
+		if after := locks(ctx); during != 1 || after != 0 {
+			t.Errorf("%d locks during the run and %d after it, want 1 and 0", during, after)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // inApp is a store whose calls use the ctx of an app invocation, where the
