@@ -1,0 +1,64 @@
+create .env
+update .env.example
+    # Encrypts values and remember cookies: openssl rand -base64 32 makes one.
+    HASH_KEY=
+update bootstrap/bootstrap.go
+    _ "github.com/go-origo/origo/hash" // HASH_* configures it
+run go get github.com/go-origo/origo/hash@v0.5.0
+run go mod tidy
+
+hash: call hash.Make(ctx, password) and hash.Check(ctx, password, hashed) from a command.
+
+-- .env --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+# The public addresses of this API and of its frontend, for links in mails and
+# redirects. Production needs APP_URL, with https. APP_FRONTEND_URL is APP_URL unless
+# the frontend has its own address. These are the local ones.
+# APP_URL=http://localhost:8080
+# APP_FRONTEND_URL=http://localhost:5173
+HTTP_ADDR=127.0.0.1:8080
+
+# Encrypts values and remember cookies: openssl rand -base64 32 makes one.
+HASH_KEY=(generated)
+
+-- .env.example --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+# The public addresses of this API and of its frontend, for links in mails and
+# redirects. Production needs APP_URL, with https. APP_FRONTEND_URL is APP_URL unless
+# the frontend has its own address. These are the local ones.
+# APP_URL=http://localhost:8080
+# APP_FRONTEND_URL=http://localhost:5173
+HTTP_ADDR=127.0.0.1:8080
+
+# Encrypts values and remember cookies: openssl rand -base64 32 makes one.
+HASH_KEY=
+
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	_ "github.com/go-origo/origo/hash" // HASH_* configures it
+
+	"example.com/demo/app"
+	"example.com/demo/config"
+	"example.com/demo/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+		},
+		Routes: routes.Register,
+	}
+}

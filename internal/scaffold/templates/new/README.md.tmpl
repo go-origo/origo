@@ -3,8 +3,14 @@
 An [origo](https://github.com/go-origo/origo) app on {{.ChannelList}}.
 
 ```sh
+{{- if .Minimal}}
 go mod tidy
+{{- end}}
+{{- if .DB}}
+origo dev --migrate     # migrate and serve, again on every change
+{{- else}}
 origo dev               # serve, rebuilding and restarting on every change
+{{- end}}
 origo route:list        # the commands and their bindings
 origo hello --name Ada{{if not .CLI}}   # needs the CLI channel{{end}}
 origo check             # find mistakes without running the app
@@ -12,11 +18,49 @@ origo --                # serve once, without watching
 ```
 
 - `main.go` runs `bootstrap.Options()`.
-- `config/` holds the channel settings, `routes/` registers the commands.
+- `config/` holds the channel settings, `routes/` registers the commands{{if .HTTP}}, with the
+  HTTP routes under `/api`. Pages on other origins may call those paths, without cookies:
+  `CORS` in `web.Config` changes who may{{end}}.
 - `hello/` is an example command with its test; `origo make:command --register <pkg>.<Name>`
   generates the next one and registers it in `routes/`.
+- `origo add auth` adds a feature with its files, wiring and variables; `origo add -h` lists them.
 {{- if .DB}}
 - `database/migrations/` lists the migrations: `origo make:migration --register create_posts_table`
-  writes one and adds it to `All`, `origo migrate` runs them against
-  `DATABASE_URL`: copy `.env.example` to `.env` to set it.{{if .SQLite}} The database is a file, so it needs no server.{{end}}
+  writes one and adds it to `All`, `origo migrate` runs them against `DATABASE_URL`. An edit to
+  one that ran needs `origo migrate:fresh`, which drops the data and runs them all again.
+{{- end}}
+{{- if .Auth}}
+
+## Accounts
+
+`accounts/` registers users and logs them in and out, with a session cookie. While
+`origo dev --migrate` runs:
+
+```sh
+curl -c cookies --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' \
+  localhost:8080/api/register
+curl -b cookies localhost:8080/api/me
+```
+
+Every command that clients reach says who may call it, or the app does not start: it takes the
+user in a field with `ext:"auth"`, or goes behind `WithAuth()` or `Public()` in `routes/`.
+{{- end}}
+{{- if .DB}}
+
+## Settings
+
+`.env` holds the settings of this machine and is not in the repository: after a clone, copy
+`.env.example` to it{{if .Auth}} and fill in the keys with `openssl rand -base64 32`{{end}}. In production, set
+the variables themselves.
+{{- if .SQLite}}
+
+The database is a file in `storage/`, so it needs no server, but the directory must exist where
+the app runs.
+{{- if .PostgreSQL}} PostgreSQL needs only another URL:
+
+```sh
+DATABASE_URL=postgres://user:password@host:5432/{{.Snake}}
+```
+{{- end}}
+{{- end}}
 {{- end}}

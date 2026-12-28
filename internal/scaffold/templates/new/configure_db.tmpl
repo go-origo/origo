@@ -1,0 +1,9 @@
+c := origo.Section[db.Config](cfg)
+// Models lists every model: origo make:model prints the line to add,
+// or adds it with --register.
+c.Models = []db.Model{}
+// DATABASE_URL selects the database. Unset, the app starts and the
+// database stays off; set but empty, the app fails to start.
+if c.URL != "" {
+	c.Drivers = []db.Driver{ {{- range $i, $driver := .Drivers}}{{if $i}}, {{end}}{{$driver}}.Driver{{end}}}
+}

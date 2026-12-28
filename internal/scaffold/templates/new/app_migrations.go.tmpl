@@ -1,0 +1,7 @@
+package app
+
+import "github.com/go-origo/origo/database/migrate"
+
+// Migrations adds migrate, migrate:status, db:seed and migrate:fresh to the CLI. It is an
+// alias so that the field in App is not called Commands, which would hide Core.Commands.
+type Migrations = migrate.Commands[App]

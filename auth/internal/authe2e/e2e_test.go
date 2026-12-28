@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"slices"
 	"strings"
@@ -26,7 +27,9 @@ import (
 	"github.com/go-origo/origo/database/sqlite"
 	"github.com/go-origo/origo/hash"
 	"github.com/go-origo/origo/session"
+	sessiondb "github.com/go-origo/origo/session/database"
 	origotest "github.com/go-origo/origo/testing"
+	"github.com/go-origo/origo/web/middleware"
 
 	"github.com/go-origo/origo/auth/internal/authe2e/apitokens"
 	"github.com/go-origo/origo/auth/internal/authe2e/app"
@@ -264,7 +267,18 @@ func TestWrongPassword(t *testing.T) {
 
 func TestThrottledLogin(t *testing.T) {
 	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-	e := start(t, setup{options: []origotest.Option{origotest.WithClock(clock)}})
+	e := start(t, setup{options: []origotest.Option{origotest.WithClock(clock)}, routes: func(a *app.App) {
+		a.Public().HTTP("POST /login-3").Command(func(ctx context.Context, in users.LoginInput) (core.NoOutput, core.NoErrors) {
+			err := auth.AttemptThrottled(ctx, in.Email, in.Password, in.Remember, cache.Limit{Max: 3, Per: time.Minute})
+			return core.NoOutput{}, err
+		})
+		a.Public().HTTP("POST /validate").Command(func(ctx context.Context, in users.LoginInput) (bool, core.NoErrors) {
+			user, err := auth.Validate[models.User](ctx, in.Email, in.Password)
+			return user != nil, err
+		})
+	}, configure: func(c *origo.Config, _ *auth.Config) {
+		c.HTTP.Middleware = append(c.HTTP.Middleware, middleware.RealIP(netip.MustParsePrefix("192.0.2.0/24")))
+	}})
 	b := e.browser()
 	try := func(email, pw string) *origotest.Result {
 		return b.post("POST /login", users.LoginInput{Email: email, Password: pw})
@@ -274,14 +288,66 @@ func TestThrottledLogin(t *testing.T) {
 	for _, email := range []string{"michal@x.pl", "michał@x.pl", "MICHAŁ@x.pl", "michal\u200b@x.pl", "michal\u00ad@x.pl"} {
 		try(email, "wrong").Status(422).Field("email", failed)
 	}
-	try("michal@x.pl", "wrong").Status(422).Field("email", "Too many login attempts. Please try again in 12 seconds.")
+	const wait = "Too many login attempts. Please try again in 12 seconds."
+	r := try("michal@x.pl", "wrong").Status(429).Code("too_many_attempts").Category(core.CategoryLimited).Field("email", wait).Header("Retry-After", "12")
+	if r.Err.Message != wait {
+		t.Errorf("message = %q", r.Err.Message)
+	}
 	for _, email := range []string{"ana@example.com", "ANA@example.com", " ana@example.com ", "aná@example.com", "Ána@example.com"} {
 		try(email, "wrong").Status(422).Field("email", failed)
 	}
-	try("ana@example.com", password).Status(422).Field("email", "Too many login attempts. Please try again in 12 seconds.")
+	ana := users.LoginInput{Email: "ana@example.com", Password: password}
+	b.post("POST /login", ana).Status(429).Field("email", wait)
+	b.post("POST /validate", ana).Status(429).Code("too_many_attempts").Field("email", wait).Header("Retry-After", "12")
 	try("bob@example.com", password).OK()
-	clock.Travel(12 * time.Second)
-	try("ana@example.com", password).OK()
+	b.post("POST /login-3", ana).OK()                                                                   // another limit counts apart
+	b.send("POST /login", origotest.JSON(ana), origotest.Header("X-Forwarded-For", "203.0.113.7")).OK() // so does another network
+	b.post("POST /login", ana).Status(429)
+	clock.Travel(11 * time.Second)
+	b.post("POST /login", ana).Status(429).Field("email", "Too many login attempts. Please try again in 1 second.").Header("Retry-After", "1")
+	clock.Travel(time.Second)
+	b.post("POST /login", ana).OK()
+}
+
+// Validate has the limit of Attempt, and clears it when the password matches.
+func TestValidateIsThrottled(t *testing.T) {
+	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	var throttled []auth.LoginThrottled
+	e := start(t, setup{options: []origotest.Option{origotest.WithClock(clock)}, routes: func(a *app.App) {
+		a.Public().HTTP("POST /validate").CLI("validate").Command(func(ctx context.Context, in users.LoginInput) (bool, core.NoErrors) {
+			user, err := auth.Validate[models.User](ctx, in.Email, in.Password)
+			return user != nil, err
+		})
+		a.On(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
+			throttled = append(throttled, ev)
+			return core.NoOutput{}, nil
+		})
+	}})
+	try := func(pw string) *origotest.Result {
+		return e.HTTP("POST /validate", origotest.JSON(users.LoginInput{Email: "ana@example.com", Password: pw}))
+	}
+	for range 2 {
+		for range 4 {
+			try("wrong").OK().JSONEq("false")
+		}
+		try(password).OK().JSONEq("true")
+	}
+	for range 5 {
+		try("wrong").OK()
+	}
+	try(password).Status(429)
+	e.browser().post("POST /login", users.LoginInput{Email: "ana@example.com", Password: password}).Status(429) // one count for both
+	// Where there is no client, the calls share a count of their own.
+	for range 5 {
+		e.CLI("validate", "--email", "ana@example.com", "--password", "wrong").OK()
+	}
+	e.CLI("validate", "--email", "ana@example.com", "--password", password).Category(core.CategoryLimited)
+	event := auth.LoginThrottled{Login: "ana@example.com", IP: "192.0.2.1", RetryAfter: 12 * time.Second}
+	noClient := event
+	noClient.IP = ""
+	if !slices.Equal(throttled, []auth.LoginThrottled{event, event, noClient}) {
+		t.Errorf("events = %+v", throttled)
+	}
 }
 
 func TestRemember(t *testing.T) {
@@ -386,6 +452,30 @@ func TestUpdatePasswordEndsOtherSessions(t *testing.T) {
 	phone.post("POST /login", users.LoginInput{Email: "ana@example.com", Password: next}).OK()
 	laptop.post("PUT /password", users.UpdatePasswordInput{CurrentPassword: next, Password: next}).OK()
 	phone.send("GET /me").Status(401)
+}
+
+func TestLogoutOtherDevices(t *testing.T) {
+	e := start(t, setup{configure: databaseSessions})
+	e.db(sessiondb.CreateTable)
+	laptop, phone, tablet := e.browser().login(true), e.browser().login(false), e.browser().login(true)
+	old := e.reload(e.ana).Password
+	e.HTTP("POST /logout-others", origotest.JSON(users.LogoutOthersInput{Password: password})).Status(401)
+	laptop.post("POST /logout-others", users.LogoutOthersInput{Password: "wrong"}).
+		Status(422).Code("invalid_input").Field("password", "The provided password is incorrect.")
+	phone.send("GET /me").OK()
+
+	laptop.post("POST /logout-others", users.LogoutOthersInput{Password: password}).OK()
+	laptop.send("GET /me").OK()
+	phone.send("GET /me").Status(401)
+	tablet.send("GET /me").Status(401)
+	tablet.forgetSession().send("GET /me").Status(401)
+	laptop.forgetSession().send("GET /me").OK() // it got a new remember cookie
+	if e.reload(e.ana).Password == old {
+		t.Error("the hash is the same")
+	}
+	phone.login(false) // the password is still the same
+	// A user of a request guard has no session.
+	e.HTTP("POST /logout-others", token(anaToken), origotest.JSON(users.LogoutOthersInput{Password: password})).Status(500)
 }
 
 func TestRememberNeedsAKey(t *testing.T) {
@@ -765,6 +855,76 @@ func TestOwnUsersUsernameAndRememberFor(t *testing.T) {
 	bob.send("GET /me").Status(401) // logged out on the next request
 }
 
+// missingUsers says that nobody matches in one of the ways a finder may.
+type missingUsers struct {
+	auth.ModelUsers[models.User]
+	missing func(user *models.User) (*models.User, error)
+}
+
+func (m missingUsers) turnAway(user *models.User, err error) (*models.User, error) {
+	if err == nil && (user == nil || user.Name == "Bob") {
+		return m.missing(user)
+	}
+	return user, err
+}
+
+func (m missingUsers) Find(ctx context.Context, id string) (*models.User, error) {
+	return m.turnAway(m.ModelUsers.Find(ctx, id))
+}
+
+func (m missingUsers) FindForLogin(ctx context.Context, login string) (*models.User, error) {
+	if login == "bob" { // found here, so that only Find turns Bob away
+		return m.ModelUsers.FindForLogin(ctx, "bob@example.com")
+	}
+	return m.turnAway(m.ModelUsers.FindForLogin(ctx, login))
+}
+
+func TestFindersReportNoUser(t *testing.T) {
+	type key struct {
+		Value string `http:"header=X-Key"`
+	}
+	for label, tc := range map[string]struct {
+		missing func(*models.User) (*models.User, error)
+		status  int
+		session int // of a request of Bob, logged in
+	}{
+		"ErrUserNotFound": {func(u *models.User) (*models.User, error) {
+			return u, fmt.Errorf("suspended: %w", auth.ErrUserNotFound)
+		}, 422, 401},
+		"ErrNotFound":   {func(u *models.User) (*models.User, error) { return u, fmt.Errorf("no row: %w", db.ErrNotFound) }, 422, 401},
+		"nil":           {func(*models.User) (*models.User, error) { return nil, nil }, 422, 401},
+		"another error": {func(u *models.User) (*models.User, error) { return u, errors.New("down") }, 500, 500},
+	} {
+		t.Run(label, func(t *testing.T) {
+			e := start(t, setup{configure: func(_ *origo.Config, c *auth.Config) {
+				c.Users = missingUsers{missing: tc.missing}
+				c.Guard = auth.Via(func(_ context.Context, in key) (*models.User, error) {
+					if in.Value == "" {
+						return nil, auth.ErrUserNotFound
+					}
+					return tc.missing(&models.User{ID: 1, Name: "Ana"})
+				}).OrSession()
+			}})
+			for _, login := range []string{"bob@example.com", "nobody@example.com"} {
+				e.HTTP("POST /login", origotest.JSON(users.LoginInput{Email: login, Password: password})).Status(tc.status)
+			}
+			e.HTTP("GET /me", origotest.Header("X-Key", "x")).Status(tc.session)
+			for _, forget := range []bool{false, true} { // with the session, and with the remember cookie
+				b := e.browser()
+				b.post("POST /login", users.LoginInput{Email: "bob", Password: password, Remember: true}).OK()
+				if forget {
+					b.forgetSession()
+				}
+				b.send("GET /me").Status(tc.session)
+				if forget && b.has(rememberCookie) != (tc.session == 500) {
+					t.Errorf("cookies = %v", b.jar)
+				}
+			}
+			e.browser().login(true).send("GET /me").OK()
+		})
+	}
+}
+
 func TestEvents(t *testing.T) {
 	var got []string
 	note := func(s string, args ...any) (core.NoOutput, core.NoErrors) {
@@ -826,6 +986,16 @@ func TestEvents(t *testing.T) {
 	want("authenticated Ana", "others out Ana")
 	other.send("GET /me").Status(401)
 	want("device out Ana")
+	other.login(false)
+	got = nil
+	other.post("POST /logout-others", users.LogoutOthersInput{Password: "wrong"}).Status(422)
+	want("authenticated Ana")
+	other.post("POST /logout-others", users.LogoutOthersInput{Password: password}).OK()
+	want("authenticated Ana", "others out Ana")
+	b.send("GET /me").Status(401)
+	want("device out Ana")
+	b.login(true)
+	got = nil
 	b.send("POST /logout-device").OK()
 	want("authenticated Ana", "device out Ana")
 	b.login(false)
@@ -834,7 +1004,7 @@ func TestEvents(t *testing.T) {
 	want("authenticated Ana", "out Ana")
 	b.post("POST /once", users.LoginInput{Email: "ana@example.com", Password: "no"}).Status(422)
 	want("attempting ana@example.com false", "failed ana@example.com true")
-	b.post("POST /once", users.LoginInput{Email: "ana@example.com", Password: "no"}).Status(422)
+	b.post("POST /once", users.LoginInput{Email: "ana@example.com", Password: "no"}).Status(429)
 	want("throttled ana@example.com 192.0.2.1 1m0s")
 }
 

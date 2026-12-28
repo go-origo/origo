@@ -6,18 +6,21 @@ import (
 )
 
 func TestDeploy(t *testing.T) {
-	cheap := defaults
+	set := defaults
+	set.Key = "key"
+	cheap := set
 	cheap.Argon2.Memory, cheap.Argon2.Time = 1024, 1
-	cheapBcrypt := defaults
+	cheapBcrypt := set
 	cheapBcrypt.Driver, cheapBcrypt.Bcrypt.Cost = Bcrypt, 4
-	ignored := defaults
+	ignored := set
 	ignored.Bcrypt.Cost = 4 // bcrypt is not the driver
 	for _, tc := range []struct {
 		name string
 		cfg  Config
 		want []string
 	}{
-		{"defaults", defaults, nil},
+		{"defaults and a key", set, nil},
+		{"no key", defaults, []string{"HASH_KEY"}},
 		{"cheap argon2", cheap, []string{"HASH_ARGON2_MEMORY", "HASH_ARGON2_TIME"}},
 		{"cheap bcrypt", cheapBcrypt, []string{"HASH_BCRYPT_COST"}},
 		{"unused driver", ignored, nil},

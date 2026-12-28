@@ -43,6 +43,16 @@ func TestFake(t *testing.T) {
 	drivetest.AssertCount(t, d, 0)
 }
 
+type noVisibility struct{ drive.Store }
+
+func (noVisibility) SetVisibility(context.Context, string, drive.Visibility) error {
+	return drive.ErrUnsupported
+}
+
+func TestRunWithoutVisibility(t *testing.T) {
+	drivetest.Run(t, noVisibility{drivetest.New()})
+}
+
 func TestIsolateHTTP(t *testing.T) {
 	original := map[string]drive.DiskConfig{"public": {Visibility: drive.Public}}
 	opts, fake := drivetest.Isolate(origo.Options[core.App]{

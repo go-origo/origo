@@ -62,6 +62,19 @@ func TestNewCommandRejects(t *testing.T) {
 	}
 }
 
+func TestNewCommandDefaultChannels(t *testing.T) {
+	for want, with := range map[string][]string{
+		`api.HTTP("POST /todos/complete").CLI("todos complete").` + "\n":                       {"http", "cli", "ws"},
+		`api.HTTP("POST /todos/complete").CLI("todos complete").MCP("todos_complete").` + "\n": nil,
+	} {
+		_, m := newApp(t, with...)
+		p, err := NewCommand(m, MakeCommand{Ref: "todos.Complete"})
+		if err != nil || !strings.Contains(p.Next, want) {
+			t.Errorf("%v: %v\n%s", with, err, p.Next)
+		}
+	}
+}
+
 // TestNewCommandBuilds leaves grpc out, so it builds offline: the gRPC binding
 // is checked in TestNewCommandRejects.
 func TestNewCommandBuilds(t *testing.T) {

@@ -24,6 +24,8 @@ type Session struct {
 	InTx bool
 	// Dialect is the SQL the connection speaks.
 	Dialect Dialect
+	// Reporter reports the statements of the connection.
+	Reporter *Reporter
 	// Fail maps an error from the driver to a sanitized *Error.
 	Fail func(ctx context.Context, err error) error
 	// Release ends the operation; the session must not be used afterwards.
@@ -79,13 +81,16 @@ func acquire(ctx context.Context, st Stmt) (Session, error) {
 }
 
 // Exec runs a statement that returns no rows.
-func Exec(ctx context.Context, st Stmt) (sql.Result, error) {
+func Exec(ctx context.Context, st Stmt) (_ sql.Result, err error) {
 	s, err := acquire(ctx, st)
 	if err != nil {
 		return nil, err
 	}
+	query := st.Text(s.Dialect)
+	opctx, running := s.Reporter.Start(ctx, query)
+	defer func() { running.End(ctx, err) }()
 	defer s.Release()
-	res, err := s.Ex.ExecContext(ctx, st.Text(s.Dialect), st.Args...)
+	res, err := s.Ex.ExecContext(opctx, query, st.Args...)
 	if err != nil {
 		return nil, s.Fail(ctx, err)
 	}
@@ -93,13 +98,16 @@ func Exec(ctx context.Context, st Stmt) (sql.Result, error) {
 }
 
 // Affected runs st and returns the number of rows it changed.
-func Affected(ctx context.Context, st Stmt) (int64, error) {
+func Affected(ctx context.Context, st Stmt) (_ int64, err error) {
 	s, err := acquire(ctx, st)
 	if err != nil {
 		return 0, err
 	}
+	query := st.Text(s.Dialect)
+	opctx, running := s.Reporter.Start(ctx, query)
+	defer func() { running.End(ctx, err) }()
 	defer s.Release()
-	res, err := s.Ex.ExecContext(ctx, st.Text(s.Dialect), st.Args...)
+	res, err := s.Ex.ExecContext(opctx, query, st.Args...)
 	if err != nil {
 		return 0, s.Fail(ctx, err)
 	}
@@ -112,13 +120,22 @@ func Affected(ctx context.Context, st Stmt) (int64, error) {
 
 // RunQuery runs st and passes its rows to f. The rows are closed on every path;
 // f's error comes first, then iteration and close errors.
-func RunQuery(ctx context.Context, st Stmt, f func(*sql.Rows) error) error {
+func RunQuery(ctx context.Context, st Stmt, f func(*sql.Rows) error) (err error) {
 	s, err := acquire(ctx, st)
 	if err != nil {
 		return err
 	}
+	query := st.Text(s.Dialect)
+	opctx, running := s.Reporter.Start(ctx, query)
+	defer func() {
+		if errors.Is(err, errStop) {
+			running.End(ctx, nil)
+		} else {
+			running.End(ctx, err)
+		}
+	}()
 	defer s.Release()
-	rows, err := s.Ex.QueryContext(ctx, st.Text(s.Dialect), st.Args...)
+	rows, err := s.Ex.QueryContext(opctx, query, st.Args...)
 	if err != nil {
 		return s.Fail(ctx, err)
 	}
