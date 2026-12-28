@@ -222,7 +222,11 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 	}
 
 	// Invalid tokens are rejected.
-	for _, bad := range []string{"", "not-base64!!!", "wrong", token[:len(token)-2] + "AA"} {
+	first := "A"
+	if token[:1] == first {
+		first = "B"
+	}
+	for _, bad := range []string{"", "not-base64!!!", "wrong", first + token[1:]} {
 		c.CLI("verify", "--token="+bad).Category(core.CategoryInvalid)
 	}
 
