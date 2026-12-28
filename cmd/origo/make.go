@@ -26,7 +26,7 @@ Flags:
 func makeCommandCmd(dir string, args []string, e env) int {
 	set := flag.NewFlagSet("origo make:command", flag.ContinueOnError)
 	set.SetOutput(e.stderr)
-	with := set.String("with", "", "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ",")+" (default: those of "+strings.Join(scaffold.DefaultChannels, ",")+" the app has)")
+	with := set.String("with", "", "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ",")+" (default: those of "+strings.Join(scaffold.DefaultChannels, ",")+" the app has, without cli in one with auth)")
 	summary := set.String("summary", "", `what it does, completing "<Name> ...", such as "marks a todo as done"`)
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
