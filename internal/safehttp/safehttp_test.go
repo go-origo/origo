@@ -4,12 +4,16 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
+	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -101,6 +105,11 @@ func TestCheck(t *testing.T) {
 		{"https://169.254.169.254/latest/meta-data", ErrAddress, nil},
 		{"https://unknown.example.com/", ErrLookup, nil},
 		{"https://empty.example.com/", ErrLookup, nil},
+		{"https://bücher.example.com/", ErrName, ErrName},
+		{"https://b%C3%BCcher.example.com/", ErrName, ErrName},
+		{"https://example.com:0/", ErrPort, ErrPort},
+		{"https://example.com:99999/", ErrPort, ErrPort},
+		{"https://example.com:/", nil, nil},
 		{"https://user:secret@example.com/", ErrURL, ErrURL},
 		{"https:///hook", ErrURL, ErrURL},
 		{"https:example.com", ErrURL, ErrURL},
@@ -128,7 +137,7 @@ func FuzzCheck(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw string) {
 		err := c.Check(t.Context(), raw)
 		if err != nil {
-			if err != ErrURL && err != ErrAddress && err != ErrLookup {
+			if !slices.Contains([]error{ErrURL, ErrPort, ErrName, ErrAddress, ErrLookup}, err) {
 				t.Fatalf("Check = %v", err)
 			}
 			return
@@ -222,6 +231,65 @@ func TestErrorsHideTheURL(t *testing.T) {
 		if _, err := post(t, c, u); err == nil || strings.Contains(err.Error(), "secret") {
 			t.Errorf("Do(%s) = %v", u, err)
 		}
+	}
+}
+
+// A user reads the errors: they say what happened, without an address of the app's network.
+func TestErrorsAreFixedTexts(t *testing.T) {
+	op := func(err error) error {
+		local := &net.TCPAddr{IP: net.IPv4(10, 0, 0, 7), Port: 60694}
+		return &net.OpError{Op: "read", Net: "tcp", Source: local, Addr: local, Err: err}
+	}
+	for want, errs := range map[error][]error{
+		errRefused:     {op(os.NewSyscallError("connect", syscall.ECONNREFUSED))},
+		errReset:       {op(os.NewSyscallError("read", syscall.ECONNRESET)), io.EOF},
+		errUnreachable: {op(os.NewSyscallError("connect", syscall.EHOSTUNREACH))},
+		errTimeout:     {op(os.ErrDeadlineExceeded), context.DeadlineExceeded},
+		errFailed:      {op(errors.New("other")), errors.New("malformed HTTP response")},
+		ErrAddress:     {op(ErrAddress)},
+	} {
+		for _, err := range errs {
+			if got := reason(err); got != want {
+				t.Errorf("reason(%v) = %v, want %v", err, got, want)
+			}
+		}
+	}
+
+	c, _ := target(t, nil, func(int) []netip.Addr { return addrs("8.8.8.8") })
+	c.transport.TLSClientConfig = nil
+	if _, err := post(t, c, "https://example.com/"); err != errCertificate {
+		t.Errorf("a certificate that is not trusted = %v", err)
+	}
+
+	c = New(Options{AllowPrivate: true})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/", nil)
+	if _, err := c.Do(r); err != context.Canceled { //nolint:bodyclose // no answer
+		t.Errorf("a canceled request = %v", err)
+	}
+}
+
+// After a 101 no context ends the connection, so Do must not return it.
+func TestSwitchingProtocols(t *testing.T) {
+	closed := make(chan error, 1)
+	c, _ := target(t, func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n")
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, err = conn.Read(make([]byte, 1))
+		closed <- err
+	}, func(int) []netip.Addr { return addrs("8.8.8.8") })
+	if _, err := post(t, c, "https://example.com/"); err != errProtocol {
+		t.Errorf("Do = %v", err)
+	}
+	if err := <-closed; errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("the connection stays open")
 	}
 }
 

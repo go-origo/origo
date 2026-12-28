@@ -5,27 +5,46 @@
 // A Client accepts https URLs whose host has only public addresses. It resolves the name
 // once and connects to an address it checked, so that a second DNS answer can't replace it
 // (DNS rebinding). It follows no redirect, ignores the proxy variables of the environment,
-// since a proxy would resolve the name itself, and leaves the URL, which may hold a secret,
-// out of its errors.
+// since a proxy would resolve the name itself. Its errors are fixed texts, fit for the user:
+// the URL may hold a secret, and the addresses of a connection describe the app's network.
 package safehttp
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
+	"strings"
+	"syscall"
 	"time"
+	"unicode"
 )
 
 var (
 	// ErrURL is the error for a URL that no request may go to, whatever its host resolves to.
 	ErrURL = errors.New("it must be an https URL without a user name or password, such as https://example.com/hook")
+	// ErrPort is the error for a port that does not exist.
+	ErrPort = errors.New("the port must be between 1 and 65535")
+	// ErrName is the error for a host name with other characters than ASCII, which only some
+	// resolvers accept.
+	ErrName = errors.New("write the host name in its ASCII form, such as xn--bcher-kva.example")
 	// ErrAddress is the error for a host with an address that is not public.
 	ErrAddress = errors.New("the host is not on a public address")
 	// ErrLookup is the error for a host name without an address. Another attempt may find one.
 	ErrLookup = errors.New("the host name can't be resolved")
+
+	errProtocol    = errors.New("the server switched protocols")
+	errRefused     = errors.New("the connection was refused")
+	errReset       = errors.New("the connection was closed without an answer")
+	errUnreachable = errors.New("the host can't be reached")
+	errTimeout     = errors.New("the connection timed out")
+	errCertificate = errors.New("the TLS certificate is not valid")
+	errFailed      = errors.New("the request failed")
 )
 
 const (
@@ -71,7 +90,7 @@ func New(o Options) *Client {
 }
 
 // Check reports whether a request to rawURL may be sent now, resolving its host: ErrURL,
-// ErrAddress or ErrLookup if not. Do checks again, since a name can change. With
+// ErrPort, ErrName, ErrAddress or ErrLookup if not. Do checks again, since a name can change. With
 // AllowPrivate it does not resolve the host.
 func (c *Client) Check(ctx context.Context, rawURL string) error {
 	if len(rawURL) > maxURLBytes {
@@ -92,17 +111,61 @@ func (c *Client) checkURL(u *url.URL) error {
 	if u.Scheme != "https" && (u.Scheme != "http" || !c.private) || u.Hostname() == "" || u.User != nil {
 		return ErrURL
 	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return ErrPort
+		}
+	}
+	if strings.ContainsFunc(u.Hostname(), func(r rune) bool { return r > unicode.MaxASCII }) {
+		return ErrName
+	}
 	return nil
 }
 
 // Do sends r once and returns the answer, also a redirect. The context of r limits it, the
-// reading of the body included.
+// reading of the body included, and its error is returned as it is.
 func (c *Client) Do(r *http.Request) (*http.Response, error) {
 	if err := c.checkURL(r.URL); err != nil {
 		return nil, err
 	}
-	// Not an http.Client, whose errors quote the URL.
-	return c.transport.RoundTrip(r)
+	resp, err := c.transport.RoundTrip(r)
+	if err != nil {
+		if ctxErr := r.Context().Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		return nil, reason(err)
+	}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		// The transport gives the connection away, even when r asked for no upgrade: the
+		// context would no longer end it.
+		_ = resp.Body.Close()
+		return nil, errProtocol
+	}
+	return resp, nil
+}
+
+// reason returns the fixed text for an error of the transport.
+func reason(err error) error {
+	for _, e := range []error{ErrURL, ErrAddress, ErrLookup} {
+		if errors.Is(err, e) {
+			return e
+		}
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
+		return errCertificate
+	}
+	if e, ok := errors.AsType[net.Error](err); ok && e.Timeout() {
+		return errTimeout
+	}
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errRefused
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return errReset
+	case errors.Is(err, syscall.EHOSTUNREACH), errors.Is(err, syscall.ENETUNREACH):
+		return errUnreachable
+	}
+	return errFailed
 }
 
 // Close closes the idle connections.
