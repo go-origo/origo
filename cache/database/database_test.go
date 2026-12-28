@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"strings"
@@ -21,14 +22,15 @@ import (
 )
 
 func TestOpen(t *testing.T) {
-	for _, table := range []string{"cache", "app.cache", "Cache_2"} {
+	for _, table := range []string{"", "cache", "app.cache", "Cache_2"} {
 		if _, err := database.Driver.Open(table); err != nil {
 			t.Errorf("Open(%q) = %v", table, err)
 		}
 	}
-	for _, table := range []string{"", "a.b.c", `x"; DROP TABLE users; --`, "1cache", "a."} {
-		if _, err := database.Driver.Open(table); err == nil || strings.Contains(err.Error(), "DROP") {
-			t.Errorf("Open(%q) = %v, want an error that does not quote it", table, err)
+	for _, table := range []string{"a.b.c", `x"; DROP TABLE users; --`, "1cache", "a."} {
+		_, err := database.Driver.Open(table)
+		if invalid := database.Driver.Validate(table); err == nil || strings.Contains(err.Error(), "DROP") || invalid == nil {
+			t.Errorf("Open(%q) = %v, Validate = %v, want an error that does not quote it", table, err, invalid)
 		}
 	}
 }
@@ -55,14 +57,17 @@ func isolated(t *testing.T) *dbtest.DB {
 	return d
 }
 
-// isolatedApp is isolated for the channels and routes of o.
+// isolatedApp is isolated for the channels, routes and variables of o.
 func isolatedApp(t *testing.T, o origo.Options[core.App]) (*core.App, *dbtest.DB) {
 	t.Helper()
 	dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 	}
-	o.Env = origo.NewEnv(map[string]string{"DATABASE_URL": dsn, "CACHE_DRIVER": "database", "CACHE_URL": "cache"})
+	if o.Env == nil {
+		o.Env = origo.NewEnv(map[string]string{"CACHE_DRIVER": "database", "CACHE_URL": "cache"})
+	}
+	o.Env = o.Env.With(map[string]string{"DATABASE_URL": dsn})
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		c := origo.Section[db.Config](cfg)
 		c.Drivers = []db.Driver{postgres.Driver}
@@ -157,6 +162,62 @@ func TestStore(t *testing.T) {
 	}
 	if err := d.Run(func(ctx context.Context) error {
 		cachetest.Run(t, func(*testing.T) cache.Store { return inApp{store, ctx} })
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A named store on the driver needs no URL: its table is cache.
+func TestNamedStore(t *testing.T) {
+	_, d := isolatedApp(t, origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"CACHE_STORES": "reports", "CACHE_REPORTS_DRIVER": "database"})})
+	if err := d.Run(func(ctx context.Context) error {
+		if err := cache.Use("reports").Put(ctx, "2026-12", 7, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if v, _, err := cache.Use("reports").Get[int](ctx, "2026-12"); v != 7 || err != nil {
+			t.Errorf("Get = %d, %v", v, err)
+		}
+		if _, ok, err := cache.Get[int](ctx, "2026-12"); ok || err != nil {
+			t.Errorf("Get on the default store = %v, %v, want a miss", ok, err)
+		}
+		var n int
+		if err := db.SelectOne(ctx, &n, `SELECT count(*) FROM cache WHERE key = 'value:2026-12'`); err != nil || n != 1 {
+			t.Errorf("%d rows, %v, want 1", n, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A key that a client chose never makes a failover leave the database, which would start
+// every limit again.
+func TestFailoverKeepsTheDatabase(t *testing.T) {
+	_, d := isolatedApp(t, origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "database,memory"})})
+	if err := d.Run(func(ctx context.Context) error {
+		limit := cache.Limit{Max: 1, Per: time.Hour}
+		if err := cache.Hit(ctx, "login", "ann", limit); err != nil {
+			t.Fatal(err)
+		}
+		var search strings.Builder
+		for search.Len() < 12_000 {
+			search.WriteString(rand.Text())
+		}
+		for _, key := range []string{"\x00", "\xff", search.String()} {
+			if err := cache.Hit(ctx, "login", key, limit); err != nil {
+				t.Errorf("Hit(%.20q) = %v", key, err)
+			}
+			if _, err := cache.Remember(ctx, "search:"+key, time.Hour, func(context.Context) (int, error) { return 1, nil }); err != nil {
+				t.Errorf("Remember(%.20q) = %v", key, err)
+			}
+			if _, ok, err := cache.Use("memory").Get[int](ctx, "search:"+key); ok || err != nil {
+				t.Errorf("Get(%.20q) in the fallback store = %v, %v, want a miss", key, ok, err)
+			}
+		}
+		if err := cache.Hit(ctx, "login", "ann", limit); !errors.As(err, new(cache.TooManyAttempts)) {
+			t.Errorf("Hit = %v, want the limit still used up", err)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
