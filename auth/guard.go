@@ -36,16 +36,20 @@ const (
 	// fingerprintKey is the session key of the fingerprint of the user's password.
 	fingerprintKey = "_auth.web.fingerprint"
 	// The names of the limits in the cache: loginThrottle counts what a client sends as a
-	// login, and accountThrottle the account it finds.
-	loginThrottle   = "login"
-	accountThrottle = "login_account"
+	// login, accountThrottle the account it finds, and passwordThrottle the password checks
+	// of a logged-in user.
+	loginThrottle    = "login"
+	accountThrottle  = "login_account"
+	passwordThrottle = "password"
 
-	failed        = "These credentials do not match our records."
-	throttled     = "Too many login attempts. Please try again in %d %s."
-	wrongPassword = "The provided password is incorrect."
+	failed         = "These credentials do not match our records."
+	throttled      = "Too many login attempts. Please try again in %d %s."
+	wrongPassword  = "The provided password is incorrect."
+	tooManyGuesses = "Too many attempts. Please try again in %d %s."
 )
 
-// defaultLimit is the login limit of Attempt and Validate.
+// defaultLimit is the limit of Attempt and Validate, and of the password checks of a
+// logged-in user.
 var defaultLimit = cache.Limit{Max: 5, Per: time.Minute}
 
 // Attempt checks login and password and logs the user in with the session. With
@@ -143,7 +147,8 @@ func LogoutCurrentDevice(ctx context.Context) error {
 // LogoutOtherDevices checks that password is the logged-in user's and stores its hash
 // again, which ends their other sessions and remember cookies as UpdatePassword does. For
 // a wrong password it returns a validation error on "password": "The provided password is
-// incorrect." It returns Unauthenticated where UpdatePassword does.
+// incorrect." It counts within the limit of CurrentPassword, and returns the same error
+// over it. It returns Unauthenticated where UpdatePassword does.
 func LogoutOtherDevices(ctx context.Context, password string) error {
 	g, err := sessionOf(ctx, "LogoutOtherDevices")
 	if err != nil {
@@ -166,7 +171,8 @@ func UpdatePassword(ctx context.Context, password string) error {
 }
 
 // CheckPassword reports whether password is the logged-in user's. It is false for a
-// guest, and panics where User does.
+// guest, and panics where User does. It has no limit: a command that shows the result lets
+// whoever has a stolen session guess the password, which CurrentPassword limits.
 func CheckPassword(ctx context.Context, password string) bool {
 	return currentOf(ctx).checkPassword(ctx, password)
 }
@@ -177,9 +183,14 @@ func CheckPassword(ctx context.Context, password string) bool {
 //	func (in UpdatePasswordInput) Validate(ctx context.Context) error {
 //		return auth.CurrentPassword(ctx, "current_password", in.CurrentPassword)
 //	}
+//
+// It allows five attempts per minute for each user and core.ClientNetwork, counted together
+// with LogoutOtherDevices and apart from logins. Over the limit it returns an error as
+// AttemptThrottled does, on field; the right password clears the count.
 func CurrentPassword(ctx context.Context, field, password string) error {
-	if CheckPassword(ctx, password) {
-		return nil
+	valid, err := currentOf(ctx).verifyPassword(ctx, field, password)
+	if err != nil || valid {
+		return err
 	}
 	return core.FieldError{Field: field, Message: "The password is incorrect."}
 }
@@ -195,6 +206,7 @@ type current interface {
 	logoutOtherDevices(ctx context.Context, password string) error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(ctx context.Context, password string) bool
+	verifyPassword(ctx context.Context, field, password string) (bool, error)
 }
 
 // guard is the authentication of one call. WithUser and the request guards make one
@@ -570,7 +582,11 @@ func (g *guard[U]) logoutOtherDevices(ctx context.Context, password string) erro
 	if g.currentUser() == nil {
 		return Unauthenticated{}
 	}
-	if !g.checkPassword(ctx, password) {
+	valid, err := g.verifyPassword(ctx, "password", password)
+	if err != nil {
+		return err
+	}
+	if !valid {
 		return invalid("password", wrongPassword)
 	}
 	return g.updatePassword(ctx, password)
@@ -592,6 +608,24 @@ func (g *guard[U]) checkPassword(ctx context.Context, password string) bool {
 	}
 	valid, _ := matches(ctx, *user, password)
 	return valid
+}
+
+// verifyPassword is checkPassword within the limit that every check of the logged-in user's
+// password shares, or whoever has a stolen session could guess it. Over the limit it returns
+// an error on field.
+func (g *guard[U]) verifyPassword(ctx context.Context, field, password string) (bool, error) {
+	user := g.currentUser()
+	if user == nil {
+		return false, nil
+	}
+	key := fmt.Sprintf("%s|%s", (*user).AuthIdentifier(), core.ClientNetwork(ctx))
+	if _, err := hit(ctx, passwordThrottle, key, field, tooManyGuesses, defaultLimit); err != nil {
+		return false, err
+	}
+	if valid, _ := matches(ctx, *user, password); !valid {
+		return false, nil
+	}
+	return true, cache.Clear(ctx, passwordThrottle, key)
 }
 
 // matches reports whether password is the user's, and whether there was a hash it could

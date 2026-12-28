@@ -3,6 +3,7 @@ package authe2e_test
 import (
 	"context"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/model"
 	origotest "github.com/go-origo/origo/testing"
+	"github.com/go-origo/origo/web/middleware"
 
 	"github.com/go-origo/origo/auth/internal/authe2e/app"
 	"github.com/go-origo/origo/auth/internal/authe2e/models"
@@ -103,5 +105,59 @@ func TestLimitDoesNotTellAccounts(t *testing.T) {
 	}
 	if want := []string{"Unprocessable Entity", "4"}; !slices.Equal(known[:2], want) {
 		t.Errorf("first answer = %q", known[:4])
+	}
+}
+
+// LogoutOtherDevices and CurrentPassword count the wrong passwords of a user together.
+func TestPasswordChecksAreThrottled(t *testing.T) {
+	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	e := start(t, setup{options: []origotest.Option{origotest.WithClock(clock)}, configure: func(c *origo.Config, _ *auth.Config) {
+		c.HTTP.Middleware = append(c.HTTP.Middleware, middleware.RealIP(netip.MustParsePrefix("192.0.2.0/24")))
+	}})
+	a, b, bob := e.browser().login(false), e.browser().login(false), e.browser()
+	bob.post("POST /login", users.LoginInput{Email: "bob@example.com", Password: password}).OK()
+	others := func(b *browser, pw string, opts ...origotest.RequestOption) *origotest.Result {
+		return b.send("POST /logout-others", append(opts, origotest.JSON(users.LogoutOthersInput{Password: pw}))...)
+	}
+	change := func(b *browser, current string, opts ...origotest.RequestOption) *origotest.Result {
+		return b.send("PUT /password", append(opts, origotest.JSON(users.UpdatePasswordInput{CurrentPassword: current, Password: password}))...)
+	}
+	fill := func() {
+		t.Helper()
+		for range 3 {
+			others(a, "wrong").Status(422).Field("password", "The provided password is incorrect.")
+		}
+		for range 2 {
+			change(b, "wrong").Status(400).Field("current_password", "The password is incorrect.")
+		}
+	}
+	fill()
+	const wait = "Too many attempts. Please try again in 12 seconds."
+	others(b, password).Status(429).Code("too_many_attempts").Category(core.CategoryLimited).Field("password", wait).Header("Retry-After", "12")
+	change(a, password).Status(429).Code("too_many_attempts").Category(core.CategoryLimited).Field("current_password", wait).Header("Retry-After", "12")
+
+	others(bob, password).OK()                                                         // another user counts apart
+	change(a, "wrong", origotest.Header("X-Forwarded-For", "203.0.113.7")).Status(400) // so does another network
+	e.browser().login(false)                                                           // and so do logins
+
+	clock.Travel(12 * time.Second)
+	change(a, password).OK()
+	b = e.browser().login(false)
+	fill() // the right password cleared the count
+
+	clock.Travel(12 * time.Second)
+	others(a, password).OK()
+	b = e.browser().login(false)
+	fill()
+
+	// A caller with a token has no session, and the same limit.
+	clock.Travel(time.Minute)
+	for range 5 {
+		e.HTTP("PUT /password", token(anaToken), origotest.JSON(users.UpdatePasswordInput{CurrentPassword: "wrong", Password: password})).Status(400)
+	}
+	others(a, password).Status(429)
+	// Guests do not count.
+	for range 6 {
+		e.HTTP("PUT /password", origotest.JSON(users.UpdatePasswordInput{CurrentPassword: "wrong", Password: password})).Status(401)
 	}
 }
