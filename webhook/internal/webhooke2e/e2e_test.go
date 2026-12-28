@@ -447,7 +447,7 @@ func TestOldURLAnswersAfterAnUpdate(t *testing.T) {
 	r := webhooktest.NewReceiver(t)
 	var ep webhook.Endpoint
 	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		e.must(func(ctx context.Context) error {
+		e.must(func(ctx context.Context) error { //nolint:contextcheck // a command of the app, not of this request
 			_, err := webhook.UpdateEndpoint(ctx, owner, ep.ID, webhook.NewEndpoint{URL: r.URL, Events: ep.Events})
 			return err
 		})
@@ -827,7 +827,7 @@ func TestOpenTransactionDoesNotBlockResults(t *testing.T) {
 			if err := paidHook.Send(ctx, owner, paid{OrderID: 2}); err != nil {
 				return err
 			}
-			if got := queuetest.Attempt(t, e.jobs, queue.Job[any](jobs[0].Job), jobs[0].Input); got.Outcome != queue.Succeeded {
+			if got := queuetest.Attempt(t, e.jobs, queue.Job[any](jobs[0].Job), jobs[0].Input); got.Outcome != queue.Succeeded { //nolint:contextcheck // a worker, outside this transaction
 				t.Errorf("the other delivery = %+v", got)
 			}
 			return nil
