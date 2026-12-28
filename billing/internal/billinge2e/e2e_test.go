@@ -310,11 +310,12 @@ func TestChangeOneOfTheSamePrice(t *testing.T) {
 			}
 			return subs[1], subs[0]
 		}
-		first, second := get()
+		first, _ := get()
 		if err := account.Cancel(ctx, first.ID); err != nil {
 			t.Fatal(err)
 		}
-		if first, second = get(); !first.OnGracePeriod() || second.Canceled() {
+		first, second := get()
+		if !first.OnGracePeriod() || second.Canceled() {
 			t.Errorf("after Cancel the subscriptions are %+v and %+v", first, second)
 		}
 		if err := account.Resume(ctx, first.ID); err != nil {
