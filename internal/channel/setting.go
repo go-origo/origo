@@ -12,3 +12,6 @@ func Setting[T any](info Valuer, key any) (T, bool) {
 	t, _ := v.(T)
 	return t, ok
 }
+
+// UndocumentedKey is the setting of web.Undocumented, which the manifest reads too.
+type UndocumentedKey struct{}

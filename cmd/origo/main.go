@@ -186,6 +186,8 @@ Commands of origo itself:
                  go vet, plus the app's manifest with --app (see "origo check -h")
   diff           compare the app's contract with a saved manifest:dump, failing
                  on breaking changes (see "origo diff -h")
+  client:ts      write a typed TypeScript client of the HTTP commands (-o file);
+                 with --check fail when the file is out of date
   completion     print the shell completion script: bash, zsh, fish or
                  powershell (see "origo completion -h")
   version        print the version of origo
@@ -218,6 +220,7 @@ var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []s
 	"model:show": func(ctx context.Context, dir, _ string, args []string, e env) int {
 		return modelShowCmd(ctx, dir, args, e)
 	},
+	"client:ts": clientCmd,
 }
 
 // generators are the make: commands, for suggestions.
