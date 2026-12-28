@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/boot"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func writeDotEnv(t *testing.T, body string) *Env {
@@ -98,6 +100,9 @@ func (*CounterCheck[S]) Setup(app *core.App) error {
 	c, err := counterModule.Of(app)
 	if err != nil {
 		return err
+	}
+	if from, err := counterModule.From(app.AppContext(channel.Key{}, context.Background())); err != nil || from != c {
+		return fmt.Errorf("From(AppContext) = %v, %v", from, err)
 	}
 	setupStart = c.cfg.Start
 	return nil

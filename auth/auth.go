@@ -48,9 +48,16 @@
 // tokens, since other users of the machine see the arguments of a program. For another kind
 // of credential set Config.Guard with Via.
 //
+// Two-factor authentication, with an authenticator app and recovery codes, needs a column and
+// two methods on the user model: see TwoFactorAuthenticatable, and EnableTwoFactor for the
+// commands. Attempt then returns ErrTwoFactorRequired for a user who turned it on, and
+// CompleteTwoFactorChallenge finishes the login. A command that hands out tokens has to call
+// VerifyTwoFactor itself.
+//
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
-// UpdatePassword and LogoutOtherDevices those of all the user's sessions.
+// UpdatePassword, LogoutOtherDevices, ConfirmTwoFactor and DisableTwoFactor those of all the
+// user's sessions, this one's included.
 // origo.Config.Broker tells the other instances, which otherwise find out within a minute,
 // except of a logout with the cookie driver. Revoking a token closes the connections opened
 // with it in the same way. Connections of a Config.Guard credential need keys of their own:
@@ -349,7 +356,8 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		describe[U](app)
 	}
 	st.registerCommands(app)
-	var errs []error
+	// Last: without the resolvers every command that takes the user would report an error too.
+	errs := []error{checkTwoFactor(app, users)}
 	for _, check := range setupChecks {
 		errs = append(errs, check(app))
 	}

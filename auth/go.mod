@@ -8,6 +8,7 @@ require (
 	github.com/go-origo/origo/hash v0.4.0
 	github.com/go-origo/origo/session v0.4.1-0.20261228025935-f6c29791c507
 	golang.org/x/text v0.45.0
+	rsc.io/qr v0.2.0
 )
 
 require (

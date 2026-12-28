@@ -37,6 +37,8 @@ type Users[U Authenticatable] interface {
 	// otherwise changes nothing and reports false: another request changed the password
 	// meanwhile, and must not be undone. Compare and write in one step.
 	UpdatePassword(ctx context.Context, user *U, hash string) (bool, error)
+	// UpdateRememberToken stores token if the user still has the remember token of user: a
+	// logout that comes late must not undo what DisableTwoFactor stored.
 	UpdateRememberToken(ctx context.Context, user *U, token string) error
 }
 
@@ -89,12 +91,20 @@ func (ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) (
 //
 // It goes through the table, since an update of the model sets updated_at.
 func (ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token string) error {
+	old := db.Eq("remember_token", (*user).AuthRememberToken())
+	if (*user).AuthRememberToken() == "" {
+		old = db.Or(old, db.IsNull("remember_token"))
+	}
+	_, err := userTable(user).Where(db.Eq("id", (*user).AuthIdentifier()), old).Update(ctx, db.Values{"remember_token": token})
+	return err
+}
+
+func userTable[U any](user *U) db.Builder {
 	table := dbmeta.TableName(reflect.TypeFor[U]().Name())
 	if named, ok := any(*user).(interface{ TableName() string }); ok {
 		table = named.TableName()
 	}
-	_, err := db.Table(table).Where(db.Eq("id", (*user).AuthIdentifier())).Update(ctx, db.Values{"remember_token": token})
-	return err
+	return db.Table(table)
 }
 
 // Found turns the result of a finder of Users or a function of Via into one form: nil, nil
