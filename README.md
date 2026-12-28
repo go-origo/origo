@@ -57,6 +57,7 @@ origo hello --name Ada
 
 `origo add` installs and wires the rest, such as `origo add auth` or
 `origo add mail/resend session/redis`; `origo add -h` lists what there is.
+`origo add docker` writes the Dockerfile to deploy the app.
 
 Run `origo dev`, then try the same command from another terminal.
 

@@ -120,6 +120,9 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 		if err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
 			add("warning", "deploy-addr", "HTTP listens on the loopback address only, unreachable from outside the host or container: set HTTP_ADDR, such as :8080")
 		}
+		if h.Health == "" {
+			add("warning", "deploy-health", "HTTP has no health route, so a load balancer or container platform cannot tell that the app is up: set web.Config.Health or HTTP_HEALTH, such as /up, or - for none")
+		}
 		if h.Docs != nil {
 			add("warning", "deploy-docs", "the interactive OpenAPI docs are enabled: anyone who reaches the server can browse and call the API")
 		}

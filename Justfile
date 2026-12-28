@@ -30,6 +30,11 @@ test:
 test-workspace:
     bash .github/scripts/test-workspace.sh
 
+[doc("Build the image of a new app with origo add docker, check /up and stop it with SIGTERM.")]
+[group("Testing")]
+test-docker:
+    bash .github/scripts/test-docker.sh
+
 [doc("Run the full test suite with the Go race detector enabled.")]
 [group("Testing")]
 test-race:

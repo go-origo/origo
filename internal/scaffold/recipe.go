@@ -71,7 +71,7 @@ type EnvVar struct {
 var Recipes = []Recipe{
 	{
 		Name:  "http",
-		Edits: []Registration{channelField(`HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}`, "web")},
+		Edits: []Registration{channelField(`HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}`, "web")},
 		Env:   []EnvVar{{Name: "HTTP_ADDR", Example: "127.0.0.1:8080"}},
 		Next:  `bind commands in routes.Register on api := a.HTTP("/api").Branch(), with api.HTTP("POST /path"): pages on other origins may call the paths under /api.`,
 	},
@@ -228,6 +228,30 @@ var Recipes = []Recipe{
 		Next: `POST {{.Prefix}}/register, POST {{.Prefix}}/login, POST {{.Prefix}}/logout and GET {{.Prefix}}/me are in accounts/. Run origo migrate first. ` +
 			"A new command takes the user with `ext:\"auth\"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:\n\n" +
 			`	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080{{.Prefix}}/register`,
+	},
+	{
+		Name: "docker",
+		Files: []Template{
+			{Path: "Dockerfile", Name: "add/Dockerfile.tmpl"},
+			{Path: ".dockerignore", Name: "add/dockerignore.tmpl"},
+		},
+		Ignore: []string{".env.production"},
+		Next: `docker build -t {{.Snake}} . builds the image, for every role of the app. No .env goes into it: write the variables of production in .env.production, without quotes around the values, which Docker would keep{{if .HTTP}}, and without HTTP_ADDR, so that the app listens on PORT, 8080 in the image{{end}}. Then, in this order:
+
+	docker run --rm --env-file .env.production {{.Snake}} deploy:check   # what the configuration lacks
+	docker run --rm{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}} migrate --yes  # with a database, before each release
+	docker run{{if .HTTP}} -p 8080:8080{{end}}{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}}
+{{- if .SQLite}}
+
+The volume {{.Snake}}-data keeps the database file, which would go away with its container.
+{{- else}}
+	docker run --stop-timeout 40 --env-file .env.production {{.Snake}} queue:work  # with origo/queue, a worker
+
+With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too.
+{{- end}}
+{{- if .HTTP}}
+
+The app answers health checks at Health of web.Config, /up in an app of origo new.{{end}}`,
 	},
 }
 

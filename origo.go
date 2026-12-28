@@ -40,6 +40,29 @@
 // take errors, such as origo/sentry. Report does the same for an error the app handles, and
 // Errors lists what else is reported.
 //
+// # Deploying
+//
+// origo add docker writes the Dockerfile. The one image has every role an app needs, with
+// the variables of .env.production. Docker keeps quotes around their values, so write none:
+//
+//	docker run --rm --env-file .env.production shop migrate --yes
+//	docker run -p 8080:8080 --env-file .env.production -e QUEUE_QUEUES=default=0 shop
+//	docker run --stop-timeout 40 --env-file .env.production shop queue:work
+//
+// The first is the release step, before the new version starts. The second serves and,
+// with QUEUE_QUEUES=default=0, leaves the jobs to the third, a worker. On SIGTERM a worker
+// lets its jobs finish for QUEUE_SHUTDOWN_TIMEOUT, 30 seconds by default, so the platform
+// must wait longer before it kills it: Docker waits 10 seconds unless told otherwise.
+//
+// Point the platform's health check at web.Config.Health. A platform that sets PORT needs
+// nothing else: without HTTP_ADDR, the app listens there on every interface. Run
+// deploy:check in the image to see what the configuration still lacks.
+//
+// The file of a SQLite database goes away with its container: keep it in a volume on the
+// working directory of the image, with -v shop-data:/home/nonroot in every command.
+//
+// # Inspecting
+//
 // Every app also answers route:list, route:show, manifest:dump, about and env:check,
 // even without a CLI channel, to describe its commands and configuration without
 // serving them; see Builtin.
@@ -234,7 +257,8 @@ type Options[S any] struct {
 	Config Config
 	// Env supplies environment variables that override enabled channel settings in
 	// Config and are passed to Configure. When nil, New and Run read the process
-	// environment and a .env file in the working directory (process variables win).
+	// environment and a .env file in the working directory (process variables win), and
+	// without HTTP_ADDR the PORT of the process makes HTTP listen on 0.0.0.0:$PORT.
 	// Pass NewEnv(nil) in tests to ignore the process environment and .env.
 	Env *Env
 	// EnvPrefix prepends a prefix (such as "TODOAPP_") to every built-in environment

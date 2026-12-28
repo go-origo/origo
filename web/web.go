@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +33,14 @@ const NoTimeout time.Duration = -1
 //
 // Route paths follow the rule shared by web, ws, and mcp: "" selects the channel's default
 // route and "-" mounts no route. Spec works whether or not the OpenAPI route is mounted.
+// Health has no default route.
+//
+// Health answers GET and HEAD requests with 200, on any host, before CORS, CrossOrigin and
+// Middleware run, so load balancers and container platforms need no credentials. Modules that
+// observe requests, for logs or traces, do not see these. It says only that the app has
+// started: it does not check the database, since an outage there would make the platform
+// restart every instance. It is not in the OpenAPI document, and a GET or HEAD route or a
+// mount on the same path makes Build fail.
 type Config struct {
 	Addr                  string        // default "127.0.0.1:8080"
 	Title                 string        // of the OpenAPI document (default "API")
@@ -46,6 +55,7 @@ type Config struct {
 	ShutdownTimeout       time.Duration // default 10s; cannot be disabled, negative is rejected
 	OpenAPIPath           string        // default "/openapi.json"; "-" registers no route
 	Docs                  *DocsConfig   // optional interactive OpenAPI UI or custom renderer
+	Health                string        // path of the health check, such as "/up"; "" or "-" answers none
 	DisableStartupMessage bool          // suppress the startup banner printed when Serve starts
 	StartupOutput         io.Writer     // startup banner destination (default: os.Stderr)
 
@@ -143,6 +153,13 @@ func New(cfg Config) *Server {
 	if cfg.OpenAPIPath == "" {
 		cfg.OpenAPIPath = "/openapi.json"
 	}
+	switch cfg.Health {
+	case "":
+	case "-":
+		cfg.Health = ""
+	default:
+		cfg.Health = "/" + strings.Trim(cfg.Health, "/")
+	}
 	return &Server{cfg: cfg}
 }
 
@@ -168,6 +185,9 @@ func (c *Config) validate() error {
 		default:
 			errs = append(errs, fmt.Errorf("web: %s must be nonnegative", f.name))
 		}
+	}
+	if c.Health != "" && (!isCleanPath(c.Health) || strings.ContainsAny(c.Health, "{}?# ")) {
+		errs = append(errs, fmt.Errorf("web: Health %q must be a plain path such as /up", c.Health))
 	}
 	return errors.Join(errs...)
 }
