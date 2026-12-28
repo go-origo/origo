@@ -218,14 +218,14 @@ func TestEvents(t *testing.T) {
 		if e.Tags["channel"] != ch || e.Tags["command"] != "POST /import" || e.Environment != "staging" || e.Release != "shop@1.4.0" {
 			t.Errorf("%s: event %+v", ch, e)
 		}
-		if !slices.Equal(e.Fingerprint, []string{"*errors.errorString", "POST /import"}) {
-			t.Errorf("%s: fingerprint %q", ch, e.Fingerprint)
+		if len(e.Fingerprint) != 0 {
+			t.Errorf("%s: fingerprint %q for an error without a type of its own", ch, e.Fingerprint)
 		}
 	}
 	if id := got[0].Tags["request_id"]; id == "" || id != requestID {
 		t.Errorf("request_id = %q, want that of the response, %q", id, requestID)
 	}
-	if e := got[3]; e.message() != "panic: boom" || e.innermost() != "explode" || !slices.Equal(e.Fingerprint, []string{"*core.PanicError", "POST /crash"}) {
+	if e := got[3]; e.message() != "panic: boom" || e.innermost() != "explode" || len(e.Fingerprint) != 0 {
 		t.Errorf("panic: %q ends in %q, fingerprint %q", e.message(), e.innermost(), e.Fingerprint)
 	}
 	if e := got[4]; e.message() != "refresh search: disk is full" || e.innermost() != "refresh" {

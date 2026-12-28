@@ -22,9 +22,10 @@
 // user. An error message may still quote such a value: keep them out of messages, or remove
 // them in Config.BeforeSend.
 //
-// Events of the same command whose innermost errors have the same type are one issue. So
-// every error of errors.New in a command is one, whatever its message: give errors a type
-// of their own, or set Event.Fingerprint in Config.BeforeSend.
+// Events of the same command whose innermost errors have the same type are one issue. The
+// errors of errors.New and fmt.Errorf, and panics, have no type that tells them apart, so
+// the server groups those by stack and message as it does by default. Set
+// Event.Fingerprint in Config.BeforeSend to group in another way.
 //
 // # Delivery
 //
@@ -189,7 +190,9 @@ func (r *reporter) report(ctx context.Context, err error) {
 	event.Tags = map[string]string{}
 	if run := core.Current(ctx); run.Command != nil {
 		event.Tags["command"] = run.Command.String()
-		event.Fingerprint = []string{innermostType(err), run.Command.String()}
+		if name := innermostType(err); name != "" {
+			event.Fingerprint = []string{name, run.Command.String()}
+		}
 	}
 	if run := core.Outermost(channel.Key{}, ctx); run.Command != nil {
 		event.Tags["channel"] = run.Channel
@@ -226,7 +229,7 @@ func trimStack(event *sentrygo.Event, err error) {
 }
 
 // innermostType returns the type of the error that err wraps last, the first one of
-// joined errors.
+// joined errors, or "" for a type that unrelated errors share.
 func innermostType(err error) string {
 	for {
 		var next error
@@ -239,7 +242,13 @@ func innermostType(err error) string {
 			}
 		}
 		if next == nil {
-			return reflect.TypeOf(err).String()
+			t := reflect.TypeOf(err)
+			if t.Kind() == reflect.Pointer {
+				if pkg := t.Elem().PkgPath(); pkg == "errors" || pkg == "fmt" || t == reflect.TypeFor[*core.PanicError]() {
+					return ""
+				}
+			}
+			return t.String()
 		}
 		err = next
 	}
