@@ -1,5 +1,6 @@
 // Package queue runs origo commands as background jobs, stored by River
-// (https://riverqueue.com) in the app's origo/database, on PostgreSQL or SQLite.
+// (https://riverqueue.com) in the app's origo/database, on PostgreSQL or SQLite, or in a
+// server of their own by a driver such as origo/queue/redis.
 //
 // A job is a command bound to the queue channel, with a typed name:
 //
@@ -38,6 +39,8 @@
 //     job that asks to run again, as with Snooze, has failed. So has one dispatched by
 //     10,000 others that each dispatched the next, since it would never end.
 //   - discard checks the input and drops the job.
+//   - any other name is that of a Driver in Config.Drivers, which stores jobs at QUEUE_URL,
+//     such as origo/queue/redis.
 //
 // In production set QUEUE_DRIVER=database, so that an app without its DATABASE_URL fails to
 // start instead of running each job in the request that dispatches it. deploy:check warns
@@ -49,6 +52,27 @@
 // db.Transaction holds up every dispatch and worker, which fail after the busy_timeout of
 // the URL. River's driver for SQLite is also younger than the one for PostgreSQL: prefer
 // PostgreSQL in production.
+//
+// # Jobs outside the database
+//
+// The jobs of a Driver live in another server, so they can't join a transaction of
+// origo/database. Dispatch inside one sends the job after the commit. A rollback still
+// drops it, but the job is lost if the process dies in between, and an error of the server
+// goes to AfterCommitError of origo/database instead of the caller. Keep
+// QUEUE_DRIVER=database for work that the data must not go without, such as a payment.
+//
+// The rest is the same, but for this:
+//
+//   - there is no Batch: its Dispatch fails;
+//   - a worker holds a job for a minute at a time and renews that while it runs, so the
+//     jobs of one that died run again within about a minute, not after an hour as with
+//     River. That uses up an attempt;
+//   - a job that no command is bound to goes back for 10 seconds, for the worker of a newer
+//     release, without using up an attempt;
+//   - Migrate is not needed.
+//
+// Jobs do not move when QUEUE_DRIVER changes. Run those left in the database with
+// QUEUE_DRIVER=database app queue:work --stop-when-empty.
 //
 // # Tables
 //
@@ -70,12 +94,13 @@
 // second connection inside a transaction can wait for each other. On shutdown running
 // jobs get QUEUE_SHUTDOWN_TIMEOUT to finish before their context is canceled.
 //
-// A worker only takes the jobs whose names its app binds, so one of a newer release
-// waits for a worker that has it, without using up an attempt. River's rescuer is the
-// exception: the worker it elects as leader frees the stuck jobs of every queue, and
-// gives up those whose names it does not bind, without OnFailure, Processed or batch
-// counting. So finish a rollout soon, and don't let apps with different jobs share the
-// tables. A chain also needs its next job bound where the one before it runs.
+// With the database driver a worker only takes the jobs whose names its app binds, so one
+// of a newer release waits for a worker that has it, without using up an attempt. River's
+// rescuer is the exception: the worker it elects as leader frees the stuck jobs of every
+// queue, and gives up those whose names it does not bind, without OnFailure, Processed or
+// batch counting. So finish a rollout soon, and don't let apps with different jobs share the
+// tables. With any driver, a chain also needs its next job bound where the one before it
+// runs.
 //
 // # Failures
 //
@@ -126,10 +151,18 @@ const DefaultQueue = "default"
 // Config configures the queue module, from QUEUE_* variables and
 // origo.Section[queue.Config].
 type Config struct {
-	// Driver is where jobs go: "database", "sync" or "discard", as the package says.
-	// Empty is database when origo/database has a default connection, else sync.
-	// QUEUE_DRIVER.
+	// Driver is where jobs go: "database", "sync" or "discard", as the package says, or
+	// the name of one of Drivers. Empty is database when origo/database has a default
+	// connection, else sync. QUEUE_DRIVER.
 	Driver string
+	// Drivers are the drivers Driver may name besides the built-in ones.
+	Drivers []Driver
+	// URL is the address of one of Drivers, such as redis://localhost:6379/0. QUEUE_URL.
+	URL string
+	// Prefix keeps apps that share the server of one of Drivers apart. QUEUE_PREFIX.
+	Prefix string
+	// Store replaces Driver with a store of your own. Whoever sets it closes it.
+	Store Store
 	// Queues maps each queue to the number of its jobs this process runs at once;
 	// with 0 it only dispatches to it. Nil is 5 on DefaultQueue. QUEUE_QUEUES,
 	// such as "default=5,mail=2".
@@ -166,6 +199,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.Queues, c.envErr = parseQueues(list)
 		}
 		c.Driver = env.String("DRIVER", c.Driver)
+		c.URL = env.String("URL", c.URL)
+		c.Prefix = env.String("PREFIX", c.Prefix)
 		c.Attempts = env.Int("ATTEMPTS", c.Attempts)
 		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
 		c.PollInterval = env.Duration("POLL_INTERVAL", c.PollInterval)
@@ -180,10 +215,23 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.Queues = map[string]int{DefaultQueue: 5}
 		}
 		c.Queues = maps.Clone(c.Queues)
-		return newState(c), nil
+		return newState(c)
+	},
+	Stop: func(_ context.Context, st *state) error {
+		if st.closer == nil {
+			return nil
+		}
+		return st.closer.Close()
 	},
 	Deploy: func(c Config) []string {
+		if c.Store != nil {
+			return nil
+		}
 		switch c.Driver {
+		case "":
+			if c.URL != "" {
+				return []string{"QUEUE_URL is set but QUEUE_DRIVER is not, so jobs do not go there"}
+			}
 		case driverSync:
 			return []string{"QUEUE_DRIVER is sync: jobs run inside the request that dispatches them, once: use database"}
 		case driverDiscard:
@@ -227,11 +275,13 @@ func parseQueues(list []string) (map[string]int, error) {
 
 func validate(c Config) error {
 	var errs []error
-	switch c.Driver {
-	case "", driverDatabase, driverSync, driverDiscard:
-	default:
-		errs = append(errs, errors.New("QUEUE_DRIVER must be database, sync or discard"))
+	d, err := c.driver()
+	if err == nil && d != nil && d.Validate != nil {
+		if err = d.Validate(c.URL); err != nil {
+			err = fmt.Errorf("QUEUE_URL: %w", err)
+		}
 	}
+	errs = append(errs, err)
 	if c.Queues == nil { // else Configure replaced QUEUE_QUEUES
 		errs = append(errs, c.envErr)
 	}
@@ -322,9 +372,10 @@ type failureHook struct {
 
 // OnFailure calls f when a job is given up: after its last attempt, invalid input or
 // Discard. T is the input of the command, or any for a branch of different jobs; the
-// fields resolvers fill are zero. An error of f is logged. f is not called for a job
-// whose worker died during the last attempt, and can run twice if the worker dies
-// right after it.
+// fields resolvers fill are zero. An error of f is logged. With the database driver f is
+// not called for a job whose worker died during the last attempt, and can run twice if the
+// worker dies right after it. With one of Config.Drivers it is called for the first, but
+// not when the worker dies between storing the failure and calling it.
 func OnFailure[T any](f func(ctx context.Context, in T, err error) error) core.QueueOption {
 	return core.NewQueueOption(channel.Key{}, failureKey{}, &failureHook{reflect.TypeFor[T](), func(ctx context.Context, in any, err error) error {
 		return f(ctx, in.(T), err)

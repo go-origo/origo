@@ -45,7 +45,8 @@ type batch struct {
 }
 
 // Dispatch queues the jobs, all or none, and returns the ID of the batch, for FindBatch
-// and CancelBatch. Its tables come from Migrate. With QUEUE_DRIVER=sync it runs the jobs
+// and CancelBatch. Its tables come from Migrate. A driver of Config.Drivers has no batches
+// yet: Dispatch fails with errors.ErrUnsupported. With QUEUE_DRIVER=sync it runs the jobs
 // and the callbacks and returns the ID with their errors; the process keeps the batch in
 // memory for a day. A job whose worker dies during its last
 // attempt is never counted, so its batch stays unfinished until queue:retry reruns it, or
@@ -275,7 +276,8 @@ func (e *stored) complete(ctx context.Context, rj *river.Job[payload], m meta, s
 	})
 }
 
-// errStale is that of an attempt River rescued as stuck while it was still running.
+// errStale is that of an attempt River rescued as stuck while it was still running, or
+// whose lease on a Store ended.
 var errStale = errors.New("queue: another attempt took over this job, so the outcome of this one is dropped")
 
 // own locks the job of rj and fails with errStale unless this attempt still runs it,

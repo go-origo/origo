@@ -65,7 +65,7 @@ type tooMany struct {
 	After                 int `http:"header=Retry-After"`
 }
 
-func TestAttemptsAndHooks(t *testing.T) { onEach(t, testAttemptsAndHooks) }
+func TestAttemptsAndHooks(t *testing.T) { onEvery(t, testAttemptsAndHooks) }
 
 func testAttemptsAndHooks(t *testing.T, on target) {
 	var l trace
@@ -112,14 +112,14 @@ func testAttemptsAndHooks(t *testing.T, on target) {
 	}
 }
 
-func TestDispatchManyAndUniqueBy(t *testing.T) { onEach(t, testDispatchManyAndUniqueBy) }
+func TestDispatchManyAndUniqueBy(t *testing.T) { onEvery(t, testDispatchManyAndUniqueBy) }
 
 func testDispatchManyAndUniqueBy(t *testing.T, on target) {
 	h := start(t, on, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
 	count := func(ctx context.Context, want int64) {
 		t.Helper()
-		if n, err := db.Table("river_job").Count(ctx); err != nil || n != want {
-			t.Errorf("%d jobs, %v, want %d", n, err, want)
+		if n := stored(ctx, t); n != want {
+			t.Errorf("%d jobs, want %d", n, want)
 		}
 	}
 	h.must(func(ctx context.Context) error {
@@ -162,7 +162,7 @@ func testDispatchManyAndUniqueBy(t *testing.T, on target) {
 	}
 }
 
-func TestDebounce(t *testing.T) { onEach(t, testDebounce) }
+func TestDebounce(t *testing.T) { onEvery(t, testDebounce) }
 
 func testDebounce(t *testing.T, on target) {
 	var l trace
@@ -199,7 +199,7 @@ func testDebounce(t *testing.T, on target) {
 	}
 }
 
-func TestChain(t *testing.T) { onEach(t, testChain) }
+func TestChain(t *testing.T) { onEvery(t, testChain) }
 
 func testChain(t *testing.T, on target) {
 	var l trace
@@ -345,7 +345,7 @@ func testQueuedListener(t *testing.T, on target) {
 	eventually(t, "the queued listener", func() bool { return queued.Load() == 1 })
 }
 
-func TestMaintenance(t *testing.T) { onEach(t, testMaintenance) }
+func TestMaintenance(t *testing.T) { onEvery(t, testMaintenance) }
 
 func testMaintenance(t *testing.T, on target) {
 	var l trace
@@ -406,7 +406,7 @@ func testMaintenance(t *testing.T, on target) {
 	run(`"deleted": 2`, "queue:clear", "--queue=default", "--yes")
 }
 
-func TestRetrySkipsADuplicate(t *testing.T) { onEach(t, testRetrySkipsADuplicate) }
+func TestRetrySkipsADuplicate(t *testing.T) { onEvery(t, testRetrySkipsADuplicate) }
 
 func testRetrySkipsADuplicate(t *testing.T, on target) {
 	h := start(t, on, true, steps(&trace{}, nil))
