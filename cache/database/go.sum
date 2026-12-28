@@ -3,8 +3,8 @@ github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/go-origo/origo v0.4.1-0.20261228034346-f409f1ccddbe h1:v/R5FW9LuDjZplTm5lUtZflS+ea7W5U2AtCk9fdYzeM=
 github.com/go-origo/origo v0.4.1-0.20261228034346-f409f1ccddbe/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
-github.com/go-origo/origo/cache v0.4.1-0.20261228042601-2681ea731e66 h1:zVZz1DDTlxwifYGCwhKxsUtESlkzE4Z6vfYOvL+3Muk=
-github.com/go-origo/origo/cache v0.4.1-0.20261228042601-2681ea731e66/go.mod h1:zrzi617Uh5HRrP8E/SvLGfpYn17YDb1q5Jvn+aIflOs=
+github.com/go-origo/origo/cache v0.4.1-0.20261228043626-cd7190498871 h1:DXWqPGQXMehk0mNB6Ss/4H07IPtYkJL6hgjy/1fMqn0=
+github.com/go-origo/origo/cache v0.4.1-0.20261228043626-cd7190498871/go.mod h1:zrzi617Uh5HRrP8E/SvLGfpYn17YDb1q5Jvn+aIflOs=
 github.com/go-origo/origo/database/postgres v0.4.0 h1:YC0Qx16ATKcJ686kOSbD9gF+CV2d+DflIMBHhg/i838=
 github.com/go-origo/origo/database/postgres v0.4.0/go.mod h1:UryucG7PpzuKi+mRyuFM5IdTh8Wul71WqAIch1ts9+A=
 github.com/jackc/pgpassfile v1.0.0 h1:/6Hmqy13Ss2zCq62VdNG8tM1wchn8zjSGOBJ6icpsIM=
