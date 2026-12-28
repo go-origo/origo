@@ -147,6 +147,11 @@ func CreateTable(ctx context.Context) error {
 // DatabaseStore keeps the answers in the table features of the app's default database, on
 // PostgreSQL or SQLite. Its statements join the db.Transaction of their ctx, if any, and roll
 // back with it.
+//
+// Ask before a transaction, not inside it, for a feature whose function may answer
+// differently next time. When the transaction rolls back, the first answer is not stored,
+// but the call keeps using it, also in the next attempt of the transaction, and the next
+// call decides again. A change such as Activate is kept by the call in the same way.
 type DatabaseStore struct{}
 
 // errNoTable is a mistake in the app, which clients see as an internal error.

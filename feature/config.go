@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -28,11 +29,19 @@ const (
 type Config struct {
 	// Store keeps the answers (FEATURE_STORE): Database, Memory or the name of one of
 	// Stores. By default it is Database, or Memory in an app without a default database.
+	// Database there fails New and Run.
 	Store string
 	// Stores are stores of your own that Store may name.
 	Stores map[string]Store
 
-	fake *seam.Fake
+	fake       *seam.Fake
+	noDatabase bool
+}
+
+// ReadConfig is called by origo.
+func (c *Config) ReadConfig(_ channel.Key, of func(reflect.Type) any) {
+	d, ok := of(reflect.TypeFor[db.Config]()).(*db.Config)
+	c.noDatabase = !ok || d.URL == ""
 }
 
 func init() { seam.Use = func(cfg any, f *seam.Fake) { cfg.(*Config).fake = f } }
@@ -43,18 +52,25 @@ var module = origo.Register(origo.Module[Config, *state]{
 	Validate: validate,
 	Start:    start,
 	Deploy: func(c Config) []string {
-		if _, own := c.Stores[Memory]; c.Store != Memory || own {
-			return nil
+		const loses = "instances do not share the answers, and a restart loses them"
+		_, own := c.Stores[c.Store]
+		switch {
+		case own:
+		case c.Store == Memory:
+			return []string{"FEATURE_STORE is memory: " + loses}
+		case c.Store == "" && c.noDatabase:
+			return []string{"the store is memory, because the app has no default database: " + loses + "; set DATABASE_URL"}
 		}
-		return []string{"FEATURE_STORE is memory: instances do not share the answers, and a restart loses them"}
+		return nil
 	},
+	Describe: func(st *state) string { return st.about },
 })
 
 type state struct {
-	store  Store        // nil for the default
-	memory *MemoryStore // the default without a database
-	flags  []Definition
-	fake   *seam.Fake
+	store Store
+	about string // the name of store
+	flags []Definition
+	fake  *seam.Fake
 }
 
 func validate(c Config) error {
@@ -63,7 +79,7 @@ func validate(c Config) error {
 }
 
 func start(c Config) (*state, error) {
-	st := &state{memory: NewMemoryStore(), flags: defined(), fake: c.fake}
+	st := &state{about: c.Store, flags: defined(), fake: c.fake}
 	var errs []error
 	for _, name := range slices.Sorted(maps.Keys(c.Stores)) {
 		if c.Stores[name] == nil {
@@ -74,26 +90,17 @@ func start(c Config) (*state, error) {
 	switch {
 	case found:
 		st.store = own
-	case c.Store == "":
-	case c.Store == Database:
-		st.store = DatabaseStore{}
-	case c.Store == Memory:
-		st.store = st.memory
+	case c.Store == Memory, c.Store == "" && c.noDatabase:
+		st.store, st.about = NewMemoryStore(), Memory
+	case c.Store == Database && c.noDatabase:
+		errs = append(errs, errors.New("FEATURE_STORE is database, but the app has no default database: set DATABASE_URL"))
+	case c.Store == Database, c.Store == "":
+		st.store, st.about = DatabaseStore{}, Database
 	default:
 		names := append([]string{Database, Memory}, slices.Sorted(maps.Keys(c.Stores))...)
 		errs = append(errs, fmt.Errorf("FEATURE_STORE names no store: use one of %s, or add it to Config.Stores", strings.Join(names, ", ")))
 	}
 	return st, errors.Join(append(errs, checkFlags(st.flags))...)
-}
-
-func (st *state) storeOf(ctx context.Context) Store {
-	if st.store != nil {
-		return st.store
-	}
-	if _, err := db.DialectOf(db.Connection(ctx, "")); errors.Is(err, db.ErrNotConfigured) {
-		return st.memory
-	}
-	return DatabaseStore{}
 }
 
 // memo returns the answers of the call ctx belongs to. Outside a call, such as in HTTP
@@ -117,15 +124,13 @@ func (e *storeError) Error() string { return "feature: the store failed: " + e.c
 // Unwrap returns the public error, which the channels show, and the cause.
 func (e *storeError) Unwrap() []error { return []error{ErrUnavailable, e.cause} }
 
-// failed returns the error of a store: ErrUnavailable, unless the call ended or the app is
-// set up wrong.
+// mistakes are the errors of the database that no retry fixes.
+var mistakes = []error{errNoTable, db.ErrNotConfigured, db.ErrInvalidQuery, db.ErrTransactionEnded}
+
+// failed returns the error of a store: ErrUnavailable, unless the call ended or the app made
+// a mistake.
 func failed(ctx context.Context, err error) error {
-	switch {
-	case ctx.Err() != nil:
-		return err
-	case errors.Is(err, db.ErrNotConfigured):
-		return fmt.Errorf("feature: FEATURE_STORE is database, but the app has no default database: %w", err)
-	case errors.Is(err, errNoTable):
+	if ctx.Err() != nil || slices.ContainsFunc(mistakes, func(m error) bool { return errors.Is(err, m) }) {
 		return err
 	}
 	e := &storeError{err}

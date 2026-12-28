@@ -26,8 +26,9 @@
 // to a frontend.
 //
 // Answers live in the table features of the app's origo/database, which a migration creates
-// with CreateTable, or in memory in an app without a database. FEATURE_STORE chooses:
-// database, memory or the name of one of Config.Stores.
+// with CreateTable. An app without a database keeps them in memory, where a restart loses
+// them and each instance has its own: deploy:check warns about it, and about shows the store.
+// FEATURE_STORE chooses another one: database, memory or the name of one of Config.Stores.
 package feature
 
 import (
@@ -113,6 +114,7 @@ func checkFlags(flags []Definition) error {
 type Definition interface {
 	// Name returns the name the answers are stored under.
 	Name() string
+	scope() reflect.Type
 	source() string
 	check() error
 }
@@ -128,6 +130,8 @@ type DefinitionOf[S any] interface {
 
 // Name returns the name the answers are stored under.
 func (f Flag[S, V]) Name() string { return f.def.name }
+
+func (f Flag[S, V]) scope() reflect.Type { return reflect.TypeFor[S]() }
 
 func (f Flag[S, V]) source() string { return f.def.at }
 
@@ -210,7 +214,7 @@ func (s Scoped[S, V]) Forget(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := st.storeOf(ctx).Forget(ctx, pair.Feature, pair.Scope); err != nil {
+	if err := st.store.Forget(ctx, pair.Feature, pair.Scope); err != nil {
 		return failed(ctx, err)
 	}
 	st.memo(ctx).forget(pair)
@@ -226,7 +230,7 @@ func (s Scoped[S, V]) write(ctx context.Context, value V) error {
 	if err != nil {
 		return err
 	}
-	if err := st.storeOf(ctx).Set(ctx, pair.Feature, pair.Scope, raw); err != nil {
+	if err := st.store.Set(ctx, pair.Feature, pair.Scope, raw); err != nil {
 		return failed(ctx, err)
 	}
 	st.memo(ctx).put(pair, value)
@@ -285,7 +289,7 @@ func (e Everyone[S, V]) write(ctx context.Context, value V) error {
 	if err != nil {
 		return err
 	}
-	if err := st.storeOf(ctx).UpdateAll(ctx, name, raw); err != nil {
+	if err := st.store.UpdateAll(ctx, name, raw); err != nil {
 		return failed(ctx, err)
 	}
 	st.memo(ctx).forgetFeature(name)
@@ -297,7 +301,9 @@ func (e Everyone[S, V]) write(ctx context.Context, value V) error {
 //
 //	{"new-checkout": true, "button-color": "green", "holiday-banner": false}
 //
-// The flags for other types of scope, such as Global, are not in it.
+// The flags for other types of scope, such as Global, are not in it. Flags for *User need a
+// *User: pass &in.User for the input User models.User `ext:"auth"`. All returns an error
+// when no flag is for S, but some are for the pointer to it or for what it points to.
 func All[S any](ctx context.Context, scope S) (map[string]any, error) {
 	st, err := module.From(ctx)
 	if err != nil {
@@ -307,6 +313,11 @@ func All[S any](ctx context.Context, scope S) (map[string]any, error) {
 	for _, f := range st.flags {
 		if f, ok := f.(DefinitionOf[S]); ok {
 			flags = append(flags, f)
+		}
+	}
+	if len(flags) == 0 {
+		if err := otherScope(reflect.TypeFor[S](), st.flags); err != nil {
+			return nil, err
 		}
 	}
 	all := make(map[string]any, len(flags))
@@ -322,10 +333,27 @@ func All[S any](ctx context.Context, scope S) (map[string]any, error) {
 	return all, nil
 }
 
+// otherScope returns an error when a flag differs from the type s only by a pointer: without
+// it, All would silently report every feature as missing.
+func otherScope(s reflect.Type, flags []Definition) error {
+	for _, f := range flags {
+		switch t := f.scope(); {
+		case t == reflect.PointerTo(s):
+			return fmt.Errorf("feature: All: no feature is for %v, but %s is for %v: pass a pointer", s, f.Name(), t)
+		case s == reflect.PointerTo(t):
+			return fmt.Errorf("feature: All: no feature is for %v, but %s is for %v: pass the value", s, f.Name(), t)
+		}
+	}
+	return nil
+}
+
 // Load reads the answers of flags for all the scopes at once, so that asking for each of them
 // in a loop does not read the store again. It decides and stores those that are missing.
 //
 //	err := feature.Load(ctx, teams, features.NewBilling)
+//
+// The DatabaseStore reads them in one statement, which takes a bind parameter for each scope
+// and flag, at most 65535 on PostgreSQL and 32766 on SQLite: load more in parts.
 func Load[S any](ctx context.Context, scopes []S, flags ...DefinitionOf[S]) error {
 	return answers(ctx, scopes, flags, func(string, any) {})
 }
@@ -346,7 +374,7 @@ func Purge(ctx context.Context, flags ...Definition) error {
 	for i, f := range flags {
 		names[i] = f.Name()
 	}
-	if err := st.storeOf(ctx).Purge(ctx, names...); err != nil {
+	if err := st.store.Purge(ctx, names...); err != nil {
 		return failed(ctx, err)
 	}
 	m := st.memo(ctx)
@@ -392,7 +420,7 @@ func answers[S any](ctx context.Context, scopes []S, flags []DefinitionOf[S], us
 	}
 	slices.Sort(names)
 	slices.Sort(keys)
-	store := st.storeOf(ctx)
+	store := st.store
 	stored, err := store.Get(ctx, slices.Compact(names), slices.Compact(keys))
 	if err != nil {
 		return failed(ctx, err)

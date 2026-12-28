@@ -2,6 +2,7 @@ package feature_test
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"maps"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/feature"
 	"github.com/go-origo/origo/feature/featuretest"
 	"github.com/go-origo/origo/mcp"
@@ -47,6 +49,7 @@ var (
 	banner = feature.Define("banner", func(_ context.Context, u *User) (bool, error) {
 		return u == nil, nil
 	}).ForGuests()
+	anyone      = feature.Define("anyone", func(context.Context, feature.Scope) (bool, error) { return true, nil })
 	maintenance = feature.Define("maintenance", func(context.Context, feature.Global) (bool, error) { return false, nil })
 	billing     = feature.Define("billing", func(_ context.Context, t Team) (bool, error) { return t.Slug == "big", nil })
 
@@ -388,6 +391,11 @@ func TestGuests(t *testing.T) {
 		if !active(t, ctx, banner, nil) || active(t, ctx, banner, &User{ID: 1}) {
 			t.Error("ForGuests did not ask the function")
 		}
+		for name, guest := range map[string]feature.Scope{"nil": nil, "a nil pointer": (*Team)(nil)} {
+			if active(t, ctx, anyone, guest) {
+				t.Errorf("%s is not a guest", name)
+			}
+		}
 		must(t, banner.For(nil).Deactivate(ctx))
 		if active(t, ctx, banner, nil) {
 			t.Error("active after Deactivate for guests")
@@ -466,6 +474,24 @@ func TestAllAndLoad(t *testing.T) {
 	})
 }
 
+// A flag for *User is not for the User that ext:"auth" gives a command that requires a login.
+func TestAllWithTheOtherType(t *testing.T) {
+	a := newApp(t)
+	a.call(func(ctx context.Context) {
+		for got, want := range map[error]string{
+			errOf(feature.All(ctx, User{ID: 1})):        "no feature is for feature_test.User, but new-checkout is for *feature_test.User: pass a pointer",
+			errOf(feature.All(ctx, &Team{Slug: "big"})): "no feature is for *feature_test.Team, but billing is for feature_test.Team: pass the value",
+		} {
+			if got == nil || !strings.Contains(got.Error(), want) {
+				t.Errorf("All = %v, want %q", got, want)
+			}
+		}
+		if all, err := feature.All(ctx, "a type without features"); err != nil || len(all) != 0 {
+			t.Errorf("All = %v, %v", all, err)
+		}
+	})
+}
+
 func TestTheFlagsOfAnApp(t *testing.T) {
 	decide := func(context.Context, *User) (bool, error) { return true, nil }
 	type noKey struct{ Name string }
@@ -525,7 +551,7 @@ func TestConfiguration(t *testing.T) {
 	}{
 		"default":   {},
 		"memory":    {store: "memory"},
-		"database":  {store: "database"},
+		"database":  {store: "database", want: "FEATURE_STORE is database, but the app has no default database: set DATABASE_URL"},
 		"own":       {store: "own", stores: map[string]feature.Store{"own": newStore()}},
 		"unknown":   {store: "s3cret", stores: map[string]feature.Store{"own": newStore()}, want: "use one of database, memory, own"},
 		"nil store": {stores: map[string]feature.Store{"own": nil}, want: `Config.Stores["own"] is nil`},
@@ -604,6 +630,51 @@ func TestRequire(t *testing.T) {
 	}
 }
 
+// The store is found from the configuration of the database, and shown before it loses answers.
+func TestTheStoreOfAnApp(t *testing.T) {
+	const url = "fake://localhost/app"
+	fake := db.Driver{Name: "fake", Schemes: []string{"fake"}, Dialect: db.SQLite, Connect: func(string) (driver.Connector, error) { return nil, nil }}
+	for name, tc := range map[string]struct {
+		env    map[string]string
+		about  string
+		deploy string // empty without a warning
+	}{
+		"default":              {nil, "feature (memory)", "the store is memory, because the app has no default database"},
+		"default, database":    {map[string]string{"DATABASE_URL": url}, "feature (database)", ""},
+		"database":             {map[string]string{"DATABASE_URL": url, "FEATURE_STORE": "database"}, "feature (database)", ""},
+		"memory":               {map[string]string{"DATABASE_URL": url, "FEATURE_STORE": "memory"}, "feature (memory)", "FEATURE_STORE is memory"},
+		"own":                  {map[string]string{"FEATURE_STORE": "own"}, "feature (own)", ""},
+		"database without one": {map[string]string{"FEATURE_STORE": "database"}, "", "set DATABASE_URL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := origo.Options[core.App]{
+				Env: origo.NewEnv(tc.env),
+				Configure: func(cfg *origo.Config, _ *origo.Env) {
+					origo.Section[feature.Config](cfg).Stores = map[string]feature.Store{"own": newStore()}
+					if tc.env["DATABASE_URL"] != "" {
+						origo.Section[db.Config](cfg).Drivers = []db.Driver{fake}
+					}
+				},
+			}
+			builtin := func(args ...string) (string, int) {
+				var out strings.Builder
+				_, code := origo.Builtin(o, args, &out, &out)
+				return out.String(), code
+			}
+			if out, code := builtin("about"); !strings.Contains(out, tc.about) || (code == 0) != (tc.about != "") {
+				t.Errorf("about = %d, %s", code, out)
+			}
+			if out, code := builtin("env:check", "--example="); (code == 0) != (tc.about != "") {
+				t.Errorf("env:check = %d, %s", code, out)
+			}
+			out, _ := builtin("deploy:check")
+			if !strings.Contains(out, tc.deploy) || strings.Contains(out, "feature:") != (tc.deploy != "") {
+				t.Errorf("deploy:check = %s, want %q", out, tc.deploy)
+			}
+		})
+	}
+}
+
 func TestAStoreThatFails(t *testing.T) {
 	s := newStore()
 	cause := errors.New("the server is gone")
@@ -619,6 +690,14 @@ func TestAStoreThatFails(t *testing.T) {
 	c.HTTP("POST /checkout", origotest.JSON(map[string]any{"user_id": 10})).Status(503).Code("feature_unavailable")
 
 	a := newApp(t)
+	for _, mistake := range []error{db.ErrInvalidQuery, db.ErrTransactionEnded} {
+		a.s.fail.Store(&mistake)
+		a.call(func(ctx context.Context) {
+			if _, err := newCheckout.For(&User{ID: 10}).Active(ctx); !errors.Is(err, mistake) || errors.Is(err, feature.ErrUnavailable) {
+				t.Errorf("Active after a mistake = %v", err)
+			}
+		})
+	}
 	a.s.fail.Store(&cause)
 	a.call(func(ctx context.Context) {
 		on, err := newCheckout.For(&User{ID: 10}).Active(ctx)
@@ -631,15 +710,6 @@ func TestAStoreThatFails(t *testing.T) {
 			t.Errorf("Active in a canceled call = %v", err)
 		}
 	})
-}
-
-// A program without a database keeps the answers in memory; FEATURE_STORE=database there is a
-// mistake that clients do not see.
-func TestWithoutADatabase(t *testing.T) {
-	c := origotest.New(t, options(nil))
-	c.HTTP("POST /checkout", origotest.JSON(map[string]any{"user_id": 10})).OK()
-	c = origotest.New(t, options(func(cfg *feature.Config) { cfg.Store = feature.Database }))
-	c.HTTP("POST /checkout", origotest.JSON(map[string]any{"user_id": 10})).Status(500)
 }
 
 func TestMemoryStore(t *testing.T) {

@@ -36,8 +36,10 @@ const (
 func (Global) FeatureScope() string { return globalKey }
 
 func isGuest[S any](scope S) bool {
-	v := reflect.ValueOf(&scope).Elem()
+	v := reflect.ValueOf(scope)
 	switch v.Kind() {
+	case reflect.Invalid: // a nil interface
+		return true
 	case reflect.Pointer, reflect.Interface, reflect.Map, reflect.Slice:
 		return v.IsNil()
 	}

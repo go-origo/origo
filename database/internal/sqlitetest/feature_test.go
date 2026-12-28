@@ -52,6 +52,10 @@ type caller struct {
 	User *customer `ext:"auth"`
 }
 
+type loggedIn struct {
+	User customer `ext:"auth"`
+}
+
 func user(_ context.Context, in caller) (*customer, error) { return in.User, nil }
 
 func shopOptions(url string, drivers []db.Driver) origo.Options[shop] {
@@ -65,8 +69,8 @@ func shopOptions(url string, drivers []db.Driver) origo.Options[shop] {
 			a.With(feature.Require(newCheckout, user)).HTTP("POST /checkout").Command(func(context.Context, caller) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
 			})
-			a.HTTP("GET /features").Command(func(ctx context.Context, in caller) (map[string]any, core.NoErrors) {
-				all, err := feature.All(ctx, in.User)
+			a.HTTP("GET /features").Command(func(ctx context.Context, in loggedIn) (map[string]any, core.NoErrors) {
+				all, err := feature.All(ctx, &in.User)
 				return all, err
 			})
 		},
@@ -107,12 +111,25 @@ func TestFeatures(t *testing.T) {
 			c.HTTP("POST /checkout", as(bob)).Status(400).Code("feature_inactive")
 			c.HTTP("POST /checkout").Status(400) // a guest
 			c.HTTP("GET /features", as(ana)).OK().JSON("new-checkout", true)
+			c.HTTP("GET /features").Status(401)
 			run(func(ctx context.Context) error { return newCheckout.For(&bob).Activate(ctx) })
 			c.HTTP("POST /checkout", as(bob)).OK()
 			run(func(ctx context.Context) error { return newCheckout.ForEveryone().Deactivate(ctx) })
 			c.HTTP("POST /checkout", as(ana)).Status(400)
 			run(func(ctx context.Context) error { return newCheckout.ForEveryone().Activate(ctx) })
 			c.HTTP("POST /checkout", as(bob)).OK()
+
+			run(func(ctx context.Context) error {
+				err := feature.Load(ctx, make([]*customer, 70_000), newCheckout) // guests
+				many := make([]*customer, 70_000)
+				for i := range many {
+					many[i] = &customer{ID: int64(i + 1)}
+				}
+				if err := feature.Load(ctx, many, newCheckout); !errors.Is(err, db.ErrInvalidQuery) || errors.Is(err, feature.ErrUnavailable) {
+					t.Errorf("Load of too many users = %v", err)
+				}
+				return err
+			})
 
 			// One read for many users, and none for the questions after it.
 			users := []*customer{&ana, &bob}
@@ -162,6 +179,11 @@ func TestFeaturesInATransaction(t *testing.T) {
 					names, err := feature.DatabaseStore{}.Names(ctx)
 					if len(names) != 0 {
 						t.Errorf("the answer outlived its transaction: %q", names)
+					}
+					writes := d.Stats().Writes
+					// As in Laravel, the call keeps the answer that is not stored.
+					if on, err := newCheckout.For(&customer{ID: 10}).Active(ctx); !on || err != nil || d.Stats().Writes != writes {
+						t.Errorf("Active after the rollback = %v, %v", on, err)
 					}
 					return err
 				},

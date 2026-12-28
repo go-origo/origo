@@ -18,13 +18,14 @@ func ExampleDefine_rollout() {
 	_ = newSearch // a package-level variable in an app
 }
 
-// The answers of the logged-in user, for a frontend.
+// The answers of the logged-in user, for a frontend. The features are for *Account, so the
+// value that requires a login is passed as &in.User.
 func ExampleAll() {
 	type flagsInput struct {
-		User *Account `ext:"auth"`
+		User Account `ext:"auth"`
 	}
 	flags := func(ctx context.Context, in flagsInput) (map[string]any, core.NoErrors) {
-		all, err := feature.All(ctx, in.User)
+		all, err := feature.All(ctx, &in.User)
 		return all, err // {"new-search": true, "button-color": "green"}
 	}
 	_ = flags // a.HTTP("GET /features").Command(Flags)
