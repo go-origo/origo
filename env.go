@@ -423,6 +423,8 @@ func applyEnv(cfg *Config, e *Env) {
 	cfg.App.Version = e.String("APP_VERSION", cfg.App.Version)
 	cfg.App.Description = e.String("APP_DESCRIPTION", cfg.App.Description)
 	cfg.App.Env = e.String("APP_ENV", cfg.App.Env)
+	cfg.App.URL = e.String("APP_URL", cfg.App.URL)
+	cfg.App.FrontendURL = e.String("APP_FRONTEND_URL", cfg.App.FrontendURL)
 
 	if cfg.HTTP != nil {
 		cfg.HTTP.Addr = e.String("HTTP_ADDR", cfg.HTTP.Addr)
