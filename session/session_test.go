@@ -1008,6 +1008,51 @@ func TestDestroyOtherSessions(t *testing.T) {
 	}
 }
 
+func TestDestroyUserSessions(t *testing.T) {
+	quiet(t)
+	store := &userStore{fakeStore: &fakeStore{records: map[string]session.Record{}}}
+	a := newApp(t, nil, func(c *session.Config) { c.Store = store })
+	login := func(b *sessiontest.Browser, user string) {
+		t.Helper()
+		a.do(b, func(ctx context.Context) (any, error) { return nil, session.SetUser(ctx, user) }).OK()
+	}
+	who := func(ctx context.Context) (any, error) { return session.UserID(ctx), nil }
+	laptop, phone, other, guest := sessiontest.NewBrowser(a.Client), sessiontest.NewBrowser(a.Client), sessiontest.NewBrowser(a.Client), sessiontest.NewBrowser(a.Client)
+	login(laptop, "7")
+	login(phone, "7")
+	login(other, "8")
+	a.do(guest, func(ctx context.Context) (any, error) { return nil, session.DestroyUserSessions(ctx, "7") }).OK()
+	a.do(laptop, who).OK().JSON("V", "")
+	a.do(phone, who).OK().JSON("V", "")
+	a.do(other, who).OK().JSON("V", "8")
+
+	// The request's own session goes too, but a login after it stays.
+	login(laptop, "7")
+	a.do(laptop, func(ctx context.Context) (any, error) { return nil, session.DestroyUserSessions(ctx, "7") }).OK()
+	a.do(laptop, who).OK().JSON("V", "")
+	login(laptop, "7")
+	login(phone, "7")
+	a.do(laptop, func(ctx context.Context) (any, error) {
+		return nil, errors.Join(session.DestroyUserSessions(ctx, "7"), session.SetUser(ctx, "7"))
+	}).OK()
+	a.do(laptop, who).OK().JSON("V", "7")
+	a.do(phone, who).OK().JSON("V", "")
+
+	a.do(guest, func(ctx context.Context) (any, error) {
+		if err := session.DestroyUserSessions(ctx, ""); err == nil {
+			t.Error("no user was accepted")
+		}
+		store.fail = true
+		if err := session.DestroyUserSessions(ctx, "7"); !errors.Is(err, errFailed) {
+			t.Errorf("with a failing store = %v", err)
+		}
+		return nil, nil
+	}).OK()
+	if err := session.DestroyUserSessions(t.Context(), "7"); err == nil {
+		t.Error("a ctx of no app was accepted")
+	}
+}
+
 // origo/auth sends its remember cookie with the attributes of the session cookie.
 func TestCookieAttributesForAuth(t *testing.T) {
 	a := newApp(t, map[string]string{"SESSION_DOMAIN": "example.com", "SESSION_PATH": "/app", "SESSION_SAME_SITE": "strict"}, nil)

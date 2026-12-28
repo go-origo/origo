@@ -21,9 +21,17 @@
 // them out. For requests that carry a credential instead, such as a token, set
 // Config.Guard with Via. Policies are plain functions: see Ability.
 //
+// SendResetLinkWith and ResetPassword are for a user who forgot the password. The app
+// delivers the token, and a migration creates the table with
+// CreatePasswordResetTokensTable.
+//
+// SendVerificationLinkWith and VerifyEmail verify a user's email address with time-limited
+// tokens encrypted with HASH_KEY, and RequireVerifiedEmail guards commands that require a
+// verified address. The app delivers the token and the user model implements MustVerifyEmail.
+//
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
-// UpdatePassword and LogoutOtherDevices those of all the user's sessions.
+// UpdatePassword, LogoutOtherDevices and ResetPassword those of all the user's sessions.
 // origo.Config.Broker tells the other instances, which otherwise find out within a minute,
 // except of a logout with the cookie driver. Connections of a Config.Guard credential need
 // keys of their own: see ws.Config.ConnectionKeys.
@@ -61,6 +69,10 @@ type Config struct {
 	// Guard authenticates each request from its own credentials: see Via. By default
 	// only the session does.
 	Guard requestGuard
+	// PasswordReset configures SendResetLinkWith and ResetPassword.
+	PasswordReset PasswordResetConfig
+	// EmailVerification configures SendVerificationLinkWith and VerifyEmail.
+	EmailVerification EmailVerificationConfig
 }
 
 const (
@@ -80,6 +92,9 @@ type state struct {
 var module = origo.Register(origo.Module[Config, *state]{
 	Name:    "auth",
 	Default: Config{Username: "email"},
+	Validate: func(c Config) error {
+		return errors.Join(c.PasswordReset.validate(), c.EmailVerification.validate())
+	},
 	Start: func(c Config) (*state, error) {
 		if c.Username == "" {
 			c.Username = "email"
@@ -88,6 +103,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.RememberFor = defaultRememberFor
 		}
 		c.RememberFor = max(c.RememberFor, time.Second)
+		c.PasswordReset = c.PasswordReset.withDefaults()
+		c.EmailVerification = c.EmailVerification.withDefaults()
 		return &state{cfg: c}, nil
 	},
 	Middleware: func(st *state) func(http.Handler) http.Handler { return st.withVisit },
@@ -177,6 +194,8 @@ type Auth[S any, U Authenticatable] struct{ core.Ext[S] }
 
 type publicKey struct{}
 
+type verifiedKey struct{}
+
 type signedIn[U any] struct {
 	User U `ext:"auth"`
 }
@@ -189,6 +208,22 @@ type maybeSignedIn[U any] struct {
 // that takes the user with ext:"auth" does not need it.
 func (a *Auth[S, U]) WithAuth() *S {
 	return a.With(func(ctx context.Context, _ signedIn[U], next core.Next) core.NoErrors {
+		err := next(ctx)
+		return err
+	})
+}
+
+// RequireVerifiedEmail lets only logged-in users whose email address is verified through; guests
+// get Unauthenticated and unverified users get EmailUnverified. The app's user model must
+// implement MustVerifyEmail, or Build fails.
+func (a *Auth[S, U]) RequireVerifiedEmail() *S {
+	if !reflect.TypeFor[U]().Implements(reflect.TypeFor[MustVerifyEmail]()) {
+		return a.Set(verifiedKey{}, true)
+	}
+	return a.With(func(ctx context.Context, in signedIn[U], next core.Next) core.Err[EmailUnverified] {
+		if !any(in.User).(MustVerifyEmail).HasVerifiedEmail() {
+			return EmailUnverified{}
+		}
 		err := next(ctx)
 		return err
 	})
@@ -258,6 +293,9 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 // call it.
 func checkDeclared[U any](cmd *core.Info) error {
 	user := reflect.TypeFor[U]()
+	if _, needVerified := cmd.Value(verifiedKey{}); needVerified && !user.Implements(reflect.TypeFor[MustVerifyEmail]()) {
+		return fmt.Errorf("auth: RequireVerifiedEmail needs %v to implement auth.MustVerifyEmail", user)
+	}
 	if _, public := cmd.Value(publicKey{}); public || cmd.UsesExt("auth", user) || takes(cmd.In, reflect.PointerTo(user)) {
 		return nil
 	}
@@ -395,6 +433,12 @@ func usersOf[U Authenticatable](ctx context.Context) (Users[U], error) {
 // Unauthenticated is returned when a guest calls what needs a login.
 type Unauthenticated struct {
 	core.Unauthenticated[Unauthenticated] `message:"Unauthenticated."`
+}
+
+// EmailUnverified is returned by RequireVerifiedEmail when the logged-in user has not verified
+// their email address.
+type EmailUnverified struct {
+	core.Forbidden[EmailUnverified] `message:"Your email address is not verified."`
 }
 
 var errOtherUser = errors.New("auth: this app logs in users of another type")
