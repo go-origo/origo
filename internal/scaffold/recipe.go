@@ -190,15 +190,15 @@ var Recipes = []Recipe{
 	table(driver("cache/database", "cache/database", "cachedb",
 		EnvVar{Name: "CACHE_DRIVER", Example: "database"},
 		EnvVar{Name: "CACHE_URL", Example: "cache"}),
-		true, "create_cache_table", `schema.Create(ctx, "cache", cachedb.Table)`,
-		Import{Name: "cachedb", Path: origoPath + "/cache/database"}, Import{Path: origoPath + "/database/schema"}),
+		"create_cache_table", `cachedb.CreateTable(ctx)`,
+		Import{Name: "cachedb", Path: origoPath + "/cache/database"}),
 	driver("session/redis", "session/redis", "sessionredis",
 		EnvVar{Name: "SESSION_DRIVER", Example: "redis"},
 		EnvVar{Name: "SESSION_URL", Example: "redis://localhost:6379/0"},
 		EnvVar{Name: "SESSION_PREFIX", Example: "{{.Snake}}:"}),
 	table(driver("session/database", "session/database", "sessiondb",
 		EnvVar{Name: "SESSION_DRIVER", Example: "database"}),
-		false, "create_sessions_table", `sessiondb.CreateTable(ctx)`,
+		"create_sessions_table", `sessiondb.CreateTable(ctx)`,
 		Import{Name: "sessiondb", Path: origoPath + "/session/database"}),
 	driver("drive/s3", "drive/s3", "",
 		EnvVar{Name: "DRIVE_DRIVER", Example: "s3"},
@@ -318,9 +318,8 @@ func driver(name, module, alias string, env ...EnvVar) Recipe {
 
 // table adds to a driver that stores its values in the app's database the migration that
 // creates its table.
-func table(r Recipe, postgres bool, migration, call string, imports ...Import) Recipe {
+func table(r Recipe, migration, call string, imports ...Import) Recipe {
 	r.Needs = append(r.Needs, "db")
-	r.PostgreSQL = postgres
 	r.Migrations = []MakeMigration{{Name: migration, call: call, imports: imports, doc: "creates the table of origo/" + r.Name}}
 	r.Next += " Run origo migrate first."
 	return r

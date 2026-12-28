@@ -3,7 +3,7 @@
 // database store of feature on database/sqlite through the workspace
 // (.github/scripts/test-workspace.sh), so that no released module requires
 // another's dependencies. The tests of database/search, of session/database, of
-// feature and of hash.Encrypted columns also run on PostgreSQL when
-// ORIGO_TEST_POSTGRES_DSN is set, and those of database/search on Meilisearch when
-// ORIGO_TEST_MEILISEARCH_URL is.
+// feature, of hash.Encrypted columns and of an app with cache/database also run on
+// PostgreSQL when ORIGO_TEST_POSTGRES_DSN is set, and those of database/search on
+// Meilisearch when ORIGO_TEST_MEILISEARCH_URL is.
 package sqlitetest

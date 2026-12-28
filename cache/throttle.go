@@ -130,6 +130,12 @@ func (c Cache) ThrottleFunc[In any](name string, limit func(context.Context, In)
 	}
 }
 
+// limitChecker is a store that can't count a limit in every ctx, as cache/database in a
+// transaction of SQLite.
+type limitChecker interface {
+	CheckLimit(ctx context.Context) error
+}
+
 // hitTries is how many times Hit tries again when other calls for the same key
 // keep getting in first.
 const hitTries = 100
@@ -152,6 +158,9 @@ func (c Cache) Hit(ctx context.Context, name, key string, limits ...Limit) error
 	if err := checkLimits(name, limits); err != nil {
 		return err
 	}
+	if err := s.checkLimit(ctx); err != nil {
+		return err
+	}
 	status, err := s.count(ctx, name, key, limits)
 	if err != nil {
 		return err
@@ -161,6 +170,22 @@ func (c Cache) Hit(ctx context.Context, name, key string, limits ...Limit) error
 	}
 	if status.Wait > 0 {
 		return tooMany(status.Wait)
+	}
+	return nil
+}
+
+// checkLimit fails if a store that may count the limit can't in ctx. The stores of a
+// failover are all asked, or a call would fail only while the first one is down.
+func (s *state) checkLimit(ctx context.Context) error {
+	switch store := s.store.(type) {
+	case *failover:
+		for _, m := range store.members {
+			if err := m.state.checkLimit(ctx); err != nil {
+				return err
+			}
+		}
+	case limitChecker:
+		return store.CheckLimit(ctx)
 	}
 	return nil
 }

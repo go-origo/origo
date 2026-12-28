@@ -3,8 +3,8 @@ module github.com/go-origo/origo/cache/database
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228115746-830a09b675ca
-	github.com/go-origo/origo/cache v0.4.1-0.20261228115746-830a09b675ca
+	github.com/go-origo/origo v0.4.1-0.20261228141059-66bfeee85f0e
+	github.com/go-origo/origo/cache v0.4.1-0.20261228141059-66bfeee85f0e
 	github.com/go-origo/origo/database/postgres v0.4.0
 )
 

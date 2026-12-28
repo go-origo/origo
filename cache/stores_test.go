@@ -409,6 +409,31 @@ func TestFailoverLimits(t *testing.T) {
 	}
 }
 
+// uncountable is a store that can't count a limit, as cache/database in a transaction of SQLite.
+type uncountable struct{ cache.Store }
+
+var errUncountable = errors.New("call cache.Hit before the transaction")
+
+func (uncountable) CheckLimit(context.Context) error { return errUncountable }
+
+// The next store must not count a limit that the first one refuses, and a store that only
+// takes over later refuses it from the start.
+func TestFailoverRefusesLimits(t *testing.T) {
+	no, ok := uncountable{cache.NewMemory(nil)}, cache.NewMemory(nil)
+	for name, configure := range map[string]func(*cache.Config){"first": chain(no, ok), "second": chain(ok, no)} {
+		if err := run(t, nil, configure, func(ctx context.Context) {
+			if err := cache.Hit(ctx, "login", "ada", cache.Limit{Max: 1, Per: time.Minute}); !errors.Is(err, errUncountable) {
+				t.Errorf("%s: Hit = %v, want the refusal", name, err)
+			}
+			if err := cache.Put(ctx, "k", 1, time.Minute); err != nil {
+				t.Errorf("%s: Put = %v", name, err)
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // The app says once that nothing limits logins, except where a developer runs it.
 func TestDiscardWarns(t *testing.T) {
 	for env, want := range map[string]int{"": 1, "production": 1, "local": 0, "testing": 0} {
