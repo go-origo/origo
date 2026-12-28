@@ -281,7 +281,7 @@ func TestAddEditedConfigure(t *testing.T) {
 				if strings.Contains(after, ".Driver{ses.Driver") || c.imports == "" && after != before && !strings.Contains(after, `_ "github.com/go-origo/origo/mail"`) {
 					t.Errorf("bootstrap was changed:\n%s", after)
 				}
-				if !strings.Contains(readFile(t, dir, ".env.example"), "# MAIL_DRIVER=ses\n") {
+				if !strings.Contains(readFile(t, dir, ".env.example"), "# MAIL_URL=ses://default?region=eu-west-1\n") {
 					t.Error("the rest was not done")
 				}
 				return
@@ -488,7 +488,7 @@ func TestAddEnv(t *testing.T) {
 		p := add(t, m, "hash", "session", "cache", "mail")
 		k := secret(t, dir)
 		hidden(t, p, k)
-		if got, want := readFile(t, dir, ".env"), "HASH_KEY="+k+"\nexport SESSION_DRIVER = file\n# CACHE_DRIVER=redis\nOTHER=1\nMAIL_DRIVER=log\nMAIL_FROM_ADDRESS=hello@example.com\n"; got != want {
+		if got, want := readFile(t, dir, ".env"), "HASH_KEY="+k+"\nexport SESSION_DRIVER = file\n# CACHE_DRIVER=redis\nOTHER=1\nMAIL_FROM_ADDRESS=hello@example.com\n"; got != want {
 			t.Errorf(".env = %q, want %q", got, want)
 		}
 		if got := readFile(t, dir, ".gitignore"); got != "/demo\n.env\n" {
@@ -732,7 +732,7 @@ func TestAddBuilds(t *testing.T) {
 		run  bool // the accounts test needs no server
 	}{
 		"channels": {[]string{"cli"}, [][]string{{"http", "mcp", "ws", "cron"}}, "", false, false},
-		"modules":  {nil, [][]string{{"mail/resend", "drive", "session"}, {"cache"}}, `"MAIL_DRIVER": "resend", "MAIL_URL": "resend://re_test", "DRIVE_DRIVER": "local", "DRIVE_ROOT": t.TempDir()`, false, false},
+		"modules":  {nil, [][]string{{"mail/resend", "drive", "session"}, {"cache"}}, `"MAIL_URL": "resend://re_test", "DRIVE_DRIVER": "local", "DRIVE_ROOT": t.TempDir()`, false, false},
 		"sqlite": {nil, [][]string{{"sqlite", "auth"}, {"mail/ses", "session/database", "session/redis", "cache/redis", "cache/database", "drive/s3", "broker/redis", "grpc", "queue"}},
 			`"SESSION_DRIVER": "database", "CACHE_DRIVER": "database", "DATABASE_URL": "sqlite://:memory:"`, true, true},
 		"postgres": {nil, [][]string{{"auth"}, {"queue", "cache/database", "session/database", "broker/postgres"}}, `"CACHE_DRIVER": "database", "CACHE_URL": "cache"`, true, dsn != ""},

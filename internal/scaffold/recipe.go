@@ -127,10 +127,10 @@ var Recipes = []Recipe{
 		Name:    "mail",
 		Modules: []string{"mail"},
 		Edits:   []Registration{linked("mail")},
-		Env: []EnvVar{
-			{Name: "MAIL_DRIVER", Example: "log", Comment: "log writes the messages to the log instead of sending them."},
-			{Name: "MAIL_FROM_ADDRESS", Example: "hello@example.com"},
-		},
+		Env: []EnvVar{{
+			Name: "MAIL_FROM_ADDRESS", Example: "hello@example.com",
+			Comment: "Messages go to the log until MAIL_URL chooses a mailer, such as smtp://localhost:1025?tls=none.",
+		}},
 		Next: `call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command.`,
 	},
 	{
@@ -174,11 +174,9 @@ var Recipes = []Recipe{
 		Next: `bind a command in routes.Register with a.Queue("emails.welcome"), and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in). Run origo migrate first.`,
 	},
 
-	driver("mail/resend", "mail", "",
-		EnvVar{Name: "MAIL_DRIVER", Example: "resend"},
-		EnvVar{Name: "MAIL_URL", Example: "resend://re_..."}),
+	driver("mail/resend", "mail", "", EnvVar{Name: "MAIL_URL", Example: "resend://re_..."}),
+	driver("mail/postmark", "mail", "", EnvVar{Name: "MAIL_URL", Example: "postmark://SERVER_TOKEN"}),
 	driver("mail/ses", "mail/ses", "",
-		EnvVar{Name: "MAIL_DRIVER", Example: "ses"},
 		EnvVar{Name: "MAIL_URL", Example: "ses://default?region=eu-west-1"}),
 	driver("cache/redis", "cache/redis", "cacheredis",
 		EnvVar{Name: "CACHE_DRIVER", Example: "redis"},

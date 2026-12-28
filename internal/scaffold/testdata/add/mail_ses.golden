@@ -1,9 +1,7 @@
 create .env
 update .env.example
-    # log writes the messages to the log instead of sending them.
-    MAIL_DRIVER=log
+    # Messages go to the log until MAIL_URL chooses a mailer, such as smtp://localhost:1025?tls=none.
     MAIL_FROM_ADDRESS=hello@example.com
-    # MAIL_DRIVER=ses
     # MAIL_URL=ses://default?region=eu-west-1
 update bootstrap/bootstrap.go
     origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
@@ -11,7 +9,7 @@ run go get github.com/go-origo/origo/mail@v0.5.0 github.com/go-origo/origo/mail/
 run go mod tidy
 
 mail: call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command.
-mail/ses: MAIL_DRIVER=ses selects it: see .env.example.
+mail/ses: MAIL_URL=ses://default?region=eu-west-1 selects it: see .env.example.
 
 -- .env --
 # Copy to .env for local settings; "origo env:check" compares the two.
@@ -24,11 +22,9 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 
-# log writes the messages to the log instead of sending them.
-MAIL_DRIVER=log
+# Messages go to the log until MAIL_URL chooses a mailer, such as smtp://localhost:1025?tls=none.
 MAIL_FROM_ADDRESS=hello@example.com
 
-# MAIL_DRIVER=ses
 # MAIL_URL=ses://default?region=eu-west-1
 
 -- .env.example --
@@ -42,11 +38,9 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 
-# log writes the messages to the log instead of sending them.
-MAIL_DRIVER=log
+# Messages go to the log until MAIL_URL chooses a mailer, such as smtp://localhost:1025?tls=none.
 MAIL_FROM_ADDRESS=hello@example.com
 
-# MAIL_DRIVER=ses
 # MAIL_URL=ses://default?region=eu-west-1
 
 -- bootstrap/bootstrap.go --

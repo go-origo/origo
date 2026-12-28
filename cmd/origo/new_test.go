@@ -397,7 +397,7 @@ func TestAdd(t *testing.T) {
 	code, out, errOut := runOrigo(t, "-C", dir, "add", "mail/ses", "--dry-run")
 	for _, want := range []string{
 		"update bootstrap/bootstrap.go\n", "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}\n",
-		"update .env.example\n", "# MAIL_DRIVER=ses\n", "run go mod edit -require=github.com/go-origo/origo/mail@", "run go mod tidy\n",
+		"update .env.example\n", "# MAIL_URL=ses://default?region=eu-west-1\n", "run go mod edit -require=github.com/go-origo/origo/mail@", "run go mod tidy\n",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
 			t.Fatalf("dry run: exit %d, want %q:\n%s%s", code, want, out, errOut)
