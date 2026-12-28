@@ -48,7 +48,7 @@ siblings() {
 	mail/ses) echo mail ;;
 	drive/s3) echo drive ;;
 	session/database | session/redis) echo session ;;
-	queue) echo database/postgres database/migrate ;;
+	queue) echo mail database/postgres database/migrate ;;
 	auth) echo hash cache session ;;
 	examples) echo grpc database/postgres database/migrate ;;
 	esac

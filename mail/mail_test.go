@@ -50,6 +50,9 @@ func TestValidation(t *testing.T) {
 		{"address injection", func(m *mail.Message) { m.To[0].Email = "a@example.com\x00" }, mail.ErrInvalidMessage},
 		{"reserved header", func(m *mail.Message) { m.Headers = map[string]string{"Bcc": "x"} }, mail.ErrInvalidMessage},
 		{"header injection", func(m *mail.Message) { m.Headers = map[string]string{"X-Test": "x\ny"} }, mail.ErrInvalidMessage},
+		{"ID", func(m *mail.Message) { m.ID = "a b" }, mail.ErrInvalidMessage},
+		{"ID as an address", func(m *mail.Message) { m.ID = "a@b>" }, mail.ErrInvalidMessage},
+		{"long ID", func(m *mail.Message) { m.ID = strings.Repeat("a", 257) }, mail.ErrInvalidMessage},
 		{"filename", func(m *mail.Message) { m.Attachments = []mail.Attachment{mail.AttachBytes("../x", "text/plain", nil)} }, mail.ErrInvalidMessage},
 		{"content type", func(m *mail.Message) { m.Attachments = []mail.Attachment{mail.AttachBytes("x", "bad type;=", nil)} }, mail.ErrInvalidMessage},
 		{"size", func(m *mail.Message) { m.Attachments = []mail.Attachment{mail.AttachBytes("x", "", []byte("abc"))} }, mail.ErrAttachmentTooLarge},
@@ -71,6 +74,48 @@ func TestValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestPermanent(t *testing.T) {
+	provider := func(kind error) error { return &mail.Error{Kind: mail.ErrDelivery, Err: kind} }
+	down := provider(errors.New("connection refused"))
+	for name, tt := range map[string]struct {
+		mailers []error // of a failover, when there is more than one
+		want    bool
+	}{
+		"rejected":         {[]error{provider(errors.Join(mail.ErrRejected, errors.New("550 no such user")))}, true},
+		"credentials":      {[]error{provider(mail.ErrUnauthorized)}, true},
+		"invalid":          {[]error{&mail.Error{Kind: mail.ErrInvalidMessage}}, true},
+		"down":             {[]error{down}, false},
+		"rate limit":       {[]error{provider(mail.ErrRateLimited)}, false},
+		"conflict":         {[]error{provider(mail.ErrIdempotencyConflict)}, false},
+		"every mailer":     {[]error{provider(mail.ErrRejected), provider(mail.ErrUnauthorized)}, true},
+		"one may work":     {[]error{provider(mail.ErrRejected), down}, false},
+		"one is a timeout": {[]error{provider(mail.ErrRejected), context.DeadlineExceeded}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent error
+			err := run(t, func(c *mail.Config) {
+				c.Mailers = map[string]mail.MailerConfig{}
+				for i, failure := range tt.mailers {
+					name := fmt.Sprintf("m%d", i)
+					c.Mailers[name] = mail.MailerConfig{Transport: transportFunc(func(context.Context, mail.Message) error { return failure })}
+					c.Failover = append(c.Failover, name)
+				}
+				c.Driver = mail.Failover
+				if len(tt.mailers) == 1 {
+					c.Transport = c.Mailers["m0"].Transport
+				}
+			}, func(ctx context.Context) { sent = mail.Send(ctx, valid()) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e, ok := errors.AsType[*mail.Error](sent); !ok || e.Permanent() != tt.want {
+				t.Errorf("Permanent of %v = %v, want %v", sent, !tt.want, tt.want)
+			}
+		})
+	}
+}
+
 func TestAlwaysToAndNamed(t *testing.T) {
 	f := mailtest.New()
 	err := run(t, func(c *mail.Config) {

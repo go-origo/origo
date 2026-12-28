@@ -62,6 +62,12 @@ type Module[C, T any] struct {
 	// Start returns the state commands use from the final configuration, which
 	// Validate accepted. When it fails, it releases whatever it acquired itself.
 	Start func(cfg C) (T, error)
+	// Setup binds commands of the module's own, such as a background job that delivers
+	// what the module queues. It runs once per app, after the Setup of the app's
+	// extensions and before Routes, with the state Start returned. Its commands are
+	// outside every branch of the app, and OnBuild hooks see them too. An error fails
+	// New and Run. It may be nil.
+	Setup func(app *core.App, state T) error
 	// Stop releases the state Start returned. It may be nil. It runs once per app,
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
 	// when a later Start, Routes or Build fails during New.
@@ -129,6 +135,13 @@ func (r *Registered[C, T]) name() string         { return r.m.Name }
 func (r *Registered[C, T]) config() reflect.Type { return reflect.TypeFor[C]() }
 func (r *Registered[C, T]) start(cfg any) (any, error) {
 	return r.m.Start(*cfg.(*C))
+}
+
+func (r *Registered[C, T]) setup(app *core.App, state any) error {
+	if r.m.Setup == nil {
+		return nil
+	}
+	return r.m.Setup(app, state.(T))
 }
 
 func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
@@ -213,6 +226,7 @@ type module interface {
 	defaults(env *Env) any
 	derive(cfg any, app AppConfig)
 	start(cfg any) (any, error)
+	setup(app *core.App, state any) error
 	stopper(state any) func(context.Context) error
 	validate(cfg any) error
 	deploy(cfg any) []string
@@ -433,6 +447,19 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	c.app = cfg.App
 	c.clock = cfg.Clock
 	return values, c, nil
+}
+
+// setupModules runs every module's Setup with its state in values.
+func setupModules(app *core.App, values map[any]any) error {
+	var errs []error
+	for _, m := range registered() {
+		if v, ok := values[m]; ok {
+			if err := m.setup(app, v); err != nil {
+				errs = append(errs, fmt.Errorf("origo: %s: setup: %w", m.name(), err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // moduleAbout is a started module as about shows it.

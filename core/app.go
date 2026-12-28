@@ -85,7 +85,7 @@ type shared struct {
 	channels     []Channel
 	channelNames map[string]Channel
 	nodes        []*node
-	setupNodes   int // how many of nodes the extensions' Setup made
+	setupNodes   int // how many of nodes the extensions' and modules' Setup made
 	branches     []*node
 	cmds         []*Info
 	subs         []*Subscription
@@ -123,13 +123,13 @@ type node struct {
 }
 
 func init() {
-	channel.NewApp = func(self any, channels []any, values map[any]any, events any) bool {
+	channel.NewApp = func(self any, channels []any, values map[any]any, events any, setup func(app any) error) bool {
 		chs := make([]Channel, len(channels))
 		for i, ch := range channels {
 			chs[i], _ = ch.(Channel)
 		}
 		dispatcher, _ := events.(*Events)
-		return newApp(self, chs, values, dispatcher)
+		return newApp(self, chs, values, dispatcher, setup)
 	}
 }
 
@@ -145,7 +145,7 @@ func (*Core[S]) appTypes() (app, ext reflect.Type) {
 // newApp configures *S and its channels. S must be a struct that embeds Core[S] by
 // value; for any other S, newApp reports false. Applications reach it through
 // origo.New or origo.Run, which build the channels from one origo.Config.
-func newApp(self any, channels []Channel, values map[any]any, events *Events) bool {
+func newApp(self any, channels []Channel, values map[any]any, events *Events, setup func(app any) error) bool {
 	s := &shared{
 		values:       values,
 		channelNames: map[string]Channel{},
@@ -225,6 +225,11 @@ func newApp(self any, channels []Channel, values map[any]any, events *Events) bo
 			if err := ext.Setup(spawn(App{}, n)); err != nil {
 				n.fail("%v Setup: %w", field.Type, err)
 			}
+		}
+	}
+	if setup != nil {
+		if err := setup(spawn(App{}, n)); err != nil {
+			s.errs = append(s.errs, err)
 		}
 	}
 	s.setupNodes = len(s.nodes)

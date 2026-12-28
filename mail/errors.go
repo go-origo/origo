@@ -3,6 +3,8 @@ package mail
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 )
 
 var (
@@ -49,8 +51,16 @@ type Error struct {
 	Err    error
 }
 
-// Error returns a sanitized description of the failure.
+// addressPattern finds the email addresses that providers quote in their messages.
+var addressPattern = regexp.MustCompile(`(?:"[^"]*"|[^\s@<>()\[\]"'\x60,;:]+)@[\pL\pN.-]*[\pL\pN]`)
+
+// Error returns a sanitized description of the failure, with "[address]" in place of each
+// email address, since the text ends up in logs and in the jobs table.
 func (e *Error) Error() string {
+	return addressPattern.ReplaceAllLiteralString(e.text(), "[address]")
+}
+
+func (e *Error) text() string {
 	var prefix string
 	switch {
 	case e.Mailer != "" && e.Op != "":
@@ -86,6 +96,35 @@ func (e *Error) Unwrap() []error {
 	default:
 		return nil
 	}
+}
+
+// permanentKinds are the failures that sending the same message again repeats: the
+// message itself, the configuration, and a provider's refusal of either.
+var permanentKinds = []error{
+	ErrInvalidMessage, ErrNoRecipients, ErrMissingFrom, ErrAttachmentTooLarge, ErrTemplate,
+	ErrUnknownMailer, ErrUnauthorized, ErrRejected,
+}
+
+// Permanent reports whether sending the message again fails again, so that origo/queue
+// gives up a queued email at once. A failover is permanent when each of its mailers is.
+func (e *Error) Permanent() bool {
+	if all, ok := errors.AsType[failures](e); ok {
+		return !slices.ContainsFunc(all, func(f *Error) bool { return !f.Permanent() })
+	}
+	return slices.ContainsFunc(permanentKinds, func(kind error) bool { return errors.Is(e, kind) })
+}
+
+// failures are those of the mailers of a failover, in order.
+type failures []*Error
+
+func (f failures) Error() string { return errors.Join(f.Unwrap()...).Error() }
+
+func (f failures) Unwrap() []error {
+	errs := make([]error, len(f))
+	for i, e := range f {
+		errs[i] = e
+	}
+	return errs
 }
 
 func fail(kind error, mailer, op, detail string, err error) error {

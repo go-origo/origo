@@ -6,6 +6,7 @@ require (
 	github.com/go-origo/origo v0.4.1-0.20261228033607-8fc3f9c767ec
 	github.com/go-origo/origo/database/migrate v0.4.0
 	github.com/go-origo/origo/database/postgres v0.4.0
+	github.com/go-origo/origo/mail v0.4.1-0.20261228013159-f0d3d966f44e
 	github.com/riverqueue/river v0.51.3
 	github.com/riverqueue/river/riverdriver/riverdatabasesql v0.51.3
 	github.com/riverqueue/river/rivertype v0.51.3
