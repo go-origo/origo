@@ -21,10 +21,12 @@
 //     database server, which every instance shares.
 //   - On SQLite, which has one writer at a time, a statement outside the transaction
 //     would wait for it, so it joins it: a rollback also undoes the lock, the count or
-//     the value, and nobody else can write until the transaction ends. Take a lock
-//     before the transaction it protects, and release it after. Count a limit (Hit,
-//     Throttle) before the transaction too, or a failed login that rolls back is not
-//     counted. As every statement of a transaction, the calls run one at a time: not
+//     the value. Take a lock before the transaction it protects, and release it after.
+//     Hit fails in a transaction, since a failed login that rolls back would not be
+//     counted: count the limit before it. Nobody else can write until the transaction
+//     ends, so a call that counts a limit, such as one behind Throttle, waits for it and
+//     fails after the busy_timeout of the database, 5 seconds: keep transactions short.
+//     As every statement of a transaction, the calls run one at a time: not
 //     from several goroutines, nor while a cursor of the transaction is read. Expiry
 //     follows the clock of the app (core.Now), to the millisecond.
 //
@@ -45,6 +47,7 @@ import (
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/schema"
+	"github.com/go-origo/origo/internal/commit"
 	"github.com/go-origo/origo/internal/dbmeta"
 )
 
@@ -89,8 +92,7 @@ func columns(t *schema.Blueprint, expiry func(name string) *schema.Column) {
 // store is a cache.Store on one table, with its statements built once.
 type store struct {
 	postgres, sqlite statements
-	// pruned is when a write last deleted expired rows, in Unix seconds: 0 before the
-	// first write.
+	// pruned is when a write last deleted expired rows, in Unix seconds.
 	pruned atomic.Int64
 }
 
@@ -194,6 +196,24 @@ func (c call) now(args ...any) []any {
 		args = append(args, core.Now(c.ctx).UnixMilli())
 	}
 	return args
+}
+
+// CheckLimit implements the optional method that cache.Hit calls before it counts. On SQLite
+// it refuses a transaction, whose rollback would undo the count.
+func (s *store) CheckLimit(ctx context.Context) error {
+	ctx = db.Connection(ctx, "")
+	if d, err := db.DialectOf(ctx); err != nil || d != db.SQLite {
+		return err
+	}
+	q, err := commit.AcquireSQL(ctx)
+	if err != nil {
+		return err
+	}
+	defer q.Release()
+	if q.Tx != nil {
+		return errors.New("cache: a rollback would undo the count of this limit: call cache.Hit before the transaction, as SQLite can't count outside it")
+	}
+	return nil
 }
 
 // exec runs a statement and returns how many rows it changed.
@@ -342,12 +362,12 @@ const (
 	prunePause = 10 * time.Millisecond
 )
 
-// prune deletes expired rows after a write, once an hour. While a full batch says that
+// prune deletes expired rows after the first write and then once an hour. While a full batch says that
 // more are left, the next write goes on. The write does not depend on it, so an error
 // waits for the next hour.
 func (s *store) prune(c call) {
 	now, last := core.Now(c.ctx).Unix(), s.pruned.Load()
-	if last != 0 && now-last < int64(pruneEvery/time.Second) || !s.pruned.CompareAndSwap(last, now) || last == 0 {
+	if now-last < int64(pruneEvery/time.Second) || !s.pruned.CompareAndSwap(last, now) {
 		return
 	}
 	if n, err := c.exec(c.pruneSome, c.now()...); err == nil && n == pruneBatch {

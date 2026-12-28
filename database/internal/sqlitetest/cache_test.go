@@ -211,7 +211,11 @@ func TestDatabaseCacheJoinsTheTransaction(t *testing.T) {
 						t.Fatalf("Lock = %v, %v", lock, err)
 					}
 					must(t, exec(tx, `INSERT INTO posts VALUES (1)`),
-						cache.Hit(tx, "login", "ann", limit), cache.Put(tx, "value", 7, time.Hour))
+						cache.Put(tx, "value", 7, time.Hour))
+					// A rollback would undo the count of a failed login.
+					if err := cache.Hit(tx, "login", "ann", limit); err == nil || !strings.Contains(err.Error(), "before the transaction") {
+						t.Errorf("Hit in the transaction = %v, want an error", err)
+					}
 					if n, err := cache.Increment(tx, "count", 1, time.Hour); n != 1 || err != nil {
 						t.Errorf("Increment = %d, %v", n, err)
 					}
@@ -235,10 +239,7 @@ func TestDatabaseCacheJoinsTheTransaction(t *testing.T) {
 				if held, err := cache.Lock(ctx, "import", time.Hour); held != nil || err != nil {
 					t.Errorf("Lock after the commit = %v, %v, want it held", held, err)
 				}
-				var limited cache.TooManyAttempts
-				if err := cache.Hit(ctx, "login", "ann", limit); !errors.As(err, &limited) {
-					t.Errorf("Hit after the commit = %v, want TooManyAttempts", err)
-				}
+				must(t, cache.Hit(ctx, "login", "ann", limit)) // the refused calls counted nothing
 				must(t, lock.Release(ctx))
 				if d := time.Since(start); d > 4*time.Second {
 					t.Errorf("the calls took %s: one waited for the transaction", d)
@@ -369,7 +370,7 @@ func TestDatabaseCachePrunesInBatches(t *testing.T) {
 	})
 }
 
-// Writes delete expired rows once an hour, a batch at a time, also in a transaction.
+// Writes delete expired rows at first and then once an hour, a batch at a time, also in a transaction.
 func TestDatabaseCachePrunesOnWrites(t *testing.T) {
 	limit := cache.Limit{Max: 1, Per: time.Minute}
 	for name, target := range sessionTargets(t) {
@@ -392,14 +393,18 @@ func TestDatabaseCachePrunesOnWrites(t *testing.T) {
 				} else {
 					insert += `'1', now() - interval '1 second' FROM n`
 				}
-				must(t, cachedb.CreateTable(ctx), cache.Put(ctx, "live", 1, 3*time.Hour), exec(ctx, insert))
+				must(t, cachedb.CreateTable(ctx), exec(ctx, strings.Replace(insert, "1500", "9", 1)))
+				left(9)
+				must(t, cache.Put(ctx, "live", 1, 3*time.Hour))
+				left(1) // the first write of a process deletes them too
+				must(t, exec(ctx, insert))
 				clock.Travel(59 * time.Minute)
 				must(t, cache.Put(ctx, "live", 1, 3*time.Hour))
 				left(1501)
 				clock.Travel(time.Minute)
 				must(t, cache.Hit(ctx, "login", "ann", limit))
 				left(502)
-				must(t, db.Transaction(ctx, func(tx context.Context) error { return cache.Hit(tx, "login", "bob", limit) }))
+				must(t, db.Transaction(ctx, func(tx context.Context) error { return cache.Put(tx, "bob", 1, time.Minute) }))
 				left(3)
 				if v, ok, err := cache.Get[int](ctx, "live"); v != 1 || !ok || err != nil {
 					t.Errorf("Get = %d, %v, %v", v, ok, err)
@@ -460,10 +465,10 @@ func TestDatabaseCacheIgnoresTheNamedConnection(t *testing.T) {
 		must(t, cachedb.CreateTable(ctx))
 		reports := db.Connection(ctx, "reports")
 		must(t, cache.Put(reports, "k", 7, time.Hour), db.Transaction(reports, func(tx context.Context) error {
-			return cache.Put(tx, "in", 1, time.Hour)
+			return errors.Join(cache.Put(tx, "in", 1, time.Hour), cache.Hit(tx, "login", "ann", cache.Limit{Max: 1, Per: time.Hour}))
 		}))
-		if n := rowCount(t, ctx, "cache"); n != 2 {
-			t.Errorf("%d rows, want 2", n)
+		if n := rowCount(t, ctx, "cache"); n != 3 {
+			t.Errorf("%d rows, want 3", n)
 		}
 		if n, err := cachedb.Prune(reports, "cache"); n != 0 || err != nil {
 			t.Errorf("Prune = %d, %v", n, err)
