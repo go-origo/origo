@@ -129,6 +129,10 @@ func smtpServer(t *testing.T, mode string) (string, *tls.Config, <-chan smtpResu
 				} else {
 					_ = rw.PrintfLine("235 authenticated")
 				}
+			case mode == "refused" && strings.HasPrefix(upper, "RCPT TO:"):
+				_ = rw.PrintfLine("550 no such user")
+			case mode == "busy" && strings.HasPrefix(upper, "RCPT TO:"):
+				_ = rw.PrintfLine("451 try again later")
 			case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
 				_ = rw.PrintfLine("250 ok")
 			case upper == "DATA":
@@ -156,6 +160,22 @@ func smtpServer(t *testing.T, mode string) (string, *tls.Config, <-chan smtpResu
 		}
 	}()
 	return ln.Addr().String(), clientTLS, done
+}
+
+func TestSMTPRefusals(t *testing.T) {
+	for mode, want := range map[string]error{"refused": ErrRejected, "authfail": ErrUnauthorized, "busy": nil} {
+		t.Run(mode, func(t *testing.T) {
+			addr, _, _ := smtpServer(t, mode)
+			tr, err := openSMTP("smtp://user:secret@" + addr + "?tls=none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, ok := errors.AsType[*Error](tr.Send(t.Context(), testMessage()))
+			if !ok || !errors.Is(sent, ErrDelivery) || sent.Permanent() != (want != nil) || want != nil && !errors.Is(sent, want) {
+				t.Errorf("Send = %v, permanent %v, want %v", sent, sent.Permanent(), want)
+			}
+		})
+	}
 }
 
 func TestSMTPDelivery(t *testing.T) {

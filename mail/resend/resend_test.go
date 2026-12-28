@@ -271,6 +271,28 @@ func TestIdempotencyKey(t *testing.T) {
 	}
 }
 
+// A message has one key for all its attempts, unless the caller gives its own.
+func TestIdempotencyKeyOfTheMessage(t *testing.T) {
+	s := newServer(t, nil)
+	tr := transport(t, s)
+	m := message()
+	m.ID = "0198c0de-0000-7000-8000-000000000000"
+	for range 2 {
+		if err := tr.Send(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.last(t).idempotency; got != m.ID {
+			t.Fatalf("Idempotency-Key = %q, want %q", got, m.ID)
+		}
+	}
+	if err := tr.Send(resend.WithIdempotencyKey(t.Context(), "mine"), m); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.last(t).idempotency; got != "mine" {
+		t.Fatalf("Idempotency-Key = %q, want mine", got)
+	}
+}
+
 func TestAPIErrors(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -296,6 +318,8 @@ func TestAPIErrors(t *testing.T) {
 		{"idempotency in progress", 409, `{"statusCode":409,"name":"concurrent_idempotent_requests","message":"There is another request in progress with the same idempotency key."}`, "", mail.ErrIdempotencyConflict, "concurrent_idempotent_requests", "idempotency key conflict", 0},
 		{"idempotency key reused", 409, `{"statusCode":409,"name":"invalid_idempotent_request","message":"This idempotency key has been used with this HTTP method and endpoint within the last 24 hours, but the request body was modified."}`, "", mail.ErrIdempotencyConflict, "invalid_idempotent_request", "idempotency key conflict", 0},
 		{"server error", 500, `{"statusCode":500,"name":"application_error","message":"An unexpected error occurred."}`, "", nil, "application_error", "unexpected error", 0},
+		{"request timeout", 408, ``, "", nil, "", "408", 0},
+		{"another conflict", 409, ``, "", nil, "", "409", 0},
 		{"unavailable", 503, ``, "", nil, "", "503", 0},
 		{"control chars", 400, "{\"name\":\"validation_error\",\"message\":\"bad\\r\\nInjected: header\"}", "", mail.ErrRejected, "validation_error", "bad  Injected: header", 0},
 	}

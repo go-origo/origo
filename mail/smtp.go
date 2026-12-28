@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -183,33 +184,51 @@ func (t *smtpTransport) Send(ctx context.Context, msg Message) error {
 		}
 		if err := client.Auth(auth); err != nil {
 			// Sanitize: never surface auth credentials.
-			return fail(ErrDelivery, SMTP, "auth", "SMTP authentication failed", nil)
+			var kind error
+			if isRefusal(err) {
+				kind = ErrUnauthorized
+			}
+			return fail(ErrDelivery, SMTP, "auth", "SMTP authentication failed", kind)
 		}
 	}
 
 	if err := client.Mail(msg.From.Email); err != nil {
-		return fail(ErrDelivery, SMTP, "mail", "SMTP MAIL FROM failed", err)
+		return fail(ErrDelivery, SMTP, "mail", "SMTP MAIL FROM failed", refused(err))
 	}
 	for _, rcpt := range msg.Recipients() {
 		if err := client.Rcpt(rcpt.Email); err != nil {
-			return fail(ErrDelivery, SMTP, "rcpt", "SMTP RCPT TO failed", err)
+			return fail(ErrDelivery, SMTP, "rcpt", "SMTP RCPT TO failed", refused(err))
 		}
 	}
 	wc, err := client.Data()
 	if err != nil {
-		return fail(ErrDelivery, SMTP, "data", "SMTP DATA failed", err)
+		return fail(ErrDelivery, SMTP, "data", "SMTP DATA failed", refused(err))
 	}
 	if _, err := wc.Write(raw); err != nil {
 		_ = wc.Close()
 		return fail(ErrDelivery, SMTP, "write", "write SMTP message body", err)
 	}
 	if err := wc.Close(); err != nil {
-		return fail(ErrDelivery, SMTP, "data", "finalize SMTP message", err)
+		return fail(ErrDelivery, SMTP, "data", "finalize SMTP message", refused(err))
 	}
 	if err := client.Quit(); err != nil {
 		return fail(ErrDelivery, SMTP, "quit", "SMTP QUIT failed", err)
 	}
 	return nil
+}
+
+// isRefusal reports a 5xx reply, with which a server refuses for good (RFC 5321 4.2.1).
+func isRefusal(err error) bool {
+	reply, ok := errors.AsType[*textproto.Error](err)
+	return ok && reply.Code >= 500 && reply.Code < 600
+}
+
+// refused adds ErrRejected to the error of a refused sender, recipient or message.
+func refused(err error) error {
+	if isRefusal(err) {
+		return errors.Join(ErrRejected, err)
+	}
+	return err
 }
 
 // plainAuth implements smtp.Auth like smtp.PlainAuth while honoring explicit

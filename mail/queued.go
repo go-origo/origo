@@ -2,9 +2,82 @@ package mail
 
 import (
 	"context"
+	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/commit"
+	"github.com/go-origo/origo/internal/job"
 )
+
+// deliverJob is the job of Queue. It is not mail.send, the name with which apps bind
+// Deliver themselves.
+const deliverJob = "mail.deliver"
+
+func setup(app *core.App, st *state) error {
+	chain := job.Bind(app, deliverJob, job.Options{
+		Queue: st.queue, Attempts: 3, Backoff: []time.Duration{10 * time.Second, time.Minute},
+	})
+	if chain == nil {
+		return nil
+	}
+	chain.Doc(core.Doc{Summary: "Send a queued email"}).Command(st.deliver)
+	st.queued = true
+	return nil
+}
+
+// QueueRecorder is an optional Transport extension (used by mailtest.Fake) that records
+// the messages of Queue, after the commit of a transaction, instead of queuing them.
+type QueueRecorder interface {
+	Transport
+	RecordQueued(ctx context.Context, q Queued, delay time.Duration, m Mailable) error
+}
+
+// Queue builds m and sends it in the background: see Pending.Queue.
+func Queue(ctx context.Context, m Mailable) error { return (Pending{}).Queue(ctx, m) }
+
+// Delay makes Queue wait d before the first attempt to send. It has no effect on Send, on
+// Queued, or in an app without the queue channel.
+func (p Pending) Delay(d time.Duration) Pending {
+	p.delay = d
+	return p
+}
+
+// Queue builds and validates m as Send does and leaves its delivery to a worker of
+// origo/queue, so that the caller does not wait for the provider. Inside db.Transaction the
+// message leaves only if the transaction commits. An app with the queue channel, queue.New()
+// in origo.Config.Channels, needs nothing else: this package binds the job, "mail.deliver".
+//
+// A worker tries three times, 10 seconds and then a minute apart, and queue:failed lists
+// what it gives up. An *Error that is Permanent, such as a refused recipient, is given up
+// at once. An attempt whose answer was lost can deliver the email twice, except through a
+// provider that knows Message.ID, such as Resend.
+//
+// Without the queue channel Queue sends the message itself, once: after the commit of the
+// transaction of ctx, where a failure goes to db.Config.AfterCommitError, or at once.
+//
+// The jobs table holds the message as plain text, attachments included, until the job is
+// deleted. Send login codes and password reset links with Send, unless that is acceptable.
+func (p Pending) Queue(ctx context.Context, m Mailable) error {
+	st, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	entry, msg, err := st.build(ctx, p, m)
+	if err != nil {
+		return err
+	}
+	q := Queued{Mailer: p.mailer, Message: msg}
+	run := func(ctx context.Context) error { return st.send(ctx, entry, msg, m) }
+	if recorder, ok := entry.transport.(QueueRecorder); ok {
+		run = func(ctx context.Context) error { return recorder.RecordQueued(ctx, q, p.delay, m) }
+	} else if st.queued {
+		return job.Dispatch(ctx, deliverJob, q, p.delay)
+	}
+	if tx := commit.From(ctx); tx != nil {
+		return tx.Defer(ctx, run)
+	}
+	return run(ctx)
+}
 
 // Queued is a message ready to be sent later, the input of Deliver.
 type Queued struct {
@@ -12,8 +85,9 @@ type Queued struct {
 	Message Message `json:"message"`
 }
 
-// Queued builds and validates m as Send does, without sending it, so that a background
-// job can. With origo/queue, bind Deliver to a job and dispatch it:
+// Queued builds and validates m as Send does, without sending it, for a job of the app's
+// own, with other attempts or middleware than that of Queue. With origo/queue, bind Deliver
+// to a job and dispatch it:
 //
 //	var Mail = queue.Job[mail.Queued]("mail.send")
 //
@@ -31,7 +105,11 @@ type Queued struct {
 // password reset link, is in the database until the job is deleted. A job can run twice,
 // and so can its email arrive twice.
 func (p Pending) Queued(ctx context.Context, m Mailable) (Queued, error) {
-	_, _, msg, err := p.build(ctx, m)
+	st, err := module.From(ctx)
+	if err != nil {
+		return Queued{}, err
+	}
+	_, msg, err := st.build(ctx, p, m)
 	if err != nil {
 		return Queued{}, err
 	}
@@ -40,6 +118,18 @@ func (p Pending) Queued(ctx context.Context, m Mailable) (Queued, error) {
 
 // Deliver is a command that sends a Queued message.
 func Deliver(ctx context.Context, in Queued) (core.NoOutput, core.NoErrors) {
-	err := Use(in.Mailer).Send(ctx, in.Message)
+	st, err := module.From(ctx)
+	if err != nil {
+		return core.NoOutput{}, err
+	}
+	out, failed := st.deliver(ctx, in)
+	return out, failed
+}
+
+func (st *state) deliver(ctx context.Context, in Queued) (core.NoOutput, core.NoErrors) {
+	entry, msg, err := st.build(ctx, Use(in.Mailer), in.Message)
+	if err == nil {
+		err = st.send(ctx, entry, msg, in.Message)
+	}
 	return core.NoOutput{}, err
 }

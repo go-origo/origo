@@ -14,6 +14,13 @@
 //		Text:    "Welcome!",
 //	})
 //
+// Queue sends in the background, on a worker of origo/queue that tries again when the
+// provider fails, and needs no wiring:
+//
+//	err := mail.To(user).Queue(ctx, WelcomeMail{Name: user.Name})
+//
+// An app without origo/queue sends it right after the database transaction, or at once.
+//
 // Built-in drivers are "log" (the default for local development), "smtp"
 // (stdlib net/smtp with mandatory STARTTLS by default or implicit TLS via
 // smtps://), and "failover" (tries named mailers in order).
@@ -75,6 +82,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"uuid"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
@@ -161,6 +169,10 @@ type Config struct {
 	// MaxAttachmentBytes caps total attachment bytes per message
 	// (MAIL_MAX_ATTACHMENT_BYTES). 0 selects DefaultMaxAttachmentBytes.
 	MaxAttachmentBytes int64
+	// Queue names the queue of origo/queue where the messages of Queue wait
+	// (MAIL_QUEUE). Empty is its default queue or, when QUEUE_QUEUES does not
+	// name that one, the first of its queues by name.
+	Queue string
 	// Templates is an optional fs.FS of .html/.gohtml and .txt/.gotxt templates
 	// compiled at startup and rendered with Render.
 	Templates fs.FS
@@ -194,6 +206,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.AlwaysTo.Email = env.String("ALWAYS_TO", c.AlwaysTo.Email)
 		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
 		c.MaxAttachmentBytes = env.Int64("MAX_ATTACHMENT_BYTES", c.MaxAttachmentBytes)
+		c.Queue = env.String("QUEUE", c.Queue)
 		for _, name := range env.List("MAILERS") {
 			if c.Mailers == nil {
 				c.Mailers = map[string]MailerConfig{}
@@ -210,6 +223,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 	},
 	Validate: validate,
 	Start:    start,
+	Setup:    setup,
 	Stop:     stop,
 	Deploy:   deploy,
 	Describe: describe,
@@ -231,6 +245,8 @@ type state struct {
 	maxAttach     int64
 	templates     *templateSet
 	now           func(context.Context) time.Time
+	queue         string
+	queued        bool // the app has a queue channel, set by setup
 }
 
 func clockOf(now func() time.Time) func(context.Context) time.Time {
@@ -445,6 +461,7 @@ func start(cfg Config) (*state, error) {
 		maxAttach: maxAttach,
 		templates: ts,
 		now:       clockOf(cfg.Now),
+		queue:     cfg.Queue,
 	}
 	cleanup := func() {
 		_ = stop(context.Background(), st)
@@ -590,6 +607,7 @@ type Pending struct {
 	to     []Address
 	cc     []Address
 	bcc    []Address
+	delay  time.Duration
 }
 
 // To starts a Pending delivery addressed to addrs.
@@ -656,10 +674,18 @@ func sendTime(ctx context.Context) time.Time {
 // Send builds m, merges p's recipients and the app's defaults, validates the
 // message, and delivers it through the selected mailer.
 func (p Pending) Send(ctx context.Context, m Mailable) error {
-	st, entry, msg, err := p.build(ctx, m)
+	st, err := module.From(ctx)
 	if err != nil {
 		return err
 	}
+	entry, msg, err := st.build(ctx, p, m)
+	if err != nil {
+		return err
+	}
+	return st.send(ctx, entry, msg, m)
+}
+
+func (st *state) send(ctx context.Context, entry mailerEntry, msg Message, m Mailable) error {
 	if st.alwaysTo.Email != "" {
 		msg.To = []Address{st.alwaysTo}
 		msg.Cc = nil
@@ -670,27 +696,26 @@ func (p Pending) Send(ctx context.Context, m Mailable) error {
 }
 
 // build returns the validated message of m and the mailer that sends it.
-func (p Pending) build(ctx context.Context, m Mailable) (*state, mailerEntry, Message, error) {
+func (st *state) build(ctx context.Context, p Pending, m Mailable) (mailerEntry, Message, error) {
 	if m == nil {
-		return nil, mailerEntry{}, Message{}, fail(ErrInvalidMessage, p.mailer, "send", "mailable is nil", nil)
-	}
-	st, err := module.From(ctx)
-	if err != nil {
-		return nil, mailerEntry{}, Message{}, err
+		return mailerEntry{}, Message{}, fail(ErrInvalidMessage, p.mailer, "send", "mailable is nil", nil)
 	}
 	entry := st.defaultMailer
 	if p.mailer != "" {
 		var ok bool
 		entry, ok = st.mailers[p.mailer]
 		if !ok {
-			return nil, mailerEntry{}, Message{}, fail(ErrUnknownMailer, p.mailer, "send", fmt.Sprintf("mailer %q is not configured", p.mailer), nil)
+			return mailerEntry{}, Message{}, fail(ErrUnknownMailer, p.mailer, "send", fmt.Sprintf("mailer %q is not configured", p.mailer), nil)
 		}
 	}
 	msg, err := m.Build(ctx)
 	if err != nil {
-		return nil, mailerEntry{}, Message{}, err
+		return mailerEntry{}, Message{}, err
 	}
 	msg = msg.clone()
+	if msg.ID == "" {
+		msg.ID = uuid.NewV7().String()
+	}
 	msg.To = append(msg.To, p.to...)
 	msg.Cc = append(msg.Cc, p.cc...)
 	msg.Bcc = append(msg.Bcc, p.bcc...)
@@ -701,7 +726,7 @@ func (p Pending) build(ctx context.Context, m Mailable) (*state, mailerEntry, Me
 		msg.ReplyTo = []Address{st.replyTo}
 	}
 	if err := validateMessage(msg, st.maxAttach); err != nil {
-		return nil, mailerEntry{}, Message{}, err
+		return mailerEntry{}, Message{}, err
 	}
-	return st, entry, msg, nil
+	return entry, msg, nil
 }

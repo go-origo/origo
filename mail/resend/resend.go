@@ -27,14 +27,17 @@
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
 // mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrIdempotencyConflict or
 // mail.ErrRejected, and wraps an *APIError with the status, error name and
-// Retry-After. Sends are never retried: pass WithIdempotencyKey to make a
-// retry by the caller safe. A 409 idempotency conflict matches
+// Retry-After. Sends are never retried here. Each carries Message.ID as its
+// Idempotency-Key, which a message of mail.Queue keeps when the queue tries it
+// again, so Resend delivers it once; set the ID, or pass WithIdempotencyKey, to
+// make a retry of your own safe. A 409 idempotency conflict matches
 // mail.ErrIdempotencyConflict, which failover never passes to another mailer,
 // since the send holding the key may still deliver the email.
 package resend
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -178,13 +181,14 @@ func open(rawURL string) (mail.Transport, error) {
 
 type idempotencyKey struct{}
 
-// WithIdempotencyKey returns a ctx whose sends carry key as Resend's
-// Idempotency-Key header (at most 256 bytes, kept for 24 hours), so that
+// WithIdempotencyKey returns a ctx whose sends carry key, instead of Message.ID,
+// as Resend's Idempotency-Key header (at most 256 bytes, kept for 24 hours), so that
 // retrying a send that may have succeeded delivers the email once:
 //
 //	err := mail.To(user).Send(resend.WithIdempotencyKey(ctx, "welcome/"+user.ID), Welcome{})
 //
-// Other transports ignore it.
+// Other transports ignore it, and so does mail.Queue, whose message is sent with
+// another ctx: set Message.ID there.
 func WithIdempotencyKey(ctx context.Context, key string) context.Context {
 	return context.WithValue(ctx, idempotencyKey{}, key)
 }
@@ -343,7 +347,8 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "origo-mail-resend")
-	if key, ok := ctx.Value(idempotencyKey{}).(string); ok && key != "" {
+	key, _ := ctx.Value(idempotencyKey{}).(string)
+	if key = cmp.Or(key, msg.ID); key != "" {
 		if len(key) > maxIdempotency || strings.ContainsFunc(key, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 			return invalid("idempotency key must be at most 256 bytes without control characters")
 		}
@@ -365,8 +370,8 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 
 // APIError is a non-2xx Resend response. It unwraps to the matching
 // mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrIdempotencyConflict or
-// mail.ErrRejected; 5xx errors unwrap to nothing but the mail.ErrDelivery of
-// the enclosing *mail.Error.
+// mail.ErrRejected; a 5xx, a 408 and any other 409, which a retry may fix, unwrap to
+// nothing but the mail.ErrDelivery of the enclosing *mail.Error.
 type APIError struct {
 	// StatusCode is the HTTP status.
 	StatusCode int
@@ -407,7 +412,7 @@ func (e *APIError) Unwrap() error {
 		return mail.ErrUnauthorized
 	case e.StatusCode == http.StatusTooManyRequests:
 		return mail.ErrRateLimited
-	case e.StatusCode >= 400 && e.StatusCode < 500:
+	case e.StatusCode >= 400 && e.StatusCode < 500 && e.StatusCode != http.StatusRequestTimeout && e.StatusCode != http.StatusConflict:
 		return mail.ErrRejected
 	}
 	return nil

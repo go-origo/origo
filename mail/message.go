@@ -79,6 +79,12 @@ func AttachFS(fsys fs.FS, filePath, filename, contentType string) (Attachment, e
 // Message is one email ready to send. Message implements Mailable so callers
 // can pass it directly to Send or Pending.Send.
 type Message struct {
+	// ID identifies the email across its delivery attempts: origo/mail/resend sends it
+	// as the Idempotency-Key, and it is the left part of the Message-ID header. Empty
+	// is a new UUIDv7 for each Send or Queue, which a queued message keeps when it is
+	// tried again. Set it to make a retry of your own safe: at most 256 visible ASCII
+	// characters, without <, > and @.
+	ID          string            `json:"id,omitzero"`
 	From        Address           `json:"from"`
 	To          []Address         `json:"to,omitzero"`
 	Cc          []Address         `json:"cc,omitzero"`
@@ -200,7 +206,16 @@ func validateAddress(a Address) error {
 	return nil
 }
 
+func validID(id string) bool {
+	return len(id) <= 256 && !strings.ContainsFunc(id, func(r rune) bool {
+		return r <= ' ' || r > '~' || strings.ContainsRune("<>@", r)
+	})
+}
+
 func validateMessage(msg Message, maxAttachmentBytes int64) error {
+	if !validID(msg.ID) {
+		return fail(ErrInvalidMessage, "", "validate", "ID must be at most 256 visible ASCII characters without <, > and @", nil)
+	}
 	if msg.From.Email == "" {
 		return fail(ErrMissingFrom, "", "validate", "From address is required", nil)
 	}
