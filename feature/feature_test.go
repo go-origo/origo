@@ -61,6 +61,8 @@ var (
 
 	errDecide = errors.New("no connection")
 	failing   = feature.Define("failing", func(context.Context, int8Scope) (bool, error) { return true, errDecide })
+	steady    = feature.Define("steady", func(context.Context, int8Scope) (bool, error) { return true, nil })
+	unsaved   = feature.Define("unsaved", func(context.Context, Team) (bool, error) { return true, nil })
 
 	paused atomic.Bool
 	pilot  = feature.Define("pilot", func(context.Context, Team) (bool, error) { return true, nil }).
@@ -290,7 +292,7 @@ func TestChanges(t *testing.T) {
 	a.call(func(ctx context.Context) {
 		f := newCheckout.For(one)
 		must(t, f.Activate(ctx))
-		if !active(t, ctx, newCheckout, one) || a.s.reads.Load() != 0 {
+		if !active(t, ctx, newCheckout, one) || a.s.reads.Load() != 1 {
 			t.Error("Activate is not seen by the same call")
 		}
 		must(t, f.Deactivate(ctx))
@@ -343,6 +345,7 @@ func TestChanges(t *testing.T) {
 			"Forget for a guest":                  newCheckout.For(nil).Forget(ctx),
 			"Activate for a user without an ID":   newCheckout.For(&User{}).Activate(ctx),
 			"Active for a user without an ID":     errOf(newCheckout.For(&User{}).Active(ctx)),
+			"Active for a key without an ID":      errOf(unsaved.For(Team{}).Active(ctx)),
 			"a function that fails":               errOf(failing.For(0).Active(ctx)),
 			"a value that encodes as an inactive": looksInactive.For(one).ActivateWith(ctx, encodesAsFalse{1}),
 		} {
@@ -378,6 +381,71 @@ type encodesAsFalse struct{ N int }
 func (encodesAsFalse) MarshalJSON() ([]byte, error) { return []byte("false"), nil }
 
 var looksInactive = feature.Define("looks-inactive", func(context.Context, *User) (encodesAsFalse, error) { return encodesAsFalse{}, nil })
+
+// Pause holds for those who never asked, and keeps the stored answers.
+func TestPause(t *testing.T) {
+	a := newApp(t)
+	staff, one, never := &User{ID: 10}, &User{ID: 1}, &User{ID: 20}
+	a.call(func(ctx context.Context) {
+		if !active(t, ctx, newCheckout, staff) {
+			t.Fatal("inactive before the pause")
+		}
+		must(t, buttonColor.For(one).ActivateWith(ctx, "red"))
+		must(t, newCheckout.Pause(ctx))
+		if active(t, ctx, newCheckout, staff) {
+			t.Error("active after Pause in the same call")
+		}
+	})
+	a.call(func(ctx context.Context) {
+		must(t, newCheckout.For(one).Activate(ctx))
+		must(t, newCheckout.ForEveryone().Activate(ctx))
+		must(t, feature.Purge(ctx, billing))
+		for _, u := range []*User{staff, one, never} {
+			if active(t, ctx, newCheckout, u) {
+				t.Errorf("active for user %d during the pause", u.ID)
+			}
+		}
+		if got := a.s.stored(ctx, t, "new-checkout", "User|20"); got != "" {
+			t.Errorf("a question during the pause stored %q", got)
+		}
+		all, err := feature.All(ctx, one, newCheckout, buttonColor)
+		if want := map[string]any{"new-checkout": false, "button-color": Color("red")}; err != nil || !maps.Equal(all, want) {
+			t.Errorf("All = %v, %v, want %v", all, err, want)
+		}
+		must(t, newCheckout.Resume(ctx))
+		for _, u := range []*User{staff, one, never} {
+			if !active(t, ctx, newCheckout, u) {
+				t.Errorf("inactive for user %d after Resume", u.ID)
+			}
+		}
+		must(t, newCheckout.Resume(ctx))
+	})
+	if err := newCheckout.Pause(t.Context()); err == nil {
+		t.Error("Pause outside of an app succeeded")
+	}
+}
+
+// A flag whose function fails does not take the others with it.
+func TestAllWithAFlagThatFails(t *testing.T) {
+	a := newApp(t)
+	a.call(func(ctx context.Context) {
+		all, err := feature.All(ctx, int8Scope(1), failing, steady)
+		if want := map[string]any{"failing": false, "steady": true}; err != nil || !maps.Equal(all, want) {
+			t.Errorf("All = %v, %v, want %v", all, err, want)
+		}
+		if err := feature.Load(ctx, []int8Scope{1}, failing); !errors.Is(err, errDecide) {
+			t.Errorf("Load = %v", err)
+		}
+		if _, err := failing.For(1).Active(ctx); !errors.Is(err, errDecide) {
+			t.Errorf("All kept the answer of a function that failed: %v", err)
+		}
+		// Only the flags of the list, not all those of the type.
+		all, err = feature.All(ctx, &User{ID: 10}, newCheckout)
+		if err != nil || !maps.Equal(all, map[string]any{"new-checkout": true}) {
+			t.Errorf("All of one flag = %v, %v", all, err)
+		}
+	})
+}
 
 func TestGuests(t *testing.T) {
 	a := newApp(t)

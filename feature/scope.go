@@ -15,8 +15,14 @@ import (
 type Scope interface{ FeatureScope() string }
 
 // KeyOf returns the key of a scope from a kind that never changes and an ID, such as
-// "User|42".
-func KeyOf(kind string, id any) string { return fmt.Sprintf("%s|%v", kind, id) }
+// "User|42". For a zero ID, that of a model not saved yet, it returns "", which is no key:
+// the question fails, instead of all of them sharing one answer.
+func KeyOf(kind string, id any) string {
+	if v := reflect.ValueOf(id); !v.IsValid() || v.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf("%s|%v", kind, id)
+}
 
 // Global is the scope of a feature with one answer for the whole app:
 //
@@ -31,6 +37,10 @@ const (
 	globalKey = "__global"
 	guestKey  = "__guest"
 )
+
+// pausedFeature holds the names of the paused features as its scopes. No flag may have this
+// name, so UpdateAll and Purge of a flag leave its pause alone.
+const pausedFeature = "__paused"
 
 // FeatureScope implements Scope.
 func (Global) FeatureScope() string { return globalKey }
@@ -51,11 +61,16 @@ func keyOf[S any](scope S, id []int) (string, error) {
 	if isGuest(scope) {
 		return guestKey, nil
 	}
-	if s, ok := any(scope).(Scope); ok {
-		return s.FeatureScope(), nil
+	s, ok := any(scope).(Scope)
+	if !ok {
+		s, ok = any(&scope).(Scope)
 	}
-	if s, ok := any(&scope).(Scope); ok {
-		return s.FeatureScope(), nil
+	if ok {
+		key := s.FeatureScope()
+		if key == "" {
+			return "", fmt.Errorf("feature: FeatureScope of %T returned no key: save the model before asking for its features", scope)
+		}
+		return key, nil
 	}
 	model := reflect.Indirect(reflect.ValueOf(scope))
 	v := model.FieldByIndex(id)

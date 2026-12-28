@@ -19,14 +19,16 @@ func ExampleDefine_rollout() {
 }
 
 // The answers of the logged-in user, for a frontend. The features are for *Account, so the
-// value that requires a login is passed as &in.User.
+// value that requires a login is passed as &in.User. The list keeps internal flags private.
 func ExampleAll() {
+	newSearch := feature.Define("search-page", func(context.Context, *Account) (bool, error) { return true, nil })
+	buttonColor := feature.Define("button", func(context.Context, *Account) (string, error) { return "green", nil })
 	type flagsInput struct {
 		User Account `ext:"auth"`
 	}
 	flags := func(ctx context.Context, in flagsInput) (map[string]any, core.NoErrors) {
-		all, err := feature.All(ctx, &in.User)
-		return all, err // {"new-search": true, "button-color": "green"}
+		all, err := feature.All(ctx, &in.User, newSearch, buttonColor)
+		return all, err // {"search-page": true, "button": "green"}
 	}
 	_ = flags // a.HTTP("GET /features").Command(Flags)
 }

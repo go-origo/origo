@@ -18,6 +18,9 @@
 //	err = features.NewCheckout.For(user).Activate(ctx)
 //	err = features.NewCheckout.ForEveryone().Activate(ctx)
 //
+// ForEveryone changes the stored answers only. When a feature has a bug, Pause switches it
+// off for everyone, also for those who have not asked yet, until Resume.
+//
 // Answers are read from the store once for each call of a command, which sees the same one
 // until it ends. An answer may also be a value, such as the variant of an experiment: its
 // zero value is inactive.
@@ -94,8 +97,8 @@ func checkFlags(flags []Definition) error {
 	at := map[string]string{}
 	for _, f := range flags {
 		name := f.Name()
-		if name == "" {
-			errs = append(errs, fmt.Errorf("the feature at %s has no name", f.source()))
+		if name == "" || name == pausedFeature {
+			errs = append(errs, fmt.Errorf("the feature at %s has no name, or a reserved one", f.source()))
 			continue
 		}
 		if first, taken := at[name]; taken {
@@ -126,6 +129,8 @@ type DefinitionOf[S any] interface {
 	lookup(ctx context.Context, st *state, m *memo, scope S) (answer any, key string, known bool, err error)
 	// settle returns the stored answer or decides one and stores it.
 	settle(ctx context.Context, store Store, m *memo, scope S, pair Pair, stored []byte, found bool) (any, error)
+	// off is the inactive answer.
+	off() any
 }
 
 // Name returns the name the answers are stored under.
@@ -160,7 +165,37 @@ func (f Flag[S, V]) ForGuests() Flag[S, V] {
 // For returns the feature for scope, such as a user or a team.
 func (f Flag[S, V]) For(scope S) Scoped[S, V] { return Scoped[S, V]{f, scope} }
 
-// ForEveryone returns the stored answers of all the scopes, to change them together.
+// Pause switches the feature off for every scope, also for one without an answer yet, on
+// every instance and without a deploy, such as when it has a bug:
+//
+//	err := features.NewCheckout.Pause(ctx)
+//
+// The stored answers stay, and a change to them counts after Resume. Only an answer of the
+// Before hook still comes first. A call that has already read an answer keeps it until it
+// ends.
+func (f Flag[S, V]) Pause(ctx context.Context) error {
+	return f.pausing(ctx, func(s Store) error { return s.Set(ctx, pausedFeature, f.def.name, []byte("true")) })
+}
+
+// Resume ends a Pause: every scope has its answer again.
+func (f Flag[S, V]) Resume(ctx context.Context) error {
+	return f.pausing(ctx, func(s Store) error { return s.Forget(ctx, pausedFeature, f.def.name) })
+}
+
+func (f Flag[S, V]) pausing(ctx context.Context, change func(Store) error) error {
+	st, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	if err := change(st.store); err != nil {
+		return failed(ctx, err)
+	}
+	st.memo(ctx).forgetFeature(f.def.name)
+	return nil
+}
+
+// ForEveryone returns the stored answers of all the scopes, to change them together. To
+// switch the feature off also for the scopes without one, use Pause.
 func (f Flag[S, V]) ForEveryone() Everyone[S, V] { return Everyone[S, V]{f} }
 
 // Scoped is a feature for one scope: see Flag.For.
@@ -179,7 +214,7 @@ func (s Scoped[S, V]) Active(ctx context.Context) (bool, error) {
 // Value returns the answer, or the zero value for an inactive feature.
 func (s Scoped[S, V]) Value(ctx context.Context) (V, error) {
 	var value V
-	err := answers(ctx, []S{s.scope}, []DefinitionOf[S]{s.flag}, func(_ string, answer any) { value, _ = answer.(V) })
+	err := answers(ctx, []S{s.scope}, []DefinitionOf[S]{s.flag}, func(_ string, answer any) { value, _ = answer.(V) }, nil)
 	return value, err
 }
 
@@ -233,7 +268,8 @@ func (s Scoped[S, V]) write(ctx context.Context, value V) error {
 	if err := st.store.Set(ctx, pair.Feature, pair.Scope, raw); err != nil {
 		return failed(ctx, err)
 	}
-	st.memo(ctx).put(pair, value)
+	// The next question reads it again: a transaction may roll it back.
+	st.memo(ctx).forget(pair)
 	return nil
 }
 
@@ -251,7 +287,7 @@ func (s Scoped[S, V]) changing(ctx context.Context) (*state, Pair, error) {
 
 // Everyone is every stored answer of a feature: see Flag.ForEveryone. A scope nobody asked
 // about yet has none, so its first question still runs the function of the flag: change that
-// too to finish a rollout.
+// too to finish a rollout, and use Flag.Pause to stop one.
 type Everyone[S, V any] struct{ flag Flag[S, V] }
 
 // Activate switches a feature of type bool on for every scope with a stored answer. For
@@ -273,7 +309,8 @@ func (e Everyone[S, V]) ActivateWith(ctx context.Context, value V) error {
 	return e.write(ctx, value)
 }
 
-// Deactivate switches the feature off for every scope with a stored answer.
+// Deactivate switches the feature off for every scope with a stored answer. Flag.Pause
+// switches it off for the others too.
 func (e Everyone[S, V]) Deactivate(ctx context.Context) error {
 	var zero V
 	return e.write(ctx, zero)
@@ -296,23 +333,31 @@ func (e Everyone[S, V]) write(ctx context.Context, value V) error {
 	return nil
 }
 
-// All returns the answers of every flag for scopes of type S by name, for a frontend. It
-// reads the store once. An inactive feature is false, whatever its type:
+// All returns the answers of flags for scope by name, for a frontend. It reads the store
+// once. An inactive feature is false, whatever its type:
 //
-//	{"new-checkout": true, "button-color": "green", "holiday-banner": false}
+//	all, err := feature.All(ctx, &in.User, features.NewCheckout, features.ButtonColor)
+//	// {"new-checkout": true, "button-color": "green"}
+//
+// Without flags it returns those of the whole program for scopes of type S. A client then
+// sees the names and answers of the internal ones too, and of each flag added later: list
+// the flags unless all of them may be public.
+//
+// A flag whose function fails is false, and the error is logged, so the others still arrive.
 //
 // The flags for other types of scope, such as Global, are not in it. Flags for *User need a
 // *User: pass &in.User for the input User models.User `ext:"auth"`. All returns an error
 // when no flag is for S, but some are for the pointer to it or for what it points to.
-func All[S any](ctx context.Context, scope S) (map[string]any, error) {
+func All[S any](ctx context.Context, scope S, flags ...DefinitionOf[S]) (map[string]any, error) {
 	st, err := module.From(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var flags []DefinitionOf[S]
-	for _, f := range st.flags {
-		if f, ok := f.(DefinitionOf[S]); ok {
-			flags = append(flags, f)
+	if len(flags) == 0 {
+		for _, f := range st.flags {
+			if f, ok := f.(DefinitionOf[S]); ok {
+				flags = append(flags, f)
+			}
 		}
 	}
 	if len(flags) == 0 {
@@ -326,6 +371,9 @@ func All[S any](ctx context.Context, scope S) (map[string]any, error) {
 			answer = false
 		}
 		all[flag] = answer
+	}, func(flag string, err error) {
+		slog.ErrorContext(ctx, "feature: All reports a feature as inactive, because its function failed", "feature", flag, "error", err)
+		all[flag] = false
 	})
 	if err != nil {
 		return nil, err
@@ -355,7 +403,7 @@ func otherScope(s reflect.Type, flags []Definition) error {
 // The DatabaseStore reads them in one statement, which takes a bind parameter for each scope
 // and flag, at most 65535 on PostgreSQL and 32766 on SQLite: load more in parts.
 func Load[S any](ctx context.Context, scopes []S, flags ...DefinitionOf[S]) error {
-	return answers(ctx, scopes, flags, func(string, any) {})
+	return answers(ctx, scopes, flags, func(string, any) {}, nil)
 }
 
 // Purge deletes every stored answer of flags: the next question of each scope decides again.
@@ -385,8 +433,9 @@ func Purge(ctx context.Context, flags ...Definition) error {
 }
 
 // answers calls use with the answer of each flag for each scope. It reads the store at most
-// once.
-func answers[S any](ctx context.Context, scopes []S, flags []DefinitionOf[S], use func(flag string, answer any)) error {
+// once. When the function of a flag fails it calls undecided or, if that is nil, returns the
+// error.
+func answers[S any](ctx context.Context, scopes []S, flags []DefinitionOf[S], use func(flag string, answer any), undecided func(flag string, err error)) error {
 	st, err := module.From(ctx)
 	if err != nil {
 		return err
@@ -412,12 +461,13 @@ func answers[S any](ctx context.Context, scopes []S, flags []DefinitionOf[S], us
 				continue
 			}
 			open = append(open, question{f, scope, Pair{f.Name(), key}})
-			names, keys = append(names, f.Name()), append(keys, key)
+			names, keys = append(names, f.Name()), append(keys, key, f.Name()) // the name for pausedFeature
 		}
 	}
 	if len(open) == 0 {
 		return nil
 	}
+	names = append(names, pausedFeature)
 	slices.Sort(names)
 	slices.Sort(keys)
 	store := st.store
@@ -426,8 +476,16 @@ func answers[S any](ctx context.Context, scopes []S, flags []DefinitionOf[S], us
 		return failed(ctx, err)
 	}
 	for _, q := range open {
+		if _, paused := stored[Pair{pausedFeature, q.pair.Feature}]; paused {
+			use(q.pair.Feature, m.publish(q.pair, q.flag.off()))
+			continue
+		}
 		raw, found := stored[q.pair]
 		answer, err := q.flag.settle(ctx, store, m, q.scope, q.pair, raw, found)
+		if u, ok := errors.AsType[*undecidedError](err); ok && undecided != nil && ctx.Err() == nil {
+			undecided(q.pair.Feature, u)
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -467,7 +525,7 @@ func (f Flag[S, V]) settle(ctx context.Context, store Store, m *memo, scope S, p
 	}
 	value, err := f.def.resolve(ctx, scope)
 	if err != nil {
-		return nil, fmt.Errorf("feature: decide %s: %w", pair.Feature, err)
+		return nil, &undecidedError{pair.Feature, err}
 	}
 	raw, err := encode(pair.Feature, value)
 	if err != nil {
@@ -491,6 +549,20 @@ func (f Flag[S, V]) settle(ctx context.Context, store Store, m *memo, scope S, p
 	}
 	return m.publish(pair, value), nil
 }
+
+func (f Flag[S, V]) off() any {
+	var zero V
+	return zero
+}
+
+// undecidedError is the error of the function of a flag.
+type undecidedError struct {
+	flag  string
+	cause error
+}
+
+func (e *undecidedError) Error() string { return "feature: decide " + e.flag + ": " + e.cause.Error() }
+func (e *undecidedError) Unwrap() error { return e.cause }
 
 // on returns true for a feature of type bool.
 func (f Flag[S, V]) on() (V, error) {
@@ -533,22 +605,11 @@ func (m *memo) publish(pair Pair, answer any) any {
 	if earlier, ok := m.answers[pair]; ok {
 		return earlier
 	}
-	m.set(pair, answer)
-	return answer
-}
-
-func (m *memo) put(pair Pair, answer any) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.set(pair, answer)
-}
-
-// set needs m.mu.
-func (m *memo) set(pair Pair, answer any) {
 	if m.answers == nil {
 		m.answers = map[Pair]any{}
 	}
 	m.answers[pair] = answer
+	return answer
 }
 
 func (m *memo) forget(pair Pair) {
