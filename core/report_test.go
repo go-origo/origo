@@ -21,6 +21,7 @@ import (
 	"github.com/go-origo/origo/cron"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
+	"github.com/go-origo/origo/web/middleware"
 	"github.com/go-origo/origo/ws"
 )
 
@@ -235,8 +236,9 @@ func reportApp(t *testing.T, errs origo.Errors, f func(ctx context.Context) erro
 }
 
 func TestReport(t *testing.T) {
-	captureLog(t)
+	log := captureLog(t)
 	other := errors.New("other")
+	wrapped := fmt.Errorf("refresh search: %w", context.DeadlineExceeded)
 	for name, tc := range map[string]struct {
 		f    func(ctx context.Context) error
 		want []error
@@ -254,13 +256,25 @@ func TestReport(t *testing.T) {
 			return nil
 		}, []error{errDisk, errDisk}},
 		"then returned": {func(ctx context.Context) error {
+			origo.Report(ctx, wrapped)
+			return wrapped
+		}, []error{wrapped}},
+		"then wrapped": {func(ctx context.Context) error {
 			origo.Report(ctx, errDisk)
 			return fmt.Errorf("save: %w", errDisk)
-		}, []error{errDisk}},
-		"wrapped, then returned": {func(ctx context.Context) error {
-			origo.Report(ctx, fmt.Errorf("save: %w", errDisk))
-			return errDisk
-		}, []error{errDisk}},
+		}, []error{errDisk, errDisk}},
+		"a sentinel that the reported error wraps": {func(ctx context.Context) error {
+			origo.Report(ctx, wrapped)
+			return context.DeadlineExceeded
+		}, []error{wrapped, context.DeadlineExceeded}},
+		"then joined with another one": {func(ctx context.Context) error {
+			origo.Report(ctx, errDisk)
+			return errors.Join(errDisk, other)
+		}, []error{errDisk, other}},
+		"an error that can't be compared": {func(ctx context.Context) error {
+			origo.Report(ctx, manyErrors{errDisk})
+			return manyErrors{other}
+		}, []error{errDisk, other}},
 		"another one returned": {func(ctx context.Context) error {
 			origo.Report(ctx, errDisk)
 			return other
@@ -268,11 +282,97 @@ func TestReport(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var hooks hookLog
-			_ = reportApp(t, origo.Errors{Report: hooks.hook}, tc.f).Exec(t.Context(), "do")
+			log.Reset()
+			err := reportApp(t, origo.Errors{Report: hooks.hook}, tc.f).Exec(t.Context(), "do")
 			if got := hooks.errs(); !slices.EqualFunc(got, tc.want, errors.Is) {
 				t.Errorf("reported %v, want %v", got, tc.want)
 			}
+			if err != nil && strings.Count(log.String(), `msg="command failed"`) != 1 {
+				t.Errorf("log = %q, want the error that ended the command", log)
+			}
 		})
+	}
+}
+
+type manyErrors []error
+
+func (m manyErrors) Error() string   { return errors.Join(m...).Error() }
+func (m manyErrors) Unwrap() []error { return m }
+
+// The tracker of the app may fail, and report that.
+func TestReportInAHook(t *testing.T) {
+	log := captureLog(t)
+	calls := 0
+	hook := func(ctx context.Context, _ error) {
+		calls++
+		origo.Report(ctx, errors.New("tracker is down"))
+	}
+	_ = reportApp(t, origo.Errors{Report: hook}, func(context.Context) error { return errDisk }).Exec(t.Context(), "do")
+	if calls != 1 || strings.Count(log.String(), "tracker is down") != 1 {
+		t.Errorf("the hook ran %d times, log = %q", calls, log)
+	}
+}
+
+// A shutdown cuts a job off, and nothing runs it again before its next time.
+func TestCronJobCutOffByAShutdownIsReported(t *testing.T) {
+	log := captureLog(t)
+	var hooks hookLog
+	started := make(chan struct{}, 1)
+	app, err := origo.New(origo.Options[core.App]{
+		Env:    origo.NewEnv(nil),
+		Config: origo.Config{Cron: &cron.Config{}, Errors: origo.Errors{Report: hooks.hook}},
+		Routes: func(a *core.App) {
+			a.Cron("@every 1ms").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				started <- struct{}{}
+				<-ctx.Done()
+				return core.NoOutput{}, fmt.Errorf("stopped at 120 of 9000: %w", ctx.Err())
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { <-started; cancel() }()
+	if err := app.Exec(ctx); err != nil {
+		t.Errorf("Exec = %v", err)
+	}
+	if got := hooks.errs(); len(got) != 1 || !errors.Is(got[0], context.Canceled) || !strings.Contains(log.String(), "stopped at 120 of 9000") {
+		t.Errorf("reported %v, log = %q, want the job that was cut off", got, log)
+	}
+}
+
+func TestRecovererReportsAPanicOutsideACommand(t *testing.T) {
+	log := captureLog(t)
+	var hooks hookLog
+	app, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil),
+		Config: origo.Config{
+			HTTP: &web.Config{Middleware: []func(http.Handler) http.Handler{middleware.Recoverer(), func(http.Handler) http.Handler {
+				return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { explode() })
+			}}},
+			Errors: origo.Errors{Report: hooks.hook},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/x", nil))
+	got := hooks.errs()
+	if rec.Code != 500 || len(got) != 1 || strings.Count(log.String(), "level=ERROR") != 1 {
+		t.Fatalf("status %d, reported %v, log = %q", rec.Code, got, log)
+	}
+	p, ok := errors.AsType[*core.PanicError](got[0])
+	if !ok {
+		t.Fatalf("reported %T", got[0])
+	}
+	if frame, _ := runtime.CallersFrames(p.StackTrace()).Next(); !strings.HasSuffix(frame.Function, ".explode") {
+		t.Errorf("the stack starts at %s, want the function that panicked", frame.Function)
 	}
 }
 

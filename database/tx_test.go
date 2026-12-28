@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -95,6 +96,25 @@ func newEventApp(t *testing.T, rec *recorder) *eventApp {
 	e.app = app
 	t.Cleanup(func() { _ = app.Close(context.Background()) })
 	return e
+}
+
+// Without AfterCommitError, a failure after the commit goes where the app reports errors.
+func TestAfterCommitFailureIsReported(t *testing.T) {
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	boom := errors.New("boom")
+	var reported []error
+	report := func(_ context.Context, err error) { reported = append(reported, err) }
+	h := newHarnessWith(t, &recorder{}, origo.Config{Errors: origo.Errors{Report: report}}, nil)
+	err := h.run(func(ctx context.Context) error {
+		return db.Transaction(ctx, func(ctx context.Context) error {
+			return db.AfterCommit(ctx, func(context.Context) error { return boom })
+		})
+	})
+	if err != nil || !slices.Equal(reported, []error{boom}) {
+		t.Errorf("err %v, reported %v, want boom", err, reported)
+	}
 }
 
 // place is the "atomic nested commands" example: insert, dispatch, audit.

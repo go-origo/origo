@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"runtime"
 	"runtime/debug"
 
@@ -68,16 +69,19 @@ func Report(_ channel.Key, ctx context.Context, err error) bool {
 	if rc := outermost(ctx); rc != nil {
 		rc.markReported(err)
 	}
-	s.report(ctx, "error reported", err)
+	s.report(ctx, "error reported", err, true)
 	return true
 }
 
-// ReportFailure reports the unexpected error that ended work a channel ran outside of a
-// command, such as an MCP resource. ctx comes from Built.AppContext.
+// ReportFailure reports the unexpected error of work that is not a command of its own, such
+// as an MCP resource, HTTP middleware or an event listener. When ctx does not belong to an
+// app, it only logs err.
 func ReportFailure(_ channel.Key, ctx context.Context, msg string, err error, attrs ...any) {
 	if s := appOf(ctx); s != nil {
 		s.reportFailure(ctx, msg, err, attrs...)
+		return
 	}
+	logFailure(ctx, msg, err, attrs...)
 }
 
 // ReportFailure reports an unexpected error of an invocation of the command through ch
@@ -108,25 +112,38 @@ func outermost(ctx context.Context) *runCtx {
 	return cmp.Or(outermost(rc.Context), rc) //nolint:contextcheck // the ctx the invocation came with
 }
 
-// reportFailure is report for the error an invocation ends with, which the app may have
-// passed to Report before it returned it.
+// reportFailure is report for the error an invocation ends with. The hooks do not get it
+// again when the app passed the same value to Report before it returned it.
 func (s *shared) reportFailure(ctx context.Context, msg string, err error, attrs ...any) {
 	if abandoned(ctx, err) {
 		return
 	}
-	if rc := outermost(ctx); rc != nil && rc.wasReported(err) {
-		return
-	}
-	s.report(ctx, msg, err, attrs...)
+	rc := outermost(ctx)
+	s.report(ctx, msg, err, rc == nil || !rc.wasReported(err), attrs...)
 }
 
-// report logs err, then passes it to the hooks of the app. Every error that clients see
-// as the internal one, on any channel, ends here once.
-func (s *shared) report(ctx context.Context, msg string, err error, attrs ...any) {
+// reportingKey marks the ctx that the hooks get.
+type reportingKey struct{}
+
+// report logs err, then passes it to the hooks of the app if hooks is set. Every error that
+// clients see as the internal one, on any channel, ends here once.
+func (s *shared) report(ctx context.Context, msg string, err error, hooks bool, attrs ...any) {
 	app, _ := s.values[channel.ReportersKey{}].(channel.Reporters)
 	if ignored(ctx, app.Ignore, err) {
 		return
 	}
+	logFailure(ctx, msg, err, attrs...)
+	// An error of a hook is only logged: reporting it would call the hook again, without end.
+	if !hooks || ctx.Value(reportingKey{}) != nil {
+		return
+	}
+	ctx = context.WithValue(ctx, reportingKey{}, true)
+	for _, hook := range app.Report {
+		callHook(ctx, hook, err)
+	}
+}
+
+func logFailure(ctx context.Context, msg string, err error, attrs ...any) {
 	args := make([]any, 0, len(attrs)+8)
 	if run := Current(ctx); run.Command != nil {
 		args = append(args, "command", run.Command.String(), "channel", Outermost(channel.Key{}, ctx).Channel)
@@ -138,9 +155,6 @@ func (s *shared) report(ctx context.Context, msg string, err error, attrs ...any
 		args = append(args, "error", err)
 	}
 	logError(ctx, msg, args...)
-	for _, hook := range app.Report {
-		callHook(ctx, hook, err)
-	}
 }
 
 // logError tags the entry with the request ID when there is one, so a client's
@@ -182,12 +196,12 @@ func expected(err error) bool {
 }
 
 // abandoned reports whether err only says that the caller went away or that the server
-// stops: the ctx the outermost invocation came with was canceled. A job has no caller,
-// and the queue only reports an error once the job is given up.
+// stops: the ctx the outermost invocation came with was canceled. The jobs of cron and queue
+// have no caller: when a shutdown cuts one off, nothing else tells that its work is not done.
 func abandoned(ctx context.Context, err error) bool {
 	caller := ctx //nolint:contextcheck // may be the ctx the invocation came with
 	if rc := outermost(ctx); rc != nil {
-		if rc.running.Channel == "queue" {
+		if ch := rc.running.Channel; ch == "cron" || ch == "queue" {
 			return false
 		}
 		caller = rc.Context
@@ -211,11 +225,12 @@ func (r *runCtx) markReported(err error) {
 	}
 }
 
-// wasReported reports whether err, or an error that wraps it or that it wraps, was
-// passed to Report during the invocation.
+// wasReported reports whether err itself was passed to Report during the invocation. An
+// error that wraps the reported one, or that it wraps, may be another failure: both may
+// hold a sentinel such as context.DeadlineExceeded.
 func (r *runCtx) wasReported(err error) bool {
 	for e := r.reported.Load(); e != nil; e = e.next {
-		if errors.Is(err, e.err) || errors.Is(e.err, err) {
+		if reflect.ValueOf(err).Comparable() && err == e.err { //nolint:errorlint // errors.Is would match an error that wraps it
 			return true
 		}
 	}

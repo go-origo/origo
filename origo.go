@@ -35,9 +35,10 @@
 // Configure (through Section) adjust them, and commands reach them from ctx.
 // Commands read the app's own settings with AppOf.
 //
-// An error that clients only see as the internal one is reported once, on every channel:
-// it is logged, then passed to Config.Errors.Report and to the modules that take errors,
-// such as origo/sentry. Report does the same for an error the app handles.
+// An error of a command that clients only see as the internal one is reported once, on
+// every channel: it is logged, then passed to Config.Errors.Report and to the modules that
+// take errors, such as origo/sentry. Report does the same for an error the app handles, and
+// Errors lists what else is reported.
 //
 // Every app also answers route:list, route:show, manifest:dump, about and env:check,
 // even without a CLI channel, to describe its commands and configuration without
