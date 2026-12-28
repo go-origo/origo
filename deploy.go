@@ -19,7 +19,7 @@ import (
 // meaning once released, and its message never quotes a value.
 type deployFinding struct {
 	Code     string `json:"code"`
-	Severity string `json:"severity"` // error or warning
+	Severity string `json:"severity"` // error, warning or info
 	Message  string `json:"message"`
 }
 
@@ -51,7 +51,7 @@ func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
 	}
 	cfg, env, cfgErr := configure(o)
 	r := deployReport{Env: cfg.App.Env, Findings: deployFindings(cfg, env, cfgErr, *envFile == "")}
-	r.OK = !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity == "error" || *strict })
+	r.OK = !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity == "error" || *strict && f.Severity == "warning" })
 	if *asJSON {
 		b, err := channel.MarshalJSON(r)
 		if err != nil {
@@ -61,7 +61,7 @@ func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
 			return err
 		}
 	} else {
-		if len(r.Findings) == 0 {
+		if !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity != "info" }) {
 			_, _ = fmt.Fprintf(w, "ready for %s\n", term.Sanitize(cmp.Or(r.Env, "an unnamed environment")))
 		}
 		for _, f := range r.Findings {
@@ -149,20 +149,17 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 			for _, msg := range m.deploy(c) {
 				add("warning", "deploy-module", "%s: %s", m.name(), msg)
 			}
+			if uses := m.uses(c); uses != "" {
+				add("info", "deploy-uses", "%s: %s", m.name(), uses)
+			}
 		}
 	}
-	slices.SortStableFunc(out, func(a, b deployFinding) int { // errors first
-		return cmp.Compare(boolRank(a.Severity != "error"), boolRank(b.Severity != "error"))
+	severities := []string{"error", "warning", "info"}
+	slices.SortStableFunc(out, func(a, b deployFinding) int {
+		return cmp.Compare(slices.Index(severities, a.Severity), slices.Index(severities, b.Severity))
 	})
 	if out == nil {
 		out = []deployFinding{}
 	}
 	return out
-}
-
-func boolRank(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
