@@ -1,8 +1,8 @@
 github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
 github.com/dustin/go-humanize v1.1.0/go.mod h1:hc1CvRkJMsgxqjmjMQF3QNRAZBwY8AXBAzKYoSX9sFI=
-github.com/go-origo/origo v0.4.1-0.20261228142436-d47d3b752c82 h1:BX/Y6jDMCYjsMJtL5ZhPUEhCdKx/Of7nHPCkLb7ub5s=
-github.com/go-origo/origo v0.4.1-0.20261228142436-d47d3b752c82/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.4.1-0.20261228152750-8f1b9248687f h1:FBk86HNdBBGkggFq5rUaMXJ/p2CAOu4W0/XMvF3QKJY=
+github.com/go-origo/origo v0.4.1-0.20261228152750-8f1b9248687f/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
 github.com/go-origo/origo/database/migrate v0.4.0 h1:/MQYKjLFaEOwyPycd5HB6tDVIEhcDLD0LKHCnkuYMYs=
 github.com/go-origo/origo/database/migrate v0.4.0/go.mod h1:sfoo/MYeb7AjT40lFzDFaA64JhuihN2d5DzBfcfRoAg=
 github.com/go-origo/origo/database/postgres v0.4.0 h1:YC0Qx16ATKcJ686kOSbD9gF+CV2d+DflIMBHhg/i838=
