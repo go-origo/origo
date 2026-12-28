@@ -33,11 +33,11 @@ func (u User) AuthRememberToken() string {
 	return *u.RememberToken
 }
 
-// EmailForVerification implements auth.Verifiable.
+// EmailForVerification implements auth.MustVerifyEmail.
 func (u User) EmailForVerification() string { return u.Email }
 
-// EmailVerified implements auth.Verifiable.
-func (u User) EmailVerified() bool { return u.EmailVerifiedAt != nil }
+// HasVerifiedEmail implements auth.MustVerifyEmail.
+func (u User) HasVerifiedEmail() bool { return u.EmailVerifiedAt != nil }
 
 // Post is a row of the posts table.
 type Post struct {

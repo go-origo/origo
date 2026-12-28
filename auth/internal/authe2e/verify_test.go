@@ -47,7 +47,7 @@ func startVerify(t *testing.T, s setup) *verifyEnv {
 		a.HTTP("POST /email/verification-notification").Command(func(ctx context.Context, in struct {
 			User models.User `ext:"auth"`
 		}) (core.NoOutput, core.NoErrors) {
-			err := auth.SendEmailVerification(ctx, &in.User, func(_ context.Context, u *models.User, token string) error {
+			err := auth.SendVerificationLinkWith(ctx, &in.User, func(_ context.Context, u *models.User, token string) error {
 				v.mu.Lock()
 				defer v.mu.Unlock()
 				v.sent = append(v.sent, u.Name+" "+token)
@@ -68,7 +68,7 @@ func startVerify(t *testing.T, s setup) *verifyEnv {
 			cur := auth.User[models.User](ctx)
 			return struct {
 				Verified bool `json:"verified"`
-			}{Verified: u.EmailVerified() && cur != nil && cur.EmailVerified()}, nil
+			}{Verified: u.HasVerifiedEmail() && cur != nil && cur.HasVerifiedEmail()}, nil
 		})
 		a.Public().HTTP("POST /email/verify-public").Command(func(ctx context.Context, in verifyInput) (models.User, core.NoErrors) {
 			u, err := auth.VerifyEmail[models.User](ctx, in.Token)
@@ -96,7 +96,7 @@ func startVerify(t *testing.T, s setup) *verifyEnv {
 			}
 			return core.NoOutput{}, nil
 		})
-		a.WithVerified().HTTP("GET /verified-only").Command(func(_ context.Context, _ core.NoInput) (struct {
+		a.RequireVerifiedEmail().HTTP("GET /verified-only").Command(func(_ context.Context, _ core.NoInput) (struct {
 			OK bool `json:"ok"`
 		}, core.NoErrors) {
 			return struct {
@@ -173,7 +173,7 @@ func TestEmailVerificationFlowAndMiddleware(t *testing.T) {
 		t.Fatalf("verifiedEvents = %d, want 1", verifiedEvents.Load())
 	}
 
-	// Subsequent requests pass WithVerified.
+	// Subsequent requests pass RequireVerifiedEmail.
 	v.HTTP("GET /verified-only", origotest.Cookie(cookie)).OK().JSON("ok", true)
 
 	// Reload from database confirms email_verified_at is persisted.
@@ -182,7 +182,7 @@ func TestEmailVerificationFlowAndMiddleware(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !u.EmailVerified() {
+		if !u.HasVerifiedEmail() {
 			t.Error("database user still has nil EmailVerifiedAt")
 		}
 		return nil
@@ -294,13 +294,13 @@ func TestEmailVerificationBindsTheExactAddress(t *testing.T) {
 		token := v.tokenFor(v.ana)
 		v.setEmail("mike@github.com")
 		v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).Status(422).Field("token", invalidVerificationToken)
-		if v.reload(v.ana).EmailVerified() {
+		if v.reload(v.ana).HasVerifiedEmail() {
 			t.Errorf("a token sent to %q verified mike@github.com", sent)
 		}
 	}
 }
 
-// The limit that the documentation of SendEmailVerification puts on the command.
+// The limit that the documentation of SendVerificationLinkWith puts on the command.
 func TestEmailVerificationWithARouteLimit(t *testing.T) {
 	type caller struct {
 		User models.User `ext:"auth"`
@@ -310,7 +310,7 @@ func TestEmailVerificationWithARouteLimit(t *testing.T) {
 			func(_ context.Context, in caller) string { return in.User.AuthIdentifier() },
 			cache.Limit{Max: 2, Per: time.Minute})).
 			HTTP("POST /email/resend").Command(func(ctx context.Context, in caller) (core.NoOutput, core.NoErrors) {
-			err := auth.SendEmailVerification(ctx, &in.User, func(context.Context, *models.User, string) error { return nil })
+			err := auth.SendVerificationLinkWith(ctx, &in.User, func(context.Context, *models.User, string) error { return nil })
 			return core.NoOutput{}, err
 		})
 	}})
@@ -347,7 +347,7 @@ func TestEmailVerificationTransactionAndConcurrency(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if u.EmailVerified() {
+		if u.HasVerifiedEmail() {
 			t.Error("rolled-back verification persisted")
 		}
 		return nil
@@ -387,7 +387,7 @@ func TestEmailVerificationKeyRotation(t *testing.T) {
 	o1.Routes = func(a *app.App) {
 		a.Public().HTTP("POST /mint").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			u := models.User{ID: 1, Name: "Ana", Email: "ana@example.com"}
-			err := auth.SendEmailVerification(ctx, &u, func(_ context.Context, _ *models.User, raw string) error {
+			err := auth.SendVerificationLinkWith(ctx, &u, func(_ context.Context, _ *models.User, raw string) error {
 				token = raw
 				return nil
 			})

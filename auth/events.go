@@ -84,7 +84,7 @@ type (
 	PasswordReset[U any] struct {
 		User U `json:"-"`
 	}
-	// EmailVerificationSent is dispatched when SendEmailVerification delivered a token.
+	// EmailVerificationSent is dispatched when SendVerificationLinkWith delivered a token.
 	EmailVerificationSent[U any] struct {
 		User U `json:"-"`
 	}

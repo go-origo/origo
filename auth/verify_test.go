@@ -29,7 +29,7 @@ func (u verifiableUser) AuthIdentifier() string       { return u.Name }
 func (u verifiableUser) AuthPassword() string         { return u.Password }
 func (verifiableUser) AuthRememberToken() string      { return "" }
 func (u verifiableUser) EmailForVerification() string { return u.Email }
-func (u verifiableUser) EmailVerified() bool          { return u.VerifiedAt != nil }
+func (u verifiableUser) HasVerifiedEmail() bool       { return u.VerifiedAt != nil }
 
 type memoryVerifiableUsers struct {
 	mu    sync.Mutex
@@ -69,7 +69,7 @@ func (*memoryVerifiableUsers) UpdateRememberToken(context.Context, *verifiableUs
 	return nil
 }
 
-func (m *memoryVerifiableUsers) MarkEmailVerified(_ context.Context, u *verifiableUser, at time.Time) (bool, error) {
+func (m *memoryVerifiableUsers) MarkEmailAsVerified(_ context.Context, u *verifiableUser, at time.Time) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	stored, ok := m.users[u.Name]
@@ -156,7 +156,7 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 				if err != nil {
 					return core.NoOutput{}, err
 				}
-				err = auth.SendEmailVerification(ctx, u, func(_ context.Context, u *verifiableUser, raw string) error {
+				err = auth.SendVerificationLinkWith(ctx, u, func(_ context.Context, u *verifiableUser, raw string) error {
 					if u.Name != in.Name {
 						t.Errorf("a token for %s", u.Name)
 					}
@@ -178,24 +178,24 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 				return *u, nil
 			})
 			a.CLI("guards").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
-				if err := auth.SendEmailVerification[verifiableUser](ctx, nil, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "not nil") {
+				if err := auth.SendVerificationLinkWith[verifiableUser](ctx, nil, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "not nil") {
 					t.Errorf("nil user = %v", err)
 				}
 				u := &verifiableUser{Name: "ana", Email: "ana@example.com"}
-				if err := auth.SendEmailVerification(ctx, u, nil); err == nil || !strings.Contains(err.Error(), "not nil") {
+				if err := auth.SendVerificationLinkWith(ctx, u, nil); err == nil || !strings.Contains(err.Error(), "not nil") {
 					t.Errorf("nil deliver = %v", err)
 				}
 				blank := &verifiableUser{Name: "ana", Email: "   "}
-				if err := auth.SendEmailVerification(ctx, blank, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "email") {
+				if err := auth.SendVerificationLinkWith(ctx, blank, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "email") {
 					t.Errorf("blank email = %v", err)
 				}
 				noID := &verifiableUser{Name: "", Email: "ana@example.com"}
-				if err := auth.SendEmailVerification(ctx, noID, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "identifier") {
+				if err := auth.SendVerificationLinkWith(ctx, noID, func(context.Context, *verifiableUser, string) error { return nil }); err == nil || !strings.Contains(err.Error(), "identifier") {
 					t.Errorf("empty id = %v", err)
 				}
 				return core.NoOutput{}, nil
 			})
-			verifiedCmd = a.WithVerified().HTTP("GET /verified").Command(func(_ context.Context, _ core.NoInput) (string, core.NoErrors) {
+			verifiedCmd = a.RequireVerifiedEmail().HTTP("GET /verified").Command(func(_ context.Context, _ core.NoInput) (string, core.NoErrors) {
 				return "ok", nil
 			})
 		},
@@ -212,7 +212,7 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 	if token == "" || sentCount != 1 {
 		t.Fatalf("token=%q sentCount=%d", token, sentCount)
 	}
-	// WithVerified rejects guests with Unauthenticated and unverified users with EmailUnverified.
+	// RequireVerifiedEmail rejects guests with Unauthenticated and unverified users with EmailUnverified.
 	if _, err := verifiedCmd.Call(t.Context(), core.NoInput{}); !errors.Is(err, auth.Unauthenticated{}) {
 		t.Errorf("guest = %v, want Unauthenticated", err)
 	}
@@ -236,34 +236,34 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 	if verifiedCount != 1 {
 		t.Fatalf("verifiedCount after repeat = %d, want 1", verifiedCount)
 	}
-	// SendEmailVerification on already-verified user is a no-op.
+	// SendVerificationLinkWith on already-verified user is a no-op.
 	c.CLI("send", "--name", "ana").OK()
 	if sentCount != 1 {
 		t.Errorf("already-verified send sent again: %d", sentCount)
 	}
-	// WithVerified now succeeds.
+	// RequireVerifiedEmail now succeeds.
 	u, _ = store.Find(t.Context(), "ana")
 	if out, err := verifiedCmd.Call(auth.WithUser(t.Context(), u), core.NoInput{}); err != nil || out != "ok" {
 		t.Errorf("verified call = %q, %v", out, err)
 	}
 }
 
-func TestWithVerifiedBuildRequiresVerifiable(t *testing.T) {
-	// app embeds auth.Auth[app, user], where user does not implement auth.Verifiable.
+func TestRequireVerifiedEmailNeedsMustVerifyEmail(t *testing.T) {
+	// app embeds auth.Auth[app, user], where user does not implement auth.MustVerifyEmail.
 	for name, routes := range map[string]func(*app){
 		"direct": func(a *app) {
-			a.WithVerified().HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			a.RequireVerifiedEmail().HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
 			})
 		},
 		"branch": func(a *app) {
-			b := a.WithVerified().Branch()
+			b := a.RequireVerifiedEmail().Branch()
 			b.HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
 			})
 		},
 		"public": func(a *app) {
-			a.WithVerified().Public().HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			a.RequireVerifiedEmail().Public().HTTP("GET /secret").Command(func(_ context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
 			})
 		},
@@ -271,20 +271,20 @@ func TestWithVerifiedBuildRequiresVerifiable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o := options(app{}, &user{Name: "ana"}, routes)
 			_, err := origo.New(o)
-			if err == nil || !strings.Contains(err.Error(), "WithVerified") || !strings.Contains(err.Error(), "auth.Verifiable") {
-				t.Fatalf("origo.New with non-Verifiable user = %v, want WithVerified build error", err)
+			if err == nil || !strings.Contains(err.Error(), "RequireVerifiedEmail") || !strings.Contains(err.Error(), "auth.MustVerifyEmail") {
+				t.Fatalf("origo.New with non-MustVerifyEmail user = %v, want RequireVerifiedEmail build error", err)
 			}
 		})
 	}
 }
 
-func TestSendEmailVerificationRejectsWrongUserModel(t *testing.T) {
-	// app embeds auth.Auth[app, user]; calling SendEmailVerification[verifiableUser] fails closed.
+func TestSendVerificationLinkWithRejectsWrongUserModel(t *testing.T) {
+	// app embeds auth.Auth[app, user]; calling SendVerificationLinkWith[verifiableUser] fails closed.
 	var wrongModelErr error
 	o := options(app{}, &user{Name: "ana"}, func(a *app) {
 		a.CLI("check").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			u := &verifiableUser{Name: "ana", Email: "ana@example.com"}
-			wrongModelErr = auth.SendEmailVerification(ctx, u, func(context.Context, *verifiableUser, string) error { return nil })
+			wrongModelErr = auth.SendVerificationLinkWith(ctx, u, func(context.Context, *verifiableUser, string) error { return nil })
 			return core.NoOutput{}, nil
 		})
 	})
@@ -326,8 +326,8 @@ func TestEmailVerificationConfigAndMissingDependencies(t *testing.T) {
 
 	// No app in context.
 	u := &verifiableUser{Name: "ana", Email: "ana@example.com"}
-	if err := auth.SendEmailVerification(t.Context(), u, func(context.Context, *verifiableUser, string) error { return nil }); err == nil {
-		t.Error("SendEmailVerification accepted ctx without app")
+	if err := auth.SendVerificationLinkWith(t.Context(), u, func(context.Context, *verifiableUser, string) error { return nil }); err == nil {
+		t.Error("SendVerificationLinkWith accepted ctx without app")
 	}
 	if _, err := auth.VerifyEmail[verifiableUser](t.Context(), "x"); err == nil {
 		t.Error("VerifyEmail accepted ctx without app")
@@ -346,7 +346,7 @@ func TestEmailVerificationConfigAndMissingDependencies(t *testing.T) {
 		},
 		Routes: func(a *verifiableApp) {
 			a.CLI("check").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
-				sendErr = auth.SendEmailVerification(ctx, u, func(context.Context, *verifiableUser, string) error { return nil })
+				sendErr = auth.SendVerificationLinkWith(ctx, u, func(context.Context, *verifiableUser, string) error { return nil })
 				_, verifyErr = auth.VerifyEmail[verifiableUser](ctx, base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef")))
 				return core.NoOutput{}, nil
 			})

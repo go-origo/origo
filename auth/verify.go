@@ -23,7 +23,7 @@ const (
 	verifyInvalid  = "This email verification token is invalid."
 )
 
-// EmailVerificationConfig configures SendEmailVerification and VerifyEmail.
+// EmailVerificationConfig configures SendVerificationLinkWith and VerifyEmail.
 type EmailVerificationConfig struct {
 	// TTL is how long a token works: 60 minutes by default, and at least a second.
 	TTL time.Duration
@@ -51,11 +51,11 @@ type emailVerification struct {
 	Expires   int64  `json:"expires"` // UnixMicro
 }
 
-// SendEmailVerification makes a time-limited, encrypted verification token for user and
+// SendVerificationLinkWith makes a time-limited, encrypted verification token for user and
 // gives it to deliver, which sends it, such as in the link of a mail. It needs HASH_KEY
 // (and accepts HASH_PREVIOUS_KEYS on rotation).
 //
-//	err := auth.SendEmailVerification(ctx, &in.User, func(ctx context.Context, user *models.User, token string) error {
+//	err := auth.SendVerificationLinkWith(ctx, &in.User, func(ctx context.Context, user *models.User, token string) error {
 //		msg, err := mail.To(user).Queued(ctx, mails.VerifyEmail{Token: token})
 //		if err != nil {
 //			return err
@@ -73,12 +73,12 @@ type emailVerification struct {
 //	a.With(cache.Throttle("resend-verification",
 //		func(_ context.Context, in caller) string { return in.User.AuthIdentifier() },
 //		cache.Limit{Max: 6, Per: time.Minute}))
-func SendEmailVerification[U Verifiable](ctx context.Context, user *U, deliver func(ctx context.Context, user *U, token string) error) error {
+func SendVerificationLinkWith[U MustVerifyEmail](ctx context.Context, user *U, deliver func(ctx context.Context, user *U, token string) error) error {
 	if user == nil {
-		return errors.New("auth: SendEmailVerification needs a user, not nil")
+		return errors.New("auth: SendVerificationLinkWith needs a user, not nil")
 	}
 	if deliver == nil {
-		return errors.New("auth: SendEmailVerification needs a function that delivers the token, not nil")
+		return errors.New("auth: SendVerificationLinkWith needs a function that delivers the token, not nil")
 	}
 	st, err := module.From(ctx)
 	if err != nil {
@@ -87,16 +87,16 @@ func SendEmailVerification[U Verifiable](ctx context.Context, user *U, deliver f
 	if _, err := usersOf[U](ctx); err != nil {
 		return err
 	}
-	if (*user).EmailVerified() {
+	if (*user).HasVerifiedEmail() {
 		return nil
 	}
 	id := (*user).AuthIdentifier()
 	if id == "" {
-		return errors.New("auth: SendEmailVerification needs a user with an identifier")
+		return errors.New("auth: SendVerificationLinkWith needs a user with an identifier")
 	}
 	email := (*user).EmailForVerification()
 	if strings.TrimSpace(email) == "" {
-		return errors.New("auth: SendEmailVerification needs a user with an email address")
+		return errors.New("auth: SendVerificationLinkWith needs a user with an email address")
 	}
 	token, err := sealVerification(ctx, st, id, email)
 	if err != nil {
@@ -121,7 +121,7 @@ func SendEmailVerification[U Verifiable](ctx context.Context, user *U, deliver f
 // user without dispatching EmailVerified again.
 //
 // In a database transaction of the caller, EmailVerified is dispatched once it commits.
-func VerifyEmail[U Verifiable](ctx context.Context, token string) (*U, error) {
+func VerifyEmail[U MustVerifyEmail](ctx context.Context, token string) (*U, error) {
 	if _, err := module.From(ctx); err != nil {
 		return nil, err
 	}
@@ -151,7 +151,7 @@ func VerifyEmail[U Verifiable](ctx context.Context, token string) (*U, error) {
 		return nil, invalidField("token", verifyInvalid)
 	}
 	g, _ := find(ctx).(*guard[U])
-	if (*user).EmailVerified() {
+	if (*user).HasVerifiedEmail() {
 		if g != nil {
 			verified := *user
 			if err := db.AfterCommit(ctx, func(context.Context) error {
@@ -163,7 +163,7 @@ func VerifyEmail[U Verifiable](ctx context.Context, token string) (*U, error) {
 		}
 		return user, nil
 	}
-	updated, err := verifier.MarkEmailVerified(ctx, user, core.Now(ctx))
+	updated, err := verifier.MarkEmailAsVerified(ctx, user, core.Now(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -171,7 +171,7 @@ func VerifyEmail[U Verifiable](ctx context.Context, token string) (*U, error) {
 	if err != nil {
 		return nil, err
 	}
-	if fresh == nil || !equal(p.EmailHash, hashToken((*fresh).EmailForVerification())) || !(*fresh).EmailVerified() {
+	if fresh == nil || !equal(p.EmailHash, hashToken((*fresh).EmailForVerification())) || !(*fresh).HasVerifiedEmail() {
 		return nil, invalidField("token", verifyInvalid)
 	}
 	if updated || g != nil {
