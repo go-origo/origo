@@ -4,10 +4,10 @@ name: Release
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
-#   2. In grpc/, hash/, cache/, mail/, drive/, session/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
+#   2. In grpc/, hash/, cache/, mail/, drive/, httpclient/, session/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
-#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, mail/vX.Y.Z, drive/vX.Y.Z, session/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
+#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, mail/vX.Y.Z, drive/vX.Y.Z, httpclient/vX.Y.Z, session/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit.
 #   4. cache/redis, cache/database, mail/ses, drive/s3, session/database,
@@ -32,6 +32,7 @@ on:
       - "mail/ses/v*"
       - "drive/v*"
       - "drive/s3/v*"
+      - "httpclient/v*"
       - "session/v*"
       - "session/database/v*"
       - "session/redis/v*"
@@ -112,7 +113,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | session/* | queue/* | auth/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | httpclient/* | session/* | queue/* | auth/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
