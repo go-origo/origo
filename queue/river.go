@@ -314,6 +314,10 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 		slog.ErrorContext(ctx, "queue: job failed", "job", at.Job, "id", at.ID,
 			"attempt", at.Number, "of", at.Max, "final", outcome == Failed, "error", err)
 	}
+	// A provider can refuse a job for days, which no command or event shows with its reason.
+	if outcome == Snoozed && retryAfter(err) > 0 {
+		slog.WarnContext(ctx, "queue: job put off", "job", at.Job, "id", at.ID, "wait", wait, "error", err)
+	}
 	if outcome == Failed {
 		w.failed(after, rj.Args.data, at, err)
 	}

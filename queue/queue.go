@@ -63,13 +63,13 @@
 // Snooze runs the job later without using up an attempt. So does an error that says how
 // long to wait: one of category limited with a Retry-After header, such as that of
 // cache.Throttle, or one with a method RetryAfter() time.Duration that returns more than
-// zero, such as that of origo/mail for the rate limit of a provider. Nothing limits how
-// often a job waits so, and the event Processed reports each time as Snoozed.
+// zero, such as that of origo/mail for the rate limit of a provider, which is also logged
+// as a warning. Nothing limits how often a job waits so, and the event Processed reports
+// each time as Snoozed.
 //
-// OnFailure runs when a job is given up. The
-// queue:failed and queue:retry commands of Console list and rerun what is left. The error
-// text is stored with the job. Failed jobs are kept until queue:flush deletes them: run it
-// with --older from a cron job.
+// OnFailure runs when a job is given up. The queue:failed and queue:retry commands of
+// Console list and rerun what is left. The error text is stored with the job. Failed jobs
+// are kept until queue:flush deletes them: run it with --older from a cron job.
 //
 // # Events, chains and batches
 //

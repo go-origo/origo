@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -259,6 +260,9 @@ func TestRateLimitIsNotAnAttempt(t *testing.T) {
 	o := options(nil, nil, nil)
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) { origo.Section[mail.Config](cfg).Transport = transport }
 	h := startDB(t, o)
+	var logs bytes.Buffer
+	defer slog.SetDefault(slog.Default())
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	h.must(func(ctx context.Context) error { return queueShipped(ctx, "42") })
 	for range limits {
 		h.cli("queue:work", "--max-jobs=1")
@@ -279,6 +283,9 @@ func TestRateLimitIsNotAnAttempt(t *testing.T) {
 	h.cli("queue:work", "--stop-when-empty")
 	if out := h.cli("queue:failed"); requests.Load() != limits+1 || strings.Contains(out, "mail.deliver") {
 		t.Errorf("%d requests, queue:failed = %s", requests.Load(), out)
+	}
+	if n := strings.Count(logs.String(), "wait=1h0m0s error=\"mail (resend) send: Resend rate limit"); n != limits {
+		t.Errorf("%d waits are logged, want %d: %s", n, limits, &logs)
 	}
 }
 
