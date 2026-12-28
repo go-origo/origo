@@ -94,6 +94,8 @@ func TestConfirmPassword(t *testing.T) {
 	refused(laptop, "DELETE /account") // a confirmation of the future
 }
 
+// ConfirmPassword counts together with LogoutOtherDevices and CurrentPassword, or a stolen
+// session could guess the password in one of them and confirm with it.
 func TestConfirmPasswordIsThrottled(t *testing.T) {
 	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
 	e := start(t, setup{routes: sensitive, options: []origotest.Option{origotest.WithClock(clock)}})
@@ -105,16 +107,28 @@ func TestConfirmPasswordIsThrottled(t *testing.T) {
 			ana.post("POST /confirm-password", confirmInput{"wrong"}).Status(422)
 		}
 	}
+	others := func(pw string) *origotest.Result {
+		return ana.post("POST /logout-others", users.LogoutOthersInput{Password: pw})
+	}
+	change := func(current string) *origotest.Result {
+		return ana.post("PUT /password", users.UpdatePasswordInput{CurrentPassword: current, Password: password})
+	}
 	wrong(4)
 	ana.confirm() // clears the count
-	wrong(5)
+	others("wrong").Status(422)
+	change("wrong").Status(400)
+	wrong(3)
 	const wait = "Too many attempts. Please try again in 12 seconds."
 	ana.post("POST /confirm-password", confirmInput{password}).Status(429).Code("too_many_attempts").
 		Category(core.CategoryLimited).Field("password", wait).Header("Retry-After", "12")
+	others(password).Status(429)
+	change(password).Status(429)
 	e.browser().login(false).post("POST /confirm-password", confirmInput{password}).Status(429) // the login has its own count
 	bob.confirm()
 	clock.Travel(12 * time.Second)
 	ana.confirm().send("DELETE /account").OK()
+	wrong(5) // the right password cleared the count of all three
+	others(password).Status(429)
 }
 
 // The confirmation belongs to one login, user and password.

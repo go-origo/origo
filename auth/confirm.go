@@ -3,11 +3,9 @@ package auth
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/go-origo/origo/auth/internal/testhook"
-	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/session"
 )
@@ -15,12 +13,8 @@ import (
 const (
 	// confirmationKey is the session key of the confirmation.
 	confirmationKey = "_auth.web.password_confirmed"
-	// confirmThrottle is the name of the limit of ConfirmPassword in the cache.
-	confirmThrottle = "confirm_password"
 	// confirmedFor is how long a confirmation lasts by default.
 	confirmedFor = 3 * time.Hour
-
-	tooManyConfirmations = "Too many attempts. Please try again in %d %s."
 )
 
 // PasswordConfirmationRequired is returned when the logged-in user has to confirm their
@@ -75,9 +69,8 @@ func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 // cookie with them.
 //
 // For a wrong password it returns a validation error on "password": "The provided password
-// is incorrect." It allows five attempts per minute for each user and core.ClientNetwork,
-// counted apart from logins, and over that returns the error of AttemptThrottled on
-// "password". It returns Unauthenticated for a guest, and an error where Attempt does.
+// is incorrect." It counts within the limit of CurrentPassword, and returns the same error
+// over it. It returns Unauthenticated for a guest, and an error where Attempt does.
 func ConfirmPassword(ctx context.Context, password string) error {
 	g, err := sessionOf(ctx, "ConfirmPassword")
 	if err != nil {
@@ -102,18 +95,14 @@ func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
 	if user == nil {
 		return Unauthenticated{}
 	}
-	id := (*user).AuthIdentifier()
-	key := fmt.Sprintf("%s|%s", id, core.ClientNetwork(ctx))
-	if _, err := hit(ctx, confirmThrottle, key, "password", tooManyConfirmations, defaultLimit); err != nil {
+	valid, err := g.verifyPassword(ctx, "password", password)
+	if err != nil {
 		return err
 	}
-	if !g.checkPassword(ctx, password) {
+	if !valid {
 		return invalid("password", wrongPassword)
 	}
-	if err := cache.Clear(ctx, confirmThrottle, key); err != nil {
-		return err
-	}
-	session.Put(ctx, confirmationKey, confirmation{User: id, At: core.Now(ctx).UTC()})
+	session.Put(ctx, confirmationKey, confirmation{User: (*user).AuthIdentifier(), At: core.Now(ctx).UTC()})
 	return nil
 }
 
