@@ -14,7 +14,7 @@
 // empty: Telnyx picks a number of the profile. An alphanumeric sender ID needs a profile too.
 //
 // Each request carries Message.ID as its Idempotency-Key, which Telnyx keeps for 24 hours, so
-// a message of Queue that is tried again arrives once.
+// a message of Queue that is tried again within them arrives once.
 package telnyx
 
 import (

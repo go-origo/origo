@@ -4,6 +4,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"time"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
@@ -30,7 +31,7 @@ var (
 	// credentials.
 	ErrUnauthorized = errors.New("sms: provider rejected the credentials")
 	// ErrRateLimited is returned, along with ErrDelivery, when the provider throttles
-	// the app. Retry later.
+	// the app or has too many messages of the sender waiting. Retry later.
 	ErrRateLimited = errors.New("sms: provider rate limit exceeded")
 	// ErrRejected is returned, along with ErrDelivery, when the provider refuses the
 	// message, such as one to a number that opted out.
@@ -51,6 +52,9 @@ type Error struct {
 	// opted out, or "".
 	Code string
 	Err  error
+	// Wait is how long the provider asked to wait before another send, with a Retry-After
+	// header, or 0. A driver sets it together with ErrRateLimited.
+	Wait time.Duration
 }
 
 var numberPattern = regexp.MustCompile(`\+[0-9][0-9 ().-]{5,}[0-9]`)
@@ -116,4 +120,28 @@ var permanentKinds = []error{
 // up a queued one at once.
 func (e *Error) Permanent() bool {
 	return slices.ContainsFunc(permanentKinds, func(kind error) bool { return errors.Is(e, kind) })
+}
+
+// rateLimitWait is the wait after a rate limit whose provider does not say how long.
+const rateLimitWait = time.Minute
+
+// RetryAfter returns how long to wait before sending the message again, for which origo/queue
+// puts off a queued one without using up an attempt. For ErrRateLimited it is Wait or, without
+// it, a minute: a sender whose queue is full can take hours to send what waits. Else it is what
+// a RetryAfter method of the cause returns, or 0.
+func (e *Error) RetryAfter() time.Duration {
+	limited := errors.Is(e, ErrRateLimited)
+	if limited && e.Wait > 0 {
+		return e.Wait
+	}
+	if cause, ok := errors.AsType[interface {
+		error
+		RetryAfter() time.Duration
+	}](e.Err); ok && cause.RetryAfter() > 0 {
+		return cause.RetryAfter()
+	}
+	if limited {
+		return rateLimitWait
+	}
+	return 0
 }

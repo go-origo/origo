@@ -12,13 +12,18 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-origo/origo/sms"
 )
 
-const maxBody = 64 << 10
+const (
+	maxBody       = 64 << 10
+	maxRetryAfter = 24 * time.Hour
+)
 
 // API describes the API of a provider.
 type API struct {
@@ -85,7 +90,7 @@ func (a API) Post(ctx context.Context, endpoint string, header http.Header, body
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
 	}
-	return a.failure(resp.StatusCode, answer)
+	return a.failure(resp.StatusCode, resp.Header.Get("Retry-After"), answer)
 }
 
 // lost is the failure of a request that the provider may have carried out.
@@ -99,7 +104,7 @@ func (a API) lost(detail, code string, err error) error {
 
 // failure is the error of an answer other than 2xx. It leaves out what the provider wrote,
 // which can quote the number or the text.
-func (a API) failure(status int, body []byte) error {
+func (a API) failure(status int, wait string, body []byte) error {
 	code := a.ErrorCode(body)
 	if code == "" || len(code) > 10 || strings.Trim(code, "0123456789") != "" {
 		code = ""
@@ -113,7 +118,7 @@ func (a API) failure(status int, body []byte) error {
 	case status == http.StatusUnauthorized || slices.Contains(a.CredentialCodes, code):
 		e.Detail, e.Err = a.Name+" refused the credentials: "+answer, sms.ErrUnauthorized
 	case status == http.StatusTooManyRequests || slices.Contains(a.QueueFullCodes, code):
-		e.Detail, e.Err = a.Name+" limits the rate: "+answer, sms.ErrRateLimited
+		e.Detail, e.Err, e.Wait = a.Name+" limits the rate: "+answer, sms.ErrRateLimited, retryAfter(wait)
 	case slices.Contains(a.RecipientCodes, code):
 		e.Detail, e.Err = a.Name+" refused the recipient: "+answer, errors.Join(sms.ErrRejected, sms.ErrInvalidNumber)
 	case status >= 500 && status != http.StatusServiceUnavailable:
@@ -125,4 +130,20 @@ func (a API) failure(status int, body []byte) error {
 		e.Detail = a.Name + " failed: " + answer
 	}
 	return e
+}
+
+// retryAfter reads a Retry-After header, in seconds or as a date. The cap also keeps a huge
+// value from overflowing.
+func retryAfter(v string) time.Duration {
+	n, err := strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+	switch {
+	case err == nil:
+		return time.Duration(min(n, uint64(maxRetryAfter/time.Second))) * time.Second
+	case errors.Is(err, strconv.ErrRange):
+		return maxRetryAfter
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return min(max(time.Until(at), 0), maxRetryAfter)
+	}
+	return 0
 }

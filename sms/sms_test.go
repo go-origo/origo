@@ -181,6 +181,33 @@ func TestError(t *testing.T) {
 	}
 }
 
+// slowDown is the error of a transport of the app that says how long to wait.
+type slowDown time.Duration
+
+func (slowDown) Error() string               { return "slow down" }
+func (s slowDown) RetryAfter() time.Duration { return time.Duration(s) }
+
+func TestRetryAfter(t *testing.T) {
+	for name, tt := range map[string]struct {
+		err  sms.Error
+		want time.Duration
+	}{
+		"wait":              {sms.Error{Err: sms.ErrRateLimited, Wait: time.Hour}, time.Hour},
+		"no wait":           {sms.Error{Err: sms.ErrRateLimited}, time.Minute},
+		"no rate limit":     {sms.Error{Err: errors.New("down"), Wait: time.Hour}, 0},
+		"nothing":           {sms.Error{}, 0},
+		"cause":             {sms.Error{Err: slowDown(time.Hour)}, time.Hour},
+		"cause and wait":    {sms.Error{Err: errors.Join(sms.ErrRateLimited, slowDown(time.Hour)), Wait: time.Second}, time.Second},
+		"cause and no wait": {sms.Error{Err: errors.Join(sms.ErrRateLimited, slowDown(time.Hour))}, time.Hour},
+		"negative cause":    {sms.Error{Err: slowDown(-time.Hour)}, 0},
+	} {
+		tt.err.Kind = sms.ErrDelivery
+		if got := tt.err.RetryAfter(); got != tt.want {
+			t.Errorf("%s: RetryAfter = %s, want %s", name, got, tt.want)
+		}
+	}
+}
+
 func TestProviderFailureIsLogged(t *testing.T) {
 	var log bytes.Buffer
 	down := errors.New("connection refused")

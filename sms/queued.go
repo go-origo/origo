@@ -54,6 +54,10 @@ func (p Pending) Delay(d time.Duration) Pending {
 // lost, or is a server error, is not sent again, or people get it twice. Telnyx knows Message.ID, and gets another
 // attempt.
 //
+// A rate limit, or a sender with too many messages waiting, uses up no attempt: the message
+// waits for as long as the provider asks, or a minute, as often as it takes, so a large batch
+// leaves at the pace of the provider.
+//
 // Without the queue channel Queue sends the message itself, once: after the commit of the
 // transaction of ctx, where a failure goes to db.Config.AfterCommitError, or at once.
 //
