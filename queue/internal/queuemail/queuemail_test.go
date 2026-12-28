@@ -6,10 +6,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,6 +26,7 @@ import (
 	"github.com/go-origo/origo/database/postgres"
 	"github.com/go-origo/origo/mail"
 	"github.com/go-origo/origo/mail/mailtest"
+	"github.com/go-origo/origo/mail/resend"
 	"github.com/go-origo/origo/queue"
 	"github.com/go-origo/origo/queue/queuetest"
 )
@@ -233,6 +238,47 @@ func TestPermanentFailureIsNotRetried(t *testing.T) {
 	h.cli("queue:work", "--stop-when-empty")
 	if out := h.cli("queue:failed"); !strings.Contains(out, "unknown recipient") || !strings.Contains(out, `"attempts": 1`) || len(p.attempts) != 1 {
 		t.Errorf("queue:failed = %s after %d attempts", out, len(p.attempts))
+	}
+}
+
+// A provider that says how long to wait does not use up the attempts of a bulk send.
+func TestRateLimitIsNotAnAttempt(t *testing.T) {
+	const limits = 4 // more than the attempts of the job
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) <= limits {
+			w.Header().Set("Retry-After", "3600")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+	transport, err := resend.NewTransport("re_test", resend.WithBaseURL(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := options(nil, nil, nil)
+	o.Configure = func(cfg *origo.Config, _ *origo.Env) { origo.Section[mail.Config](cfg).Transport = transport }
+	h := startDB(t, o)
+	h.must(func(ctx context.Context) error { return queueShipped(ctx, "42") })
+	for range limits {
+		h.cli("queue:work", "--max-jobs=1")
+		h.must(func(ctx context.Context) error {
+			res, err := db.Exec(ctx, `UPDATE river_job SET state = 'available', scheduled_at = now()
+				WHERE kind = 'mail.deliver' AND state = 'scheduled' AND attempt = 0
+				AND scheduled_at BETWEEN now() + interval '59 minutes' AND now() + interval '61 minutes'`)
+			if err != nil {
+				return err
+			}
+			n, err := res.RowsAffected()
+			if err == nil && n != 1 {
+				err = fmt.Errorf("%d jobs wait an hour with every attempt left, want 1", n)
+			}
+			return err
+		})
+	}
+	h.cli("queue:work", "--stop-when-empty")
+	if out := h.cli("queue:failed"); requests.Load() != limits+1 || strings.Contains(out, "mail.deliver") {
+		t.Errorf("%d requests, queue:failed = %s", requests.Load(), out)
 	}
 }
 

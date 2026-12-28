@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"time"
 )
 
 var (
@@ -49,6 +50,9 @@ type Error struct {
 	Op     string
 	Detail string
 	Err    error
+	// Wait is how long the provider asked to wait before another send, such as with a
+	// Retry-After header, or 0. A driver sets it together with ErrRateLimited.
+	Wait time.Duration
 }
 
 // addressPattern finds the email addresses that providers quote in their messages.
@@ -112,6 +116,39 @@ func (e *Error) Permanent() bool {
 		return !slices.ContainsFunc(all, func(f *Error) bool { return !f.Permanent() })
 	}
 	return slices.ContainsFunc(permanentKinds, func(kind error) bool { return errors.Is(e, kind) })
+}
+
+// RetryAfter returns how long to wait before sending the message again, for which origo/queue
+// puts off a queued email without using up an attempt. It is Wait for ErrRateLimited, what a
+// RetryAfter method of the cause returns, or 0. For a failover it is the shortest wait of its
+// mailers, and 0 when one that did not ask to wait may work now.
+func (e *Error) RetryAfter() time.Duration {
+	if all, ok := errors.AsType[failures](e); ok {
+		var shortest time.Duration
+		for _, f := range all {
+			if f.Permanent() {
+				continue
+			}
+			wait := f.RetryAfter()
+			if wait == 0 {
+				return 0
+			}
+			if shortest == 0 || wait < shortest {
+				shortest = wait
+			}
+		}
+		return shortest
+	}
+	if cause, ok := errors.AsType[interface {
+		error
+		RetryAfter() time.Duration
+	}](e.Err); ok {
+		return max(cause.RetryAfter(), 0)
+	}
+	if !errors.Is(e, ErrRateLimited) {
+		return 0
+	}
+	return max(e.Wait, 0)
 }
 
 // failures are those of the mailers of a failover, in order.

@@ -50,8 +50,9 @@ func (p Pending) Delay(d time.Duration) Pending {
 // in origo.Config.Channels, needs nothing else: this package binds the job, "mail.deliver".
 //
 // A worker tries three times, 10 seconds and then a minute apart, and queue:failed lists
-// what it gives up. An *Error that is Permanent, such as a refused recipient, is given up
-// at once. An attempt whose answer was lost can deliver the email twice, except through a
+// what it gives up. An *Error that is Permanent, such as a refused recipient or API key, is
+// given up at once. When the provider limits the rate and says how long to wait, as Resend
+// does, the message waits that long and keeps its attempts. An attempt whose answer was lost can deliver the email twice, except through a
 // provider that knows Message.ID, such as Resend.
 //
 // Without the queue channel Queue sends the message itself, once: after the commit of the

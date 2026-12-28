@@ -15,6 +15,10 @@
 //		return nil
 //	}
 //
+// An error of the command with a method Permanent() bool that returns true gives up the job,
+// and one with a method RetryAfter() time.Duration that returns more than zero runs it again
+// after that long without using up an attempt.
+//
 // The command is a method of the state: a function that reads the state from ctx, through
 // the variable of origo.Register, would be an initialization cycle.
 package job

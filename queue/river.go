@@ -374,16 +374,15 @@ func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (
 	if discard, ok := errors.AsType[*river.JobCancelError](err); ok {
 		return Failed, 0, cmp.Or(errors.Unwrap(discard), err)
 	}
-	if permanent(err) {
+	if permanent(err) || pub != nil && pub.Base() == core.CategoryInvalid {
 		return Failed, 0, err
 	}
-	if pub != nil {
-		if pub.Base() == core.CategoryInvalid {
-			return Failed, 0, err
-		}
-		if wait := retryAfter(pub); pub.Base() == core.CategoryLimited && wait > 0 {
-			return Snoozed, wait, err
-		}
+	wait = retryAfter(err)
+	if wait <= 0 && pub != nil && pub.Base() == core.CategoryLimited {
+		wait = retryAfterHeader(pub)
+	}
+	if wait > 0 {
+		return Snoozed, wait, err
 	}
 	return Retrying, 0, err
 }
@@ -404,8 +403,36 @@ func permanent(err error) bool {
 	return false
 }
 
-// retryAfter returns the Retry-After header of a failure, which is in seconds.
-func retryAfter(e *core.Error) time.Duration {
+// retryAfter returns what the RetryAfter method of err says, or that of the first error it
+// wraps that has one, and 0 without a wait. Of joined errors, those that are not permanent
+// must all ask to wait, since a retry may fix the others now: the shortest wait counts.
+func retryAfter(err error) time.Duration {
+	switch err := err.(type) {
+	case interface{ RetryAfter() time.Duration }:
+		return max(err.RetryAfter(), 0)
+	case interface{ Unwrap() error }:
+		return retryAfter(err.Unwrap())
+	case interface{ Unwrap() []error }:
+		var shortest time.Duration
+		for _, err := range err.Unwrap() {
+			if permanent(err) {
+				continue
+			}
+			wait := retryAfter(err)
+			if wait == 0 {
+				return 0
+			}
+			if shortest == 0 || wait < shortest {
+				shortest = wait
+			}
+		}
+		return shortest
+	}
+	return 0
+}
+
+// retryAfterHeader returns the Retry-After header of a failure, which is in seconds.
+func retryAfterHeader(e *core.Error) time.Duration {
 	for _, f := range e.Headers() {
 		if _, name, _ := channel.Tag(f.Tag, "http"); strings.EqualFold(name, "Retry-After") {
 			if v := e.Value(f); v.CanInt() {

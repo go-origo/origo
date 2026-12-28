@@ -27,7 +27,8 @@
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
 // mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrIdempotencyConflict or
 // mail.ErrRejected, and wraps an *APIError with the status, error name and
-// Retry-After. Sends are never retried here. Each carries Message.ID as its
+// Retry-After, for which the queue puts off a message of mail.Queue without using up an
+// attempt. Sends are never retried here. Each carries Message.ID as its
 // Idempotency-Key, which a message of mail.Queue keeps when the queue tries it
 // again, so Resend delivers it once; set the ID, or pass WithIdempotencyKey, to
 // make a retry of your own safe. A 409 idempotency conflict matches
@@ -365,7 +366,7 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 		return nil
 	}
 	apiErr := t.apiError(resp)
-	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: apiErr.detail(), Err: apiErr}
+	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: apiErr.detail(), Err: apiErr, Wait: apiErr.RetryAfter}
 }
 
 // APIError is a non-2xx Resend response. It unwraps to the matching
