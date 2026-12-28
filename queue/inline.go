@@ -114,7 +114,7 @@ func (e *inline) attempt(ctx context.Context, r ready) (Outcome, error) {
 		}
 		var wait time.Duration
 		// The error is not reported here: Dispatch returns it, and its caller does that once.
-		outcome, wait, _, err = e.st.attempt(run, r.job, r.data, at) //nolint:contextcheck // see above
+		outcome, wait, _, err = e.st.attempt(run, r.job, r.data, at)
 		if outcome == Snoozed && !ranInside(err) {
 			err = fmt.Errorf("it asked to run again in %v, but QUEUE_DRIVER=sync runs a job once: %w", wait, err)
 		}
