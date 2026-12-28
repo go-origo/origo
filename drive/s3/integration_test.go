@@ -51,33 +51,12 @@ func integrationStore(t *testing.T) (store drive.Store, useACL bool) {
 	return store, useACL
 }
 
-// noACL stands in for visibility on a server without object ACLs (MinIO, R2,
-// Bucket Owner Enforced), so the rest of the contract still runs against it.
-type noACL struct {
-	drive.Store
-	vis map[string]drive.Visibility
-}
-
-func (s noACL) SetVisibility(ctx context.Context, p string, vis drive.Visibility) error {
-	s.vis[p] = vis
-	return ctx.Err()
-}
-
-func (s noACL) Stat(ctx context.Context, p string) (drive.FileInfo, error) {
-	info, err := s.Store.Stat(ctx, p)
-	if v, ok := s.vis[p]; ok {
-		info.Visibility = v
-	}
-	return info, err
-}
-
 func TestIntegrationContract(t *testing.T) {
 	store, useACL := integrationStore(t)
 	if !useACL {
 		if err := store.SetVisibility(t.Context(), "x", drive.Public); !errors.Is(err, drive.ErrUnsupported) {
 			t.Errorf("SetVisibility without acl=true = %v", err)
 		}
-		store = noACL{store, map[string]drive.Visibility{}}
 	}
 	drivetest.Run(t, store)
 }
