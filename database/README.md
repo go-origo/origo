@@ -95,7 +95,7 @@ func main() {
 }
 ```
 
-Point `DATABASE_URL` at your disposable database. Check the target before confirming the migration. The example leaves the environment unset, so the CLI prompts before writing.
+Point `DATABASE_URL` at your disposable database. Check the target before confirming the migration. Without `APP_ENV`, or with `APP_ENV=production`, the CLI prompts before writing.
 
 ```sh
 export DATABASE_URL='postgres://localhost:5432/origo_demo'
@@ -121,7 +121,7 @@ c.Drivers = []db.Driver{sqlite.Driver}
 | URL | Database |
 | --- | --- |
 | `sqlite:///var/lib/app/app.db` | a file at an absolute path; its directory must exist |
-| `sqlite://storage/app.db` | a file relative to the working directory |
+| `sqlite://storage/app.db` | a file relative to the working directory; its directory must exist |
 | `sqlite://:memory:` | a new in-memory database for each pool, lost when the app stops; `deploy:check` warns about it |
 
 Each connection turns on foreign keys, waits up to 5 seconds for a lock (`busy_timeout=5000`), makes `LIKE` match case as PostgreSQL does, and rejects double-quoted string literals, so a misspelled `"column"` fails instead of reading as text. A file database uses WAL, so readers do not block the writer. A new database file is created readable by its owner only (`0600`), and its `-wal` and `-shm` files take the same mode; an existing file keeps its own. The URL may set `busy_timeout`, `journal_mode` (`wal`, `delete`, `truncate`, `persist`) and `synchronous` (`off`, `normal`, `full`, `extra`); any other parameter fails startup, and no error or message quotes the URL. An in-memory database is shared by every connection of its pool, so `MaxConnections` applies to it too, but without WAL a write waits for every open read (see Locks below).
