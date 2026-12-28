@@ -8,8 +8,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
 	github.com/aws/smithy-go v1.31.2
-	github.com/go-origo/origo v0.4.1-0.20261228035630-f20a9c547822
-	github.com/go-origo/origo/drive v0.4.1-0.20261228035658-ffdb1b846fbb
+	github.com/go-origo/origo v0.4.1-0.20261228113513-c53884363dfd
+	github.com/go-origo/origo/drive v0.4.1-0.20261228113513-c53884363dfd
 )
 
 require (
