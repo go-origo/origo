@@ -92,10 +92,10 @@ func TestSend(t *testing.T) {
 	})
 	run(func(ctx context.Context) {
 		for _, err := range []error{
-			sms.To("+1 (555) 555-0123").Send(ctx, "Hi"),
-			sms.Use("alerts").To("00390255500100").Send(ctx, "Hi"),
-			sms.To(phone).Use("plain").Send(ctx, "Hi"),
-			sms.To(phone).Use("alerts").From("12345").Send(ctx, "Hi"),
+			sms.To("+1 (555) 555-0123").Send(ctx, sms.Text("Hi")),
+			sms.Use("alerts").To("00390255500100").Send(ctx, sms.Text("Hi")),
+			sms.To(phone).Use("plain").Send(ctx, sms.Text("Hi")),
+			sms.To(phone).Use("alerts").From("12345").Send(ctx, sms.Text("Hi")),
 		} {
 			if err != nil {
 				t.Error(err)
@@ -131,7 +131,7 @@ func TestInvalidMessages(t *testing.T) {
 			"control in from": {sms.To(phone).From("Ac\x00me"), "Hi", sms.ErrInvalidMessage},
 			"unknown sender":  {sms.To(phone).Use("nobody"), "Hi", sms.ErrUnknownSender},
 		} {
-			for method, err := range map[string]error{"Send": tt.p.Send(ctx, tt.text), "Queue": tt.p.Queue(ctx, tt.text)} {
+			for method, err := range map[string]error{"Send": tt.p.Send(ctx, sms.Text(tt.text)), "queued": tt.p.Send(ctx, queued(tt.text))} {
 				e, ok := errors.AsType[*sms.Error](err)
 				if !ok || !errors.Is(err, tt.want) || !e.Permanent() || strings.Contains(err.Error(), "555") {
 					t.Errorf("%s: %s = %v, want a permanent %v without the number", name, method, err, tt.want)
@@ -140,7 +140,7 @@ func TestInvalidMessages(t *testing.T) {
 		}
 	})
 	smstest.AssertNothingSent(t, texts)
-	if err := sms.To(phone).Send(t.Context(), "Hi"); err == nil {
+	if err := sms.To(phone).Send(t.Context(), sms.Text("Hi")); err == nil {
 		t.Error("Send outside a command succeeded")
 	}
 }
@@ -216,7 +216,7 @@ func TestProviderFailureIsLogged(t *testing.T) {
 		c.Transport = transportFunc(func(context.Context, sms.Message) error { return down })
 	})
 	run(func(ctx context.Context) {
-		if err := sms.To(phone).Send(ctx, "Your code is 913642"); !errors.Is(err, sms.ErrDelivery) || !errors.Is(err, down) {
+		if err := sms.To(phone).Send(ctx, sms.Text("Your code is 913642")); !errors.Is(err, sms.ErrDelivery) || !errors.Is(err, down) {
 			t.Errorf("Send = %v", err)
 		}
 	})
@@ -232,7 +232,7 @@ func TestLogDriver(t *testing.T) {
 			c.Logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: level}))
 		})
 		run(func(ctx context.Context) {
-			if err := sms.To(phone).Send(ctx, "Your code is 913642"); err != nil {
+			if err := sms.To(phone).Send(ctx, sms.Text("Your code is 913642")); err != nil {
 				t.Error(err)
 			}
 		})
@@ -250,7 +250,7 @@ func TestAlwaysTo(t *testing.T) {
 	texts := &smstest.Fake{}
 	run := app(t, map[string]string{"SMS_ALWAYS_TO": "+1 555 555 0199"}, func(c *sms.Config) { c.Transport = texts })
 	run(func(ctx context.Context) {
-		if err := sms.To(phone).Send(ctx, "Hi"); err != nil {
+		if err := sms.To(phone).Send(ctx, sms.Text("Hi")); err != nil {
 			t.Error(err)
 		}
 	})
@@ -409,6 +409,12 @@ func (x *transaction) commit(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// queued is a text that asks for the queue.
+type queued string
+
+func (q queued) Text() string    { return string(q) }
+func (queued) ShouldQueue() bool { return true }
+
 func TestQueueWithoutTheQueueChannel(t *testing.T) {
 	var sent []sms.Message
 	var failure error
@@ -421,19 +427,25 @@ func TestQueueWithoutTheQueueChannel(t *testing.T) {
 		})
 	})
 	run(func(ctx context.Context) {
-		if err := sms.To(phone).Queue(ctx, "at once"); err != nil || len(sent) != 1 {
-			t.Errorf("Queue = %v, sent %v", err, sent)
+		if err := sms.To(phone).Send(ctx, queued("at once")); err != nil || len(sent) != 1 {
+			t.Errorf("Send = %v, sent %v", err, sent)
 		}
 		tx := &transaction{}
-		if err := sms.To(phone).Queue(commit.With(ctx, tx), "after the commit"); err != nil || len(sent) != 1 {
-			t.Errorf("Queue in a transaction = %v, sent %v before the commit", err, sent)
+		if err := sms.To(phone).Send(commit.With(ctx, tx), queued("after the commit")); err != nil || len(sent) != 1 {
+			t.Errorf("Send in a transaction = %v, sent %v before the commit", err, sent)
 		}
 		if err := tx.commit(ctx); err != nil || len(sent) != 2 || sent[1].Text != "after the commit" {
 			t.Errorf("commit = %v, sent %v", err, sent)
 		}
+		if err := sms.To(phone).SendNow(commit.With(ctx, &transaction{}), queued("now")); err != nil || len(sent) != 3 {
+			t.Errorf("SendNow in a transaction = %v, sent %v", err, sent)
+		}
+		if err := sms.To(phone).Send(ctx, nil); !errors.Is(err, sms.ErrInvalidMessage) {
+			t.Errorf("Send of nil = %v", err)
+		}
 		failure = errors.New("down")
-		if err := sms.To(phone).Queue(ctx, "Hi"); !errors.Is(err, failure) {
-			t.Errorf("Queue with the provider down = %v", err)
+		if err := sms.To(phone).Send(ctx, queued("Hi")); !errors.Is(err, failure) {
+			t.Errorf("Send with the provider down = %v", err)
 		}
 	})
 }
@@ -443,7 +455,7 @@ func TestTheFakeRecordsQueuedMessagesAfterTheCommit(t *testing.T) {
 	run := app(t, nil, func(c *sms.Config) { c.Transport = texts })
 	run(func(ctx context.Context) {
 		tx := &transaction{}
-		if err := sms.To(phone).Delay(time.Hour).Queue(commit.With(ctx, tx), "Hi"); err != nil {
+		if err := sms.To(phone).Delay(time.Hour).Send(commit.With(ctx, tx), queued("Hi")); err != nil {
 			t.Error(err)
 		}
 		smstest.AssertNothingSent(t, texts)
@@ -452,6 +464,13 @@ func TestTheFakeRecordsQueuedMessagesAfterTheCommit(t *testing.T) {
 		}
 	})
 	smstest.AssertQueued(t, texts, phone, func(m sms.Message) bool { return m.Text == "Hi" && m.ID != "" })
+	run(func(ctx context.Context) {
+		if err := errors.Join(sms.To(phone).Delay(time.Minute).Send(ctx, sms.Text("later")), sms.To(phone).Delay(time.Minute).SendNow(ctx, queued("now")), sms.To(phone).Send(ctx, sms.Text("plain"))); err != nil {
+			t.Error(err)
+		}
+	})
+	smstest.AssertQueuedCount(t, texts, 2)
+	smstest.AssertSentCount(t, texts, 2)
 	if d := texts.Queued()[0].Delay; d != time.Hour {
 		t.Errorf("delay = %s", d)
 	}
@@ -468,7 +487,7 @@ func TestQueueWithAnOldQueueModule(t *testing.T) {
 		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{oldQueue{}}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "sms.deliver") {
-		t.Errorf("New = %v, want an error, since Queue would send inline", err)
+		t.Errorf("New = %v, want an error, since Send would send inline", err)
 	}
 }
 
@@ -482,12 +501,12 @@ func TestQueueDispatchesTheJob(t *testing.T) {
 		options = o
 		return app.HTTP("POST /" + name), nil
 	}
-	var queued any
+	var stored any
 	job.Dispatch = func(_ context.Context, name string, in any, delay time.Duration) error {
 		if name != "sms.deliver" || delay != time.Minute {
 			t.Errorf("dispatched %q after %s", name, delay)
 		}
-		queued = in
+		stored = in
 		return nil
 	}
 
@@ -504,7 +523,7 @@ func TestQueueDispatchesTheJob(t *testing.T) {
 		},
 		Routes: func(a *core.App) {
 			a.HTTP("POST /ship").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
-				err := sms.Use("alerts").To(phone).From("Acme").Delay(time.Minute).Queue(ctx, "Your order has shipped")
+				err := sms.Use("alerts").To(phone).From("Acme").Delay(time.Minute).Send(ctx, queued("Your order has shipped"))
 				return core.NoOutput{}, err
 			})
 		},
@@ -514,7 +533,7 @@ func TestQueueDispatchesTheJob(t *testing.T) {
 		t.Fatalf("job options = %+v, %d attempts before the worker", options, len(attempts))
 	}
 	for range 2 {
-		c.HTTP("POST /sms.deliver", origotest.JSON(queued)).OK()
+		c.HTTP("POST /sms.deliver", origotest.JSON(stored)).OK()
 	}
 	if len(attempts) != 2 || attempts[0] != attempts[1] {
 		t.Fatalf("attempts = %v, want two with the same ID", attempts)

@@ -30,6 +30,8 @@ func (m orderShipped) Build(context.Context) (mail.Message, error) {
 	return mail.Message{Subject: "Your order has shipped", Text: fmt.Sprintf("Hi %s, order %d is on its way.", m.Name, m.OrderID)}, nil
 }
 
+func (orderShipped) ShouldQueue() bool { return true }
+
 type shipInput struct {
 	OrderID int `json:"order_id" http:"path=id"`
 }
@@ -39,7 +41,7 @@ func ship(ctx context.Context, in shipInput) (core.NoOutput, core.NoErrors) {
 	if err != nil {
 		return core.NoOutput{}, err
 	}
-	err = mail.To(user).Queue(ctx, orderShipped{Name: user.Name, OrderID: in.OrderID})
+	err = mail.To(user).Send(ctx, orderShipped{Name: user.Name, OrderID: in.OrderID})
 	return core.NoOutput{}, err
 }
 
@@ -51,7 +53,7 @@ func options() origo.Options[core.App] {
 	}
 }
 
-// The test of a command that queues an email needs no queue, worker or database.
+// The test of a command whose email is queued needs no queue, worker or database.
 func TestShippingEmailsTheCustomer(t *testing.T) {
 	opts, sent := mailtest.Isolate(options())
 	c := origotest.New(t, opts)

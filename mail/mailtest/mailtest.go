@@ -115,7 +115,7 @@ func (f *Fake) SendMailable(ctx context.Context, msg mail.Message, m mail.Mailab
 	return f.record(ctx, "", msg, m)
 }
 
-// RecordQueued records a message of mail.Queue. The mail module calls it after the commit
+// RecordQueued records a queued message. The mail module calls it after the commit
 // of a transaction.
 func (f *Fake) RecordQueued(_ context.Context, q mail.Queued, delay time.Duration, m mail.Mailable) error {
 	f.mu.Lock()
@@ -195,7 +195,7 @@ func AssertNotSent[M mail.Mailable](t testing.TB, f *Fake, match ...func(M, mail
 	AssertNotQueued(t, f, match...)
 }
 
-// AssertQueued fails if no matching mailable was queued with mail.Queue.
+// AssertQueued fails if no matching mailable was queued.
 func AssertQueued[M mail.Mailable](t testing.TB, f *Fake, match ...func(M, mail.Message) bool) {
 	t.Helper()
 	if contains(f.Queued(), match) {

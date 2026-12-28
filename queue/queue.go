@@ -107,7 +107,8 @@
 //
 // # Jobs of other modules
 //
-// A module such as origo/mail binds a job of its own, "mail.deliver" for mail.Queue, when
+// A module such as origo/mail binds a job of its own, "mail.deliver" for a mailable with
+// ShouldQueue, when
 // the app has this channel. It waits in DefaultQueue, in the queue that the module's
 // configuration names, or, when Config.Queues has no DefaultQueue, in the first of its
 // queues by name. Processes with different QUEUE_QUEUES can so choose different queues, and

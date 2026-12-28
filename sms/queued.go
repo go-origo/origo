@@ -23,30 +23,29 @@ func setup(app *core.App, st *state) error {
 	return nil
 }
 
-// Queued is a message that Queue left for a worker.
+// Queued is a message that Send left for a worker.
 type Queued struct {
 	Sender  string  `json:"sender,omitzero"`
 	Message Message `json:"message"`
 }
 
 // QueueRecorder is an optional Transport extension (used by smstest.Fake) that records the
-// messages of Queue, after the commit of a transaction, instead of queuing them.
+// queued messages, after the commit of a transaction, instead of queuing them.
 type QueueRecorder interface {
 	Transport
 	RecordQueued(ctx context.Context, q Queued, delay time.Duration) error
 }
 
-// Delay makes Queue wait d before the first attempt to send. It has no effect on Send, or
-// in an app without the queue channel.
-func (p Pending) Delay(d time.Duration) Pending {
-	p.delay = d
-	return p
-}
-
-// Queue validates the message as Send does and leaves its delivery to a worker of
-// origo/queue, so that the caller does not wait for the provider. Inside db.Transaction the
-// message leaves only if the transaction commits. An app with the queue channel, queue.New()
-// in origo.Config.Channels, needs nothing else: this package binds the job, "sms.deliver".
+// ShouldQueue is implemented by a Texter that Send delivers in the background, on a worker
+// of origo/queue, so that the caller does not wait for the provider:
+//
+//	func (OrderShipped) ShouldQueue() bool { return true }
+//
+// The caller sends every text the same way. Send still validates the message, so an invalid
+// number fails there, but a failure of the provider reaches only the worker. Inside
+// db.Transaction the message leaves only if the transaction commits. An app with the queue
+// channel, queue.New() in origo.Config.Channels, needs nothing else: this package binds the
+// job, "sms.deliver".
 //
 // A worker tries three times, 10 seconds and then a minute apart, and queue:failed lists
 // what it gives up. An *Error that is Permanent, such as a refused recipient, is given up at
@@ -58,20 +57,30 @@ func (p Pending) Delay(d time.Duration) Pending {
 // waits for as long as the provider asks, or a minute, as often as it takes, so a large batch
 // leaves at the pace of the provider.
 //
-// Without the queue channel Queue sends the message itself, once: after the commit of the
+// Without the queue channel Send delivers the message itself, once: after the commit of the
 // transaction of ctx, where a failure goes to db.Config.AfterCommitError, or at once.
 //
-// The jobs table holds the number and the text as plain text until the job is deleted. Send
-// login codes with Send.
-func (p Pending) Queue(ctx context.Context, text string) error {
-	st, err := module.From(ctx)
-	if err != nil {
-		return err
-	}
-	s, msg, err := st.build(p, text)
-	if err != nil {
-		return err
-	}
+// The jobs table holds the number and the text as plain text until the job is deleted, so
+// leave ShouldQueue out of login codes.
+type ShouldQueue interface {
+	Texter
+	ShouldQueue() bool
+}
+
+// Delay queues the message, also one without ShouldQueue, and makes it wait d before the
+// first attempt. SendNow and an app without the queue channel ignore it.
+func (p Pending) Delay(d time.Duration) Pending {
+	p.delay = d
+	return p
+}
+
+// queues reports whether Send leaves m to a worker.
+func (p Pending) queues(m Texter) bool {
+	q, ok := m.(ShouldQueue)
+	return p.delay > 0 || ok && q.ShouldQueue()
+}
+
+func (st *state) enqueue(ctx context.Context, p Pending, s sender, msg Message) error {
 	q := Queued{Sender: p.sender, Message: msg}
 	recorder, recorded := s.transport.(QueueRecorder)
 	if !recorded && st.queued {
@@ -90,7 +99,7 @@ func (p Pending) Queue(ctx context.Context, text string) error {
 	return st.sendNow(ctx, s, msg)
 }
 
-// deliver is the job of Queue. Its message was validated when it was queued.
+// deliver is the job of a queued message. Its message was validated when it was queued.
 func (st *state) deliver(ctx context.Context, in Queued) (core.NoOutput, core.NoErrors) {
 	s, err := st.sender(in.Sender)
 	if err == nil {

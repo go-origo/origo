@@ -4,19 +4,26 @@
 // the SMS_* environment variables and fail at startup on a bad value. Commands send
 // texts using their invocation ctx:
 //
-//	err := sms.To(user.Phone).Send(ctx, "Your code is "+code)
+//	err := sms.To(user.Phone).Send(ctx, sms.Text("Your code is "+code))
 //
 // Where the caller of a command chooses the number, anybody can run up the bill of the app.
 // Limit such a command with cache.Throttle of origo/cache, once per number, as Normalize
 // returns it, and once per client, with core.ClientNetwork.
 //
-// Queue sends in the background, on a worker of origo/queue that tries again when the
-// provider fails, and needs no wiring:
+// A text can be a type of the app, which can ask to be sent in the background, on a worker
+// of origo/queue that tries again when the provider fails. The caller does not change, and
+// there is no wiring:
 //
-//	err := sms.To(order.Phone).Queue(ctx, "Your order has shipped")
+//	type OrderShipped struct{ Number string }
+//
+//	func (m OrderShipped) Text() string    { return "Order " + m.Number + " has shipped" }
+//	func (OrderShipped) ShouldQueue() bool { return true }
+//
+//	err := sms.To(order.Phone).Send(ctx, OrderShipped{order.Number})
 //
 // An app without origo/queue sends it right after the database transaction, or at once.
-// The jobs table holds a queued text as plain text, so login codes go with Send.
+// SendNow skips the queue for one call. The jobs table holds a queued text as plain text, so
+// login codes do without ShouldQueue.
 //
 // Send returns once the provider accepts the text. A carrier can still refuse it later,
 // which only the provider's portal shows: in the US, for example, texts from numbers that
@@ -142,7 +149,7 @@ type Config struct {
 	// variables: SMS_SENDERS=a,b with SMS_<NAME>_DRIVER, SMS_<NAME>_URL and
 	// SMS_<NAME>_FROM.
 	Senders map[string]SenderConfig
-	// Queue names the queue of origo/queue where the messages of Queue wait (SMS_QUEUE).
+	// Queue names the queue of origo/queue where the queued messages wait (SMS_QUEUE).
 	// Empty is its default queue or, when QUEUE_QUEUES does not name that one, the first
 	// of its queues by name. Set it in every process of an app whose processes name
 	// different queues: one that queues and its worker could otherwise choose different
@@ -394,7 +401,7 @@ func To(phone string) Pending { return Pending{to: phone} }
 
 // Use starts a text message sent through the named sender from Config.Senders:
 //
-//	err := sms.Use("alerts").To(phone).Send(ctx, "The deploy finished.")
+//	err := sms.Use("alerts").To(phone).Send(ctx, sms.Text("The deploy finished."))
 func Use(sender string) Pending { return Pending{sender: sender} }
 
 // To sets the recipient of p.
@@ -416,7 +423,20 @@ func (p Pending) From(from string) Pending {
 	return p
 }
 
-// Send delivers text and returns once the provider accepted it.
+// Texter is what a text message says. Text is one, and a type of the app can be, which may
+// add ShouldQueue.
+type Texter interface {
+	Text() string
+}
+
+// Text is a Texter that says what it holds.
+type Text string
+
+// Text implements Texter.
+func (t Text) Text() string { return string(t) }
+
+// Send delivers m and returns once the provider accepted it, or leaves it to a worker of
+// origo/queue when m says so with ShouldQueue.
 //
 // A command returns the error as it is. A number without a country code, or one that the
 // provider says is not valid, is invalid input, 400 on HTTP, and a provider that is down is
@@ -426,14 +446,26 @@ func (p Pending) From(from string) Pending {
 //
 // Send does not try again. An error that is not Permanent may go away with another Send,
 // which can deliver the text twice when the first answer was lost.
-func (p Pending) Send(ctx context.Context, text string) error {
+func (p Pending) Send(ctx context.Context, m Texter) error { return p.deliver(ctx, m, true) }
+
+// SendNow is Send without the queue, also for a message with ShouldQueue. It returns the
+// error of the provider, and does not wait for the transaction of ctx.
+func (p Pending) SendNow(ctx context.Context, m Texter) error { return p.deliver(ctx, m, false) }
+
+func (p Pending) deliver(ctx context.Context, m Texter, mayQueue bool) error {
 	st, err := module.From(ctx)
 	if err != nil {
 		return err
 	}
-	s, msg, err := st.build(p, text)
+	if m == nil {
+		return &Error{Kind: ErrInvalidMessage, Detail: "the message is nil"}
+	}
+	s, msg, err := st.build(p, m.Text())
 	if err != nil {
 		return err
+	}
+	if mayQueue && p.queues(m) {
+		return st.enqueue(ctx, p, s, msg)
 	}
 	return st.sendNow(ctx, s, msg)
 }

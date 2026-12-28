@@ -38,7 +38,7 @@
 // SDK error, so errors.AsType[*types.MessageRejected] works. A credential
 // provider error (STS, SSO, ECS or EKS, before SES sees the request) matches
 // mail.ErrUnauthorized, is never reported as a rejected message, and is not
-// permanent, so the queue tries a message of mail.Queue again; it gives up one
+// permanent, so the queue tries the message again; it gives up one
 // whose credentials SES itself refuses. Only throttled requests are retried
 // here, within ctx: after a 5xx or a lost connection SES may already have
 // accepted the email, and a retry would send it twice.

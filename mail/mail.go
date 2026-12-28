@@ -14,12 +14,13 @@
 //		Text:    "Welcome!",
 //	})
 //
-// Queue sends in the background, on a worker of origo/queue that tries again when the
-// provider fails, and needs no wiring:
+// A mailable can ask to be sent in the background, on a worker of origo/queue that tries
+// again when the provider fails. The caller does not change, and there is no wiring:
 //
-//	err := mail.To(user).Queue(ctx, WelcomeMail{Name: user.Name})
+//	func (WelcomeMail) ShouldQueue() bool { return true }
 //
 // An app without origo/queue sends it right after the database transaction, or at once.
+// SendNow skips the queue for one call.
 //
 // # Views
 //
@@ -286,7 +287,7 @@ type Config struct {
 	// MaxAttachmentBytes caps total attachment bytes per message
 	// (MAIL_MAX_ATTACHMENT_BYTES). 0 selects DefaultMaxAttachmentBytes.
 	MaxAttachmentBytes int64
-	// Queue names the queue of origo/queue where the messages of Queue wait
+	// Queue names the queue of origo/queue where the queued messages wait
 	// (MAIL_QUEUE). Empty is its default queue or, when QUEUE_QUEUES does not
 	// name that one, the first of its queues by name. Set it in every process of
 	// an app whose processes name different queues: one that queues and its worker
@@ -877,9 +878,14 @@ func appendAddrs(base []Address, addrs []Addresser) []Address {
 	return out
 }
 
-// Send builds and delivers m using the app's default mailer.
+// Send builds and delivers m using the app's default mailer: see Pending.Send.
 func Send(ctx context.Context, m Mailable) error {
 	return (Pending{}).Send(ctx, m)
+}
+
+// SendNow is Send for a caller that waits for the provider: see Pending.SendNow.
+func SendNow(ctx context.Context, m Mailable) error {
+	return (Pending{}).SendNow(ctx, m)
 }
 
 type sendTimeKey struct{}
@@ -892,8 +898,19 @@ func sendTime(ctx context.Context) time.Time {
 }
 
 // Send builds m, merges p's recipients and the app's defaults, validates the
-// message, and delivers it through the selected mailer.
+// message, and delivers it through the selected mailer: on a worker of origo/queue when m
+// says so with ShouldQueue, else before it returns.
 func (p Pending) Send(ctx context.Context, m Mailable) error {
+	return p.deliver(ctx, m, true)
+}
+
+// SendNow is Send without the queue, also for a mailable with ShouldQueue. It returns the
+// error of the provider, and does not wait for the transaction of ctx.
+func (p Pending) SendNow(ctx context.Context, m Mailable) error {
+	return p.deliver(ctx, m, false)
+}
+
+func (p Pending) deliver(ctx context.Context, m Mailable, mayQueue bool) error {
 	st, err := module.From(ctx)
 	if err != nil {
 		return err
@@ -901,6 +918,9 @@ func (p Pending) Send(ctx context.Context, m Mailable) error {
 	entry, msg, err := st.build(ctx, p, m)
 	if err != nil {
 		return err
+	}
+	if mayQueue && p.queues(m) {
+		return st.enqueue(ctx, p, entry, msg, m)
 	}
 	return st.send(ctx, entry, msg, m)
 }

@@ -73,6 +73,11 @@ func (x *transaction) Defer(_ context.Context, fn func(context.Context) error) e
 	return nil
 }
 
+// queued is a message that asks for the queue.
+type queued struct{ mail.Message }
+
+func (queued) ShouldQueue() bool { return true }
+
 func TestQueueWithoutTheQueueChannel(t *testing.T) {
 	var sent []mail.Message
 	failure := errors.New("down")
@@ -85,19 +90,19 @@ func TestQueueWithoutTheQueueChannel(t *testing.T) {
 		return nil
 	})
 	err := run(t, func(c *mail.Config) { c.Transport = transport }, func(ctx context.Context) {
-		if err := mail.Queue(ctx, mail.Message{}); !errors.Is(err, mail.ErrMissingFrom) {
-			t.Errorf("Queue of an invalid message = %v", err)
+		if err := mail.Send(ctx, queued{}); !errors.Is(err, mail.ErrMissingFrom) {
+			t.Errorf("Send of an invalid message = %v", err)
 		}
-		if err := mail.Queue(ctx, valid()); err != nil || len(sent) != 1 {
-			t.Fatalf("Queue = %v, sent %d, want 1 at once", err, len(sent))
+		if err := mail.Send(ctx, queued{valid()}); err != nil || len(sent) != 1 {
+			t.Fatalf("Send = %v, sent %d, want 1 at once", err, len(sent))
 		}
 		if id, err := uuid.Parse(sent[0].ID); err != nil || id[6]>>4 != 7 {
 			t.Errorf("ID = %q, want a UUIDv7", sent[0].ID)
 		}
 
 		tx := &transaction{}
-		if err := mail.To(mail.Addr("b@example.com")).Delay(time.Hour).Queue(commit.With(ctx, tx), valid()); err != nil || len(sent) != 1 {
-			t.Fatalf("Queue in a transaction = %v, sent %d before the commit", err, len(sent)-1)
+		if err := mail.To(mail.Addr("b@example.com")).Delay(time.Hour).Send(commit.With(ctx, tx), queued{valid()}); err != nil || len(sent) != 1 {
+			t.Fatalf("Send in a transaction = %v, sent %d before the commit", err, len(sent)-1)
 		}
 		for _, fn := range tx.deferred {
 			if err := fn(ctx); err != nil {
@@ -108,9 +113,13 @@ func TestQueueWithoutTheQueueChannel(t *testing.T) {
 			t.Errorf("after the commit sent %+v", sent)
 		}
 
+		if err := mail.SendNow(commit.With(ctx, &transaction{}), queued{valid()}); err != nil || len(sent) != 3 {
+			t.Errorf("SendNow in a transaction = %v, sent %d", err, len(sent))
+		}
+
 		down = true
-		if err := mail.Queue(ctx, valid()); !errors.Is(err, failure) {
-			t.Errorf("Queue with the provider down = %v", err)
+		if err := mail.Send(ctx, queued{valid()}); !errors.Is(err, failure) {
+			t.Errorf("Send with the provider down = %v", err)
 		}
 	})
 	if err != nil {
@@ -129,7 +138,7 @@ func TestQueueWithAnOldQueueModule(t *testing.T) {
 		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{oldQueue{}}},
 	})
 	if err == nil || !strings.Contains(err.Error(), "mail.deliver") || !strings.Contains(err.Error(), "update github.com/go-origo/origo/queue") {
-		t.Errorf("New = %v, want an error, since Queue would send inline", err)
+		t.Errorf("New = %v, want an error, since Send would send inline", err)
 	}
 }
 
@@ -137,7 +146,7 @@ func TestQueueIsRecordedAfterTheCommit(t *testing.T) {
 	sent := mailtest.New()
 	err := run(t, func(c *mail.Config) { c.Transport = sent }, func(ctx context.Context) {
 		tx := &transaction{}
-		if err := mail.Queue(commit.With(ctx, tx), valid()); err != nil {
+		if err := mail.Send(commit.With(ctx, tx), queued{valid()}); err != nil {
 			t.Error(err)
 		}
 		mailtest.AssertNothingSent(t, sent)
@@ -152,4 +161,17 @@ func TestQueueIsRecordedAfterTheCommit(t *testing.T) {
 	}
 	mailtest.AssertQueuedCount(t, sent, 1)
 	mailtest.AssertSentCount(t, sent, 0)
+
+	sent = mailtest.New()
+	to := mail.To(mail.Addr("b@example.com"))
+	err = run(t, func(c *mail.Config) { c.Transport = sent }, func(ctx context.Context) {
+		if err := errors.Join(to.Delay(time.Hour).Send(ctx, valid()), to.Delay(time.Hour).SendNow(ctx, queued{valid()}), to.Send(ctx, valid())); err != nil {
+			t.Error(err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailtest.AssertQueuedCount(t, sent, 1) // Delay queues a message without ShouldQueue
+	mailtest.AssertSentCount(t, sent, 2)
 }
