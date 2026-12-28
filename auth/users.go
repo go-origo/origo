@@ -23,7 +23,8 @@ type Authenticatable interface {
 
 // Users finds and updates users. The finders return nil, nil when nobody matches: Find
 // runs on every request of a logged-in user, so leaving a user out logs them out, and
-// leaving them out of FindForLogin keeps them from logging in.
+// leaving them out of FindForLogin keeps them from logging in. Leave a suspended user out of
+// FindByEmail too, or they still get password reset links and can change the password.
 type Users[U Authenticatable] interface {
 	Find(ctx context.Context, id string) (*U, error)
 	FindForLogin(ctx context.Context, login string) (*U, error)
