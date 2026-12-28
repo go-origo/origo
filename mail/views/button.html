@@ -1,0 +1,13 @@
+{{if isText}}
+<p><a href="{{.URL}}">{{.Label}}</a></p>
+{{else}}
+{{$align := or .Align "left"}}
+<table class="action" align="{{$align}}" cellpadding="0" cellspacing="0" role="presentation" style="{{if eq $align "center"}}margin: 8px auto 24px;{{else if eq $align "right"}}margin: 8px 0 24px auto;{{else}}margin: 8px 0 24px;{{end}}">
+<tr>
+<td class="button-cell" align="center" bgcolor="{{if .Secondary}}#ffffff{{else}}#09090b{{end}}" style="border-radius: 6px; {{if .Secondary}}background-color: #ffffff; border: 1px solid #e4e4e7;{{else}}background-color: #09090b;{{end}}">
+<a href="{{.URL}}" class="button {{if .Secondary}}button-secondary{{else}}button-primary{{end}}" target="_blank" rel="noopener" style="display: inline-block; padding: 12px 20px; border-radius: 6px; color: {{if .Secondary}}#09090b{{else}}#ffffff{{end}}; font-size: 14px; font-weight: 600; line-height: 1; text-decoration: none;">{{.Label}}</a>
+</td>
+</tr>
+</table>
+<div style="clear: both; line-height: 0; font-size: 0;">&nbsp;</div>
+{{end}}
