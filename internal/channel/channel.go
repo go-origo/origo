@@ -25,9 +25,10 @@ func (e JobError) Error() string { return e.Err.Error() }
 func (e JobError) Unwrap() error { return e.Err }
 
 // NewApp is set by core. It configures self, a pointer to the user's App, with the
-// channels, app values and event dispatcher. It reports false for a non-struct app.
+// channels, app values and event dispatcher, then calls setup, unless nil, with a
+// *core.App after the extensions' Setup. It reports false for a non-struct app.
 // This keeps the constructor internal. Package boot supplies the typed wrappers.
-var NewApp func(self any, channels []any, values map[any]any, events any) bool
+var NewApp func(self any, channels []any, values map[any]any, events any, setup func(app any) error) bool
 
 // ResponseHeader records a single response header mutation from core.SetResponseHeader or AddResponseHeader.
 type ResponseHeader struct {

@@ -67,6 +67,21 @@ func TestBuiltinErrorIgnoresCustomErrStatus(t *testing.T) {
 	wantStatus(t, rec, http.StatusBadRequest)
 }
 
+func TestAnswerError(t *testing.T) {
+	step := core.AnswerError(channel.Key{}, core.CategoryUnauthenticated, "code_required", "A code is required.", `{"code":true}`)
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
+			core.SetResponseHeader(ctx, "X-Step", "2")
+			return "", step
+		})
+	})
+	rec := do(handler(t, app), "POST", "/login", "")
+	wantStatus(t, rec, http.StatusOK)
+	if rec.Body.String() != `{"code":true}` || rec.Header().Get("Content-Type") != "application/json" || rec.Header().Get("X-Step") != "2" {
+		t.Errorf("%v %s", rec.Header(), rec.Body)
+	}
+}
+
 func TestUnroutedProblems(t *testing.T) {
 	m := &mockMount{"/mcp", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "mounted says no", http.StatusMethodNotAllowed)

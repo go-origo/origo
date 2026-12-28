@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/queue"
@@ -782,5 +783,76 @@ func testBatchCountIsRetried(t *testing.T, on target) {
 	eventually(t, "the callbacks", func() bool { return l.count("catch") == 1 && l.count("finally") == 1 })
 	if l.count("job failed") != 2 {
 		t.Errorf("ran %q", l.all())
+	}
+}
+
+// refusal is an error that says whether a retry can help.
+type refusal bool
+
+func (refusal) Error() string     { return "refused" }
+func (r refusal) Permanent() bool { return bool(r) }
+
+// slowDown is an error that says when a retry can help.
+type slowDown time.Duration
+
+func (slowDown) Error() string               { return "slow down" }
+func (s slowDown) RetryAfter() time.Duration { return time.Duration(s) }
+
+func TestRetryAfterErrors(t *testing.T) {
+	down := errors.New("down")
+	for name, tt := range map[string]struct {
+		err  error
+		want queue.Outcome
+		wait time.Duration
+	}{
+		"wait":              {fmt.Errorf("wrapped: %w", slowDown(time.Hour)), queue.Snoozed, time.Hour},
+		"no wait":           {slowDown(0), queue.Failed, 0},
+		"negative":          {slowDown(-time.Hour), queue.Failed, 0},
+		"the shortest wait": {errors.Join(slowDown(time.Hour), slowDown(time.Minute)), queue.Snoozed, time.Minute},
+		"one is permanent":  {errors.Join(refusal(true), slowDown(time.Hour)), queue.Snoozed, time.Hour},
+		"one may work now":  {errors.Join(slowDown(time.Hour), down), queue.Failed, 0},
+		"all permanent":     {errors.Join(refusal(true), refusal(true)), queue.Failed, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
+				a.Queue("limited", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+					return core.NoOutput{}, tt.err
+				})
+			}))
+			if _, err := origo.New(o); err != nil {
+				t.Fatal(err)
+			}
+			if r := queuetest.Attempt(t, jobs, queue.Job[core.NoInput]("limited"), core.NoInput{}); r.Outcome != tt.want || r.Wait != tt.wait || !errors.Is(r.Err, tt.err) {
+				t.Errorf("Attempt = %+v, want %s after %s", r, tt.want, tt.wait)
+			}
+		})
+	}
+}
+
+func TestPermanentErrors(t *testing.T) {
+	down := errors.New("down")
+	for name, tt := range map[string]struct {
+		err  error
+		want queue.Outcome
+	}{
+		"permanent":         {fmt.Errorf("wrapped: %w", refusal(true)), queue.Failed},
+		"not permanent":     {refusal(false), queue.Retrying},
+		"plain":             {down, queue.Retrying},
+		"all permanent":     {errors.Join(refusal(true), refusal(true)), queue.Failed},
+		"one may be solved": {errors.Join(refusal(true), down), queue.Retrying},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
+				a.Queue("refused").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+					return core.NoOutput{}, tt.err
+				})
+			}))
+			if _, err := origo.New(o); err != nil {
+				t.Fatal(err)
+			}
+			if r := queuetest.Attempt(t, jobs, queue.Job[core.NoInput]("refused"), core.NoInput{}); r.Outcome != tt.want || !errors.Is(r.Err, tt.err) {
+				t.Errorf("Attempt = %+v, want %s", r, tt.want)
+			}
+		})
 	}
 }

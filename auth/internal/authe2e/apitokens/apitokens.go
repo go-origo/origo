@@ -25,12 +25,12 @@ func Hash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// User finds the user of the token, or nil.
+// User finds the user of the token.
 func User(ctx context.Context, in Token) (*models.User, error) {
 	token := strings.TrimPrefix(in.Header, "Bearer ")
 	if token == "" {
-		return nil, nil
+		return nil, auth.ErrUserNotFound
 	}
 	user, err := model.Query[models.User]().Where(db.Eq("api_token", Hash(token))).First(ctx)
-	return auth.Found(&user, err)
+	return &user, err
 }

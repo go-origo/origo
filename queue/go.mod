@@ -3,10 +3,11 @@ module github.com/go-origo/origo/queue
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228014732-21e528ded75c
+	github.com/go-origo/origo v0.4.1-0.20261228114342-a2444c89e6f9
 	github.com/go-origo/origo/database/migrate v0.4.0
 	github.com/go-origo/origo/database/postgres v0.4.0
 	github.com/go-origo/origo/database/sqlite v0.4.0
+	github.com/go-origo/origo/mail v0.4.1-0.20261228114342-a2444c89e6f9
 	github.com/riverqueue/river v0.51.3
 	github.com/riverqueue/river/riverdriver v0.51.3
 	github.com/riverqueue/river/riverdriver/riverdatabasesql v0.51.3
@@ -34,9 +35,10 @@ require (
 	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 	modernc.org/libc v1.80.2 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
 	modernc.org/memory v1.12.1 // indirect
