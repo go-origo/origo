@@ -51,7 +51,7 @@ func (st *state) middleware(next http.Handler) http.Handler {
 	withSession := st.cfg.CrossOrigin.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s, err := st.load(r)
 		if err != nil {
-			slog.ErrorContext(r.Context(), "session: load", "error", err)
+			core.ReportFailure(channel.Key{}, r.Context(), "session: load", err)
 			writeProblem(w, r, http.StatusInternalServerError, internalProblem)
 			return
 		}
@@ -405,7 +405,7 @@ func (w *writer) save() bool {
 	}
 	h := w.Header()
 	if err != nil {
-		slog.ErrorContext(ctx, "session: save", "error", err)
+		core.ReportFailure(channel.Key{}, ctx, "session: save", err)
 		w.failed = true
 		for _, k := range []string{"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "Etag", "Last-Modified", "Location", "Set-Cookie"} {
 			h.Del(k)

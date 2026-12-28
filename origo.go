@@ -35,6 +35,11 @@
 // Configure (through Section) adjust them, and commands reach them from ctx.
 // Commands read the app's own settings with AppOf.
 //
+// An error of a command that clients only see as the internal one is reported once, on
+// every channel: it is logged, then passed to Config.Errors.Report and to the modules that
+// take errors, such as origo/sentry. Report does the same for an error the app handles, and
+// Errors lists what else is reported.
+//
 // Every app also answers route:list, route:show, manifest:dump, about and env:check,
 // even without a CLI channel, to describe its commands and configuration without
 // serving them; see Builtin.
@@ -112,6 +117,8 @@ type Config struct {
 	// schedule:list computes next runs from. Nil uses time.Now. Tests set it with
 	// origotest.FreezeTime; it must be safe for concurrent use.
 	Clock func() time.Time
+	// Errors configures which unexpected errors are reported, and where to.
+	Errors Errors
 
 	// sections holds each registered Module's configuration, by type, for Section.
 	sections map[reflect.Type]any

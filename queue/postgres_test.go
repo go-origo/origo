@@ -8,7 +8,9 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,6 +33,21 @@ type harness struct {
 	run *core.Command[core.NoInput, core.NoOutput]
 	f   func(context.Context) error
 	out bytes.Buffer
+
+	mu       sync.Mutex
+	reported []jobReport
+}
+
+// jobReport is an error the app reported, with the attempt it belongs to.
+type jobReport struct {
+	err error
+	at  queue.Attempt
+}
+
+func (h *harness) reports() []jobReport {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.reported)
 }
 
 func start(t *testing.T, tables bool, routes func(*core.App)) *harness {
@@ -53,6 +70,12 @@ func start(t *testing.T, tables bool, routes func(*core.App)) *harness {
 	o.Config.CLI = &cli.Config{Out: &h.out}
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		origo.Section[db.Config](cfg).Drivers = []db.Driver{postgres.Driver}
+		cfg.Errors.Report = func(ctx context.Context, err error) {
+			at, _ := queue.AttemptOf(ctx)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.reported = append(h.reported, jobReport{err, at})
+		}
 	}
 	o, _ = dbtest.Isolate(t, o)
 	app, err := origo.New(o)

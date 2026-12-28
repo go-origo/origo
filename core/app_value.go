@@ -10,13 +10,13 @@ import (
 type appCtxKey struct{}
 
 // requestContext starts a new HTTP request without inheriting the caller's
-// invocation, response headers, or clock. Keep cancellation and user values.
+// invocation or response headers. Keep cancellation and user values.
 type requestContext struct{ context.Context }
 
 func (c requestContext) Value(key any) any {
 	switch key.(type) {
 	case runCtxKey, currentKey, givenKey, responseHeaderSinkKey, responseHeaderKey,
-		channel.ClockKey, channel.BrowserSessionKey, channel.CallContextKey,
+		channel.BrowserSessionKey, channel.CallContextKey,
 		channel.ConnectionSessionKey, channel.MCPMatchKey, channel.RemoteAddrKey:
 		return nil
 	}
@@ -43,23 +43,28 @@ func (b *Built) AppContext(_ channel.Key, ctx context.Context) context.Context {
 // state of its modules there, so a module such as origo/hash reads it from ctx
 // instead of a global. Elsewhere it reports false.
 func AppValue(ctx context.Context, key any) (any, bool) {
-	if ctx == nil {
+	s := appOf(ctx)
+	if s == nil {
 		return nil, false
+	}
+	v, ok := s.values[key]
+	return v, ok
+}
+
+// appOf returns the app that ctx belongs to, as AppValue says, or nil.
+func appOf(ctx context.Context) *shared {
+	if ctx == nil {
+		return nil
 	}
 	rc, _ := ctx.Value(runCtxKey{}).(*runCtx)
 	if rc == nil {
 		s, _ := ctx.Value(appCtxKey{}).(*shared)
-		if s == nil {
-			return nil, false
-		}
-		v, ok := s.values[key]
-		return v, ok
+		return s
 	}
 	if rc.running == nil || rc.running.Command == nil {
-		return nil, false
+		return nil
 	}
-	v, ok := rc.running.Command.s.values[key]
-	return v, ok
+	return rc.running.Command.s
 }
 
 // AppValue returns the value the app stored under key, as AppValue does for an

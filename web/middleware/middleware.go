@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
 )
 
@@ -185,9 +186,10 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
-// Recoverer returns middleware that recovers from panics in downstream handlers,
-// invokes any non-nil onPanic callbacks, and writes a 500 Internal Server Error
-// application/problem+json response if headers have not yet been sent.
+// Recoverer returns middleware that recovers from panics in downstream handlers, reports
+// them as origo.Config.Errors says, invokes any non-nil onPanic callbacks, and writes a 500
+// Internal Server Error application/problem+json response if headers have not yet been sent.
+// Outside an origo app the panic is only logged.
 // Panics with http.ErrAbortHandler are re-panicked unchanged per net/http convention.
 func Recoverer(onPanic ...func(r *http.Request, recovered any)) func(http.Handler) http.Handler {
 	var hooks []func(*http.Request, any)
@@ -199,7 +201,7 @@ func Recoverer(onPanic ...func(r *http.Request, recovered any)) func(http.Handle
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			sw := &statusWriter{ResponseWriter: w}
-			defer func() {
+			defer func() { //nolint:contextcheck // the report uses that of r
 				rec := recover()
 				if rec == nil {
 					return
@@ -207,6 +209,7 @@ func Recoverer(onPanic ...func(r *http.Request, recovered any)) func(http.Handle
 				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(http.ErrAbortHandler)
 				}
+				core.ReportFailure(channel.Key{}, r.Context(), "HTTP handler panicked", core.Recovered(channel.Key{}, rec), "method", r.Method, "path", r.URL.Path)
 				for _, fn := range hooks {
 					fn(r, rec)
 				}
