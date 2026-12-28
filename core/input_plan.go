@@ -272,7 +272,7 @@ func hasSpecialJSONOption(opts string) bool {
 	}
 	for opt := range strings.SplitSeq(opts, ",") {
 		switch opt {
-		case "nocase", "case:ignore", "inline", "embed", "unknown", "string":
+		case "nocase", "case:ignore", "inline", "embed", "unknown":
 			return true
 		}
 	}
