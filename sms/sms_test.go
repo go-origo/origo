@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/commit"
 	"github.com/go-origo/origo/internal/job"
 	"github.com/go-origo/origo/sms"
@@ -429,15 +430,30 @@ func TestTheFakeRecordsQueuedMessagesAfterTheCommit(t *testing.T) {
 	}
 }
 
+// oldQueue is the queue channel of an origo/queue that does not know internal/job.
+type oldQueue struct{}
+
+func (oldQueue) Name() string                          { return "queue" }
+func (oldQueue) Attach(channel.Key, *core.Built) error { return nil }
+
+func TestQueueWithAnOldQueueModule(t *testing.T) {
+	_, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{oldQueue{}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "sms.deliver") {
+		t.Errorf("New = %v, want an error, since Queue would send inline", err)
+	}
+}
+
 // The queue is stood in for by internal/job, which origo/queue sets: its job runs as a
 // command on HTTP, with the JSON that the jobs table would hold.
 func TestQueueDispatchesTheJob(t *testing.T) {
 	bind, dispatch := job.Bind, job.Dispatch
 	defer func() { job.Bind, job.Dispatch = bind, dispatch }()
 	var options job.Options
-	job.Bind = func(app *core.App, name string, o job.Options) *core.App {
+	job.Bind = func(app *core.App, name string, o job.Options) (*core.App, error) {
 		options = o
-		return app.HTTP("POST /" + name)
+		return app.HTTP("POST /" + name), nil
 	}
 	var queued any
 	job.Dispatch = func(_ context.Context, name string, in any, delay time.Duration) error {

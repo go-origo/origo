@@ -12,11 +12,11 @@ import (
 const deliverJob = "sms.deliver"
 
 func setup(app *core.App, st *state) error {
-	chain := job.Bind(app, deliverJob, job.Options{
+	chain, err := job.Bind(app, deliverJob, job.Options{
 		Queue: st.queue, Attempts: 3, Backoff: []time.Duration{10 * time.Second, time.Minute},
 	})
-	if chain == nil {
-		return nil
+	if chain == nil || err != nil {
+		return err
 	}
 	chain.Doc(core.Doc{Summary: "Send a queued text message"}).Command(st.deliver)
 	st.queued = true
