@@ -8,9 +8,9 @@
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making the modules that also require one of those (cache/redis,
 #      cache/database, mail/ses, drive/s3, session/database, session/redis,
-#      queue and auth) and examples require the new versions, merged once its
+#      queue, auth and webhook) and examples require the new versions, merged once its
 #      checks and their Release runs pass;
-#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit;
+#   5. tag <module>/vX.Y.Z for each of the nine on that merge commit;
 #   6. PR making auth/passkeys, which also requires auth, require the new versions, merged
 #      as in step 4, and its tag.
 #
@@ -40,7 +40,7 @@ cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
 nested=(grpc hash cache mail sms drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
-drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth)
+drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth webhook)
 # These also require a module of drivers.
 last=(auth/passkeys)
 
@@ -54,6 +54,7 @@ siblings() {
 	session/database | session/redis) echo session ;;
 	queue) echo mail database/postgres database/migrate ;;
 	auth) echo hash cache session ;;
+	webhook) echo hash ;;
 	auth/passkeys) echo hash cache session auth ;;
 	examples) echo grpc database/postgres database/migrate ;;
 	esac

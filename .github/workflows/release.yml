@@ -11,7 +11,7 @@ name: Release
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit.
 #   4. cache/redis, cache/database, mail/ses, drive/s3, session/database,
-#      session/redis, queue, auth and examples also require some of those modules
+#      session/redis, queue, auth, webhook and examples also require some of those modules
 #      (siblings in release.sh lists which): go get the root and them at
 #      vX.Y.Z in each, and merge.
 #   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
@@ -39,6 +39,7 @@ on:
       - "session/redis/v*"
       - "queue/v*"
       - "auth/v*"
+      - "webhook/v*"
       - "auth/passkeys/v*"
       - "broker/redis/v*"
       - "broker/postgres/v*"
@@ -115,7 +116,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | session/* | queue/* | auth/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | session/* | queue/* | auth/* | webhook/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
