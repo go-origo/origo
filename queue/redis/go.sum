@@ -17,8 +17,8 @@ github.com/go-origo/origo/database/postgres v0.4.0 h1:YC0Qx16ATKcJ686kOSbD9gF+CV
 github.com/go-origo/origo/database/postgres v0.4.0/go.mod h1:UryucG7PpzuKi+mRyuFM5IdTh8Wul71WqAIch1ts9+A=
 github.com/go-origo/origo/database/sqlite v0.4.0 h1:6OfTM/zNfNzQSjuAs08W3PnCUHMJ88oW74EUoDl7FhM=
 github.com/go-origo/origo/database/sqlite v0.4.0/go.mod h1:DNRs1K5r7bR6uxmVmBfRcXF1PaH6sTms25vlGYN5Ksc=
-github.com/go-origo/origo/queue v0.4.1-0.20261228022317-b94d944d9fa4 h1:xYnrsKvRPD4HvTYBnDtpWgrKb27R5HqCKNSj0KDIfsk=
-github.com/go-origo/origo/queue v0.4.1-0.20261228022317-b94d944d9fa4/go.mod h1:cLF65RTs2pBP/1EP3cnmgw2Kw2ACfeXkdZTPjh+E/oM=
+github.com/go-origo/origo/queue v0.4.1-0.20261228025153-d1f147212bfd h1:25215GcVju12XlVP17sEpRtSMhOIycPEi4aZUGmzlx8=
+github.com/go-origo/origo/queue v0.4.1-0.20261228025153-d1f147212bfd/go.mod h1:cLF65RTs2pBP/1EP3cnmgw2Kw2ACfeXkdZTPjh+E/oM=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
 github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
 github.com/jackc/pgerrcode v0.0.0-20240316143900-6e2875d9b438 h1:Dj0L5fhJ9F82ZJyVOmBx6msDp/kfd1t9GRfny/mfJA0=

@@ -164,6 +164,29 @@ func TestUserAppRecordsJobs(t *testing.T) {
 	}
 }
 
+// TestShortOutage: a job runs once although the server is away when it ends.
+func TestShortOutage(t *testing.T) {
+	m := miniredis.RunT(t)
+	var runs atomic.Int64
+	o := bootstrap(map[string]string{"QUEUE_DRIVER": "redis", "QUEUE_URL": "redis://" + m.Addr(), "QUEUE_POLL_INTERVAL": "100ms"}, nil)
+	o.Routes = func(a *app) {
+		a.HTTP("POST /register").Command(register)
+		a.Queue("emails.welcome", queue.Attempts(1)).Command(func(context.Context, welcomeInput) (core.NoOutput, core.NoErrors) {
+			runs.Add(1)
+			m.SetError("LOADING Redis is loading the dataset in memory")
+			time.AfterFunc(500*time.Millisecond, func() { m.SetError("") })
+			return core.NoOutput{}, nil
+		})
+	}
+	c := origotest.New(t, o)
+	c.HTTP("POST /register", origotest.JSON(welcomeInput{UserID: 7})).OK()
+	c.CLI("queue:work", "--stop-when-empty").OK()
+	c.CLI("queue:stats").OK().JSON("queues.0.failed", 0).JSON("queues.0.running", 0)
+	if runs.Load() != 1 {
+		t.Errorf("the job ran %d times", runs.Load())
+	}
+}
+
 func TestInvalidURL(t *testing.T) {
 	for _, url := range []string{"http://ada:s3cret@host", "redis://ada:s3cret@host:port", "redis://:s3cret@host/%zz", "s3cret"} {
 		_, err := origo.New(bootstrap(map[string]string{"QUEUE_DRIVER": "redis", "QUEUE_URL": url}, nil))

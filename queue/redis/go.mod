@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/go-origo/origo v0.4.1-0.20261228014732-21e528ded75c
-	github.com/go-origo/origo/queue v0.4.1-0.20261228022317-b94d944d9fa4
+	github.com/go-origo/origo/queue v0.4.1-0.20261228025153-d1f147212bfd
 	github.com/redis/go-redis/v9 v9.24.1
 )
 
