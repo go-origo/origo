@@ -2,13 +2,13 @@ package plan
 
 import "context"
 
-// Written is told, when set, of each record that a single-record write of
-// package model created, changed, deleted or restored, once the write
-// succeeded. It gets the context of the caller: inside a transaction of the
-// caller the write may still roll back. columns are the columns an update
-// wrote, nil for any other write. Bulk writes do not call it. Package search,
-// a module of its own, sets it.
-var Written func(ctx context.Context, d *Desc, key any, columns []string)
+// Written is told, when set, of the record that a write of package model
+// created, changed, deleted or restored, or of all those of a CreateMany, once
+// the write succeeded. It gets the context of the caller: inside a transaction
+// of the caller the write may still roll back. columns are the columns an
+// update wrote, nil for any other write. Bulk writes do not call it. Package
+// search, a module of its own, sets it.
+var Written func(ctx context.Context, d *Desc, keys []any, columns []string)
 
 // Comparison is a condition of one column: Args has no value for a null test,
 // two for a range and any number for a list.

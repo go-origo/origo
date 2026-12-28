@@ -20,13 +20,13 @@ type Clip struct {
 	DeletedAt model.DeletedAt
 }
 
-// Every single-record write tells plan.Written, after it succeeded; bulk and
+// Every write of records tells plan.Written once, after it succeeded; bulk and
 // failed ones do not.
 func TestWrittenHook(t *testing.T) {
 	var got []string
-	plan.Written = func(ctx context.Context, d *plan.Desc, key any, columns []string) {
+	plan.Written = func(ctx context.Context, d *plan.Desc, keys []any, columns []string) {
 		slices.Sort(columns)
-		got = append(got, fmt.Sprint(d.Table, " ", key, " ", columns))
+		got = append(got, fmt.Sprint(d.Table, " ", keys, " ", columns))
 		if err := db.AfterCommit(ctx, func(context.Context) error { got = append(got, "committed"); return nil }); err != nil {
 			t.Error(err)
 		}
@@ -43,20 +43,20 @@ func TestWrittenHook(t *testing.T) {
 		run  func(ctx context.Context) error
 		want []string
 	}{
-		{"Create", func(ctx context.Context) error { return model.Create(ctx, &Clip{}) }, []string{"clips 7 []", "committed"}},
-		{"CreateMany", func(ctx context.Context) error { return model.CreateMany(ctx, []Clip{{}, {}}) }, []string{"clips 7 []", "committed", "clips 7 []", "committed"}},
-		{"Update", func(ctx context.Context) error { return model.Update(ctx, &clip, db.Values{"title": "b"}) }, []string{"clips 7 [title]", "committed"}},
-		{"Save", func(ctx context.Context) error { return model.Save(ctx, &clip) }, []string{"clips 7 [title votes]", "committed"}},
-		{"Increment", func(ctx context.Context) error { return model.Increment(ctx, &clip, "votes", 1) }, []string{"clips 7 [votes]", "committed"}},
+		{"Create", func(ctx context.Context) error { return model.Create(ctx, &Clip{}) }, []string{"clips [7] []", "committed"}},
+		{"CreateMany", func(ctx context.Context) error { return model.CreateMany(ctx, []Clip{{}, {}}) }, []string{"clips [7 7] []", "committed"}},
+		{"Update", func(ctx context.Context) error { return model.Update(ctx, &clip, db.Values{"title": "b"}) }, []string{"clips [7] [title]", "committed"}},
+		{"Save", func(ctx context.Context) error { return model.Save(ctx, &clip) }, []string{"clips [7] [title votes]", "committed"}},
+		{"Increment", func(ctx context.Context) error { return model.Increment(ctx, &clip, "votes", 1) }, []string{"clips [7] [votes]", "committed"}},
 		{"Upsert", func(ctx context.Context) error {
 			return model.Upsert(ctx, &clip, db.Conflict("title"), db.UpdateColumns("votes"))
-		}, []string{"clips 7 []", "committed"}},
-		{"Delete", func(ctx context.Context) error { return model.Delete(ctx, &clip) }, []string{"clips 7 []", "committed"}},
-		{"ForceDelete", func(ctx context.Context) error { return model.ForceDelete(ctx, &clip) }, []string{"clips 7 []", "committed"}},
-		{"Restore", func(ctx context.Context) error { return model.Restore(ctx, &clip) }, []string{"clips 7 []", "committed"}},
+		}, []string{"clips [7] []", "committed"}},
+		{"Delete", func(ctx context.Context) error { return model.Delete(ctx, &clip) }, []string{"clips [7] []", "committed"}},
+		{"ForceDelete", func(ctx context.Context) error { return model.ForceDelete(ctx, &clip) }, []string{"clips [7] []", "committed"}},
+		{"Restore", func(ctx context.Context) error { return model.Restore(ctx, &clip) }, []string{"clips [7] []", "committed"}},
 		{"transaction", func(ctx context.Context) error {
 			return db.Transaction(ctx, func(ctx context.Context) error { return model.Create(ctx, &Clip{}) })
-		}, []string{"clips 7 []", "committed"}},
+		}, []string{"clips [7] []", "committed"}},
 		{"rollback", func(ctx context.Context) error {
 			err := db.Transaction(ctx, func(ctx context.Context) error {
 				if err := model.Create(ctx, &Clip{}); err != nil {
@@ -68,7 +68,7 @@ func TestWrittenHook(t *testing.T) {
 				return err
 			}
 			return nil
-		}, []string{"clips 7 []"}},
+		}, []string{"clips [7] []"}},
 		{"bulk", func(ctx context.Context) error {
 			_, err := model.Query[Clip]().Where(db.Eq("id", 7)).Update(ctx, db.Values{"title": "c"})
 			return err

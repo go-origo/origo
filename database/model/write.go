@@ -281,14 +281,18 @@ func insertRow(d *plan.Desc, rv reflect.Value, t time.Time) (map[string]any, err
 	return values, nil
 }
 
-// written tells plan.Written of the write of *m, see there.
-func written[T any](ctx context.Context, d *plan.Desc, m *T, columns []string) {
+// written tells plan.Written of the write of records, see there.
+func written[T any](ctx context.Context, d *plan.Desc, columns []string, records ...*T) {
 	if plan.Written == nil {
 		return
 	}
-	if k, err := key(d, reflect.ValueOf(m).Elem()); err == nil {
-		plan.Written(ctx, d, k, columns)
+	keys := make([]any, 0, len(records))
+	for _, m := range records {
+		if k, err := key(d, reflect.ValueOf(m).Elem()); err == nil {
+			keys = append(keys, k)
+		}
 	}
+	plan.Written(ctx, d, keys, columns)
 }
 
 func nilRecord(d *plan.Desc, clause string) error { return invalid(d, clause, "", "nil record") }
@@ -314,7 +318,7 @@ func Create[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
-	written(ctx, d, m, nil)
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -394,9 +398,11 @@ func CreateMany[T any](ctx context.Context, records []T) error {
 		return err
 	}
 	copy(records, tmp)
+	created := make([]*T, len(records))
 	for i := range records {
-		written(ctx, d, &records[i], nil)
+		created[i] = &records[i]
 	}
+	written(ctx, d, nil, created...)
 	return nil
 }
 
@@ -542,7 +548,7 @@ func update[T any](ctx context.Context, d *plan.Desc, m *T, set map[string]any) 
 	// Only after the commit (or the savepoint's release): a failed COMMIT
 	// leaves *m unchanged.
 	*m = tmp
-	written(ctx, d, m, columns)
+	written(ctx, d, columns, m)
 	return nil
 }
 
@@ -734,7 +740,7 @@ func Increment[T any](ctx context.Context, m *T, column string, amount int64) er
 		return err
 	}
 	*m = tmp
-	written(ctx, d, m, append(slices.Collect(maps.Keys(extra)), column))
+	written(ctx, d, append(slices.Collect(maps.Keys(extra)), column), m)
 	return nil
 }
 
@@ -793,7 +799,7 @@ func Upsert[T any](ctx context.Context, m *T, opts ...db.UpsertOption) error {
 		return err
 	}
 	*m = tmp
-	written(ctx, d, m, nil)
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -858,7 +864,7 @@ func FirstOrCreate[T any](ctx context.Context, match, defaults db.Values) (T, bo
 	if err != nil {
 		return zero, false, err
 	}
-	written(ctx, d, tmp, nil)
+	written(ctx, d, nil, tmp)
 	return *tmp, true, nil
 }
 
@@ -925,7 +931,7 @@ func Delete[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
-	written(ctx, d, m, nil)
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -970,7 +976,7 @@ func forceDelete[T any](ctx context.Context, d *plan.Desc, m *T) error {
 		return err
 	}
 	*m = tmp
-	written(ctx, d, m, nil)
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -1001,6 +1007,6 @@ func Restore[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
-	written(ctx, d, m, nil)
+	written(ctx, d, nil, m)
 	return nil
 }
