@@ -108,8 +108,7 @@ func Register[U auth.Authenticatable](ctx context.Context, user *U, name string,
 		return Passkey{}, err
 	}
 	created, err := protocol.ParseCredentialCreationResponseBytes(credential)
-	// Without an attestation, which RegisterOptions asks for, there is no certificate to check.
-	if err != nil || created.Response.AttestationObject.Format != string(protocol.AttestationFormatNone) {
+	if err != nil || !attestable(created.Response.AttestationObject) {
 		return Passkey{}, invalid(badFormat)
 	}
 	stored, err := take(ctx, registrationKey, registrationExpired)
@@ -260,6 +259,17 @@ func (c Config) check(ctx context.Context, assertion *protocol.ParsedCredentialA
 	}
 	stored.SignCount = data.Counter
 	return nil
+}
+
+// attestable reports whether the attestation is one that a browser sends for options that ask
+// for none: empty, or the signature of the passkey's own key, which Verify checks. There is no
+// certificate in either, and nothing here to trust one with.
+func attestable(o protocol.AttestationObject) bool {
+	if o.Format == string(protocol.AttestationFormatPacked) {
+		_, certified := o.AttStatement["x5c"]
+		return !certified
+	}
+	return o.Format == string(protocol.AttestationFormatNone)
 }
 
 // allowEmbedding accepts an allowed origin also inside a page of another one, as

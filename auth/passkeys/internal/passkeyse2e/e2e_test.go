@@ -305,6 +305,25 @@ func TestVerifyRefuses(t *testing.T) {
 	})
 }
 
+// TestSelfAttestation uses a device whose answer the browser leaves as it is, although the
+// options ask for no attestation.
+func TestSelfAttestation(t *testing.T) {
+	e := start(t, setup{})
+	const route, optionsRoute = "POST /user/passkeys", "GET /user/passkeys/options"
+	d := &device.Device{Origin: origin, SelfAttested: true}
+	e.register(&e.ana, d)
+	_, r := e.login(d)
+	r.OK()
+
+	b, bob := sessiontest.NewBrowser(e.Client), e.acting(&e.bob)
+	created := e.must(d.Create(get(t, b, optionsRoute, bob).Options))
+	o := get(t, b, optionsRoute, bob)
+	// The signature covers the challenge.
+	refused(t, b.HTTP(route, bob, body("Key", rechallenge(t, created, o))), "Unable to register passkey. Please try again.")
+	d.Certified = true
+	refused(t, b.HTTP(route, bob, body("Key", e.must(d.Create(get(t, b, optionsRoute, bob).Options)))), badFormat)
+}
+
 func TestChallenge(t *testing.T) {
 	e := start(t, setup{})
 	d := &device.Device{Origin: origin}

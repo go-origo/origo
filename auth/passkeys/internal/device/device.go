@@ -25,6 +25,8 @@ type Device struct {
 	SignCount    uint32 // each signature adds 1, unless it is 0
 	Unverified   bool   // it does not check who uses it
 	NoUserHandle bool
+	SelfAttested bool // it signs a new passkey with its own key
+	Certified    bool // it adds a certificate to that signature
 
 	mu   sync.Mutex
 	keys []key
@@ -35,6 +37,9 @@ type key struct {
 	rpID           string
 	private        *ecdsa.PrivateKey
 }
+
+// Unnamed is the TopOrigin of a browser that does not tell which page is around the other.
+const Unnamed = "unnamed"
 
 // The errors of a browser.
 var (
@@ -85,11 +90,22 @@ func (d *Device) Create(options []byte) ([]byte, error) {
 	data = append(data, make([]byte, 16)...)                      // the AAGUID of a device that does not tell its model
 	data = binary.BigEndian.AppendUint16(data, uint16(len(k.id))) //nolint:gosec // G115: 26 bytes
 	data = append(append(data, k.id...), public...)
-	object, err := webauthncbor.Marshal(map[string]any{"fmt": "none", "attStmt": map[string]any{}, "authData": data})
+	client, err := d.clientData("webauthn.create", o.Challenge)
 	if err != nil {
 		return nil, err
 	}
-	client, err := d.clientData("webauthn.create", o.Challenge)
+	format, statement := "none", map[string]any{}
+	if d.SelfAttested || d.Certified {
+		signature, err := sign(k, data, client)
+		if err != nil {
+			return nil, err
+		}
+		format, statement = "packed", map[string]any{"alg": -7, "sig": signature}
+		if d.Certified {
+			statement["x5c"] = [][]byte{{0}}
+		}
+	}
+	object, err := webauthncbor.Marshal(map[string]any{"fmt": format, "attStmt": statement, "authData": data})
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +142,7 @@ func (d *Device) Get(options []byte) ([]byte, error) {
 		return nil, err
 	}
 	data := d.authenticatorData(*k, 0)
-	clientHash := sha256.Sum256(client)
-	digest := sha256.Sum256(append(bytes.Clone(data), clientHash[:]...))
-	signature, err := ecdsa.SignASN1(rand.Reader, k.private, digest[:])
+	signature, err := sign(*k, data, client)
 	if err != nil {
 		return nil, err
 	}
@@ -137,6 +151,12 @@ func (d *Device) Get(options []byte) ([]byte, error) {
 		response["userHandle"] = encoded(k.userHandle)
 	}
 	return credential(*k, response)
+}
+
+func sign(k key, data, client []byte) ([]byte, error) {
+	clientHash := sha256.Sum256(client)
+	digest := sha256.Sum256(append(bytes.Clone(data), clientHash[:]...))
+	return ecdsa.SignASN1(rand.Reader, k.private, digest[:])
 }
 
 // find returns the newest passkey for rpID that is in list, or nil.
@@ -164,7 +184,7 @@ func (d *Device) authenticatorData(k key, flags byte) []byte {
 
 func (d *Device) clientData(kind string, challenge encoded) (encoded, error) {
 	data := map[string]any{"type": kind, "challenge": challenge, "origin": d.Origin, "crossOrigin": d.TopOrigin != ""}
-	if d.TopOrigin != "" {
+	if d.TopOrigin != "" && d.TopOrigin != Unnamed {
 		data["topOrigin"] = d.TopOrigin
 	}
 	return json.Marshal(data)
