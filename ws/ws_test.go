@@ -370,3 +370,19 @@ func TestDisableMethods(t *testing.T) {
 		t.Fatalf("echo = %v", got)
 	}
 }
+
+func TestRedirectOutput(t *testing.T) {
+	app := boot.New(core.App{}, New(Config{}))
+	app.WS("open").Command(func(context.Context, core.NoInput) (core.Redirect, core.NoErrors) {
+		return core.Redirect{URL: "https://app.example.com/invoices/42"}, nil
+	})
+	h, err := Handler(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	if got := dial(t, srv, nil).call(t, `{"id":1,"method":"open"}`); got["output"] != "https://app.example.com/invoices/42" {
+		t.Fatalf("reply = %v, want the URL as the output", got)
+	}
+}

@@ -138,6 +138,7 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}
 	}
+	f = checkRedirect(f)
 	cmd.callFn = func(ctx context.Context, in I) (O, error) {
 		// The local assignment preserves the interface identity on Go 1.27.4.
 		out, failed := f(ctx, in)
