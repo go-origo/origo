@@ -98,7 +98,7 @@ func ConfirmPassword(ctx context.Context, password string) error {
 //		}
 //	}
 //
-// It panics where User does.
+// It panics where User does, and when it is given two durations.
 func PasswordConfirmed(ctx context.Context, within ...time.Duration) error {
 	if currentOf(ctx).passwordConfirmed(ctx, confirmedWithin("PasswordConfirmed", within)) {
 		return nil
