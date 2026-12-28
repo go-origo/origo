@@ -238,6 +238,9 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.locked = ErrCommitted
+	if s.ignored {
+		return nil, nil
+	}
 	if s.err != nil {
 		return nil, s.err
 	}

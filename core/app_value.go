@@ -73,6 +73,12 @@ func (e *Ext[S]) AppValue(key any) (any, bool) {
 	return v, ok
 }
 
+// HasChannel reports whether origo.Config has the named channel, for a first-party module
+// whose Setup binds a command only then.
+func (e *Ext[S]) HasChannel(_ channel.Key, name string) bool {
+	return e != nil && e.n != nil && e.n.channelNames[name] != nil
+}
+
 // AppContext returns a ctx for the functions of the app's modules, for an extension that
 // checks one in Setup.
 func (e *Ext[S]) AppContext(_ channel.Key, ctx context.Context) context.Context {

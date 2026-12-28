@@ -67,7 +67,8 @@ var defaultLimit = cache.Limit{Max: 5, Per: time.Minute}
 // password. A login gives the session a new ID. It also stores the password hash again
 // when the hash configuration changed, which ends the user's other sessions and remember
 // cookies as a new password does. Attempt returns an error where there is no session,
-// such as on MCP, or on WebSocket, where it is read-only.
+// such as on MCP, or on WebSocket, where it is read-only, and one of core.CategoryInvalid,
+// 400 on HTTP, for a request with an Authorization header in an app with Config.Tokens.
 //
 // A command returns these errors without declaring them, but only declared ones are in the
 // OpenAPI document: declare cache.TooManyAttempts for the 429, and add the 422, whose code
@@ -120,7 +121,7 @@ func Validate[U Authenticatable](ctx context.Context, login, password string) (*
 // Login logs user in with the session without checking a password or asking for a two-factor
 // code, such as after a registration: see LoginWithTwoFactor. remember is as in Attempt;
 // without it, a remember cookie of the browser is removed, so that the user it is for does
-// not come back when this session ends.
+// not come back when this session ends. It returns an error where Attempt does.
 func Login[U Authenticatable](ctx context.Context, user *U, remember bool) error {
 	c, err := sessionOf(ctx, "Login")
 	if err != nil {
@@ -171,10 +172,17 @@ func LogoutOtherDevices(ctx context.Context, password string) error {
 // password is the same as before, and the WebSocket connections of all the user's
 // sessions close. It returns Unauthenticated for a guest, and when another request changed
 // the password meanwhile, which ended this session.
+//
+// A caller with a personal access token may change the password too, on every channel, and
+// ends all the user's sessions; tokens go on working. Without a session or a token it returns
+// an error, as Attempt does.
 func UpdatePassword(ctx context.Context, password string) error {
-	g, err := sessionOf(ctx, "UpdatePassword")
-	if err != nil {
-		return err
+	g := find(ctx)
+	if g == nil || g.access() == nil {
+		var err error
+		if g, err = sessionOf(ctx, "UpdatePassword"); err != nil {
+			return err
+		}
 	}
 	return g.updatePassword(ctx, password)
 }
@@ -218,11 +226,13 @@ type current interface {
 	verifyPassword(ctx context.Context, field, password string) (bool, error)
 	confirmPassword(ctx context.Context, password string) error
 	passwordConfirmed(ctx context.Context, within time.Duration) bool
+	access() *PersonalAccessToken
+	tokenRefused() bool
 	twoFactor
 }
 
 // guard is the authentication of one call. WithUser and the request guards make one
-// with only a user.
+// with only a user, and an Authorization header one of tokenGuard.
 type guard[U Authenticatable] struct {
 	st        *state
 	users     Users[U]
@@ -230,10 +240,37 @@ type guard[U Authenticatable] struct {
 	noSession error // why the session can't log anybody in or out, or nil
 	acting    bool  // WithUser logged the user in
 
-	mu         sync.Mutex
-	user       *U
-	remembered bool
-	token      string // the remember token this request's cookie holds
+	mu          sync.Mutex
+	user        *U
+	remembered  bool
+	token       string // the remember token this request's cookie holds
+	accessToken *PersonalAccessToken
+	refused     bool // the request has a token that is not valid
+}
+
+// errAuthorization is why an HTTP request has no session although the client could use one.
+var errAuthorization = fmt.Errorf("the request has an Authorization header: %w", session.ErrNoSession)
+
+// tokenGuard returns the guard of a request with an Authorization header, which
+// authenticate reads.
+func tokenGuard[U Authenticatable](ctx context.Context, users Users[U]) *guard[U] {
+	g := &guard[U]{users: users, noSession: session.ErrNoSession}
+	if core.Current(ctx).Channel == "http" {
+		g.noSession = errAuthorization
+	}
+	return g
+}
+
+func (g *guard[U]) access() *PersonalAccessToken {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.accessToken
+}
+
+func (g *guard[U]) tokenRefused() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refused
 }
 
 func (g *guard[U]) currentUser() *U {
@@ -278,10 +315,13 @@ func (g *guard[U]) viaRemember() bool {
 }
 
 func (g *guard[U]) requireSession(operation string) error {
-	if g.noSession != nil {
-		return needsSession(operation, g.noSession)
+	switch {
+	case g.noSession == nil:
+		return nil
+	case errors.Is(g.noSession, errAuthorization): // the client's mistake, not the app's
+		return core.ChannelError(channel.Key{}, core.CategoryInvalid, "session_required", "This action uses the session: send the request without an Authorization header.")
 	}
-	return nil
+	return needsSession(operation, g.noSession)
 }
 
 // load finds the user of the session, or else of the remember cookie. On WebSocket the
@@ -679,11 +719,27 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	if err != nil {
 		return err
 	}
+	byToken := g.access() != nil
 	if fresh == nil {
+		if byToken {
+			g.mu.Lock()
+			g.user, g.accessToken = nil, nil
+			g.mu.Unlock()
+			return nil
+		}
 		return g.logout(ctx)
 	}
 	if !stores(ctx, *fresh, hashed, password) {
 		return Unauthenticated{}
+	}
+	if byToken {
+		// The new fingerprint ends the sessions at their next request.
+		if err := closeConnections(ctx, channel.UserConnections((*fresh).AuthIdentifier())); err != nil {
+			return err
+		}
+		g.set(fresh, false, "")
+		dispatch(ctx, OtherDevicesLoggedOut[U]{User: *fresh})
+		return nil
 	}
 	// The new fingerprint keeps this session logged in and ends the others, which a store
 	// that knows the user of a session also deletes.
