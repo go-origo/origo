@@ -4,6 +4,7 @@ package migrations
 import (
 	"context"
 
+	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/schema"
 )
@@ -15,6 +16,7 @@ var All = []migrate.Migration{
 			t.ID()
 			t.String("name")
 			t.String("email").Unique()
+			t.Timestamp("email_verified_at").Nullable()
 			t.String("password")
 			t.String("remember_token").Nullable()
 			t.String("api_token").Nullable().Unique()
@@ -30,4 +32,5 @@ var All = []migrate.Migration{
 			t.Timestamps()
 		})
 	}},
+	{Name: "2026_12_26_100000_create_password_reset_tokens_table", Run: auth.CreatePasswordResetTokensTable},
 }
