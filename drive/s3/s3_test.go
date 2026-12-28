@@ -570,8 +570,9 @@ func TestTemporaryURL(t *testing.T) {
 		t.Errorf("input = %+v", in)
 	}
 	for name, want := range map[string]string{
-		"report.csv": "report.csv", "a/b/c.txt": "c.txt", `C:\dir\c.txt`: "c.txt", "with space;x": "with space;x",
-		"": "", "/": "", "//": "", ".": "", "..": "", `a"b`: "", "a\r\nb": "", "a\x00b": "", "a\x7fb": "",
+		"report.csv": `"report.csv"`, "a/b/c.txt": `"c.txt"`, `C:\dir\c.txt`: `"c.txt"`, "with space;x": `"with space;x"`,
+		"/": `"f"`, "//": `"f"`, ".": `"f"`, "..": `"f"`, `a"b`: `"a_b"; filename*=UTF-8''a%22b`, "é.pdf": `"_.pdf"; filename*=UTF-8''%C3%A9.pdf`,
+		"": "", "a\r\nb": "", "a\x00b": "", "a\x7fb": "",
 	} {
 		_, err := s.TemporaryURL(t.Context(), "f", time.Hour, drive.URLOptions{DownloadFilename: name, ContentType: "text/csv"})
 		if name == "" {
@@ -584,7 +585,7 @@ func TestTemporaryURL(t *testing.T) {
 			continue
 		}
 		in := last[*awss3.GetObjectInput](f, "PresignGetObject")
-		if err != nil || aws.ToString(in.ResponseContentDisposition) != `attachment; filename="`+want+`"` || aws.ToString(in.ResponseContentType) != "text/csv" {
+		if err != nil || aws.ToString(in.ResponseContentDisposition) != `attachment; filename=`+want || aws.ToString(in.ResponseContentType) != "text/csv" {
 			t.Errorf("filename %q: %v, %q", name, err, aws.ToString(in.ResponseContentDisposition))
 		}
 	}

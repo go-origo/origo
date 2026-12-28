@@ -34,7 +34,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 	"time"
@@ -50,6 +49,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/drive"
+	"github.com/go-origo/origo/drive/internal/disposition"
 )
 
 const (
@@ -642,11 +642,10 @@ func (s *Store) TemporaryURL(ctx context.Context, p string, ttl time.Duration, o
 		kind, name = "inline", opts.InlineFilename
 	}
 	if name != "" {
-		safe := safeDownloadName(name)
-		if safe == "" {
+		if strings.ContainsFunc(name, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
 			return "", wrapErr(drive.ErrInvalidPath, "temporary_url", p, "invalid download filename", nil)
 		}
-		in.ResponseContentDisposition = aws.String(kind + `; filename="` + safe + `"`)
+		in.ResponseContentDisposition = aws.String(disposition.Format(kind, name, p))
 	}
 	req, err := s.presign.PresignGetObject(ctx, in, awss3.WithPresignExpires(ttl))
 	if err != nil {
@@ -728,17 +727,4 @@ func contentTypeOrDefault(ct *string) string {
 		return *ct
 	}
 	return "application/octet-stream"
-}
-
-func safeDownloadName(name string) string {
-	safe := path.Base(strings.ReplaceAll(name, `\`, "/"))
-	if safe == "" || safe == "." || safe == ".." || safe == "/" || strings.ContainsAny(safe, "\"\r\n") {
-		return ""
-	}
-	for i := range len(safe) {
-		if safe[i] < 0x20 || safe[i] == 0x7f {
-			return ""
-		}
-	}
-	return safe
 }
