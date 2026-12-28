@@ -68,11 +68,10 @@ import (
 	"context"
 
 	cachedb "github.com/go-origo/origo/cache/database"
-	"github.com/go-origo/origo/database/schema"
 )
 
 // createCacheTable creates the table of origo/cache/database.
-func createCacheTable(ctx context.Context) error { return schema.Create(ctx, "cache", cachedb.Table) }
+func createCacheTable(ctx context.Context) error { return cachedb.CreateTable(ctx) }
 
 -- database/migrations/migrations.go --
 // Package migrations lists the schema migrations of the app. origo

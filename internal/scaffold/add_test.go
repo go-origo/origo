@@ -107,7 +107,7 @@ func TestNewAddRejects(t *testing.T) {
 		{m, []string{"smtp"}, `unknown feature "smtp"`},
 		{Module{Root: t.TempDir()}, []string{"http"}, "laid out by origo new"},
 		{lite, []string{"queue"}, "queue needs PostgreSQL, and this app is on SQLite"},
-		{m, []string{"sqlite", "cache/database"}, "cache/database needs PostgreSQL"},
+		{m, []string{"sqlite", "queue"}, "queue needs PostgreSQL"},
 		{pg, []string{"sqlite"}, "already has a PostgreSQL database"},
 		{both, []string{"queue"}, "queue needs PostgreSQL, and DATABASE_URL is SQLite: set it"},
 		{m, []string{"broker/redis", "broker/postgres"}, "an app has one broker"},
@@ -738,8 +738,8 @@ func TestAddBuilds(t *testing.T) {
 	}{
 		"channels": {[]string{"cli"}, [][]string{{"http", "mcp", "ws", "cron"}}, "", false, false},
 		"modules":  {nil, [][]string{{"mail/resend", "drive", "session"}, {"cache"}}, `"MAIL_DRIVER": "resend", "MAIL_URL": "resend://re_test", "DRIVE_DRIVER": "local", "DRIVE_ROOT": t.TempDir()`, false, false},
-		"sqlite": {nil, [][]string{{"sqlite", "auth"}, {"mail/ses", "session/database", "session/redis", "cache/redis", "drive/s3", "broker/redis", "grpc"}},
-			`"SESSION_DRIVER": "database", "CACHE_DRIVER": "redis", "CACHE_URL": "redis://localhost:6379/0", "DATABASE_URL": "sqlite://:memory:"`, true, true},
+		"sqlite": {nil, [][]string{{"sqlite", "auth"}, {"mail/ses", "session/database", "session/redis", "cache/redis", "cache/database", "drive/s3", "broker/redis", "grpc"}},
+			`"SESSION_DRIVER": "database", "CACHE_DRIVER": "database", "DATABASE_URL": "sqlite://:memory:"`, true, true},
 		"postgres": {nil, [][]string{{"auth"}, {"queue", "cache/database", "session/database", "broker/postgres"}}, `"CACHE_DRIVER": "database", "CACHE_URL": "cache"`, true, dsn != ""},
 	} {
 		t.Run(name, func(t *testing.T) {
