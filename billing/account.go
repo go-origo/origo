@@ -62,8 +62,8 @@ func (a Account) CustomerID(ctx context.Context) (string, error) {
 }
 
 // SyncCustomerDetails gives the provider the email and the name that BillingCustomer returns
-// now, for the invoices and the receipts. Call it after the user changed one of them: nothing
-// else updates them there. It does nothing for a customer the app has not created at the
+// now, for the invoices and the receipts. Call it after the user changed one of them, since the
+// app does not do it by itself. It does nothing for a customer the app has not created at the
 // provider yet.
 func (a Account) SyncCustomerDetails(ctx context.Context) error {
 	st, c, err := a.find(ctx)

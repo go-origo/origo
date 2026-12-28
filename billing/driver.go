@@ -60,7 +60,8 @@ type Provider interface {
 type Customer struct {
 	// ID never changes and is never given to another customer, such as the primary key of
 	// the user. When models of two types pay, such as users and teams, the key alone would
-	// give team 1 the subscriptions and invoices of user 1: add a prefix, such as "team:1".
+	// give team 1 the subscriptions and invoices of user 1: add a prefix to the ID of the
+	// teams, such as "team:1". A customer whose ID changes loses the subscriptions in the app.
 	ID string
 	// Email and Name are copied when the customer is created at the provider.
 	// Account.SyncCustomerDetails copies them again.

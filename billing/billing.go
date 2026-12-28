@@ -276,8 +276,7 @@ func (st *state) priceName(id string) string {
 }
 
 // Billable is implemented by the model that pays: the user or, for a subscription that
-// several users share, their team. When models of two types pay, their Customer.ID needs a
-// prefix.
+// several users share, their team. When models of two types pay, see Customer.ID.
 type Billable interface{ BillingCustomer() Customer }
 
 // Billing is the extension an App embeds, once, with its user model U. Something in the app
