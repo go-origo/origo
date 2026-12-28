@@ -85,6 +85,7 @@ func TestFailures(t *testing.T) {
 		{"4", 500, "*json.SemanticError", "*json.SemanticError"},
 		{"5", 500, "23503", "database error 23503"},
 		{"6", 204, "", ""},
+		{"8", 500, "23505", "database error 23505"},
 	} {
 		before := len(spans.Spans())
 		c.HTTP("GET /orders/" + tt.id).Status(tt.status)

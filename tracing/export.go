@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -153,17 +156,28 @@ func (w *warner) log(msg string, err error) {
 	slog.Warn(msg, "error", reason(err))
 }
 
-// reason is the message of an export error without the URL and the answer of the
-// collector, which the exporter quotes and either of which can hold a key.
+// partialSuccess is the error of an export that the collector accepted in part. Its
+// message is the collector's own.
+var partialSuccess = regexp.MustCompile(`(?s)^traces export: OTLP partial success: .* \((\d+) spans rejected\)`)
+
+// reason is the message of an export error without the URL and without any text that
+// the collector sent, since either can hold a key.
 func reason(err error) string {
-	if e, ok := errors.AsType[*url.Error](err); ok {
-		return e.Err.Error()
+	msg := err.Error()
+	if m := partialSuccess.FindStringSubmatch(msg); m != nil {
+		return "the collector rejected " + m[1] + " of the spans"
 	}
-	msg, _, _ := strings.Cut(err.Error(), "body: ")
-	msg, _, _ = strings.Cut(msg, `"`)
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		msg = e.Err.Error()
+	}
+	msg, _, _ = strings.Cut(msg, "body: ")
 	if before, after, ok := strings.Cut(msg, "failed to send to "); ok {
 		_, status, _ := strings.Cut(after, ": ")
-		msg = before + status
+		status, _, _ = strings.Cut(status, " ") // the words after the code are the collector's
+		code, _ := strconv.Atoi(status)
+		return before + "HTTP " + status + " " + http.StatusText(code)
 	}
+	msg, _, _ = strings.Cut(msg, "proto:") // quotes an answer that it cannot decode
+	msg, _, _ = strings.Cut(msg, `"`)
 	return strings.TrimRight(msg, " (:")
 }

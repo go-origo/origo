@@ -1,6 +1,7 @@
 package tracing
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -57,6 +58,7 @@ type Config struct {
 	IgnoreIncomingTraces bool
 
 	envErrs []error
+	grpc    bool // the environment asks for OTLP over gRPC
 }
 
 // ignored are the other standard variables, without OTEL_. OpenTelemetry reads those
@@ -97,6 +99,7 @@ func readEnv(c *Config, env *origo.Env) {
 		c.Endpoint = strings.TrimRight(base, "/") + "/v1/traces"
 	}
 	c.Endpoint = env.String("EXPORTER_OTLP_TRACES_ENDPOINT", c.Endpoint)
+	c.grpc = strings.EqualFold(cmp.Or(env.String("EXPORTER_OTLP_TRACES_PROTOCOL", ""), env.String("EXPORTER_OTLP_PROTOCOL", "")), "grpc")
 	c.pairs(&c.Headers, env, "EXPORTER_OTLP_HEADERS")
 	c.pairs(&c.Headers, env, "EXPORTER_OTLP_TRACES_HEADERS")
 	c.ServiceName = env.String("SERVICE_NAME", c.ServiceName)
@@ -170,10 +173,14 @@ func deploy(c Config) []string {
 	if c.Exporter == Console {
 		return []string{"OTEL_TRACES_EXPORTER=console prints every trace to stderr: send them to a collector with otlp"}
 	}
+	var warnings []string
 	if u, err := url.Parse(c.Endpoint); err == nil && u.Scheme == "http" && len(c.Headers) > 0 && !loopback(u.Hostname()) {
-		return []string{"OTEL_EXPORTER_OTLP_ENDPOINT is http, so the OTEL_EXPORTER_OTLP_HEADERS are sent without TLS"}
+		warnings = append(warnings, "OTEL_EXPORTER_OTLP_ENDPOINT is http, so the OTEL_EXPORTER_OTLP_HEADERS are sent without TLS")
 	}
-	return nil
+	if c.grpc {
+		warnings = append(warnings, "OTEL_EXPORTER_OTLP_PROTOCOL=grpc has no effect, traces are sent over HTTP: set http/protobuf and the HTTP port of the collector, usually 4318")
+	}
+	return warnings
 }
 
 func loopback(host string) bool {

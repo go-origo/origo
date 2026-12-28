@@ -37,7 +37,7 @@ func TestAssertSpan(t *testing.T) {
 		Routes: func(a *app) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				_, span := tracing.Start(ctx, "charge card", "order", 42, slog.Bool("paid", true),
-					attribute.StringSlice("tags", []string{"a"}), "ratio", 0.5, "lonely")
+					attribute.StringSlice("tags", []string{"a"}), "ratio", 0.5, "attempt", uint64(2), "lonely")
 				span.End()
 				return core.NoOutput{}, nil
 			})
@@ -55,7 +55,7 @@ func TestAssertSpan(t *testing.T) {
 	}
 
 	tracingtest.AssertSpan(t, spans, "charge card")
-	tracingtest.AssertSpan(t, spans, "charge card", "paid", true, "order", int64(42), "tags", []string{"a"}, "ratio", 0.5, "!BADKEY", "lonely")
+	tracingtest.AssertSpan(t, spans, "charge card", "paid", true, "order", int64(42), "tags", []string{"a"}, "ratio", 0.5, "attempt", 2, "!BADKEY", "lonely")
 	for _, tt := range []struct {
 		name  string
 		attrs []any

@@ -1,10 +1,8 @@
 package tracing
 
 import (
-	"cmp"
 	"context"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,92 +15,99 @@ import (
 	"github.com/go-origo/origo/internal/term"
 )
 
-// console is a span processor that prints each trace as a tree once all its spans
-// ended.
+// console is a span processor that prints a tree of spans when the first of them, such
+// as the one of a request, ends. A span still open then is shown as not ended, and
+// printed on its own if it ends later.
 type console struct {
-	w      io.Writer
-	mu     sync.Mutex
-	traces map[trace.TraceID]*tree
+	w     io.Writer
+	mu    sync.Mutex
+	nodes map[trace.SpanID]*node // the spans not printed yet
 }
 
-type tree struct {
-	open  int
-	ended []sdktrace.ReadOnlySpan
+type node struct {
+	span     sdktrace.ReadOnlySpan
+	ended    bool
+	root     *node
+	children []*node // in the order they started
 }
 
 func newConsole(w io.Writer) *console {
-	return &console{w: w, traces: map[trace.TraceID]*tree{}}
+	return &console{w: w, nodes: map[trace.SpanID]*node{}}
 }
 
 func (c *console) OnStart(_ context.Context, s sdktrace.ReadWriteSpan) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	id := s.SpanContext().TraceID()
-	if c.traces[id] == nil {
-		c.traces[id] = &tree{}
+	n := &node{span: s}
+	n.root = n
+	if parent := c.nodes[s.Parent().SpanID()]; parent != nil {
+		n.root = parent.root
+		parent.children = append(parent.children, n)
 	}
-	c.traces[id].open++
+	c.nodes[s.SpanContext().SpanID()] = n
 }
 
 func (c *console) OnEnd(s sdktrace.ReadOnlySpan) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	id := s.SpanContext().TraceID()
-	t := c.traces[id]
-	t.ended = append(t.ended, s)
-	t.open--
-	if t.open == 0 {
-		delete(c.traces, id)
-		_, _ = io.WriteString(c.w, render(t.ended))
+	n := c.nodes[s.SpanContext().SpanID()]
+	if n == nil { // its tree is printed
+		n = &node{}
+		n.root = n
+	}
+	n.span, n.ended = s, true
+	if n.root == n {
+		c.print(n)
 	}
 }
 
-func (*console) Shutdown(context.Context) error   { return nil }
+// Shutdown prints the trees whose first span never ended.
+func (c *console) Shutdown(context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, n := range c.nodes {
+		if n.root == n {
+			c.print(n)
+		}
+	}
+	return nil
+}
+
 func (*console) ForceFlush(context.Context) error { return nil }
 
-// render draws the spans of a trace, children indented below their parent.
-func render(spans []sdktrace.ReadOnlySpan) string {
-	known := map[trace.SpanID]bool{}
-	for _, s := range spans {
-		known[s.SpanContext().SpanID()] = true
-	}
-	children := map[trace.SpanID][]sdktrace.ReadOnlySpan{}
-	for _, s := range spans {
-		parent := s.Parent().SpanID()
-		if !known[parent] { // the trace of a caller
-			parent = trace.SpanID{}
-		}
-		children[parent] = append(children[parent], s)
-	}
+// print writes the tree of n and forgets it. The caller holds c.mu.
+func (c *console) print(n *node) {
 	type line struct{ name, took, failure string }
 	var lines []line
 	nameWidth, tookWidth := 0, 0
-	var walk func(parent trace.SpanID, indent string)
-	walk = func(parent trace.SpanID, indent string) {
-		slices.SortStableFunc(children[parent], func(a, b sdktrace.ReadOnlySpan) int {
-			return cmp.Or(a.StartTime().Compare(b.StartTime()), a.EndTime().Compare(b.EndTime()))
-		})
-		for _, s := range children[parent] {
-			l := line{name: indent + clean(s.Name()), took: duration(s.EndTime().Sub(s.StartTime()))}
-			for _, a := range s.Attributes() {
-				if a.Key == "http.response.status_code" {
-					l.name += " " + a.Value.String()
-				}
+	var walk func(n *node, indent string)
+	walk = func(n *node, indent string) {
+		s := n.span
+		delete(c.nodes, s.SpanContext().SpanID())
+		l := line{name: indent + clean(s.Name()), took: "not ended"}
+		if n.ended {
+			l.took = duration(s.EndTime().Sub(s.StartTime()))
+		}
+		for _, a := range s.Attributes() {
+			if a.Key == "http.response.status_code" {
+				l.name += " " + a.Value.String()
 			}
-			if st := s.Status(); st.Code == codes.Error {
-				l.failure = "  failed: " + clean(st.Description)
-			}
-			nameWidth, tookWidth = max(nameWidth, term.VisibleLen(l.name)), max(tookWidth, len(l.took))
-			lines = append(lines, l)
-			walk(s.SpanContext().SpanID(), indent+"  ")
+		}
+		if st := s.Status(); st.Code == codes.Error {
+			l.failure = "  failed: " + clean(st.Description)
+		}
+		nameWidth, tookWidth = max(nameWidth, term.VisibleLen(l.name)), max(tookWidth, len(l.took))
+		lines = append(lines, l)
+		for _, child := range n.children {
+			walk(child, indent+"  ")
 		}
 	}
-	walk(trace.SpanID{}, "")
+	walk(n, "")
 	var b strings.Builder
 	for _, l := range lines {
 		b.WriteString(term.PadRight(l.name, nameWidth) + "  " + strings.Repeat(" ", tookWidth-len(l.took)) + l.took + l.failure + "\n")
 	}
-	return b.String()
+	_, _ = io.WriteString(c.w, b.String())
 }
 
 // clean keeps untrusted text from controlling the terminal and on one line.

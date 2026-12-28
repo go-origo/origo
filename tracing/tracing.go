@@ -14,6 +14,8 @@
 //	    INSERT orders     2.0ms
 //	    charge card      12.0ms
 //
+// A span without its End is shown there as "not ended".
+//
 // In production, send them by OTLP over HTTP to an OpenTelemetry collector or any
 // service that accepts OTLP, such as Grafana, Sentry or Honeycomb:
 //
@@ -57,13 +59,16 @@
 // Spans never hold bound SQL values, input, headers or paths, and the literals and
 // comments of a statement are left out of its text. A failed span has the class of
 // its error: the SQLSTATE of a database error, or the Go type of any other. Only
-// an error made of plain errors.New and fmt.Errorf texts keeps its message, since
-// your code wrote it: keep secrets and personal data out of those, as out of the
-// attributes you give Start.
+// an error made of nothing but errors.New and fmt.Errorf texts keeps its message.
+// Keep secrets and personal data out of those texts, as out of the attributes you
+// give Start, and wrap an error with %w: %v copies its text, with a URL or a value
+// that it quotes, into yours. The few libraries that build their errors with
+// fmt.Errorf are exported in the same way, such as a failed Scan of database/sql.
 //
 // # Environment
 //
-// The names are OpenTelemetry's own:
+// The names are OpenTelemetry's own. With origo.Options.EnvPrefix, these take the
+// prefix, as every variable of the app does:
 //
 //   - OTEL_TRACES_EXPORTER: otlp (the default), console or none.
 //   - OTEL_EXPORTER_OTLP_ENDPOINT: the base URL, to which /v1/traces is added.
@@ -77,12 +82,17 @@
 //   - OTEL_SDK_DISABLED: true records nothing.
 //
 // The other standard variables, such as OTEL_EXPORTER_OTLP_TIMEOUT or
-// OTEL_BSP_MAX_QUEUE_SIZE, are read by OpenTelemetry itself, and only from the
-// process environment: the .env file may hold them, but they do nothing there.
+// OTEL_BSP_MAX_QUEUE_SIZE, are read by OpenTelemetry itself, without a prefix and only
+// from the process environment: the .env file may hold them, but they do nothing
+// there. OTLP over gRPC (OTEL_EXPORTER_OTLP_PROTOCOL=grpc) is not supported: use the
+// HTTP port of the collector, usually 4318.
 //
 // Traces are exported in the background, so a collector that is slow or down never
-// slows a request: its spans are dropped, with a warning in the log at most once a
-// minute. When the app stops, it waits up to 5 seconds for the last ones.
+// slows a request. A failed export drops its spans and logs a warning, at most one a
+// minute. A collector that is too slow for the traffic drops spans without a warning,
+// once OTEL_BSP_MAX_QUEUE_SIZE of them (2048 by default) wait: raise it, or keep fewer
+// traces with OTEL_TRACES_SAMPLER. When the app stops, it waits up to 5 seconds for
+// the last spans.
 //
 // Tests check spans with origo/tracing/tracingtest.
 package tracing

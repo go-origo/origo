@@ -198,11 +198,36 @@ func TestCollectorDown(t *testing.T) {
 		http.Error(w, "bad key body-secret", http.StatusUnauthorized)
 	}))
 	t.Cleanup(denying.Close)
+	partial := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		body, _ := proto.Marshal(&coltracepb.ExportTraceServiceResponse{PartialSuccess: &coltracepb.ExportTracePartialSuccess{
+			RejectedSpans: 3, ErrorMessage: "rejected for key body-secret"}})
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(partial.Close)
+	garbled := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "{body-secret}")
+	}))
+	t.Cleanup(garbled.Close)
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(conn, "answer-secret\r\n\r\n")
+		_ = conn.Close()
+	}))
+	t.Cleanup(foreign.Close)
 
 	for name, tt := range map[string]struct{ url, reason string }{
 		"refused": {refused.URL, "context deadline exceeded"},
 		"hanging": {hanging.URL, "context deadline exceeded"},
-		"denying": {denying.URL, "401 Unauthorized"},
+		"denying": {denying.URL, `error="traces export: HTTP 401 Unauthorized"`},
+		"partial": {partial.URL, `error="the collector rejected 3 of the spans"`},
+		"garbled": {garbled.URL, `error="traces export"`},
+		"foreign": {foreign.URL, `error="net/http: HTTP/1.x transport connection broken: malformed HTTP response"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			logged := captureLog(t)

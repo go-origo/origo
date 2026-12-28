@@ -42,6 +42,8 @@ func of(key string, v slog.Value) attribute.KeyValue {
 		return attribute.Bool(key, v.Bool())
 	case slog.KindInt64:
 		return attribute.Int64(key, v.Int64())
+	case slog.KindUint64:
+		return attribute.Int64(key, int64(v.Uint64())) //nolint:gosec // OpenTelemetry has no unsigned attribute
 	case slog.KindFloat64:
 		return attribute.Float64(key, v.Float64())
 	}

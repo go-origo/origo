@@ -186,14 +186,15 @@ func failed(err error) bool {
 }
 
 // errorClass returns the error.type and the description that a span exports for err.
-// The message of an error of a library can quote input, a URL or a value, so only a
-// chain of plain texts, which the app wrote, is exported.
+// The message of an error type of a library can quote input, a URL or a value, so only
+// a chain of plain texts is exported, as if the app wrote it: nothing tells the text of
+// a library, or one copied with %v, from the app's own.
 func errorClass(err error) (class, description string) {
 	if e, ok := errors.AsType[interface {
 		error
 		SQLState() string
 	}](err); ok {
-		return e.SQLState(), "database error " + e.SQLState()
+		return databaseError(e.SQLState())
 	}
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -201,21 +202,31 @@ func errorClass(err error) (class, description string) {
 	case errors.Is(err, context.Canceled):
 		return "canceled", "canceled"
 	}
-	if typ := foreign(err); typ != "" {
-		return typ, typ
+	e := foreign(err)
+	if e == nil {
+		return "_OTHER", err.Error()
 	}
-	return "_OTHER", err.Error()
+	typ := reflect.TypeOf(e).String()
+	if typ == "*plan.Error" { // db.Error, whose package would add a database to the app
+		if state := reflect.ValueOf(e).Elem().FieldByName("SQLState").String(); state != "" {
+			return databaseError(state)
+		}
+		typ = "*db.Error"
+	}
+	return typ, typ
 }
 
-// foreign returns the type of the first error of err's chain that is not a plain text
-// of package errors or fmt, or "".
-func foreign(err error) string {
-	switch typ := reflect.TypeOf(err).String(); typ {
+func databaseError(state string) (class, description string) {
+	return state, "database error " + state
+}
+
+// foreign returns the first error of err's chain that is not a plain text of package
+// errors or fmt, or nil.
+func foreign(err error) error {
+	switch reflect.TypeOf(err).String() {
 	case "*errors.errorString", "*fmt.wrapError", "*fmt.wrapErrors", "*errors.joinError":
-	case "*plan.Error":
-		return "*db.Error" // the name apps know
 	default:
-		return typ
+		return err
 	}
 	switch e := err.(type) {
 	case interface{ Unwrap() error }:
@@ -224,10 +235,10 @@ func foreign(err error) string {
 		}
 	case interface{ Unwrap() []error }:
 		for _, cause := range e.Unwrap() {
-			if typ := foreign(cause); typ != "" {
-				return typ
+			if e := foreign(cause); e != nil {
+				return e
 			}
 		}
 	}
-	return ""
+	return nil
 }

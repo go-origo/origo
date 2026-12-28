@@ -127,6 +127,23 @@ func TestDeploy(t *testing.T) {
 	}
 }
 
+func TestDeployGRPC(t *testing.T) {
+	for env, warns := range map[string]bool{
+		"OTEL_EXPORTER_OTLP_PROTOCOL=grpc":                                                   true,
+		"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=grpc":                                            true,
+		"OTEL_EXPORTER_OTLP_PROTOCOL=grpc\nOTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf": false,
+		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf":                                          false,
+	} {
+		c, err := configure(t, "OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4317\n"+env)
+		if err != nil {
+			t.Fatalf("%s: %v", env, err)
+		}
+		if got := strings.Contains(strings.Join(deploy(c), "\n"), "sent over HTTP"); got != warns {
+			t.Errorf("%s: warns %t", env, got)
+		}
+	}
+}
+
 // recording returns a state that records in memory.
 func recording(t *testing.T) (*state, *tracetest.SpanRecorder) {
 	rec := tracetest.NewSpanRecorder()
@@ -208,9 +225,45 @@ func TestConsole(t *testing.T) {
 	if got != want {
 		t.Errorf("printed:\n%s\nwant:\n%s", got, want)
 	}
-	if n := len(printer.traces); n != 0 {
-		t.Errorf("%d traces are kept in memory", n)
+	if n := len(printer.nodes); n != 0 {
+		t.Errorf("%d spans are kept in memory", n)
 	}
+}
+
+func TestConsoleForgottenEnd(t *testing.T) {
+	var out bytes.Buffer
+	printer := newConsole(&out)
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(printer))
+	tracer := provider.Tracer("test")
+	printed := func(want string) {
+		t.Helper()
+		got := regexp.MustCompile(`\d+\.\dms`).ReplaceAllString(out.String(), "0.0ms")
+		if got != want {
+			t.Errorf("printed:\n%s\nwant:\n%s", got, want)
+		}
+		out.Reset()
+	}
+
+	ctx, root := tracer.Start(t.Context(), "root")
+	open, late := tracer.Start(ctx, "late")
+	_, child := tracer.Start(open, "child")
+	child.End()
+	root.End()
+	printed("root           0.0ms\n  late     not ended\n    child      0.0ms\n")
+	if n := len(printer.nodes); n != 0 {
+		t.Errorf("%d spans are kept in memory", n)
+	}
+	late.End()
+	printed("late  0.0ms\n")
+
+	ctx, _ = tracer.Start(t.Context(), "root")
+	_, child = tracer.Start(ctx, "child")
+	child.End()
+	printed("")
+	if err := provider.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	printed("root     not ended\n  child      0.0ms\n")
 }
 
 func TestErrorKinds(t *testing.T) {

@@ -48,6 +48,12 @@ func newOptions(env map[string]string) origo.Options[app] {
 			c := origo.Section[db.Config](cfg)
 			c.URL = "fake://shop"
 			c.Drivers = []db.Driver{{Name: "fake", Schemes: []string{"fake"}, Dialect: db.Postgres,
+				SQLState: func(err error) string {
+					if errors.Is(err, errDuplicate) {
+						return "23505"
+					}
+					return ""
+				},
 				Connect: func(string) (driver.Connector, error) { return fakeDB{}, nil }}}
 		},
 		Routes: func(a *app) {
@@ -83,6 +89,9 @@ func track(ctx context.Context, in orderID) (core.NoOutput, core.Err2[noSuchOrde
 	case 5:
 		_, err := db.Exec(ctx, "DELETE FROM orders")
 		return core.NoOutput{}, err
+	case 8:
+		_, err := db.Exec(ctx, "UPDATE orders SET id = 1")
+		return core.NoOutput{}, err
 	}
 	return core.NoOutput{}, nil
 }
@@ -93,7 +102,7 @@ func charge(ctx context.Context, order int) error {
 	return nil
 }
 
-// fakeDB accepts every statement but a DELETE.
+// fakeDB accepts every statement but a DELETE and one that updates orders.
 type fakeDB struct{}
 
 func (d fakeDB) Connect(context.Context) (driver.Conn, error) { return d, nil }
@@ -105,8 +114,14 @@ func (fakeDB) ExecContext(_ context.Context, query string, _ []driver.NamedValue
 	if strings.HasPrefix(query, "DELETE") {
 		return nil, sqlError{}
 	}
+	if strings.HasPrefix(query, "UPDATE orders") {
+		return nil, errDuplicate
+	}
 	return driver.RowsAffected(1), nil
 }
+
+// errDuplicate is an error like SQLite's, whose code only the driver knows.
+var errDuplicate = errors.New("driver-secret")
 
 // sqlError is an error like pgx's.
 type sqlError struct{}
