@@ -150,7 +150,7 @@ var Recipes = []Recipe{
 		Edits:   []Registration{linked("session", "auth")},
 		Env: []EnvVar{{
 			Name: "SESSION_DRIVER", Example: "{{if .Auth}}database{{else}}memory{{end}}",
-			Comment: "{{if .Auth}}database keeps the sessions in a table{{else}}memory ends the sessions when the app restarts{{end}}.",
+			Comment: "{{if .Auth}}" + databaseSessions + "{{else}}" + memorySessions + "{{end}}.",
 		}},
 		Next: `call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.`,
 	},
