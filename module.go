@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -72,6 +73,11 @@ type Module[C, T any] struct {
 	// the database driver and host. It must never include a secret: no password,
 	// key or token. It may be nil.
 	Describe func(state T) string
+	// Logger returns the logger that Run passes to slog.SetDefault once every
+	// module started, as origo/log's. New never changes the default. A module
+	// with a Logger stops after the others, so that their last lines are not
+	// lost, and two of them fail New and Run. It may be nil.
+	Logger func(state T) *slog.Logger
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -141,6 +147,13 @@ func (r *Registered[C, T]) describe(state any) string {
 	return r.m.Describe(state.(T))
 }
 
+func (r *Registered[C, T]) logger(state any) *slog.Logger {
+	if r.m.Logger == nil {
+		return nil
+	}
+	return r.m.Logger(state.(T))
+}
+
 func (r *Registered[C, T]) deploy(cfg any) []string {
 	if r.m.Deploy == nil {
 		return nil
@@ -167,6 +180,7 @@ type module interface {
 	deploy(cfg any) []string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
+	logger(state any) *slog.Logger
 }
 
 var registry struct {
@@ -308,6 +322,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	}()
 	var errs []error
 	var middleware []func(http.Handler) http.Handler
+	var loggerOf string
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
 		if err != nil {
@@ -316,7 +331,16 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		}
 		values[m] = v
 		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
-		if stop := m.stopper(v); stop != nil {
+		stop := m.stopper(v)
+		if logger := m.logger(v); logger != nil {
+			if c.logger != nil {
+				errs = append(errs, fmt.Errorf("origo: %s: %s already sets the default logger", m.name(), loggerOf))
+			}
+			c.logger, loggerOf = logger, m.name()
+			if stop != nil {
+				c.stops = slices.Insert(c.stops, 0, stop) // the first one stops last
+			}
+		} else if stop != nil {
 			c.stops = append(c.stops, stop)
 		}
 		if cfg.HTTP != nil {
@@ -359,6 +383,8 @@ type closer struct {
 	app AppConfig
 	// clock is Config.Clock, nil for the wall clock.
 	clock func() time.Time
+	// logger is the Logger of a module, nil without one.
+	logger *slog.Logger
 	// modules describes the started modules, in start order, for about.
 	modules  []moduleAbout
 	once     sync.Once
