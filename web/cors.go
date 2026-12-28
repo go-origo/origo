@@ -56,7 +56,7 @@ type CORSConfig struct {
 	MaxAge time.Duration
 	// AllowCredentials lets their requests carry cookies. List the origins you trust
 	// too: without AllowedOrigins or AllowedOriginPatterns, any site can call the app as
-	// the visitor who is logged in.
+	// the visitor who is logged in. deploy:check warns about it.
 	AllowCredentials bool
 }
 

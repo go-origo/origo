@@ -235,8 +235,11 @@ func (s style) table(out string) string {
 // severity paints a check finding's severity: errors in the color of a required
 // flag, warnings in the color of a flag type.
 func (s style) severity(sev string) string {
-	if sev == "error" {
+	switch check.Severity(sev) {
+	case check.SeverityError:
 		return s.bold(s.required, sev)
+	case severityInfo:
+		return s.paint(s.muted, sev)
 	}
 	return s.bold(s.flagType, sev)
 }

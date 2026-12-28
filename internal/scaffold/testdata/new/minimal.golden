@@ -15,6 +15,11 @@ create routes/routes.go
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
 APP_ENV=local
+# The public addresses of this API and of its frontend, for links in mails and
+# redirects. Production needs APP_URL, with https. APP_FRONTEND_URL is APP_URL unless
+# the frontend has its own address. These are the local ones.
+# APP_URL=http://localhost:8080
+# APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 
 -- .gitignore --
@@ -120,7 +125,7 @@ const Version = "0.1.0"
 func Origo() origo.Config {
 	return origo.Config{
 		App:  origo.AppConfig{Name: "demo", Version: Version},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
+		HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
 		CLI:  &cli.Config{},
 		// MCP answers on stdio with "demo mcp", and on HTTP at /mcp.
 		MCP: &mcp.Config{Name: "demo", Path: "/mcp"},

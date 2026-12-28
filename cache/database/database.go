@@ -4,8 +4,8 @@
 //
 //	origo.Section[cache.Config](cfg).Drivers = []cache.Driver{database.Driver}
 //
-// with CACHE_DRIVER=database and CACHE_URL set to the name of the table, such as
-// cache or app.cache. A migration creates it:
+// with CACHE_DRIVER=database. CACHE_URL names the table, cache by default, or
+// app.cache. A migration creates it:
 //
 //	schema.Create(ctx, "cache", database.Table)
 //
@@ -13,6 +13,8 @@
 // rolling back a db.Transaction undoes neither a lock taken in it, nor the calls
 // a limit counted, nor a value stored. Each statement needs a free connection of
 // the pool besides the one the transaction holds.
+//
+// A key over 255 bytes, or one PostgreSQL can't keep as text, is stored as its SHA-256.
 //
 // Expiry follows the clock of the database server, which every instance shares.
 // Expired rows read as missing; Prune deletes them, from a cron job for example.
@@ -25,10 +27,13 @@ package database
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-origo/origo/cache"
 	db "github.com/go-origo/origo/database"
@@ -38,13 +43,20 @@ import (
 
 // Driver stores origo/cache in the table of the app's database that CACHE_URL
 // names.
-var Driver = cache.Driver{Name: "database", Open: func(table string) (cache.Store, error) {
-	s, err := open(table)
-	if err != nil {
-		return nil, err
-	}
-	return s, nil
-}}
+var Driver = cache.Driver{
+	Name: "database",
+	Validate: func(table string) error {
+		_, err := open(table)
+		return err
+	},
+	Open: func(table string) (cache.Store, error) {
+		s, err := open(table)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	},
+}
 
 // Table defines the driver's table, for schema.Create in a migration.
 func Table(t *schema.Blueprint) {
@@ -68,6 +80,9 @@ const live = ` AND expires_at > clock_timestamp()`
 const expires = `clock_timestamp() + $3::float8 * interval '1 microsecond'`
 
 func open(table string) (*store, error) {
+	if table == "" {
+		table = "cache"
+	}
 	t, err := quote(table)
 	if err != nil {
 		return nil, err
@@ -93,7 +108,7 @@ func quote(table string) (string, error) {
 	for _, part := range parts {
 		if !dbmeta.ValidIdent(part) {
 			// Never quote table: it comes from CACHE_URL.
-			return "", errors.New("database: CACHE_URL must name the cache table, such as cache or app.cache")
+			return "", errors.New("database: it must name the cache table, such as cache or app.cache")
 		}
 	}
 	return `"` + strings.Join(parts, `"."`) + `"`, nil
@@ -104,6 +119,20 @@ func quote(table string) (string, error) {
 // rounds it by less than a millisecond.
 func micros(ttl time.Duration) float64 { return float64((ttl-1)/time.Microsecond + 1) }
 
+// maxKey is the longest key stored as it is.
+const maxKey = 255
+
+// storedKey keeps out what PostgreSQL refuses, since clients often choose part of a key:
+// one too long for the index, a NUL byte and invalid UTF-8. The keys of the cache package
+// have value:, lock: or limit: in them, so none looks like a hash.
+func storedKey(key string) string {
+	if len(key) <= maxKey && utf8.ValidString(key) && !strings.Contains(key, "\x00") {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 type row struct{ Value []byte }
 
 // Get implements cache.Store.
@@ -112,7 +141,7 @@ func (s *store) Get(ctx context.Context, key string) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	var r row
-	err := db.SelectOne(db.Outside(ctx), &r, s.get, key)
+	err := db.SelectOne(db.Outside(ctx), &r, s.get, storedKey(key))
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, false, nil
 	}
@@ -124,16 +153,16 @@ func (s *store) Put(ctx context.Context, key string, value []byte, ttl time.Dura
 	if err := postgres(ctx); err != nil {
 		return err
 	}
-	_, err := db.Exec(db.Outside(ctx), s.put, key, value, micros(ttl))
+	_, err := db.Exec(db.Outside(ctx), s.put, storedKey(key), value, micros(ttl))
 	return err
 }
 
 // CompareAndSwap implements cache.Store.
 func (s *store) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	if old == nil {
-		return exec(ctx, s.add, key, value, micros(ttl))
+		return exec(ctx, s.add, storedKey(key), value, micros(ttl))
 	}
-	return exec(ctx, s.swap, key, value, micros(ttl), old)
+	return exec(ctx, s.swap, storedKey(key), value, micros(ttl), old)
 }
 
 // Increment implements cache.Store: it reads the counter and swaps it, and tries
@@ -158,7 +187,7 @@ func (s *store) Increment(ctx context.Context, key string, by int64, ttl time.Du
 				return 0, cache.ErrNotInteger
 			}
 			// An existing counter keeps its expiry.
-			done, err = exec(ctx, s.update, key, strconv.AppendInt(nil, sum, 10), raw)
+			done, err = exec(ctx, s.update, storedKey(key), strconv.AppendInt(nil, sum, 10), raw)
 		}
 		if err != nil || done {
 			return sum, err
@@ -174,13 +203,13 @@ func (s *store) Forget(ctx context.Context, key string) error {
 	if err := postgres(ctx); err != nil {
 		return err
 	}
-	_, err := db.Exec(db.Outside(ctx), s.forget, key)
+	_, err := db.Exec(db.Outside(ctx), s.forget, storedKey(key))
 	return err
 }
 
 // ForgetIf implements cache.Store.
 func (s *store) ForgetIf(ctx context.Context, key string, value []byte) (bool, error) {
-	return exec(ctx, s.forgetIf, key, value)
+	return exec(ctx, s.forgetIf, storedKey(key), value)
 }
 
 // postgres fails unless the database of ctx is PostgreSQL, whose SQL (clock_timestamp,

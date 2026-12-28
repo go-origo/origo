@@ -35,7 +35,7 @@
 - Struct tags define input validation, OpenAPI schemas and MCP tool arguments.
 - Typed errors map to HTTP and gRPC status codes and CLI exit codes.
 - Commands share middleware and can stream results as they arrive.
-- Optional modules add authentication, sessions, caching and background jobs.
+- Optional modules add authentication, sessions, caching, background jobs and OpenTelemetry tracing.
 - [Database models](database/README.md) support PostgreSQL and SQLite.
 - [The Origo CLI](https://go-origo.github.io/website/docs/how-to/origo-command) generates commands, checks your code and lists routes.
 
@@ -60,6 +60,7 @@ curl http://127.0.0.1:8080/api/register \
 ```
 
 Production changes only the environment, such as `DATABASE_URL=postgres://...`.
+`origo add docker` writes the Dockerfile to deploy the app.
 
 `origo new greeter --minimal` writes one example command instead, and
 `origo new api --with=sqlite,auth,mail` only what you list and what that needs. `origo add`

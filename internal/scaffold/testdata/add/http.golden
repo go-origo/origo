@@ -2,7 +2,7 @@ create .env
 update .env.example
     HTTP_ADDR=127.0.0.1:8080
 update config/origo.go
-    HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
+    HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
 run go mod tidy
 
 http: bind commands in routes.Register on api := a.HTTP("/api").Branch(), with api.HTTP("POST /path"): pages on other origins may call the paths under /api.
@@ -11,6 +11,11 @@ http: bind commands in routes.Register on api := a.HTTP("/api").Branch(), with a
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
 APP_ENV=local
+# The public addresses of this API and of its frontend, for links in mails and
+# redirects. Production needs APP_URL, with https. APP_FRONTEND_URL is APP_URL unless
+# the frontend has its own address. These are the local ones.
+# APP_URL=http://localhost:8080
+# APP_FRONTEND_URL=http://localhost:5173
 
 HTTP_ADDR=127.0.0.1:8080
 
@@ -18,6 +23,11 @@ HTTP_ADDR=127.0.0.1:8080
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
 APP_ENV=local
+# The public addresses of this API and of its frontend, for links in mails and
+# redirects. Production needs APP_URL, with https. APP_FRONTEND_URL is APP_URL unless
+# the frontend has its own address. These are the local ones.
+# APP_URL=http://localhost:8080
+# APP_FRONTEND_URL=http://localhost:5173
 
 HTTP_ADDR=127.0.0.1:8080
 
@@ -41,6 +51,6 @@ func Origo() origo.Config {
 	return origo.Config{
 		App:  origo.AppConfig{Name: "demo", Version: Version},
 		CLI:  &cli.Config{},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
+		HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
 	}
 }

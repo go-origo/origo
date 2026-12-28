@@ -247,6 +247,9 @@ func TestNewProjectGoMod(t *testing.T) {
 				t.Errorf("%v: %s lacks %q:\n%s", c.with, path, want, files[path])
 			}
 		}
+		if want := "\n# APP_URL=http://localhost:8080\n# APP_FRONTEND_URL=http://localhost:5173\n"; !strings.Contains(files[".env.example"], want) {
+			t.Errorf("%v: .env.example lacks %q:\n%s", c.with, want, files[".env.example"])
+		}
 		if strings.Contains(files["go.mod"], "database/postgres v0.4.0") != c.postgres {
 			t.Errorf("%v: go.mod:\n%s", c.with, files["go.mod"])
 		}

@@ -55,8 +55,21 @@ func (a *adder) appendLines(name string, lines ...string) error {
 	return a.tree.change(name, body, strings.TrimLeft(strings.Join(lines, "\n"), "\n"))
 }
 
-// example documents the variables of r in .env.example, and reports whether it added any.
+// example documents the variables of r in .env.example and adds its lines of .gitignore.
+// It reports whether it added any.
 func (a *adder) example(r Recipe) (bool, error) {
+	added := false
+	for _, pattern := range r.Ignore {
+		pattern, err := a.render(pattern)
+		if err != nil {
+			return false, err
+		}
+		ignored, err := a.ignore(pattern)
+		if err != nil {
+			return false, err
+		}
+		added = added || ignored
+	}
 	body, _, err := a.textFile(exampleFile)
 	if err != nil {
 		body = nil // appendLines reports it
@@ -87,7 +100,7 @@ func (a *adder) example(r Recipe) (bool, error) {
 		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
-		return false, nil
+		return added, nil
 	}
 	if len(body) > 0 {
 		lines = slices.Insert(lines, 0, "")
@@ -124,17 +137,17 @@ func (a *adder) scheme() string {
 	return ""
 }
 
-// ignore adds pattern to .gitignore unless it is there.
-func (a *adder) ignore(pattern string) error {
+// ignore adds pattern to .gitignore unless it is there, and reports whether it did.
+func (a *adder) ignore(pattern string) (bool, error) {
 	body, _, err := a.textFile(ignoreFile)
 	if err == nil {
 		for line := range strings.Lines(string(body)) {
 			if strings.Trim(strings.TrimSpace(line), "/") == strings.Trim(pattern, "/") {
-				return nil
+				return false, nil
 			}
 		}
 	}
-	return a.appendLines(ignoreFile, pattern)
+	return true, a.appendLines(ignoreFile, pattern)
 }
 
 // emptyValue matches what follows the = of an empty variable, quoted or not.
@@ -242,7 +255,8 @@ func (a *adder) dotenv(recipes []Recipe) error {
 			return err
 		}
 	}
-	return a.ignore(envFile)
+	_, err = a.ignore(envFile)
+	return err
 }
 
 // commands lists the go commands that fetch the modules of recipes go.mod lacks, and tidy

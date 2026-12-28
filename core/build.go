@@ -61,6 +61,10 @@ func (e *Ext[S]) Rule[T any](name string, check func(v T, arg string) error) {
 // OnBuild checks each command during Build. Returning an error stops Build.
 // Calling Build, Commands, or web.Spec on the same app from the hook deadlocks
 // on the in-progress Build. Use the supplied Info to inspect the command.
+//
+// The hook also sees the commands that modules bind, such as the job "mail.deliver" of
+// origo/mail, which the app cannot change: a check of who may call a command looks only at
+// those that Info.For finds on a channel of clients, such as "http".
 func (e *Ext[S]) OnBuild(f func(*Info) error) {
 	n := e.change()
 	if f == nil {
@@ -325,6 +329,10 @@ func (s *shared) build() error {
 	for _, cmd := range s.cmds {
 		for _, hook := range s.onBuild {
 			if err := hook(cmd); err != nil {
+				if job := cmd.Address("queue"); job != "" {
+					// At alone does not say which module bound a job.
+					err = fmt.Errorf("job %q: %w", job, err)
+				}
 				errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
 			}
 		}

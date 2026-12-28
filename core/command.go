@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -66,6 +67,11 @@ func (c *Command[I, O]) callConfirm(ctx context.Context, in I, confirm func(stri
 
 func (c *Command[I, O]) callDirect(ctx context.Context, in I, v *View) (out O, err error) {
 	ctx = withRunContextNoGiven(ctx, c.info, v)
+	if c.info.s.observers != nil {
+		var end func(error, ...slog.Attr)
+		ctx, end = c.info.observe(ctx, "")
+		defer endOp(end, &err)
+	}
 	defer recoverCall(&err)
 	plan := c.info.input
 	if !plan.isEmpty {
@@ -138,6 +144,7 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}
 	}
+	f = checkRedirect(f)
 	cmd.callFn = func(ctx context.Context, in I) (O, error) {
 		// The local assignment preserves the interface identity on Go 1.27.4.
 		out, failed := f(ctx, in)
