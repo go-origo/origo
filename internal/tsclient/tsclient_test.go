@@ -116,6 +116,28 @@ func TestGenerateErrors(t *testing.T) {
 	}
 }
 
+// A command reads Authorization only where the app takes tokens, which a setting may decide:
+// the client is the same.
+func TestGenerateWithoutAuthorization(t *testing.T) {
+	client := func(outside ...manifest.Outside) string {
+		src, err := tsclient.Generate(&manifest.Manifest{Revision: manifest.Revision, Commands: []*manifest.Command{{
+			At: "a.go:1", Func: "x/accounts.Me", Bindings: map[string]manifest.Binding{"http": {Method: "GET", Address: "/me"}},
+			Inputs: map[string]*manifest.Input{"http": {Schema: &manifest.Schema{Type: "object"}, Outside: outside}},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(src)
+	}
+	without := client()
+	if with := client(manifest.Outside{Kind: "header", Name: "authorization"}); with != without {
+		t.Errorf("with tokens the client is another one:\n%s", with)
+	}
+	if other := client(manifest.Outside{Kind: "header", Name: "X-Trace"}); !strings.Contains(other, `"X-Trace"?: string`) || !strings.Contains(other, "| InvalidInput") {
+		t.Errorf("another header is missing:\n%s", other)
+	}
+}
+
 // An app on an older origo has no error fields, files or null in its manifest, so its
 // client would have wrong types.
 func TestGenerateOldManifest(t *testing.T) {

@@ -8,6 +8,10 @@
 // literal needs one, and as it has no package its call is client.<operationId>.
 // Raw handlers and commands with web.Undocumented are left out, and so are those that
 // return a core.Redirect: a page links to them, since fetch would follow to the other site.
+//
+// The header Authorization is no input of a call: a token goes in the headers of
+// createClient. The types don't have an answer that takes the place of the output, which only
+// auth.ErrTwoFactorRequired gives; its documentation says how to declare it.
 package tsclient
 
 import (
@@ -267,7 +271,7 @@ func (op *operation) readFields(b manifest.Binding) error {
 		})
 	}
 	for _, o := range in.Outside {
-		if o.Kind != "header" || covered[strings.ToLower(o.Name)] {
+		if o.Kind != "header" || isToken(o) || covered[strings.ToLower(o.Name)] {
 			continue
 		}
 		if in.Schema.Properties[o.Name] != nil {
@@ -277,6 +281,13 @@ func (op *operation) readFields(b manifest.Binding) error {
 		op.fields = append(op.fields, field{name: o.Name, from: "header", target: o.Name, schema: &manifest.Schema{Type: "string"}})
 	}
 	return nil
+}
+
+// isToken reports whether o is the header Authorization, which web leaves out of the OpenAPI
+// parameters too. An app may read it only where a setting such as AUTH_TOKENS says so, and
+// the client must not depend on that.
+func isToken(o manifest.Outside) bool {
+	return o.Kind == "header" && strings.EqualFold(o.Name, "Authorization")
 }
 
 func (g *generator) def(name string, s *manifest.Schema) {
@@ -306,7 +317,8 @@ func (g *generator) types(op *operation) {
 		codes = append(codes, "body_too_large", "invalid_body", "unsupported_body")
 	}
 	g.printf("\nexport type %s =", op.fail)
-	if in := op.cmd.Inputs["http"]; in != nil && in.Schema != nil && len(in.Schema.Properties)+len(in.Outside) > 0 {
+	if in := op.cmd.Inputs["http"]; in != nil && in.Schema != nil &&
+		(len(in.Schema.Properties) > 0 || slices.ContainsFunc(in.Outside, func(o manifest.Outside) bool { return !isToken(o) })) {
 		g.buf.WriteString("\n  | InvalidInput")
 	}
 	for _, e := range op.cmd.Errors["http"] {
