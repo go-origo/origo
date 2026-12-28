@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"strings"
 	"sync"
@@ -66,6 +67,11 @@ func (c *Command[I, O]) callConfirm(ctx context.Context, in I, confirm func(stri
 
 func (c *Command[I, O]) callDirect(ctx context.Context, in I, v *View) (out O, err error) {
 	ctx = withRunContextNoGiven(ctx, c.info, v)
+	if c.info.s.observers != nil {
+		var end func(error, ...slog.Attr)
+		ctx, end = c.info.observe(ctx, "")
+		defer endOp(end, &err)
+	}
 	defer recoverCall(&err)
 	plan := c.info.input
 	if !plan.isEmpty {

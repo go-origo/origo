@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"runtime/debug"
 	"sync"
@@ -14,6 +15,11 @@ import (
 
 func runTyped[O any](ctx context.Context, c *Info, callPool *atomic.Pointer[sync.Pool], src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
 	ctx = withRunContext(ctx, c, src.channel, src.req, v)
+	if c.s.observers != nil {
+		var end func(error, ...slog.Attr)
+		ctx, end = c.observe(ctx, src.channel)
+		defer endOp(end, &err)
+	}
 	src.origin = c
 	if len(v.mws) == 0 && len(v.ext) == 0 && len(v.befores) == 0 {
 		defer recoverCall(&err)
@@ -126,15 +132,21 @@ func runPipelineTyped[O any](ctx context.Context, callPool *atomic.Pointer[sync.
 }
 
 func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
+	var ctx context.Context = rc
+	if c := rc.running.Command; c.s.observers != nil {
+		var end func(error, ...slog.Attr)
+		ctx, end = c.observe(ctx, src.channel)
+		defer endOp(end, &err)
+	}
 	if len(v.mws) == 0 && len(v.ext) == 0 && len(v.befores) == 0 {
 		defer recoverCall(&err)
-		out, err = execAny(rc, src, nil)
+		out, err = execAny(ctx, src, nil)
 		if err != nil {
 			return nil, err
 		}
 		return out, nil
 	}
-	return runPipelineTyped(rc, &anyCallPool, src, v, execAny)
+	return runPipelineTyped(ctx, &anyCallPool, src, v, execAny)
 }
 
 func recoverCall(err *error) {
