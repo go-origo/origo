@@ -5,9 +5,16 @@
 //
 // with CACHE_DRIVER=redis and CACHE_URL=redis://user:password@host:6379/1, or
 // rediss:// for TLS. The query takes the options of go-redis's ParseURL, such as
-// pool_size. In a failover, dial_timeout=1s&dialer_retries=1 finds a server that is down
-// sooner than the defaults. The first command that uses the cache connects. It needs Redis 5 or
-// later, or Valkey. For a cluster or Sentinel, pass your client to NewStore.
+// pool_size. The first command that uses the cache connects.
+//
+// A failover moves on once a call failed, which takes up to 25 seconds with the timeouts
+// of go-redis. Set shorter ones for a server that can't be reached and for one that stops
+// answering:
+//
+//	CACHE_URL=redis://cache:6379?dial_timeout=1s&dialer_retries=1&read_timeout=1s
+//
+// It needs Redis 5 or later, or Valkey. For a cluster or Sentinel, pass your client to
+// NewStore.
 //
 // It is a separate module, so that go-redis stays out of apps that do not use it.
 package redis

@@ -3,6 +3,7 @@ package redis_test
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -194,11 +195,36 @@ func TestServerDown(t *testing.T) {
 	}
 }
 
-// The documented setup: the app works on memory while Redis is down, but takes no lock.
+// hung returns the address of a server that accepts connections and never answers.
+func hung(t *testing.T) string {
+	t.Helper()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }() // once the listener closes
+		}
+	}()
+	return l.Addr().String()
+}
+
+// The documented setup: the app works on memory while Redis is down or hangs, but takes
+// no lock.
 func TestFailover(t *testing.T) {
-	const down = "redis://127.0.0.1:1/0?dial_timeout=1s&dialer_retries=1"
+	const timeouts = "/0?dial_timeout=1s&dialer_retries=1&read_timeout=1s"
 	limit := cache.Limit{Max: 1, Per: time.Minute}
-	for name, url := range map[string]string{"up": os.Getenv("ORIGO_TEST_REDIS_URL"), "down": down} {
+	for name, url := range map[string]string{
+		"up":   os.Getenv("ORIGO_TEST_REDIS_URL"),
+		"down": "redis://127.0.0.1:1" + timeouts,
+		"hung": "redis://" + hung(t) + timeouts,
+	} {
 		t.Run(name, func(t *testing.T) {
 			if url == "" {
 				t.Skip("ORIGO_TEST_REDIS_URL is not set")
@@ -214,13 +240,17 @@ func TestFailover(t *testing.T) {
 				},
 				Routes: func(a *core.App) {
 					cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+						start := time.Now()
 						if err := cache.Put(ctx, "k", 1, time.Minute); err != nil {
 							t.Errorf("Put = %v", err)
+						}
+						if took := time.Since(start); took > 4*time.Second { // go-redis reads for 5s
+							t.Errorf("Put took %s, want about the timeout of 1s", took)
 						}
 						if v, ok, err := cache.Get[int](ctx, "k"); v != 1 || !ok || err != nil {
 							t.Errorf("Get = %d, %v, %v", v, ok, err)
 						}
-						if _, ok, err := cache.Use("memory").Get[int](ctx, "k"); ok != (name == "down") || err != nil {
+						if _, ok, err := cache.Use("memory").Get[int](ctx, "k"); ok != (name != "up") || err != nil {
 							t.Errorf("the value is in memory: %v, %v", ok, err)
 						}
 						if err := cache.Hit(ctx, "login", "", limit); err != nil {
@@ -230,7 +260,7 @@ func TestFailover(t *testing.T) {
 							t.Errorf("second Hit = %v, want TooManyAttempts", err)
 						}
 						l, err := cache.Lock(ctx, "l", time.Minute)
-						if (err != nil) != (name == "down") || (l == nil) != (err != nil) {
+						if (err != nil) != (name != "up") || (l == nil) != (err != nil) {
 							t.Errorf("Lock = %v, %v", l, err)
 						}
 						if l != nil {

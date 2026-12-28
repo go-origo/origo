@@ -2,6 +2,7 @@ package database_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"os"
 	"strings"
@@ -167,8 +168,6 @@ func TestStore(t *testing.T) {
 	}
 }
 
-// A rollback of the command's transaction keeps the locks it took, the calls its
-// limits counted and the values it stored.
 // A named store on the driver needs no URL: its table is cache.
 func TestNamedStore(t *testing.T) {
 	_, d := isolatedApp(t, origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"CACHE_STORES": "reports", "CACHE_REPORTS_DRIVER": "database"})})
@@ -192,6 +191,41 @@ func TestNamedStore(t *testing.T) {
 	}
 }
 
+// A key that a client chose never makes a failover leave the database, which would start
+// every limit again.
+func TestFailoverKeepsTheDatabase(t *testing.T) {
+	_, d := isolatedApp(t, origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "database,memory"})})
+	if err := d.Run(func(ctx context.Context) error {
+		limit := cache.Limit{Max: 1, Per: time.Hour}
+		if err := cache.Hit(ctx, "login", "ann", limit); err != nil {
+			t.Fatal(err)
+		}
+		var search strings.Builder
+		for search.Len() < 12_000 {
+			search.WriteString(rand.Text())
+		}
+		for _, key := range []string{"\x00", "\xff", search.String()} {
+			if err := cache.Hit(ctx, "login", key, limit); err != nil {
+				t.Errorf("Hit(%.20q) = %v", key, err)
+			}
+			if _, err := cache.Remember(ctx, "search:"+key, time.Hour, func(context.Context) (int, error) { return 1, nil }); err != nil {
+				t.Errorf("Remember(%.20q) = %v", key, err)
+			}
+			if _, ok, err := cache.Use("memory").Get[int](ctx, "search:"+key); ok || err != nil {
+				t.Errorf("Get(%.20q) in the fallback store = %v, %v, want a miss", key, ok, err)
+			}
+		}
+		if err := cache.Hit(ctx, "login", "ann", limit); !errors.As(err, new(cache.TooManyAttempts)) {
+			t.Errorf("Hit = %v, want the limit still used up", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A rollback of the command's transaction keeps the locks it took, the calls its
+// limits counted and the values it stored.
 func TestRollbackKeepsLocksAndLimits(t *testing.T) {
 	d := isolated(t)
 	errRollback := errors.New("roll back")
