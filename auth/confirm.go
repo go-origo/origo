@@ -19,6 +19,8 @@ const (
 	confirmThrottle = "confirm_password"
 	// confirmedFor is how long a confirmation lasts by default.
 	confirmedFor = 3 * time.Hour
+
+	tooManyConfirmations = "Too many attempts. Please try again in %d %s."
 )
 
 // PasswordConfirmationRequired is returned when the logged-in user has to confirm their
@@ -46,7 +48,7 @@ type confirmation struct {
 // The confirmation is in the session, so a caller without one, such as a user that
 // Config.Guard finds by a token or that WithUser sets, never passes. A user without a
 // password can't confirm it either. A WebSocket connection has the confirmation of its
-// handshake: connect again after confirming.
+// handshake; ConfirmPassword closes those of the session, and the client connects again.
 func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 	if len(within) > 1 {
 		panic("auth: RequirePassword takes at most one duration")
@@ -67,6 +69,10 @@ func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 // ConfirmPassword checks that password is the logged-in user's and remembers it in the
 // session, for RequirePassword and PasswordConfirmed. A login, a logout and a new password,
 // also that of LogoutOtherDevices, end the confirmation; a login does not count as one.
+//
+// The session gets a new ID, as for a login, so that a copy of its cookie made earlier is
+// not confirmed too: it stops working, and the WebSocket connections opened with it close.
+// A request the browser sends before it has the new cookie is a guest's.
 //
 // For a wrong password it returns a validation error on "password": "The provided password
 // is incorrect." It allows five attempts per minute for each user and core.ClientNetwork,
@@ -98,13 +104,16 @@ func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
 	}
 	id := (*user).AuthIdentifier()
 	key := fmt.Sprintf("%s|%s", id, core.ClientNetwork(ctx))
-	if _, err := hit(ctx, confirmThrottle, key, "password", defaultLimit); err != nil {
+	if _, err := hit(ctx, confirmThrottle, key, "password", tooManyConfirmations, defaultLimit); err != nil {
 		return err
 	}
 	if !g.checkPassword(ctx, password) {
 		return invalid("password", wrongPassword)
 	}
 	if err := cache.Clear(ctx, confirmThrottle, key); err != nil {
+		return err
+	}
+	if err := session.Regenerate(ctx); err != nil {
 		return err
 	}
 	session.Put(ctx, confirmationKey, confirmation{User: id, At: core.Now(ctx).UTC()})

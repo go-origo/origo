@@ -351,7 +351,7 @@ func limitLogin(ctx context.Context, login string, limit cache.Limit) (key strin
 		return "", err
 	}
 	key = fmt.Sprintf("%d/%s:%s|%s", limit.Max, limit.Per, foldLogin(login), core.ClientNetwork(ctx))
-	wait, err := hit(ctx, throttle, key, st.cfg.Username, limit)
+	wait, err := hit(ctx, throttle, key, st.cfg.Username, throttled, limit)
 	if wait > 0 {
 		ip := ""
 		if addr := core.ClientAddr(ctx); addr.IsValid() {
@@ -362,9 +362,9 @@ func limitLogin(ctx context.Context, login string, limit cache.Limit) (key strin
 	return key, err
 }
 
-// hit counts an attempt of key within limit. Over it, the error is on field and wait is how
-// long to wait.
-func hit(ctx context.Context, name, key, field string, limit cache.Limit) (wait time.Duration, err error) {
+// hit counts an attempt of key within limit. Over it, the error is on field with format,
+// which takes the number and its unit, and wait is how long to wait.
+func hit(ctx context.Context, name, key, field, format string, limit cache.Limit) (wait time.Duration, err error) {
 	err = cache.Hit(ctx, name, key, limit)
 	e, ok := errors.AsType[cache.TooManyAttempts](err)
 	if !ok {
@@ -375,7 +375,7 @@ func hit(ctx context.Context, name, key, field string, limit cache.Limit) (wait 
 		unit = "second"
 	}
 	core.SetResponseHeader(ctx, "Retry-After", strconv.Itoa(seconds))
-	message := fmt.Sprintf(throttled, seconds, unit)
+	message := fmt.Sprintf(format, seconds, unit)
 	return time.Duration(seconds) * time.Second, core.ChannelError(channel.Key{}, core.CategoryLimited, "too_many_attempts", message,
 		core.FieldError{Field: field, Message: message})
 }

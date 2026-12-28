@@ -2,16 +2,19 @@ package authe2e_test
 
 import (
 	"context"
+	"maps"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/auth/authtest"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/model"
 	"github.com/go-origo/origo/session"
+	sessiondb "github.com/go-origo/origo/session/database"
 	origotest "github.com/go-origo/origo/testing"
 
 	"github.com/go-origo/origo/auth/internal/authe2e/app"
@@ -107,7 +110,7 @@ func TestConfirmPasswordIsThrottled(t *testing.T) {
 	wrong(4)
 	ana.confirm() // clears the count
 	wrong(5)
-	const wait = "Too many login attempts. Please try again in 12 seconds."
+	const wait = "Too many attempts. Please try again in 12 seconds."
 	ana.post("POST /confirm-password", confirmInput{password}).Status(429).Code("too_many_attempts").
 		Category(core.CategoryLimited).Field("password", wait).Header("Retry-After", "12")
 	e.browser().login(false).post("POST /confirm-password", confirmInput{password}).Status(429) // the login has its own count
@@ -153,6 +156,43 @@ func TestConfirmationEnds(t *testing.T) {
 		if r := b.send("DELETE /account"); r.StatusCode != 423 {
 			t.Errorf("%s: status = %d, want 423", tc.name, r.StatusCode)
 		}
+	}
+}
+
+// The confirmation is for the browser that made it, not for a copy of its cookie, and an
+// older request that ends later does not undo it.
+func TestConfirmPasswordRenewsTheSession(t *testing.T) {
+	for name, configure := range map[string]func(*origo.Config, *auth.Config){"memory": nil, "database": databaseSessions} {
+		t.Run(name, func(t *testing.T) {
+			started, finish := make(chan struct{}), make(chan struct{})
+			e := start(t, setup{configure: configure, routes: func(a *app.App) {
+				sensitive(a)
+				a.WithAuth().HTTP("POST /slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+					session.Put(ctx, "cart", 1)
+					close(started)
+					<-finish
+					return core.NoOutput{}, nil
+				})
+			}})
+			if configure != nil {
+				e.db(sessiondb.CreateTable)
+			}
+			b, thief, tab := e.browser().login(false), e.browser(), e.browser()
+			thief.jar, tab.jar = maps.Clone(b.jar), maps.Clone(b.jar)
+
+			slow := make(chan *origotest.Result)
+			go func() { slow <- tab.send("POST /slow") }()
+			<-started
+			b.confirm()
+			close(finish)
+			r := (<-slow).OK()
+			if got := r.Headers.Values("Set-Cookie"); len(got) > 0 {
+				t.Errorf("the older request sent cookies: %v", got)
+			}
+
+			thief.send("DELETE /account").Status(401)
+			b.send("DELETE /account").OK()
+		})
 	}
 }
 
@@ -206,7 +246,7 @@ func TestConfirmationOnWebSocket(t *testing.T) {
 	call(early, "account.delete", `{}`, `"forbidden"`)
 	call(early, "confirm", `{"password":"correct horse"}`, `"internal"`) // the session is read-only
 	b.confirm()
-	call(early, "account.delete", `{}`, `"forbidden"`) // it has the session of its handshake
+	early.expectRevoked(t)
 	call(b.dial(srv), "account.delete", `{}`, `"output"`)
 	call(dial(t, srv, "Authorization: Bearer "+anaToken), "account.delete", `{}`, `"forbidden"`)
 	call(dial(t, srv, "X-None: 1"), "account.delete", `{}`, `"unauthenticated"`)

@@ -23,8 +23,8 @@
 // Config.Guard with Via. Policies are plain functions: see Ability.
 //
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
-// login or logout closes the connections opened with the session it ends, and
-// UpdatePassword and LogoutOtherDevices those of all the user's sessions.
+// login, a logout or ConfirmPassword closes the connections opened with the session ID it
+// ends, and UpdatePassword and LogoutOtherDevices those of all the user's sessions.
 // origo.Config.Broker tells the other instances, which otherwise find out within a minute,
 // except of a logout with the cookie driver. Connections of a Config.Guard credential need
 // keys of their own: see ws.Config.ConnectionKeys.
