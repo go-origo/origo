@@ -103,7 +103,11 @@ func Lock(ctx context.Context, key string, ttl time.Duration) (*Held, error) {
 // releases a lock that someone else took after this one expired: it returns
 // ErrLockLost, as it does when called twice.
 func (h *Held) Release(ctx context.Context) error {
-	ok, err := h.store.ForgetIf(context.WithoutCancel(ctx), h.key, h.owner)
+	return h.release(context.WithoutCancel(ctx))
+}
+
+func (h *Held) release(ctx context.Context) error {
+	ok, err := h.store.ForgetIf(ctx, h.key, h.owner)
 	if err != nil {
 		return err
 	}
@@ -117,12 +121,23 @@ func (h *Held) Release(ctx context.Context) error {
 // this package.
 func init() {
 	runlock.Lock = func(ctx context.Context, key string, ttl time.Duration) (func(context.Context) error, error) {
-		h, err := Lock(ctx, key, ttl)
+		// A store that hung can still take the lock after ctx ended, for nobody. So
+		// the lock ends with ctx until the store confirmed it.
+		first := ttl
+		if deadline, ok := ctx.Deadline(); ok {
+			first = min(ttl, max(time.Until(deadline), time.Millisecond))
+		}
+		h, err := Lock(ctx, key, first)
 		if h == nil || err != nil {
 			return nil, err
 		}
+		if first < ttl {
+			if err := h.Refresh(ctx, ttl); err != nil {
+				return nil, err
+			}
+		}
 		return func(ctx context.Context) error {
-			err := h.Release(ctx)
+			err := h.release(ctx) // within the deadline of cron
 			if errors.Is(err, ErrLockLost) {
 				return runlock.ErrLost
 			}

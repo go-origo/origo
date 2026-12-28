@@ -312,7 +312,7 @@ func refreshStale[T any](ctx context.Context, s *state, key string, fresh, ttl t
 // deploy reports a store that was configured but is not the one in use.
 func deploy(cfg Config) []string {
 	if cfg.Store == nil && cfg.Driver == Memory && (cfg.URL != "" || len(cfg.Drivers) > 0) {
-		return []string{"CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits"}
+		return []string{"CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits, and each of them runs the cron.OnOneRunner jobs"}
 	}
 	return nil
 }

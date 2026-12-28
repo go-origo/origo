@@ -129,7 +129,87 @@ func TestCronOverlapLock(t *testing.T) {
 	}
 }
 
-func TestCronWarnsAboutMemory(t *testing.T) {
+// hanging never answers a release: it waits for its ctx.
+type hanging struct{ cache.Store }
+
+func (hanging) ForgetIf(ctx context.Context, _ string, _ []byte) (bool, error) {
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+// late carries its nth lock call out only after the caller gave up, as PostgreSQL
+// does with a statement that waited for a table lock.
+type late struct {
+	cache.Store
+	nth, calls int
+}
+
+func (s *late) CompareAndSwap(ctx context.Context, key string, old, value []byte, ttl time.Duration) (bool, error) {
+	s.calls++
+	if s.calls != s.nth {
+		return s.Store.CompareAndSwap(ctx, key, old, value, ttl)
+	}
+	<-ctx.Done()
+	_, _ = s.Store.CompareAndSwap(context.WithoutCancel(ctx), key, old, value, ttl)
+	return false, ctx.Err()
+}
+
+func TestCronLockTakenAfterTheTimeoutEnds(t *testing.T) {
+	for nth := 1; nth <= 2; nth++ {
+		synctest.Test(t, func(t *testing.T) {
+			j := &jobs{}
+			app, err := origo.New(scheduled(j, &late{Store: cache.NewMemory(time.Now), nth: nth}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			syncNow := func() error { return cron.Trigger(t.Context(), app, app.Commands()[1]) }
+			if err := syncNow(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("Trigger = %v, want a deadline", err)
+			}
+			time.Sleep(10 * time.Second)
+			if err := syncNow(); err != nil || len(j.ran["sync"]) != 1 {
+				t.Errorf("call %d was late: Trigger = %v after %d runs, want the job to run again", nth, err, len(j.ran["sync"]))
+			}
+		})
+	}
+}
+
+func TestCronReleaseEndsWithItsContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		app, err := origo.New(scheduled(&jobs{}, hanging{cache.NewMemory(time.Now)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := time.Now()
+		err = cron.Trigger(t.Context(), app, app.Commands()[1])
+		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > time.Minute {
+			t.Fatalf("Trigger = %v after %s, want a deadline", err, took)
+		}
+	})
+}
+
+// The documented setup without CACHE_DRIVER: deploy:check sees it in the configuration.
+func TestDeployCheckCronOnMemory(t *testing.T) {
+	for driver, want := range map[string]bool{cache.Memory: true, "other": false} {
+		o := scheduled(&jobs{}, nil)
+		o.Env = origo.NewEnv(map[string]string{"APP_ENV": "production", "CACHE_DRIVER": driver, "CACHE_URL": "other://"})
+		o.Configure = func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[cache.Config](cfg).Drivers = []cache.Driver{{Name: "other", Open: func(string) (cache.Store, error) {
+				t.Error("deploy:check opened the store")
+				return nil, errors.New("opened")
+			}}}
+		}
+		var out, errOut bytes.Buffer
+		if _, code := origo.Builtin(o, []string{"deploy:check"}, &out, &errOut); code != 0 {
+			t.Fatalf("deploy:check = %d: %s", code, errOut.String())
+		}
+		if warned := strings.Contains(out.String(), "cron.OnOneRunner"); warned != want {
+			t.Errorf("CACHE_DRIVER=%s:\n%s", driver, out.String())
+		}
+	}
+}
+
+func TestScheduleListWarnsAboutMemory(t *testing.T) {
 	for name, store := range map[string]cache.Store{"memory": nil, "shared": shared{cache.NewMemory(time.Now)}} {
 		t.Run(name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
@@ -142,13 +222,6 @@ func TestCronWarnsAboutMemory(t *testing.T) {
 			}
 			if warned := strings.Contains(errOut.String(), "memory cache"); warned != (store == nil) {
 				t.Errorf("schedule:list warns: %q", errOut.String())
-			}
-			out.Reset()
-			if _, code := origo.Builtin(scheduled(&jobs{}, store), []string{"deploy:check"}, &out, &errOut); code != 0 {
-				t.Fatalf("deploy:check = %d: %s", code, errOut.String())
-			}
-			if warned := strings.Contains(out.String(), "warning deploy-cron: cron.OnOneRunner"); warned != (store == nil) {
-				t.Errorf("deploy:check:\n%s", out.String())
 			}
 		})
 	}
