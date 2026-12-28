@@ -96,6 +96,14 @@ type HTTPReceiver interface {
 	Mount(Key, []HTTPMounter) error
 }
 
+// ConfigReader is optionally implemented by the configuration of a module that depends on
+// the configuration of another one, as that of origo/feature does on whether the app has a
+// database. origo calls it before Module.Validate, with a function that returns a pointer to
+// the final configuration of type t, or nil when no module has it.
+type ConfigReader interface {
+	ReadConfig(_ Key, of func(t reflect.Type) any)
+}
+
 // CloseKey is the app value under which origo stores the func(context.Context)
 // error that stops the app's modules. Core.Close calls it.
 type CloseKey struct{}
