@@ -44,8 +44,8 @@ func answer(ctx context.Context, d time.Duration) error {
 // useLocks installs a shared store in place of origo/cache.
 func useLocks(t *testing.T) *lockStore {
 	s := &lockStore{expires: map[string]time.Time{}, owner: map[string]int{}}
-	runlock.Lock = s.lock
-	t.Cleanup(func() { runlock.Lock = nil })
+	runlock.Lock, runlock.Held, runlock.Clear = s.lock, s.isHeld, s.clear
+	t.Cleanup(func() { runlock.Lock, runlock.Held, runlock.Clear = nil, nil, nil })
 	return s
 }
 
@@ -80,6 +80,22 @@ func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (fu
 		delete(s.expires, key)
 		return nil
 	}, nil
+}
+
+func (s *lockStore) isHeld(_ context.Context, key string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Now().Before(s.expires[key]), s.err
+}
+
+func (s *lockStore) clear(ctx context.Context, key string) (bool, error) {
+	held, err := s.isHeld(ctx, key)
+	if held {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.expires, key)
+	}
+	return held, err
 }
 
 // held returns the locks nobody released, expired ones included, and when they end.
@@ -401,7 +417,7 @@ func TestRunOutlastsItsLimit(t *testing.T) {
 			t.Fatalf("locks = %v: the first run released the lock of the second", locks.held())
 		}
 	})
-	if !strings.Contains(buf.String(), "outlasted its WithoutOverlapping limit") {
+	if !strings.Contains(buf.String(), "lost its WithoutOverlapping lock") {
 		t.Fatalf("log = %q", buf.String())
 	}
 }
@@ -488,5 +504,66 @@ func TestJobsReportLocks(t *testing.T) {
 	}
 	if len(jobs) != 1 || jobs[0].OnOneRunner || !jobs[0].WithoutOverlapping || jobs[0].Overlap {
 		t.Fatalf("jobs = %+v", jobs)
+	}
+}
+
+// A lock says nothing of its holder: ClearLocks also takes it from a run in progress,
+// so that another copy starts the job a second time.
+func TestClearLocksFreesARunningJob(t *testing.T) {
+	buf := logged(t)
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
+		var infos []*core.Info
+		routes := func(a *core.App) {
+			infos = append(infos, a.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job).Info())
+		}
+		defer serve(t, cron.Config{}, routes)()
+		time.Sleep(time.Minute)
+		app := boot.New(core.App{}, cron.New(cron.Config{}))
+		routes(app)
+		defer serve(t, cron.Config{}, routes)()
+		time.Sleep(time.Hour)
+		synctest.Wait()
+
+		own := infos[1]
+		if got, err := cron.Locked(t.Context(), app); err != nil || !slices.Equal(got, []*core.Info{own}) {
+			t.Fatalf("Locked = %v, %v", got, err)
+		}
+		if got, err := cron.ClearLocks(t.Context(), app); err != nil || !slices.Equal(got, []*core.Info{own}) {
+			t.Fatalf("ClearLocks = %v, %v", got, err)
+		}
+		if got, err := cron.ClearLocks(t.Context(), app); err != nil || len(got) != 0 {
+			t.Fatalf("a second ClearLocks = %v, %v", got, err)
+		}
+		if held := locks.held(); len(held) != 1 {
+			t.Fatalf("locks = %v, want that of OnOneRunner", held)
+		}
+		time.Sleep(time.Hour)
+		synctest.Wait()
+		if len(r.times()) != 2 {
+			t.Fatalf("runs = %v, want 01:00 and 02:00", r.times())
+		}
+	})
+	if n := strings.Count(buf.String(), "lost its WithoutOverlapping lock"); n != 1 {
+		t.Fatalf("%d warnings: %s", n, buf.String())
+	}
+}
+
+func TestClearLocksErrors(t *testing.T) {
+	locks := useLocks(t)
+	locks.err = errors.New("cache down")
+	app := boot.New(core.App{}, cron.New(cron.Config{}))
+	app.Cron("@daily", cron.WithoutOverlapping()).Command((&runs{}).Job)
+	for name, f := range map[string]func(context.Context, cron.App) ([]*core.Info, error){"Locked": cron.Locked, "ClearLocks": cron.ClearLocks} {
+		if _, err := f(t.Context(), app); !errors.Is(err, locks.err) {
+			t.Errorf("%s = %v, want the error of the cache", name, err)
+		}
+		if _, err := f(t.Context(), nil); err == nil {
+			t.Errorf("%s of a nil app succeeded", name)
+		}
+	}
+	runlock.Clear = nil // an older origo/cache
+	if _, err := cron.ClearLocks(t.Context(), app); err == nil || !strings.Contains(err.Error(), "go get") {
+		t.Errorf("ClearLocks = %v", err)
 	}
 }
