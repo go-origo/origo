@@ -40,6 +40,14 @@ func sensitive(a *app.App) {
 		err := auth.PasswordConfirmed(ctx)
 		return core.NoOutput{}, err
 	})
+	a.HTTP("GET /confirmed-recently").Command(func(ctx context.Context, _ viewer) (core.NoOutput, core.Err[auth.PasswordConfirmationRequired]) {
+		err := auth.PasswordConfirmed(ctx, 10*time.Minute)
+		return core.NoOutput{}, err
+	})
+	a.HTTP("GET /confirmed-zero").Command(func(ctx context.Context, _ viewer) (core.NoOutput, core.Err[auth.PasswordConfirmationRequired]) {
+		err := auth.PasswordConfirmed(ctx, 0)
+		return core.NoOutput{}, err
+	})
 }
 
 func (b *browser) confirm() *browser {
@@ -71,23 +79,25 @@ func TestConfirmPassword(t *testing.T) {
 	refused(laptop, "DELETE /account")
 
 	laptop.confirm()
-	for _, target := range []string{"DELETE /account", "POST /payouts", "GET /confirmed", "POST /zero"} {
+	for _, target := range []string{"DELETE /account", "POST /payouts", "GET /confirmed", "GET /confirmed-recently", "GET /confirmed-zero", "POST /zero"} {
 		laptop.send(target).OK()
 	}
 	refused(phone, "DELETE /account") // another session of the same user
 
 	clock.Travel(10*time.Minute - 1)
 	laptop.send("POST /payouts").OK()
+	laptop.send("GET /confirmed-recently").OK()
 	clock.Travel(1)
-	refused(laptop, "POST /payouts")
+	refused(laptop, "POST /payouts", "GET /confirmed-recently")
 	clock.Travel(80 * time.Minute) // in two steps, since the session ends after 2 hours without a request
 	laptop.send("DELETE /account").OK()
 	clock.Travel(90*time.Minute - 1)
 	laptop.send("DELETE /account").OK()
 	laptop.send("GET /confirmed").OK()
+	laptop.send("GET /confirmed-zero").OK()
 	laptop.send("POST /zero").OK()
 	clock.Travel(1)
-	refused(laptop, "DELETE /account", "GET /confirmed", "POST /zero")
+	refused(laptop, "DELETE /account", "GET /confirmed", "GET /confirmed-zero", "POST /zero")
 
 	laptop.confirm()
 	clock.Travel(-1)

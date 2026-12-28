@@ -33,24 +33,21 @@ type confirmation struct {
 
 // RequirePassword is WithAuth that also asks for the password again: it lets only users
 // through who called ConfirmPassword within the last three hours, or within the duration
-// it is given if that is positive. Others get PasswordConfirmationRequired:
+// it is given. Others get PasswordConfirmationRequired:
 //
 //	a.WithAuth().HTTP("POST /confirm-password").Command(accounts.Confirm)
 //	a.RequirePassword().HTTP("DELETE /account").Command(accounts.Delete)
 //	a.RequirePassword(15 * time.Minute).HTTP("POST /payouts").Command(payouts.Create)
+//
+// Zero or a negative duration means three hours, as in Laravel for Go, so check one that
+// comes from a setting: an empty setting would keep the action open for longer than meant.
 //
 // The confirmation is in the session, so a caller without one, such as a user that
 // Config.Guard finds by a token or that WithUser sets, never passes. A user without a
 // password can't confirm it either. A WebSocket connection has the confirmation of its
 // handshake: connect again after confirming.
 func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
-	if len(within) > 1 {
-		panic("auth: RequirePassword takes at most one duration")
-	}
-	limit := confirmedFor
-	if len(within) == 1 && within[0] > 0 {
-		limit = within[0]
-	}
+	limit := confirmedWithin("RequirePassword", within)
 	return a.With(func(ctx context.Context, _ signedIn[U], next core.Next) core.Err[PasswordConfirmationRequired] {
 		if !currentOf(ctx).passwordConfirmed(ctx, limit) {
 			return PasswordConfirmationRequired{}
@@ -58,6 +55,17 @@ func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 		err := next(ctx)
 		return err
 	})
+}
+
+// confirmedWithin is the optional duration of RequirePassword and PasswordConfirmed.
+func confirmedWithin(name string, within []time.Duration) time.Duration {
+	if len(within) > 1 {
+		panic("auth: " + name + " takes at most one duration")
+	}
+	if len(within) == 1 && within[0] > 0 {
+		return within[0]
+	}
+	return confirmedFor
 }
 
 // ConfirmPassword checks that password is the logged-in user's and remembers it in the
@@ -79,12 +87,20 @@ func ConfirmPassword(ctx context.Context, password string) error {
 	return g.confirmPassword(ctx, password)
 }
 
-// PasswordConfirmed returns nil when the logged-in user confirmed their password within the
-// last three hours, and otherwise PasswordConfirmationRequired, also for a guest. It is
-// RequirePassword for a check inside a command, which declares its error. It panics where
-// User does.
-func PasswordConfirmed(ctx context.Context) error {
-	if currentOf(ctx).passwordConfirmed(ctx, confirmedFor) {
+// PasswordConfirmed is RequirePassword for a check inside a command that is only sometimes
+// sensitive. It returns nil when the logged-in user confirmed their password within the last
+// three hours, or within the duration it is given, read as RequirePassword reads it. Otherwise
+// it returns PasswordConfirmationRequired, also for a guest; the command declares that error:
+//
+//	if in.Amount > 1000 {
+//		if err := auth.PasswordConfirmed(ctx, 15*time.Minute); err != nil {
+//			return Payout{}, err
+//		}
+//	}
+//
+// It panics where User does.
+func PasswordConfirmed(ctx context.Context, within ...time.Duration) error {
+	if currentOf(ctx).passwordConfirmed(ctx, confirmedWithin("PasswordConfirmed", within)) {
 		return nil
 	}
 	return PasswordConfirmationRequired{}
