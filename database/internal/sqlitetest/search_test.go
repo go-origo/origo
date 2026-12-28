@@ -96,7 +96,7 @@ func create(ctx context.Context, table string) error {
 
 // newSearch starts an app with the tables of the models. engine nil keeps the
 // engine of env.
-func newSearch(t *testing.T, target target, env map[string]string, engine search.Engine) searchApp {
+func newSearch(t *testing.T, target target, env map[string]string, engine search.Engine, configure ...func(*origo.Config)) searchApp {
 	t.Helper()
 	env = maps.Clone(env)
 	if env == nil {
@@ -114,6 +114,9 @@ func newSearch(t *testing.T, target target, env map[string]string, engine search
 			s.Models = []search.Model{search.Of[Article](), search.Of[Page]()}
 			s.Drivers = []search.Driver{meilisearch.Driver}
 			s.Engine = engine
+			for _, f := range configure {
+				f(cfg)
+			}
 		},
 		Routes: func(a *searchShop) { a.HTTP("GET /posts").Command(Search) },
 	})
@@ -527,7 +530,10 @@ func TestSearchEngineFailure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			log.Reset()
 			e := &broken{Engine: searchtest.New(), err: fmt.Errorf("engine: %w: connection refused", search.ErrUnavailable)}
-			app := newSearch(t, target, nil, e)
+			var reported []error
+			app := newSearch(t, target, nil, e, func(cfg *origo.Config) {
+				cfg.Errors.Report = func(_ context.Context, err error) { reported = append(reported, err) }
+			})
 			post := Article{Title: "Private title", PostedAt: posted}
 			app.run(t, func(ctx context.Context) error {
 				if err := model.Create(ctx, &post); err != nil {
@@ -543,6 +549,9 @@ func TestSearchEngineFailure(t *testing.T) {
 			})
 			if out := log.String(); strings.Count(out, "search.Sync") != 2 || strings.Count(out, fmt.Sprintf("index=articles key=%d ", post.ID)) != 2 || strings.Contains(out, "Private") {
 				t.Errorf("logged %s", out)
+			}
+			if len(reported) != 2 || !errors.Is(reported[0], search.ErrUnavailable) {
+				t.Errorf("reported %v, want the error of each write once", reported)
 			}
 			app.HTTP("GET /posts?q=tea&author=1&page=1").Status(503).Code("search_unavailable")
 			if out := app.CLI("search:import", "articles"); out.Err == nil || !strings.Contains(out.Err.Error(), "connection refused") {

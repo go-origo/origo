@@ -60,7 +60,7 @@
 // row is read again under a lock of origo/cache, so the last of two concurrent
 // writes wins. Several instances of an app need a cache driver they share for
 // that. A rollback indexes nothing. When the engine fails, the write stands and
-// the error is logged with the key. The index has 30 seconds for a write or a
+// the error is logged with the key and goes to origo.Errors.Report. The index has 30 seconds for a write or a
 // CreateMany, and for all the work after the commit of a transaction: the rows it
 // did not get to are logged too.
 //

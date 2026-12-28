@@ -3,15 +3,16 @@ package search
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/go-origo/origo/cache"
+	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/internal/plan"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 func init() { plan.Written = written }
 
 // written updates the index after a write of a model: see plan.Written. Its
-// failures are only logged, since the rows are already saved.
+// failures are only reported, since the rows are already saved.
 func written(ctx context.Context, d *plan.Desc, keys []any, columns []string) {
 	s, err := module.From(ctx)
 	if err != nil {
@@ -38,7 +39,7 @@ func written(ctx context.Context, d *plan.Desc, keys []any, columns []string) {
 		return
 	}
 	failed := func(ctx context.Context, key any, err error) {
-		slog.ErrorContext(ctx, "search: a row is saved but its index is not up to date: call search.Sync or run search:import", "index", ix.Name, "key", key, "error", err)
+		core.ReportFailure(channel.Key{}, ctx, "search: a row is saved but its index is not up to date: call search.Sync or run search:import", err, "index", ix.Name, "key", key)
 	}
 	// The caller may give up, but the deadline of a transaction's after-commit work
 	// holds, so that an engine that hangs does not hold up the request per row.
