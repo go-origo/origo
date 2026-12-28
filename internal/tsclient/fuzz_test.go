@@ -39,6 +39,7 @@ func named(name, text string) *manifest.Manifest {
 		return &manifest.Schema{Type: "object", Properties: map[string]*manifest.Schema{name: field()}, Required: []string{name}}
 	}
 	return &manifest.Manifest{
+		Revision: manifest.Revision,
 		Commands: []*manifest.Command{{
 			Func: "x/pkg.F", At: "a.go:1", OperationID: name, Summary: text, Description: text,
 			Bindings: map[string]manifest.Binding{"http": {Method: "POST", Address: "/x/" + name}},

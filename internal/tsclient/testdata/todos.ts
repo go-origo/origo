@@ -112,7 +112,7 @@ async function request(
   options: CallOptions | undefined,
 ): Promise<Result<Response, unknown>> {
   try {
-    const values = (input ?? {}) as Record<string, unknown>;
+    const values = new Map<string, unknown>(Object.entries(input ?? {}));
     const headers = new Headers(client.headers);
     const query = new URLSearchParams();
     const invalid: InvalidInput["errors"] = [];
@@ -120,7 +120,7 @@ async function request(
     let url = path;
     for (const [field, place] of Object.entries(fields)) {
       const [from, name = field] = place.split("=");
-      const value = values[field];
+      const value = values.get(field);
       if (from === "path") {
         const rest = `{${name}...}`;
         const segments = path.includes(rest) ? String(value ?? "").split("/") : [String(value ?? "")];
@@ -128,6 +128,8 @@ async function request(
           invalid.push({ field, message: "is required" });
         } else if (segments.some((segment) => segment === "." || segment === "..")) {
           invalid.push({ field, message: "can't be . or .., which change the path" });
+        } else if (segments.slice(0, -1).includes("")) {
+          invalid.push({ field, message: "can't start with / or hold //, which change the path" });
         }
         const encoded = segments.map((segment) => encodeURIComponent(segment)).join("/");
         url = url.replace(rest, () => encoded).replace(`{${name}}`, () => encoded);

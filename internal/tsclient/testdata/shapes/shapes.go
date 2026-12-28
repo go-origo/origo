@@ -25,6 +25,7 @@ type Thing struct {
 	Later    *time.Time         `json:"later,omitzero"`
 	Maybe    []*float64         `json:"maybe"`
 	Name     string             `json:"full name"`
+	Seen     map[string]*Tick   `json:"seen"`
 	Wait     time.Duration      `json:"wait"`
 }
 
@@ -39,6 +40,7 @@ type Everything struct {
 	ID      string                  `json:"id"`
 	Size    int                     `json:"size" http:"query=page_size"`
 	Key     string                  `json:"key" http:"header=Idempotency-Key" validate:"required"`
+	Tags    []string                `json:"tags" http:"header=X-Tag"`
 	Trace   string                  `http:"header=X-Trace"`
 	Session string                  `http:"cookie=sid"`
 	Note    core.Sometimes[*string] `json:"note"`
@@ -49,6 +51,7 @@ type Everything struct {
 // Echo is what Everything held.
 type Echo struct {
 	ID, Key, Trace, Session string
+	Tags                    []string
 	Size                    int
 	Note                    string
 	Wait                    time.Duration
@@ -80,13 +83,24 @@ func Put(_ context.Context, in Everything) (Echo, core.Err2[Locked, Broke]) {
 	} else if sent {
 		note = *v
 	}
-	return Echo{ID: in.ID, Key: in.Key, Trace: in.Trace, Session: in.Session, Size: in.Size, Note: note, Wait: in.Wait}, nil
+	return Echo{ID: in.ID, Key: in.Key, Trace: in.Trace, Session: in.Session, Tags: in.Tags, Size: in.Size, Note: note, Wait: in.Wait}, nil
 }
 
 // Things returns a page.
 func Things(context.Context, core.NoInput) (Page[Thing], core.NoErrors) {
-	return Page[Thing]{Items: []Thing{{Name: "a"}}}, nil
+	return Page[Thing]{Items: []Thing{{Name: "a", Maybe: []*float64{nil}, Seen: map[string]*Tick{"b": nil}}}}, nil
 }
+
+// Newest finds nothing.
+func Newest(context.Context, core.NoInput) (*Thing, core.NoErrors) { return nil, nil }
+
+// Inherited is an input with the name of a member that every JavaScript object has.
+type Inherited struct {
+	Constructor string `json:"constructor"`
+}
+
+// Built returns its input.
+func Built(_ context.Context, in Inherited) (string, core.NoErrors) { return in.Constructor, nil }
 
 // File is an answer that is no JSON.
 type File struct {
@@ -155,6 +169,8 @@ func Hidden(context.Context, core.NoInput) (Internal, core.NoErrors) {
 func Routes(a *core.App) {
 	a.HTTP("PUT /things/{id}").Command(Put)
 	a.HTTP("GET /things").Doc(core.Doc{OperationID: "delete", Summary: "Closes */ a comment", Description: "first\nsecond"}).Command(Things)
+	a.HTTP("GET /things/newest").Command(Newest)
+	a.HTTP("GET /built").Command(Built)
 	a.HTTP("GET /files/{path...}").Command(Download)
 	a.HTTP("GET /changes").Command(Changes)
 	a.HTTP("POST /watch").Stream(Watch)

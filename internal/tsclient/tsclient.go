@@ -3,7 +3,8 @@
 // command, the types of its input and output, and its declared errors.
 //
 // A call is client.<package>.<function>, such as client.todos.create for
-// todos.Service.Create. Doc.OperationID replaces the function's name; a function
+// todos.Service.Create, where the package is the last element of its import path.
+// Doc.OperationID replaces the function's name; a function
 // literal needs one, and as it has no package its call is client.<operationId>.
 // Raw handlers and commands with web.Undocumented are left out.
 package tsclient
@@ -46,8 +47,12 @@ var usedTypes = []string{
 	"InvalidInput", "Problem", "Promise", "Record", "RequestCredentials", "RequestInit", "Response", "Result",
 }
 
-// Generate writes the client of m. The same manifest always gives the same bytes.
+// Generate writes the client of m. The same manifest always gives the same bytes. It
+// fails for the manifest of an app whose origo does not yet describe what it needs.
 func Generate(m *manifest.Manifest) ([]byte, error) {
+	if m.Revision < 1 {
+		return nil, fmt.Errorf("the app uses origo %s, which is too old for a TypeScript client: update it with go get github.com/go-origo/origo@latest", m.Origo)
+	}
 	g := &generator{m: m, defs: map[string]string{}, taken: map[string]bool{}}
 	for _, name := range usedTypes {
 		g.taken[name] = true
@@ -245,8 +250,12 @@ func (op *operation) readFields(b manifest.Binding) error {
 		case from == "":
 			from = "body"
 		}
+		schema := in.Schema.Properties[name]
+		if from == "header" && schema.Type == "array" && schema.Items != nil {
+			schema = schema.Items // fetch cannot repeat a header, so it sends one value
+		}
 		op.fields = append(op.fields, field{
-			name: name, from: from, target: target, schema: in.Schema.Properties[name],
+			name: name, from: from, target: target, schema: schema,
 			required: from == "path" || slices.Contains(in.Schema.Required, name),
 		})
 	}

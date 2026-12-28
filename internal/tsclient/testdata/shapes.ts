@@ -41,6 +41,7 @@ export interface Echo {
   Note: string;
   Session: string;
   Size: number;
+  Tags: Array<string>;
   Trace: string;
   /** Such as 1m30s. */
   Wait: string;
@@ -65,7 +66,8 @@ export interface ShapesThing {
   };
   labels: Record<string, number>;
   later?: string;
-  maybe: Array<number>;
+  maybe: Array<number | null>;
+  seen: Record<string, Tick | null>;
   /** Such as 1m30s. */
   wait: string;
 }
@@ -75,6 +77,14 @@ export interface Tick {
 }
 
 export type HealthCheckError =
+  | Problem<"internal" | "network">;
+
+export interface ShapesBuiltInput {
+  constructor?: string;
+}
+
+export type ShapesBuiltError =
+  | InvalidInput
   | Problem<"internal" | "network">;
 
 export type ShapesChangesError =
@@ -91,11 +101,15 @@ export type ShapesDownloadError =
   | InvalidInput
   | Problem<"internal" | "network">;
 
+export type ShapesNewestError =
+  | Problem<"internal" | "network">;
+
 export interface ShapesPutInput {
   id: string;
   key: string;
   note?: string | null;
   size?: number;
+  tags?: string;
   thing?: AdminThing;
   /** Value must be at most 1h. Such as 1m30s. */
   wait?: string;
@@ -122,6 +136,8 @@ export interface Client {
   /** GET /health */
   "health-check"(input?: Record<string, never>, options?: CallOptions): Promise<Result<string, HealthCheckError>>;
   shapes: {
+    /** GET /built */
+    built(input?: ShapesBuiltInput, options?: CallOptions): Promise<Result<string, ShapesBuiltError>>;
     /** GET /changes */
     changes(input?: Record<string, never>, options?: CallOptions): Promise<Result<Array<string> | undefined, ShapesChangesError>>;
     /**
@@ -135,6 +151,8 @@ export interface Client {
     "delete"(input?: Record<string, never>, options?: CallOptions): Promise<Result<PageThing, ShapesDeleteError>>;
     /** GET /files/{path...} */
     download(input: ShapesDownloadInput, options?: CallOptions): Promise<Result<Blob, ShapesDownloadError>>;
+    /** GET /things/newest */
+    newest(input?: Record<string, never>, options?: CallOptions): Promise<Result<ShapesThing | null, ShapesNewestError>>;
     /** PUT /things/{id} */
     put(input: ShapesPutInput, options?: CallOptions): Promise<Result<Echo, ShapesPutError>>;
     /** POST /watch */
@@ -147,14 +165,18 @@ export function createClient(client: ClientOptions): Client {
     "health-check": (input, options) =>
       call(client, "GET", "/health", {}, "json", input, options),
     shapes: {
+      built: (input, options) =>
+        call(client, "GET", "/built", { constructor: "query" }, "json", input, options),
       changes: (input, options) =>
         call(client, "GET", "/changes", {}, "json", input, options),
       "delete": (input, options) =>
         call(client, "GET", "/things", {}, "json", input, options),
       download: (input, options) =>
         call(client, "GET", "/files/{path...}", { path: "path" }, "file", input, options),
+      newest: (input, options) =>
+        call(client, "GET", "/things/newest", {}, "json", input, options),
       put: (input, options) =>
-        call(client, "PUT", "/things/{id}", { id: "path", key: "header=Idempotency-Key", note: "body", size: "query=page_size", thing: "body", wait: "body", "X-Trace": "header" }, "json", input, options),
+        call(client, "PUT", "/things/{id}", { id: "path", key: "header=Idempotency-Key", note: "body", size: "query=page_size", tags: "header=X-Tag", thing: "body", wait: "body", "X-Trace": "header" }, "json", input, options),
       watch: (input, options) =>
         stream(client, "POST", "/watch", { n: "body" }, input, options),
     },
@@ -173,7 +195,7 @@ async function request(
   options: CallOptions | undefined,
 ): Promise<Result<Response, unknown>> {
   try {
-    const values = (input ?? {}) as Record<string, unknown>;
+    const values = new Map<string, unknown>(Object.entries(input ?? {}));
     const headers = new Headers(client.headers);
     const query = new URLSearchParams();
     const invalid: InvalidInput["errors"] = [];
@@ -181,7 +203,7 @@ async function request(
     let url = path;
     for (const [field, place] of Object.entries(fields)) {
       const [from, name = field] = place.split("=");
-      const value = values[field];
+      const value = values.get(field);
       if (from === "path") {
         const rest = `{${name}...}`;
         const segments = path.includes(rest) ? String(value ?? "").split("/") : [String(value ?? "")];
@@ -189,6 +211,8 @@ async function request(
           invalid.push({ field, message: "is required" });
         } else if (segments.some((segment) => segment === "." || segment === "..")) {
           invalid.push({ field, message: "can't be . or .., which change the path" });
+        } else if (segments.slice(0, -1).includes("")) {
+          invalid.push({ field, message: "can't start with / or hold //, which change the path" });
         }
         const encoded = segments.map((segment) => encodeURIComponent(segment)).join("/");
         url = url.replace(rest, () => encoded).replace(`{${name}}`, () => encoded);

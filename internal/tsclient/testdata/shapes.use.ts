@@ -25,10 +25,10 @@ const options: ClientOptions = {
 };
 const { shapes, "health-check": health } = createClient(options);
 
-const echo = await shapes.put({ id: "a/b {x} ü", size: 20, key: "k", note: null, wait: "1m30s" });
+const echo = await shapes.put({ id: "a/b {x} ü", size: 20, key: "k", note: null, wait: "1m30s", tags: "x" });
 equal("echo", echo, {
   ok: true,
-  data: { ID: "a/b {x} ü", Key: "k", Trace: "of the client", Session: "", Size: 20, Note: "null", Wait: "1m30s" },
+  data: { ID: "a/b {x} ü", Key: "k", Trace: "of the client", Session: "", Tags: ["x"], Size: 20, Note: "null", Wait: "1m30s" },
 });
 equal("url", urls[0], `${baseUrl}/things/a%2Fb%20%7Bx%7D%20%C3%BC?page_size=20`);
 equal("credentials", sent[0]?.credentials, "include");
@@ -63,10 +63,24 @@ equal("internal", await fail("bug"), [500, "internal", "internal error"]);
 const before = urls.length;
 equal("empty path", await fail(""), [{ field: "id", message: "is required" }]);
 equal("dots", await fail(".."), [{ field: "id", message: "can't be . or .., which change the path" }]);
+for (const path of ["a//b", "/etc/x"]) {
+  const res = await shapes.download({ path });
+  equal(path, !res.ok && res.error.code === "invalid_input" && res.error.errors, [
+    { field: "path", message: "can't start with / or hold //, which change the path" },
+  ]);
+}
 equal("no request", urls.length, before);
 
 const page = await shapes.delete();
 equal("page", page.ok && [page.data.next, page.data.items[0]?.["full name"], page.data.items[0]?.children], [null, "a", []]);
+const thing = page.ok ? page.data.items[0] : undefined;
+equal("null elements", [thing?.maybe, thing?.seen["b"]?.n], [[null], undefined]);
+const newest = await shapes.newest();
+equal("null result", newest.ok && [newest.data, newest.data?.at], [null, undefined]);
+equal("inherited name", [await shapes.built(), await shapes.built({ constructor: "x" })], [
+  { ok: true, data: "" },
+  { ok: true, data: "x" },
+]);
 const file = await shapes.download({ path: "a b/c.csv" });
 equal("file", file.ok && [file.data.type, await file.data.text()], ["text/csv", "a b/c.csv"]);
 equal("204", await shapes.changes(), { ok: true });

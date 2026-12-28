@@ -106,13 +106,24 @@ func TestGenerateErrors(t *testing.T) {
 			[]string{"no HTTP command"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := tsclient.Generate(&manifest.Manifest{Commands: tc.commands})
+			_, err := tsclient.Generate(&manifest.Manifest{Revision: manifest.Revision, Commands: tc.commands})
 			for _, want := range tc.want {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Errorf("error %v, want %q", err, want)
 				}
 			}
 		})
+	}
+}
+
+// An app on an older origo has no error fields, files or null in its manifest, so its
+// client would have wrong types.
+func TestGenerateOldManifest(t *testing.T) {
+	_, m := build(t, todos.Routes)
+	m.Revision, m.Origo = 0, "v0.4.0"
+	src, err := tsclient.Generate(m)
+	if src != nil || err == nil || !strings.Contains(err.Error(), "origo v0.4.0") || !strings.Contains(err.Error(), "go get github.com/go-origo/origo@latest") {
+		t.Fatalf("%v\n%s", err, src)
 	}
 }
 
