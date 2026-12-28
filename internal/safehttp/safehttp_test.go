@@ -265,7 +265,7 @@ func TestErrorsAreFixedTexts(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	r, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1/", nil)
-	if _, err := c.Do(r); err != context.Canceled { //nolint:bodyclose // no answer
+	if _, err := c.Do(r); err != context.Canceled {
 		t.Errorf("a canceled request = %v", err)
 	}
 }
