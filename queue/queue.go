@@ -77,8 +77,9 @@
 // Give each app and each environment, such as production and staging, a QUEUE_PREFIX of its
 // own when they share the server. Without one, a worker runs the jobs of the others.
 //
-// Jobs do not move when QUEUE_DRIVER or QUEUE_PREFIX changes. Run those left in the database
-// with QUEUE_DRIVER=database app queue:work --stop-when-empty.
+// Jobs do not move when QUEUE_DRIVER or QUEUE_PREFIX changes. Run those left behind with the
+// old value: QUEUE_DRIVER=database app queue:work --stop-when-empty, or the old QUEUE_PREFIX,
+// which may be empty.
 //
 // # Tables
 //
