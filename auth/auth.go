@@ -21,7 +21,7 @@
 // them out. For requests that carry a credential instead, such as a token, set
 // Config.Guard with Via. Policies are plain functions: see Ability.
 //
-// SendPasswordReset and ResetPassword are for a user who forgot the password. The app
+// SendResetLinkWith and ResetPassword are for a user who forgot the password. The app
 // delivers the token, and a migration creates the table with
 // CreatePasswordResetTokensTable.
 //
@@ -65,7 +65,7 @@ type Config struct {
 	// Guard authenticates each request from its own credentials: see Via. By default
 	// only the session does.
 	Guard requestGuard
-	// PasswordReset configures SendPasswordReset and ResetPassword.
+	// PasswordReset configures SendResetLinkWith and ResetPassword.
 	PasswordReset PasswordResetConfig
 }
 

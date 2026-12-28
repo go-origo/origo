@@ -61,7 +61,7 @@ func startReset(t *testing.T, s setup) *resetEnv {
 	}
 	s.routes = func(a *app.App) {
 		a.Public().HTTP("POST /forgot").Command(func(ctx context.Context, in forgotInput) (core.NoOutput, core.NoErrors) {
-			err := auth.SendPasswordReset(ctx, in.Email, func(_ context.Context, u *models.User, token string) error {
+			err := auth.SendResetLinkWith(ctx, in.Email, func(_ context.Context, u *models.User, token string) error {
 				r.mu.Lock()
 				defer r.mu.Unlock()
 				r.sent = append(r.sent, u.Name+" "+token)
@@ -72,6 +72,9 @@ func startReset(t *testing.T, s setup) *resetEnv {
 		a.Public().HTTP("POST /reset").Command(func(ctx context.Context, in resetInput) (core.NoOutput, core.NoErrors) {
 			_, err := reset(ctx, in)
 			return core.NoOutput{}, err
+		})
+		a.Public().HTTP("POST /reset-check").Command(func(ctx context.Context, in resetInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, auth.ValidateResetToken[models.User](ctx, in.Email, in.Token)
 		})
 		a.Public().HTTP("POST /reset-login").Command(func(ctx context.Context, in resetInput) (core.NoOutput, core.NoErrors) {
 			u, err := reset(ctx, in)
@@ -183,6 +186,27 @@ func TestPasswordResetExpires(t *testing.T) {
 	token = r.token()
 	clock.Travel(time.Hour - time.Second)
 	r.reset("ana@example.com", token).OK()
+}
+
+// The check answers as the reset does, and leaves the token.
+func TestValidateResetToken(t *testing.T) {
+	clock, options := frozen()
+	r := startReset(t, setup{options: options})
+	check := func(email, token string) *origotest.Result {
+		return r.HTTP("POST /reset-check", origotest.JSON(resetInput{Email: email, Token: token}))
+	}
+	token := r.token()
+	check("ana@example.com", token).OK()
+	check("ana@example.com", token).OK()
+	for _, in := range [][2]string{{"ana@example.com", "wrong"}, {"ana@example.com", ""}, {"", token}, {"bob@example.com", token}, {"nobody@example.com", token}} {
+		check(in[0], in[1]).Status(422).Code("invalid_input").Field("email", invalidToken)
+	}
+	r.reset("ana@example.com", token).OK()
+	check("ana@example.com", token).Status(422).Field("email", invalidToken)
+	clock.Travel(time.Minute)
+	token = r.token()
+	clock.Travel(time.Hour)
+	check("ana@example.com", token).Status(422).Field("email", invalidToken)
 }
 
 func TestNewResetTokenReplacesTheOld(t *testing.T) {
@@ -505,7 +529,7 @@ func TestPasswordResetEvents(t *testing.T) {
 	}
 	_, options := frozen()
 	r := startReset(t, setup{options: options, routes: func(a *app.App) {
-		a.On(auth.Event[auth.PasswordResetRequested[models.User]]()).Command(func(_ context.Context, ev auth.PasswordResetRequested[models.User]) (core.NoOutput, core.NoErrors) {
+		a.On(auth.Event[auth.PasswordResetLinkSent[models.User]]()).Command(func(_ context.Context, ev auth.PasswordResetLinkSent[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("requested " + ev.User.Name)
 		})
 		a.On(auth.Event[auth.PasswordResetThrottled]()).Command(func(_ context.Context, ev auth.PasswordResetThrottled) (core.NoOutput, core.NoErrors) {
