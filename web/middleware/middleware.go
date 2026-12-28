@@ -144,8 +144,10 @@ func RequestID(opts ...RequestIDOption) func(http.Handler) http.Handler {
 }
 
 // Logger returns middleware that emits a structured slog access log entry for each
-// completed request containing method, path, pattern, status, bytes, duration, and
-// request_id (when present in context). If logger is nil, slog.Default() is used.
+// request, once it ended, containing method, path, pattern, status, bytes, duration,
+// and request_id (when present in context). A request whose handler panics before
+// it answers has the status 500; the panic goes on. If logger is nil,
+// slog.Default() is used.
 func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -159,28 +161,32 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 			}
 			start := time.Now()
 			sw := &statusWriter{ResponseWriter: w}
+			unanswered := http.StatusInternalServerError
+			defer func() {
+				status := sw.status
+				if !sw.wroteHeader && !sw.hijacked {
+					status = unanswered
+				}
+				var path string
+				if r.URL != nil {
+					path = r.URL.Path
+				}
+				var attrs [7]slog.Attr
+				n := 6
+				attrs[0] = slog.String("method", r.Method)
+				attrs[1] = slog.String("path", path)
+				attrs[2] = slog.String("pattern", r.Pattern)
+				attrs[3] = slog.Int("status", status)
+				attrs[4] = slog.Int64("bytes", sw.bytes)
+				attrs[5] = slog.Duration("duration", time.Since(start))
+				if id := GetRequestID(ctx); id != "" {
+					attrs[6] = slog.String("request_id", id)
+					n = 7
+				}
+				logger.LogAttrs(ctx, slog.LevelInfo, "http request", attrs[:n]...)
+			}()
 			next.ServeHTTP(sw.wrap(), r)
-			status := sw.status
-			if !sw.wroteHeader && !sw.hijacked {
-				status = http.StatusOK
-			}
-			var path string
-			if r.URL != nil {
-				path = r.URL.Path
-			}
-			var attrs [7]slog.Attr
-			n := 6
-			attrs[0] = slog.String("method", r.Method)
-			attrs[1] = slog.String("path", path)
-			attrs[2] = slog.String("pattern", r.Pattern)
-			attrs[3] = slog.Int("status", status)
-			attrs[4] = slog.Int64("bytes", sw.bytes)
-			attrs[5] = slog.Duration("duration", time.Since(start))
-			if id := GetRequestID(ctx); id != "" {
-				attrs[6] = slog.String("request_id", id)
-				n = 7
-			}
-			logger.LogAttrs(ctx, slog.LevelInfo, "http request", attrs[:n]...)
+			unanswered = http.StatusOK
 		})
 	}
 }
