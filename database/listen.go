@@ -24,10 +24,14 @@ type ExecutedQuery = plan.ExecutedQuery
 //		}
 //	}
 //
-// ctx is that of the statement. A query the listener runs with it is logged but
-// does not call the listener again. In a transaction it needs a free connection
-// of the pool when it runs after the begin, and it fails after a savepoint starts
-// or ends. A panic in a listener is a panic of the call that ran the statement.
+// Do not query the app's database in a listener: log, or hand q to a goroutine.
+// After the begin, the transaction already holds a connection, so a query of the
+// listener waits for another one, without end when every connection of the pool
+// waits like that. On SQLite, one that writes waits for the lock of that
+// transaction until the busy timeout, and fails.
+//
+// ctx is that of the statement. A query that runs with it does not call the
+// listener again. A panic in a listener is a panic of the call that ran the statement.
 type Listener func(ctx context.Context, q ExecutedQuery)
 
 // logQuery writes the debug line of a statement.

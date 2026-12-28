@@ -174,11 +174,17 @@ sql, args, err := q.ToSQL()
 
 ## See the queries
 
-At the debug level, `log/slog` gets a line for each statement: its SQL with placeholders, how long it took (for a query, until its rows closed) and the dialect. A failed statement also has the class of its error, such as `SQLSTATE 23505`. Bound values are never logged, but a literal written into raw SQL is part of the SQL: bind it instead. origo leaves the level to your logger; with `origo/log` it is one line in `.env`:
+At the debug level, `log/slog` gets a line for each statement: its SQL with placeholders, how long it took (for a query, until its rows closed) and the dialect. A failed statement also has the class of its error, such as `SQLSTATE 23505`. Bound values are never logged, but a literal written into raw SQL is part of the SQL: bind it instead. The level is that of slog's default logger. With `origo/log`, set it in `.env`:
 
 ```sh
 LOG_LEVEL=debug
 # level=DEBUG msg=query sql="SELECT * FROM \"posts\" WHERE \"user_id\" = $1" duration_ms=0.4 dialect=postgres
+```
+
+Without it, set the level of the standard logger in `Configure`:
+
+```go
+slog.SetLogLoggerLevel(slog.LevelDebug)
 ```
 
 To report only the slow ones in production, set a listener in `Configure`:
@@ -191,7 +197,11 @@ origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.Exe
 }
 ```
 
-It runs after each successful statement of every connection, including the begin, commit, rollback and savepoints of transactions, and before the call returns, so keep it fast. A query it runs with its `ctx` does not call it again. The statements that `origo/queue`, `cache/database` and `session/database` run for themselves, such as polling, reach neither the log nor the listener.
+It runs after each successful statement of every connection, including the begin, commit, rollback and savepoints of transactions, and before the call returns, so keep it fast.
+
+Do not query the app's database in the listener: log, or hand the data to a goroutine. After a `begin` the transaction already holds a connection. A query of the listener then waits for another one, which can last forever when the pool is full, and on SQLite a write waits for the transaction's lock until the busy timeout and fails.
+
+Some statements reach neither the log nor the listener: those that `origo/queue`, `cache/database` and `session/database` run for themselves, such as polling, and the begin, the commit and the version table of `database/migrate`. The statements inside a migration are reported.
 
 ## Keep related writes together
 

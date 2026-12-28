@@ -142,9 +142,11 @@ type Config struct {
 	// for example to report slow ones; see Listener. Nil listens to nothing.
 	//
 	// While log/slog's default logger has the debug level, each statement is also
-	// logged with its SQL and duration, without the bound values. With origo/log,
-	// LOG_LEVEL=debug turns that on. The statements that origo/queue,
-	// cache/database and session/database run for themselves reach neither.
+	// logged with its SQL and duration, without the bound values:
+	// slog.SetLogLoggerLevel(slog.LevelDebug) turns that on, or LOG_LEVEL=debug
+	// with origo/log. The statements that origo/queue, cache/database and
+	// session/database run for themselves reach neither, nor do the begin, the
+	// commit and the version table of database/migrate.
 	QueryListener Listener
 
 	emptyURL bool
