@@ -80,3 +80,33 @@ func TestResponseHeaderHelpers(t *testing.T) {
 		t.Fatalf("Call = %v", err)
 	}
 }
+
+func TestWithoutResponseHeaders(t *testing.T) {
+	app := New(App{}, &testChannel{name: "http"})
+	cmd := app.HTTP("GET /quiet").Command(func(ctx context.Context, _ NoInput) (NoOutput, NoErrors) {
+		SetResponseHeader(ctx, "X-Before", "1")
+		quiet := WithoutResponseHeaders(channel.Key{}, ctx)
+		SetResponseHeader(quiet, "X-Quiet", "1")
+		AddResponseHeader(quiet, "X-Quiet", "2")
+		if Current(quiet) != Current(ctx) || ClientAddr(quiet) != ClientAddr(ctx) || !ClientAddr(quiet).IsValid() {
+			t.Error("the ctx is not of the same invocation")
+		}
+		SetResponseHeader(ctx, "X-After", "1")
+		return NoOutput{}, nil
+	})
+	requireBuild(t, app)
+	var got []string
+	_, err := cmd.Info().Run(channel.Key{}, context.Background(), "http", channel.Request{
+		RemoteAddr:     "192.0.2.1:1234",
+		ResponseHeader: func(name, _ string, _ bool) { got = append(got, name) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"X-Before", "X-After"}; !slices.Equal(got, want) {
+		t.Errorf("headers = %q, want %q", got, want)
+	}
+	if ctx := t.Context(); WithoutResponseHeaders(channel.Key{}, ctx) != ctx {
+		t.Error("a ctx of no invocation changed")
+	}
+}

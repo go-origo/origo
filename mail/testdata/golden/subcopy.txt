@@ -1,0 +1,1 @@
+If the button does not work, open https://shop.example.com/orders/42?a=1&b=2.
