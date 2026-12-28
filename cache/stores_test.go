@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -237,6 +239,39 @@ func TestFailoverUnderConcurrency(t *testing.T) {
 	}
 }
 
+// hung is a store whose answer comes only as its own timeout, once the caller has gone.
+type hung struct {
+	cache.Store
+	gone context.CancelFunc
+}
+
+func (h hung) Get(context.Context, string) ([]byte, bool, error) {
+	h.gone()
+	return nil, false, &net.OpError{Op: "read", Err: os.ErrDeadlineExceeded}
+}
+
+// Clients that give up before the timeout of a store do not keep the failover from starting.
+func TestFailoverAfterClientsGaveUp(t *testing.T) {
+	out := logs(t)
+	var gone context.CancelFunc
+	first := hung{cache.NewMemory(nil), func() { gone() }}
+	if err := run(t, nil, chain(first, cache.NewMemory(nil)), func(ctx context.Context) {
+		var client context.Context
+		client, gone = context.WithCancel(ctx)
+		if _, _, err := cache.Get[string](client, "word"); err == nil {
+			t.Error("Get from a store that hung: no error")
+		}
+		if _, _, err := cache.Get[string](ctx, "word"); err != nil {
+			t.Errorf("the next Get = %v, want the second store", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "store=first") {
+		t.Errorf("logged:\n%s", out.String())
+	}
+}
+
 // What says nothing about the health of a store never moves a call to the next one.
 func TestFailoverStaysOnAWorkingStore(t *testing.T) {
 	out := logs(t)
@@ -364,6 +399,25 @@ func TestFailoverLimits(t *testing.T) {
 	}
 	if first.taken.Load() != 2 {
 		t.Errorf("the first store counted %d calls by itself, want 2", first.taken.Load())
+	}
+}
+
+// The app says once that nothing limits logins, except where a developer runs it.
+func TestDiscardWarns(t *testing.T) {
+	for env, want := range map[string]int{"": 1, "production": 1, "local": 0, "testing": 0} {
+		out := logs(t)
+		if err := run(t, map[string]string{"CACHE_DRIVER": "discard", "APP_ENV": env}, nil, func(ctx context.Context) {
+			for range 2 {
+				if err := cache.Put(ctx, "k", 1, time.Hour); err != nil {
+					t.Error(err)
+				}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Count(out.String(), "CACHE_DRIVER is discard"); got != want {
+			t.Errorf("APP_ENV=%q: %d warnings, want %d:\n%s", env, got, want, out.String())
+		}
 	}
 }
 
@@ -584,6 +638,7 @@ func TestStoresEnvironment(t *testing.T) {
 		"prefix of a failover":             {map[string]string{"CACHE_FAILOVER": "memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover", "CACHE_SAFE_PREFIX": "safe:"}, "CACHE_SAFE_PREFIX has no effect with the driver failover"},
 		"url of a failover":                {map[string]string{"CACHE_FAILOVER": "memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover", "CACHE_SAFE_URL": url}, "CACHE_SAFE_URL has no effect with the driver failover"},
 		"max entries of a failover":        {map[string]string{"CACHE_FAILOVER": "memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover", "CACHE_SAFE_MAX_ENTRIES": "5"}, "CACHE_SAFE_MAX_ENTRIES has no effect with the driver failover"},
+		"failover twice over a store":      {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "memory,discard,memory"}, "CACHE_FAILOVER lists memory twice"},
 		"failover loop":                    {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "a,memory", "CACHE_STORES": "a", "CACHE_A_DRIVER": "failover"}, "CACHE_FAILOVER is a loop"},
 	} {
 		t.Run(name, func(t *testing.T) {

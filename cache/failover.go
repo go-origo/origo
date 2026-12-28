@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"sync"
 	"time"
 )
@@ -40,7 +41,10 @@ func (f *failover) attempt[T any](ctx context.Context, op func(*state) (T, error
 		case err == nil || answered(err):
 			m.recovered(ctx)
 			return v, err
-		case ctx.Err() != nil: // says nothing about the store
+		case ctx.Err() != nil:
+			if timedOut(ctx, err) {
+				m.failed(ctx, err)
+			}
 			return v, err
 		}
 		m.failed(ctx, err)
@@ -48,6 +52,16 @@ func (f *failover) attempt[T any](ctx context.Context, op func(*state) (T, error
 	}
 	var zero T
 	return zero, errors.Join(errs...)
+}
+
+// timedOut reports whether err is the store's own timeout although ctx has ended. Any other
+// error of a call that nobody waits for says nothing about the store.
+func timedOut(ctx context.Context, err error) bool {
+	if !errors.Is(ctx.Err(), context.Canceled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	t, ok := errors.AsType[net.Error](err)
+	return ok && t.Timeout()
 }
 
 // answered reports whether err comes from a store that works. A full memory store and a

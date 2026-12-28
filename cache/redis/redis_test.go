@@ -290,6 +290,10 @@ func TestInvalidURL(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "CACHE_URL") {
 			t.Errorf("New with an invalid URL = %v, want an error that names CACHE_URL and hides it", err)
 		}
+		// env:check does not open the store.
+		if err := redis.Driver.Validate(url); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("Validate = %v, want an error that hides the URL", err)
+		}
 	}
 }
 

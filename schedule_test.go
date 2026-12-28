@@ -175,8 +175,11 @@ func TestBuiltinScheduleUsesAppClock(t *testing.T) {
 
 // lockCache stands for origo/cache, on a store that is shared or not.
 func lockCache(t *testing.T, shared bool) {
-	runlock.Lock = func(context.Context, string, time.Duration) (func(context.Context) error, error) {
-		return func(context.Context) error { return nil }, nil
+	runlock.Lock = func(context.Context, string, time.Duration) (*runlock.Held, error) {
+		return &runlock.Held{
+			Refresh: func(context.Context, time.Duration) error { return nil },
+			Release: func(context.Context) error { return nil },
+		}, nil
 	}
 	runlock.Shared = func(context.Context) bool { return shared }
 	t.Cleanup(func() { runlock.Lock, runlock.Shared = nil, nil })

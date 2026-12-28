@@ -5,9 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // ErrUnknownStore is returned by the methods of a Cache whose store the app does not
@@ -50,6 +55,9 @@ func (c Cache) state(ctx context.Context) (*state, error) {
 		return nil, err
 	}
 	if c.name == "" {
+		if st.discards {
+			st.warn.Do(func() { warnDiscard(ctx) })
+		}
 		return st.state, nil
 	}
 	s, ok := st.named[c.name]
@@ -65,6 +73,16 @@ type stores struct {
 	named  map[string]*state
 	opened []*state
 	about  string
+
+	discards bool // the default store is Discard
+	warn     sync.Once
+}
+
+// warnDiscard says once that limits and locks do nothing, where that may be a mistake.
+func warnDiscard(ctx context.Context) {
+	if env, _ := core.AppValue(ctx, channel.AppEnvKey{}); env != "local" && env != "testing" {
+		slog.WarnContext(ctx, "cache: CACHE_DRIVER is discard: it refuses no call over a limit, such as that of logins, and grants every lock")
+	}
 }
 
 // source is where the configuration of a store comes from, for messages.
@@ -195,7 +213,11 @@ func checkFailover(cfg Config) error {
 		return errors.New("CACHE_FAILOVER is not set: list the stores to try in order, such as redis,memory")
 	}
 	var errs []error
-	for _, name := range cfg.Failover {
+	for i, name := range cfg.Failover {
+		if slices.Contains(cfg.Failover[:i], name) {
+			errs = append(errs, fmt.Errorf("CACHE_FAILOVER lists %s twice", name))
+			continue
+		}
 		sc, from := cfg.resolve(name)
 		if sc.Store == nil && sc.Driver == Failover {
 			errs = append(errs, fmt.Errorf("CACHE_FAILOVER is a loop: its store %q tries CACHE_FAILOVER again", name))
@@ -268,6 +290,7 @@ func start(cfg Config) (_ *stores, err error) {
 		st.named[cfg.Driver] = st.state
 	}
 	st.about = st.desc
+	st.discards = cfg.Store == nil && cfg.Driver == Discard
 	for i, name := range names {
 		st.about += [...]string{"; ", ", "}[min(i, 1)] + name + ": " + st.named[name].desc
 	}
@@ -340,13 +363,13 @@ func stop(_ context.Context, st *stores) error {
 
 func describe(st *stores) string { return st.about }
 
-// deploy reports a store that was configured but is not the one in use, and stores that
-// do not do what the app asks of them.
+// deploy reports the memory store, which only fits an app that runs as one copy, and stores
+// that do not do what the app asks of them.
 func deploy(cfg Config) []string {
 	var warns []string
 	def, _ := cfg.resolve("")
-	if def.Store == nil && def.Driver == Memory && (cfg.URL != "" || len(cfg.Drivers) > 0) {
-		warns = append(warns, "CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits, and each of them runs the cron.OnOneRunner jobs")
+	if def.Store == nil && def.Driver == Memory {
+		warns = append(warns, "CACHE_DRIVER is memory: copies of the app do not share values, locks or limits, and each of them runs the cron.OnOneRunner jobs; set a store they share, unless the app runs as one copy")
 	}
 	names := append([]string{""}, slices.Sorted(maps.Keys(cfg.Stores))...)
 	if cfg.usesFailover() {

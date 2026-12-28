@@ -32,13 +32,29 @@ import (
 )
 
 // Driver connects origo/cache to Redis.
-var Driver = cache.Driver{Name: "redis", Open: open}
+var Driver = cache.Driver{Name: "redis", Open: open, Validate: validate}
 
-func open(url string) (cache.Store, error) {
+func parse(url string) (*goredis.Options, error) {
+	if url == "" {
+		return nil, errors.New("redis: the URL is not set: use redis://user:password@host:6379/0, or rediss:// for TLS")
+	}
 	opts, err := goredis.ParseURL(url)
 	if err != nil {
 		// go-redis's message can quote the URL, password included.
 		return nil, errors.New("redis: invalid URL: use redis://user:password@host:6379/0, or rediss:// for TLS")
+	}
+	return opts, nil
+}
+
+func validate(url string) error {
+	_, err := parse(url)
+	return err
+}
+
+func open(url string) (cache.Store, error) {
+	opts, err := parse(url)
+	if err != nil {
+		return nil, err
 	}
 	// A command that timed out may have run. Sent again, a lock it took would look
 	// taken by someone else, and a call would count twice.

@@ -51,8 +51,8 @@
 //	CACHE_STORES=database
 //
 // A store that fails is skipped for 10 seconds, except the last one. A missing key is no
-// failure, nor is a call whose own ctx ended, so keep the timeouts of the driver shorter
-// than those of your commands and clients. Above, dial_timeout is for a server that can't
+// failure, nor is a call whose own deadline passed, so keep the timeouts of the driver
+// shorter than those of your commands. Above, dial_timeout is for a server that can't
 // be reached, and read_timeout for one that stopped answering. What to know:
 //
 //   - Stores do not copy values to each other. A value replaced or forgotten during the

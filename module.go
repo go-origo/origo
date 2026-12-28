@@ -338,6 +338,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		values[channel.ClockKey{}] = cfg.Clock
 	}
 	values[appConfigKey{}] = cfg.App
+	values[channel.AppEnvKey{}] = cfg.App.Env
 	c.app = cfg.App
 	c.clock = cfg.Clock
 	return values, c, nil
