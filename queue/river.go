@@ -268,6 +268,8 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	var m metadata
 	outcome, wait, err := Retrying, time.Duration(0), channel.UnmarshalJSON(rj.Metadata, &m)
 	next := m.Origo
+	// What to report err with, or nil when the job declares it.
+	unexpected := context.WithValue(ctx, attemptKey{}, at)
 	if err == nil && len(next.Chain) > 0 {
 		// Before the job runs: a worker of an older release may not have the next one.
 		_, err = w.st.follow(next.Chain, "")
@@ -279,7 +281,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	if canceled {
 		outcome = Skipped
 	} else if err == nil {
-		outcome, wait, err = w.st.attempt(ctx, w.job, rj.Args.data, at)
+		outcome, wait, unexpected, err = w.st.attempt(ctx, w.job, rj.Args.data, at)
 	}
 
 	// The time limit of the job does not cut what follows it.
@@ -310,9 +312,8 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 			outcome, wait = Snoozed, settleRetry
 		}
 	}
-	if err != nil && (outcome == Retrying || outcome == Failed) {
-		slog.ErrorContext(ctx, "queue: job failed", "job", at.Job, "id", at.ID,
-			"attempt", at.Number, "of", at.Max, "final", outcome == Failed, "error", err)
+	if err != nil {
+		w.logFailure(ctx, unexpected, outcome, at, err)
 	}
 	if outcome == Failed {
 		w.failed(after, rj.Args.data, at, err)
@@ -335,6 +336,23 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	return err
 }
 
+// logFailure logs the error of an attempt: a warning when the job runs again. An error that
+// ends the job, and that it does not declare, is reported with the ctx unexpected.
+func (w *worker) logFailure(ctx, unexpected context.Context, outcome Outcome, at Attempt, err error) {
+	attrs := []any{"job", at.Job, "id", at.ID, "attempt", at.Number, "of", at.Max}
+	switch {
+	case outcome == Failed && unexpected != nil:
+		w.job.cmd.ReportFailure(channel.Key{}, unexpected, "queue", "queue: job failed", err, attrs...)
+	case outcome == Failed:
+		slog.ErrorContext(ctx, "queue: job failed", append(attrs, "error", err)...)
+	case outcome == Retrying:
+		if p, ok := errors.AsType[*core.PanicError](err); ok {
+			attrs = append(attrs, "stack", p.Stack)
+		}
+		slog.WarnContext(ctx, "queue: job failed and will be retried", append(attrs, "error", err)...)
+	}
+}
+
 // failed calls OnFailure.
 func (w *worker) failed(ctx context.Context, data []byte, at Attempt, cause error) {
 	if w.job.failure == nil {
@@ -354,35 +372,41 @@ func (w *worker) failed(ctx context.Context, data []byte, at Attempt, cause erro
 	}
 }
 
-// attempt runs a command once through its queue view. wait is that of a snooze.
-func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (o Outcome, wait time.Duration, cause error) {
+// attempt runs a command once through its queue view. wait is that of a snooze. unexpected
+// is the ctx to report cause with, or nil when clients of the command would see cause.
+func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (o Outcome, wait time.Duration, unexpected context.Context, cause error) {
 	read, checkEmpty := core.JSONRequest(channel.Key{}, data, j.fields)
 	var raw error
-	_, err := j.cmd.Run(channel.Key{}, context.WithValue(ctx, attemptKey{}, at), "queue", channel.Request{
+	unexpected = context.WithValue(ctx, attemptKey{}, at)
+	_, err := j.cmd.Run(channel.Key{}, unexpected, "queue", channel.Request{
 		Read: read, CheckEmpty: checkEmpty,
-		// The public error hides the cause, which operators need in queue:failed.
-		OnRawError: func(err error) { raw = err },
+		// The public error hides the cause, which operators need in queue:failed. It is
+		// reported once it is known whether the job runs again.
+		OnError: func(ctx context.Context, err error) { unexpected, raw = ctx, err },
 	})
 	if err == nil {
-		return Succeeded, 0, nil
+		return Succeeded, 0, unexpected, nil
 	}
 	pub, _ := errors.AsType[*core.Error](err)
+	if pub != nil && pub.Base() != core.CategoryInternal {
+		unexpected = nil
+	}
 	err = cmp.Or(raw, err)
 	if snooze, ok := errors.AsType[*river.JobSnoozeError](err); ok {
-		return Snoozed, snooze.Duration, err
+		return Snoozed, snooze.Duration, unexpected, err
 	}
 	if discard, ok := errors.AsType[*river.JobCancelError](err); ok {
-		return Failed, 0, cmp.Or(errors.Unwrap(discard), err)
+		return Failed, 0, unexpected, cmp.Or(errors.Unwrap(discard), err)
 	}
 	if pub != nil {
 		if pub.Base() == core.CategoryInvalid {
-			return Failed, 0, err
+			return Failed, 0, unexpected, err
 		}
 		if wait := retryAfter(pub); pub.Base() == core.CategoryLimited && wait > 0 {
-			return Snoozed, wait, err
+			return Snoozed, wait, unexpected, err
 		}
 	}
-	return Retrying, 0, err
+	return Retrying, 0, unexpected, err
 }
 
 // retryAfter returns the Retry-After header of a failure, which is in seconds.
@@ -404,7 +428,7 @@ func (st *state) fakeAttempt(ctx context.Context, name string, in any, number in
 		return Failed, 0, err
 	}
 	at := Attempt{ID: 1, Job: name, Queue: r.d.Queue, Number: number, Max: r.job.attempts}
-	o, wait, err := st.attempt(st.built.AppContext(channel.Key{}, ctx), r.job, r.data, at)
+	o, wait, _, err := st.attempt(st.built.AppContext(channel.Key{}, ctx), r.job, r.data, at)
 	if o == Retrying && number >= at.Max {
 		o = Failed
 	}

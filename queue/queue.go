@@ -59,10 +59,13 @@
 // delay until it used up its Attempts. An error of category invalid is final, since
 // the same input fails again, as is one from Discard; Snooze runs the job later without
 // using up an attempt, and so does an error of category limited with a Retry-After
-// header, such as the one of cache.Throttle. OnFailure runs when a job is given up. The
-// queue:failed and queue:retry commands of Console list and rerun what is left. The error
-// text is stored with the job. Failed jobs are kept until queue:flush deletes them: run it
-// with --older from a cron job.
+// header, such as the one of cache.Throttle. OnFailure runs when a job is given up.
+//
+// An attempt that runs again only logs a warning. The error that ends the job is logged
+// and reported, as origo.Config.Errors says, unless the job declares it. Its text is stored
+// with the job: the queue:failed and queue:retry commands of Console list and rerun what is
+// left. Failed jobs are kept until queue:flush deletes them: run it with --older from a
+// cron job.
 //
 // # Events, chains and batches
 //
