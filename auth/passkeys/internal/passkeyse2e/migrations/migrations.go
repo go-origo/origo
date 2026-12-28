@@ -21,5 +21,5 @@ var All = []migrate.Migration{
 			t.Timestamps()
 		})
 	}},
-	{Name: "2026_12_28_100000_create_passkeys_table", Run: passkeys.CreateTable},
+	{Name: "2026_12_28_100200_create_passkeys_table", Run: passkeys.CreateTable},
 }

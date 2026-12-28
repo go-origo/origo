@@ -5,7 +5,7 @@
 //
 // The app embeds auth.Auth as usual and adds the table to its migrations:
 //
-//	{Name: "2026_12_28_100000_create_passkeys_table", Run: passkeys.CreateTable},
+//	{Name: "2026_12_28_100200_create_passkeys_table", Run: passkeys.CreateTable},
 //
 // Both steps of the browser get a command. The first returns the options for
 // navigator.credentials, the second takes the credential that comes back:
