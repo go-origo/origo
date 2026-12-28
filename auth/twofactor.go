@@ -122,8 +122,9 @@ func LoginWithTwoFactor[U Authenticatable](ctx context.Context, user *U, remembe
 // Please log in again."
 //
 // A code works once, up to 30 seconds early or late. For a wrong one it returns a validation
-// error on "code", with status 422 on HTTP. Each user has five attempts per minute, from all
-// their logins together; over that it is an error of core.CategoryLimited on "code", with
+// error on "code", with status 422 on HTTP. Spaces and dashes in it don't matter. Each user
+// has five attempts per minute and a hundred per day, from all their logins together, until a
+// right code or a new password; over that it is an error of core.CategoryLimited on "code", with
 // status 429 and Retry-After.
 func CompleteTwoFactorChallenge(ctx context.Context, code string) error {
 	g, err := sessionOf(ctx, "CompleteTwoFactorChallenge")
@@ -437,7 +438,7 @@ func useCode[U Authenticatable](ctx context.Context, users Users[U], user *U, co
 		return nil, err
 	}
 	var updated *U
-	recovery, ok := plain.use(core.Now(ctx), strings.TrimSpace(code))
+	recovery, ok := plain.use(core.Now(ctx), code)
 	if ok {
 		next, err := plain.seal(ctx, stored.id())
 		if err != nil {
@@ -460,10 +461,15 @@ func useCode[U Authenticatable](ctx context.Context, users Users[U], user *U, co
 	return updated, nil
 }
 
+// longCodeLimit makes months of guessing useless. The key of the limits holds the
+// fingerprint, so an owner whose attempts someone with their password used up gets new ones
+// with a new password.
+var longCodeLimit = cache.Limit{Max: 100, Per: 24 * time.Hour}
+
 // limitCodes counts an attempt of user and returns the key to clear once the code is right.
 func limitCodes[U Authenticatable](ctx context.Context, user *U, purpose string) (key string, err error) {
-	key = purpose + ":" + (*user).AuthIdentifier()
-	wait, err := hit(ctx, twoFactorThrottle, key, "code", tooManyConfirmations, defaultLimit)
+	key = purpose + ":" + (*user).AuthIdentifier() + ":" + fingerprint(*user)
+	wait, err := hit(ctx, twoFactorThrottle, key, "code", tooManyGuesses, defaultLimit, longCodeLimit)
 	if wait > 0 {
 		dispatch(ctx, TwoFactorThrottled[U]{User: *user, RetryAfter: wait})
 	}
@@ -525,7 +531,7 @@ func (g *guard[U]) confirmTwoFactor(ctx context.Context, code string) error {
 	if err != nil {
 		return err
 	}
-	step, ok := matchCode(setup.Secret, core.Now(ctx), strings.TrimSpace(code))
+	step, ok := matchCode(setup.Secret, core.Now(ctx), bareCode(code))
 	if !ok || credentialsOf(tf) != nil {
 		return invalid("code", invalidCode)
 	}

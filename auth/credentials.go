@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"rsc.io/qr"
 
@@ -154,6 +155,7 @@ func (c TwoFactorCredentials) LogValue() slog.Value { return slog.StringValue(fm
 // use reports whether code works now and marks it as used. recovery says that it was a
 // recovery code.
 func (c *credentials) use(now time.Time, code string) (recovery, ok bool) {
+	code = bareCode(code)
 	if step, matches := matchCode(c.Secret, now, code); matches {
 		if step <= c.LastStep {
 			return false, false
@@ -163,7 +165,7 @@ func (c *credentials) use(now time.Time, code string) (recovery, ok bool) {
 	}
 	code, found := strings.ToLower(code), -1
 	for i, unused := range c.RecoveryCodes {
-		if equal(unused, code) {
+		if equal(bareCode(unused), code) {
 			found = i
 		}
 	}
@@ -172,6 +174,16 @@ func (c *credentials) use(now time.Time, code string) (recovery, ok bool) {
 	}
 	c.RecoveryCodes = slices.Delete(c.RecoveryCodes, found, found+1)
 	return true, true
+}
+
+// bareCode drops the spaces and dashes that people type or paste with a code.
+func bareCode(code string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Pd, r) {
+			return -1
+		}
+		return r
+	}, code)
 }
 
 func newSecret() []byte {

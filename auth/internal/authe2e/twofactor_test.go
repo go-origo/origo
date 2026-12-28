@@ -16,7 +16,6 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/auth/authtest"
-	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/dbtest"
@@ -518,10 +517,45 @@ func TestTwoFactorIsThrottled(t *testing.T) {
 	tokens.Code = e.code()
 	e.HTTP("POST /tokens", origotest.JSON(tokens)).Status(429)
 	e.clock.Travel(12 * time.Second)
-	b.enter(e.recoveryCodes()[0]).OK()
+	b.enter(" " + strings.ToUpper(strings.ReplaceAll(e.recoveryCodes()[0], "-", " "))).OK()
 	want := []string{"failed Ana", "failed Ana", "failed Ana", "failed Ana", "failed Ana", "throttled 12s", "throttled 12s", "throttled 12s", "recovery code"}
 	if !slices.Equal(events, want) {
 		t.Errorf("events = %q", events)
+	}
+}
+
+// Someone with the password who keeps trying gets about a hundred codes a day, and the owner
+// has attempts again with a new password.
+func TestCodesHaveADailyLimit(t *testing.T) {
+	e := startMembers(t, true, nil, nil)
+	limited := func(user Member) (yes bool) {
+		e.db(func(ctx context.Context) error {
+			_, err := auth.VerifyTwoFactor(ctx, &user, "000000")
+			failure, ok := errors.AsType[*core.Error](err)
+			if !ok {
+				t.Fatalf("a wrong code = %v", err)
+			}
+			yes = failure.Category == core.CategoryLimited
+			return nil
+		})
+		return yes
+	}
+	checked := 0
+	for range 6 * 60 { // six hours
+		for !limited(e.ana) {
+			checked++
+		}
+		e.clock.Travel(time.Minute)
+	}
+	if checked < 100 || checked > 130 {
+		t.Errorf("checked %d codes in six hours", checked)
+	}
+	changed := e.ana
+	changed.Password = "another hash"
+	for !limited(e.ana) {
+	}
+	if limited(changed) {
+		t.Error("a new password does not give new attempts")
 	}
 }
 
@@ -539,12 +573,12 @@ func TestTokenLoginVerifiesTheCode(t *testing.T) {
 
 // Of many requests with the same code one logs in.
 func TestConcurrentTwoFactorCodes(t *testing.T) {
-	e := startMembers(t, true, nil, nil)
-	for name, code := range map[string]string{"app": e.code(), "recovery": e.recoveryCodes()[0]} {
-		// The last of the wrong ones may have counted after the right one cleared the limit.
-		e.db(func(ctx context.Context) error {
-			return cache.Clear(ctx, "two_factor", "login:"+e.ana.AuthIdentifier())
-		})
+	for _, name := range []string{"app", "recovery"} {
+		e := startMembers(t, true, nil, nil)
+		code := e.code()
+		if name == "recovery" {
+			code = e.recoveryCodes()[0]
+		}
 		var browsers []phone
 		for range 4 {
 			browsers = append(browsers, e.phone().challenged(false))
