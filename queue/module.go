@@ -12,7 +12,9 @@ import (
 	modulejob "github.com/go-origo/origo/internal/job"
 )
 
-func init() { modulejob.Bind, modulejob.Dispatch = bindModule, dispatchModule }
+func init() {
+	modulejob.Bind, modulejob.Dispatch, modulejob.DispatchMany = bindModule, dispatchModule, dispatchManyModule
+}
 
 // bindModule starts the job of a module of this repository. Modules are set up once all
 // of them have started, so Queues is final.
@@ -36,4 +38,12 @@ func dispatchModule(ctx context.Context, name string, in any, delay time.Duratio
 		p.opts = []Option{Delay(delay)}
 	}
 	return p.Dispatch(ctx)
+}
+
+func dispatchManyModule(ctx context.Context, name string, ins []any) error {
+	ps := make([]Pending, len(ins))
+	for i, in := range ins {
+		ps[i] = Pending{job: name, in: in}
+	}
+	return dispatch(ctx, ps, "")
 }

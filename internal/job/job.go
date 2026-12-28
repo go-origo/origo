@@ -59,3 +59,9 @@ var Bind = func(app *core.App, name string, o Options) (*core.App, error) {
 var Dispatch = func(ctx context.Context, name string, in any, delay time.Duration) error {
 	return fmt.Errorf("origo: job %q: the app has no queue channel", name)
 }
+
+// DispatchMany is Dispatch for several inputs of one job, without a delay: all of them are
+// queued, or none.
+var DispatchMany = func(ctx context.Context, name string, ins []any) error {
+	return fmt.Errorf("origo: job %q: the app has no queue channel", name)
+}
