@@ -3,6 +3,7 @@ package authe2e_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -226,7 +227,7 @@ func TestNewResetTokenReplacesTheOld(t *testing.T) {
 	}
 }
 
-// The answers are the same with and without an account.
+// The answers are the same with and without an account, headers included.
 func TestPasswordResetDoesNotTellAccounts(t *testing.T) {
 	clock, options := frozen()
 	r := startReset(t, setup{options: options})
@@ -234,7 +235,7 @@ func TestPasswordResetDoesNotTellAccounts(t *testing.T) {
 	for i, email := range []string{"ana@example.com", "nobody@example.com"} {
 		for range 2 { // the second one inside the wait
 			res := r.forgot(email)
-			answers[i] += http.StatusText(res.StatusCode) + string(res.Body) + "\n"
+			answers[i] += fmt.Sprintln(res.StatusCode, string(res.Body), res.Headers)
 		}
 	}
 	if answers[0] != answers[1] {
@@ -247,6 +248,37 @@ func TestPasswordResetDoesNotTellAccounts(t *testing.T) {
 	r.forgot("ana@example.com").OK()
 	if len(r.sent) != 2 || r.tokens() != 1 {
 		t.Errorf("after the wait, sent %q", r.sent)
+	}
+}
+
+// Of several requests for one user at the same time, one sends a link and none fails.
+func TestConcurrentPasswordResetRequests(t *testing.T) {
+	r := startReset(t, setup{})
+	var wg sync.WaitGroup
+	for range 6 {
+		wg.Go(func() { r.forgot("ana@example.com").OK() })
+	}
+	wg.Wait()
+	if len(r.sent) != 1 || r.tokens() != 1 {
+		t.Errorf("sent %q", r.sent)
+	}
+}
+
+// A reset ends the wait of its user, and a refused one does not.
+func TestPasswordResetEndsTheWait(t *testing.T) {
+	r := startReset(t, setup{})
+	token := r.token()
+	r.forgot("bob@example.com").OK()
+	r.reset("ana@example.com", "wrong").Status(422)
+	r.forgot("ana@example.com").OK()
+	if len(r.sent) != 2 {
+		t.Fatalf("sent %q", r.sent)
+	}
+	r.reset("ana@example.com", token).OK()
+	r.forgot("bob@example.com").OK()
+	r.token()
+	if len(r.sent) != 3 {
+		t.Errorf("sent %q", r.sent)
 	}
 }
 

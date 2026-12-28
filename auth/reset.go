@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	// resetThrottle is the name of the limit of reset requests in the cache.
-	resetThrottle = "password_reset"
+	// resetWait and the ID of a user are the cache key of their wait for another token.
+	resetWait = "auth:password_reset:"
 
 	resetInvalid = "This password reset token is invalid."
 )
@@ -27,8 +27,8 @@ const (
 type PasswordResetConfig struct {
 	// TTL is how long a token works: 60 minutes by default, and at least a second.
 	TTL time.Duration
-	// Throttle is how long after a token a user gets no other: 60 seconds by default, and
-	// at least a second.
+	// Throttle is how long after a token a user gets no other, unless they reset the
+	// password: 60 seconds by default, and at least a second.
 	Throttle time.Duration
 	// DisableThrottle turns that wait off.
 	DisableThrottle bool
@@ -115,24 +115,33 @@ func SendResetLinkWith[U Authenticatable](ctx context.Context, email string, del
 	if st.cfg.PasswordReset.DisableThrottle {
 		return sendResetLink(ctx, st, user, email, deliver)
 	}
-	id := (*user).AuthIdentifier()
-	err = cache.Hit(ctx, resetThrottle, id, cache.Limit{Max: 1, Per: st.cfg.PasswordReset.Throttle})
-	if e, ok := errors.AsType[cache.TooManyAttempts](err); ok {
-		dispatch(ctx, PasswordResetThrottled{Login: email, IP: clientIP(ctx), RetryAfter: time.Duration(max(e.RetryAfter, 1)) * time.Second})
-		return nil // an error would say that the account exists
-	}
+	id, wait := (*user).AuthIdentifier(), st.cfg.PasswordReset.Throttle
+	// Not cache.Hit: its X-RateLimit headers would say that the account exists.
+	first, err := cache.Add(ctx, resetWait+id, core.Now(ctx).Add(wait), wait)
 	if err != nil {
 		return err
 	}
+	if !first {
+		// Only for the event: without the time, it says a second.
+		until, _, _ := cache.Get[time.Time](ctx, resetWait+id)
+		left := until.Sub(core.Now(ctx)).Round(time.Second)
+		dispatch(ctx, PasswordResetThrottled{Login: email, IP: clientIP(ctx), RetryAfter: max(left, time.Second)})
+		return nil // an error would say that the account exists
+	}
 	if err := sendResetLink(ctx, st, user, email, deliver); err != nil {
-		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
-		defer cancel()
-		if cerr := cache.Clear(clean, resetThrottle, id); cerr != nil {
-			slog.ErrorContext(ctx, "auth: clear the limit of password resets", "error", cerr)
-		}
+		endResetWait(ctx, id)
 		return err
 	}
 	return nil
+}
+
+// endResetWait lets the user ask for another token at once.
+func endResetWait(ctx context.Context, id string) {
+	clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
+	defer cancel()
+	if err := cache.Forget(clean, resetWait+id); err != nil {
+		slog.ErrorContext(ctx, "auth: end the wait for another password reset", "error", err)
+	}
 }
 
 func sendResetLink[U Authenticatable](ctx context.Context, st *state, user *U, email string, deliver func(context.Context, *U, string) error) error {
@@ -227,9 +236,10 @@ func resetUser[U Authenticatable](ctx context.Context, st *state, users Users[U]
 // token is invalid."
 //
 // Every session and remember cookie of the user stops working, and their WebSocket
-// connections close. Nobody is logged in: call Login with the returned user for that. It
-// needs no session. In a database transaction of the caller the sessions end, and
-// PasswordReset is dispatched, once it commits.
+// connections close. Nobody is logged in: call Login with the returned user for that. The
+// user may ask for another token at once. It needs no session. In a database transaction of
+// the caller the sessions and the wait end, and PasswordReset is dispatched, once it
+// commits.
 func ResetPassword[U Authenticatable](ctx context.Context, email, token, password string) (*U, error) {
 	st, err := module.From(ctx)
 	if err != nil {
@@ -277,6 +287,9 @@ func ResetPassword[U Authenticatable](ctx context.Context, email, token, passwor
 		// After the outermost commit: a rollback must not end the sessions, and a session
 		// store in the same SQLite database can't write before it.
 		return db.AfterCommit(ctx, func(ctx context.Context) error {
+			if !st.cfg.PasswordReset.DisableThrottle {
+				endResetWait(ctx, id)
+			}
 			passwordReset(context.WithoutCancel(ctx), changed)
 			return nil
 		})
