@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-origo/origo/internal/check"
@@ -144,13 +146,24 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
+// TestDev runs on a fake clock: on the real one, a busy machine can pause longer
+// than quiet between two changes of a burst, which then builds twice.
 func TestDev(t *testing.T) {
+	// The first Notify of a process starts a goroutine that never ends: not in the bubble.
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt)
+	signal.Stop(c)
+	synctest.Test(t, testDev)
+}
+
+func testDev(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := &devRig{changes: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // a failure must end dev too, or the bubble panics
 	code := make(chan int, 1)
 	go func() { code <- run(ctx, []string{"-C", dir, "dev", "--grace=50ms", "--", "serve"}, r.env(t)) }()
 
