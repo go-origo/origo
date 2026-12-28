@@ -30,15 +30,20 @@ type Message struct {
 //	sms.Normalize("0039 02 5550 0100") // +390255500100
 //
 // Any other number fails with ErrInvalidNumber, also a national one such as 555-0123:
-// the same digits are a number in many countries, so Normalize does not guess. Store
-// what it returns when users enter their number.
+// the same digits are a number in many countries, so Normalize does not guess. Nor does it
+// for +44 (0)20 7946 0018, whose (0) is dialed only inside the country: most countries drop
+// that zero, Italy keeps it. Store what Normalize returns when users enter their number.
 func Normalize(phone string) (string, error) {
 	digits := strings.Map(func(r rune) rune {
-		if strings.ContainsRune(" -.()", r) {
+		if strings.ContainsRune(" -.", r) {
 			return -1
 		}
 		return r
 	}, phone)
+	if strings.Contains(digits, "(0)") {
+		return "", &Error{Kind: ErrInvalidNumber, Detail: "the phone number has a (0), which is dialed only inside its country: write it as it is dialed from abroad"}
+	}
+	digits = strings.NewReplacer("(", "", ")", "").Replace(digits)
 	digits, ok := strings.CutPrefix(digits, "+")
 	if !ok {
 		digits, ok = strings.CutPrefix(digits, "00")
