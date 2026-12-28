@@ -197,10 +197,12 @@ type current interface {
 	checkPassword(ctx context.Context, password string) bool
 	confirmPassword(ctx context.Context, password string) error
 	passwordConfirmed(ctx context.Context, within time.Duration) bool
+	access() *PersonalAccessToken
+	tokenRefused() bool
 }
 
 // guard is the authentication of one call. WithUser and the request guards make one
-// with only a user.
+// with only a user, and an Authorization header one of tokenGuard.
 type guard[U Authenticatable] struct {
 	st        *state
 	users     Users[U]
@@ -208,10 +210,33 @@ type guard[U Authenticatable] struct {
 	noSession error // why the session can't log anybody in or out, or nil
 	acting    bool  // WithUser logged the user in
 
-	mu         sync.Mutex
-	user       *U
-	remembered bool
-	token      string // the remember token this request's cookie holds
+	mu          sync.Mutex
+	user        *U
+	remembered  bool
+	token       string // the remember token this request's cookie holds
+	accessToken *PersonalAccessToken
+	refused     bool // the request has a token that is not valid
+}
+
+// errAuthorization is why Attempt and the others that need a session refuse a request.
+var errAuthorization = fmt.Errorf("the request has an Authorization header, which takes the place of the session: %w", session.ErrNoSession)
+
+// tokenGuard returns the guard of a request with an Authorization header, which
+// authenticate reads.
+func tokenGuard[U Authenticatable](users Users[U]) *guard[U] {
+	return &guard[U]{users: users, noSession: errAuthorization}
+}
+
+func (g *guard[U]) access() *PersonalAccessToken {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.accessToken
+}
+
+func (g *guard[U]) tokenRefused() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.refused
 }
 
 func (g *guard[U]) currentUser() *U {

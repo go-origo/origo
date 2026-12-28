@@ -19,15 +19,31 @@
 // confirm the password first, with ConfirmPassword.
 //
 // Attempt and Login log a user in with the session of origo/session, and Logout logs
-// them out. For requests that carry a credential instead, such as a token, set
-// Config.Guard with Via. Policies are plain functions: see Ability.
+// them out. Policies are plain functions: see Ability.
+//
+// Scripts, mobile apps and other servers use personal access tokens instead, which
+// AUTH_TOKENS=true or Config.Tokens turns on, with CreateTokensTable as a migration. A user
+// makes one with CreateToken, behind RequirePassword, and RequireScopes limits what it may
+// call:
+//
+//	a.RequirePassword().HTTP("POST /tokens").Command(tokens.Create)
+//	a.RequireScopes("orders:read").HTTP("GET /orders").Command(orders.List)
+//
+// The client sends "Authorization: Bearer <token>" on HTTP, MCP and gRPC, and with the
+// handshake of a WebSocket connection. With tokens on, a request with an Authorization
+// header does not use the session and remember cookies: a token that is wrong, revoked or
+// expired makes a guest, so WithAuth answers 401, and never the user of the session. On gRPC
+// a Public command has to take the user to see that of a token. The CLI takes no tokens,
+// since other users of the machine see the arguments of a program. For another kind of
+// credential set Config.Guard with Via.
 //
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
 // UpdatePassword and LogoutOtherDevices those of all the user's sessions.
 // origo.Config.Broker tells the other instances, which otherwise find out within a minute,
-// except of a logout with the cookie driver. Connections of a Config.Guard credential need
-// keys of their own: see ws.Config.ConnectionKeys.
+// except of a logout with the cookie driver. Revoking a token closes the connections opened
+// with it in the same way. Connections of a Config.Guard credential need keys of their own:
+// see ws.Config.ConnectionKeys.
 package auth
 
 import (
@@ -62,6 +78,13 @@ type Config struct {
 	// Guard authenticates each request from its own credentials: see Via. By default
 	// only the session does.
 	Guard requestGuard
+	// Tokens accepts the personal access tokens of CreateToken: AUTH_TOKENS. They come
+	// before Guard, which runs only for requests without an Authorization header then.
+	Tokens bool
+	// TokenPrefix starts new tokens, such as "acme_", so that secret scanners know them:
+	// AUTH_TOKEN_PREFIX. It may have ASCII letters, digits and -._~+/, and changing it does
+	// not end the tokens issued before.
+	TokenPrefix string
 }
 
 const (
@@ -74,13 +97,27 @@ const (
 type state struct {
 	cfg Config
 	// Set by Setup.
-	users    any                                 // Users[U]
-	loggedIn func(context.Context) (bool, error) // whether the session of ctx still logs its user in
+	users    any                                                    // Users[U]
+	loggedIn func(context.Context) (bool, error)                    // whether the session of ctx still logs its user in
+	accepts  func(ctx context.Context, bearer string) (bool, error) // whether bearer is a valid token
+	scopes   []string                                               // all that RequireScopes and RequireAnyScope name
 }
 
 var module = origo.Register(origo.Module[Config, *state]{
 	Name:    "auth",
 	Default: Config{Username: "email"},
+	Env: func(c *Config, env *origo.Env) {
+		c.Tokens = env.Bool("TOKENS", c.Tokens)
+		c.TokenPrefix = env.String("TOKEN_PREFIX", c.TokenPrefix)
+	},
+	Validate: func(c Config) error {
+		if c.Tokens && strings.ContainsFunc(c.TokenPrefix, func(r rune) bool {
+			return !strings.ContainsRune(base62, r) && !strings.ContainsRune("-._~+/", r)
+		}) {
+			return errors.New("TokenPrefix may have only ASCII letters, digits and -._~+/")
+		}
+		return nil
+	},
 	Start: func(c Config) (*state, error) {
 		if c.Username == "" {
 			c.Username = "email"
@@ -96,7 +133,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 
 // visit is what a login needs of the HTTP request.
 type visit struct {
-	sent    string // the remember cookie the browser sent
+	sent    string  // the remember cookie the browser sent
+	header  *string // the Authorization header, in an app with tokens
 	mu      sync.Mutex
 	w       http.ResponseWriter
 	session browserSession // or nil
@@ -121,7 +159,14 @@ func (st *state) withVisit(next http.Handler) http.Handler {
 			v.sent = c.Value
 		}
 		v.session, _ = r.Context().Value(channel.BrowserSessionKey{}).(browserSession)
-		inner := r.WithContext(st.watchLogin(context.WithValue(r.Context(), visitKey{}, v)))
+		ctx := context.WithValue(r.Context(), visitKey{}, v)
+		if values := r.Header["Authorization"]; st.cfg.Tokens && len(values) > 0 {
+			v.header = new(strings.Join(values, ", ")) // two of them are no token
+			ctx = st.watchToken(ctx, *v.header)
+		} else {
+			ctx = st.watchLogin(ctx)
+		}
+		inner := r.WithContext(ctx)
 		// The router sets Pattern, for outer middleware to log; net/http removes the
 		// temporary files of MultipartForm only from the request it made.
 		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
@@ -138,8 +183,28 @@ func (st *state) watchLogin(ctx context.Context) context.Context {
 	if !ok || conn.User == "" || st.loggedIn == nil {
 		return ctx
 	}
-	holds, first, guest := conn.Check, true, false
-	conn.Check = func(ctx context.Context) (context.Context, bool, error) { // never concurrently
+	conn.Check = checkLogin(conn.Check, st.loggedIn)
+	return context.WithValue(ctx, channel.ConnectionSessionKey{}, conn)
+}
+
+// watchToken is watchLogin for a connection opened with an Authorization header. Revoke
+// closes it by the ID of its token.
+func (st *state) watchToken(ctx context.Context, header string) context.Context {
+	var conn channel.ConnectionSession // hides the one of the cookie
+	bearer := credential(header)
+	if id, _ := parseToken(bearer); id != 0 && st.accepts != nil {
+		conn.ID = tokenSession(id)
+		conn.Check = checkLogin(
+			func(ctx context.Context) (context.Context, bool, error) { return ctx, true, nil },
+			func(ctx context.Context) (bool, error) { return st.accepts(ctx, bearer) })
+	}
+	return context.WithValue(ctx, channel.ConnectionSessionKey{}, conn)
+}
+
+// checkLogin returns the check of a connection that closes when holds or loggedIn say so.
+func checkLogin(holds func(context.Context) (context.Context, bool, error), loggedIn func(context.Context) (bool, error)) func(context.Context) (context.Context, bool, error) {
+	first, guest := true, false
+	return func(ctx context.Context) (context.Context, bool, error) { // never concurrently
 		// Also when it fails: a login that ended until the next check must not look like a
 		// guest's. At worst that closes a guest's connection once.
 		opening := first
@@ -150,13 +215,12 @@ func (st *state) watchLogin(ctx context.Context) context.Context {
 		}
 		lookup, cancel := context.WithTimeout(ctx, checkTimeout)
 		defer cancel()
-		if ok, err = st.loggedIn(lookup); err == nil && opening {
-			// Opened with a session that logged nobody in already: a guest's, as on HTTP.
+		if ok, err = loggedIn(lookup); err == nil && opening {
+			// Opened with a login that had ended already: a guest's, as on HTTP.
 			guest = !ok
 		}
 		return ctx, ok || guest, err
 	}
-	return context.WithValue(ctx, channel.ConnectionSessionKey{}, conn)
 }
 
 // remember sets the remember cookie of the response, or removes it from the browser
@@ -220,6 +284,10 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		user, err := Found(users.Find(ctx, session.UserID(ctx)))
 		return user != nil && equal(print, fingerprint(*user)), err
 	}
+	st.accepts = func(ctx context.Context, bearer string) (bool, error) {
+		token, _, err := findBearer(ctx, users, bearer)
+		return token != nil, err
+	}
 
 	var via RequestGuard[U]
 	if st.cfg.Guard != nil {
@@ -227,7 +295,7 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 			return fmt.Errorf("auth.Config.Guard is a %T, but App embeds auth.Auth[App, %v]", st.cfg.Guard, reflect.TypeFor[U]())
 		}
 	}
-	if err := via.install(app); err != nil {
+	if err := via.install(app, st.cfg.Tokens); err != nil {
 		return err
 	}
 	fromSession := st.cfg.Guard == nil || via.session
@@ -241,17 +309,22 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		return ctx, err
 	})
 	app.Resolver("auth", func(ctx context.Context, in requestGuards[U]) (*U, core.NoErrors) {
-		user, err := in.user(ctx)
+		user, err := in.user(ctx, users)
 		return user, err
 	})
-	app.Resolver("auth", func(_ context.Context, in maybeSignedIn[U]) (U, core.Err[Unauthenticated]) {
+	app.Resolver("auth", func(ctx context.Context, in maybeSignedIn[U]) (U, core.Err[Unauthenticated]) {
 		if in.User == nil {
 			var none U
+			challengeGuest(ctx)
 			return none, Unauthenticated{}
 		}
 		return *in.User, nil
 	})
 	app.OnBuild(checkDeclared[U])
+	if st.cfg.Tokens {
+		describe[U](app)
+	}
+	st.registerCommands(app)
 	return nil
 }
 
@@ -271,7 +344,7 @@ func checkDeclared[U any](cmd *core.Info) error {
 	if len(open) == 0 {
 		return nil
 	}
-	return fmt.Errorf("auth: clients reach this command on %s: take the user with ext:\"auth\", or add WithAuth, RequirePassword or Public", strings.Join(open, ", "))
+	return fmt.Errorf("auth: clients reach this command on %s: take the user with ext:\"auth\", or add WithAuth, RequirePassword, RequireScopes or Public", strings.Join(open, ", "))
 }
 
 // takes reports whether a command takes user in its own input. A *U that only middleware
@@ -337,14 +410,19 @@ func open[U Authenticatable](ctx context.Context, st *state, users Users[U], fro
 	if acting != nil && !acting.acting {
 		acting = nil
 	}
+	v, _ := ctx.Value(visitKey{}).(*visit)
+	if acting == nil && v != nil && v.header != nil {
+		g := tokenGuard(users)
+		b.g, b.load = g, func(ctx context.Context) error { return g.authenticate(ctx, *v.header) }
+		return ctx, b
+	}
 	if !fromSession || ch != "http" && ch != "ws" {
 		if acting != nil {
 			b.g = acting
 		}
 		return ctx, b
 	}
-	g := &guard[U]{st: st, users: users}
-	g.visit, _ = ctx.Value(visitKey{}).(*visit)
+	g := &guard[U]{st: st, users: users, visit: v}
 	switch {
 	case ch == "ws":
 		g.noSession = session.ErrReadOnly
@@ -430,6 +508,7 @@ func Authenticated(ctx context.Context) error {
 	if Check(ctx) {
 		return nil
 	}
+	challengeGuest(ctx)
 	return Unauthenticated{}
 }
 

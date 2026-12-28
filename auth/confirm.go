@@ -45,8 +45,8 @@ type confirmation struct {
 //	a.RequirePassword().HTTP("DELETE /account").Command(accounts.Delete)
 //	a.RequirePassword(15 * time.Minute).HTTP("POST /payouts").Command(payouts.Create)
 //
-// The confirmation is in the session, so a caller without one, such as a user that
-// Config.Guard finds by a token or that WithUser sets, never passes. A user without a
+// The confirmation is in the session, so a caller without one, such as one with a personal
+// access token or a user that Config.Guard or WithUser sets, never passes. A user without a
 // password can't confirm it either. A WebSocket connection has the confirmation of its
 // handshake: connect again after confirming.
 func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {

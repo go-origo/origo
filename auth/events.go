@@ -50,8 +50,8 @@ type (
 		User     U    `json:"-"`
 		Remember bool `json:"remember"`
 	}
-	// UserAuthenticated is dispatched when a call finds its user in the session, and
-	// after Attempt, AttemptThrottled or Login. A login by the remember cookie dispatches
+	// UserAuthenticated is dispatched when a call finds its user in the session or by a
+	// personal access token, and after Attempt, AttemptThrottled or Login. A login by the remember cookie dispatches
 	// only LoggedIn.
 	UserAuthenticated[U any] struct {
 		User U `json:"-"`

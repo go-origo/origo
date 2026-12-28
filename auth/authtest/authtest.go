@@ -24,6 +24,18 @@ func PasswordConfirmed() Option {
 	}}
 }
 
+// WithScopes limits the user to scopes, as a token with them would, for Auth.RequireScopes
+// and auth.TokenCan. Without it the user has every scope:
+//
+//	c.HTTP("GET /orders", authtest.ActingAs(t.Context(), &ana, authtest.WithScopes("profile"))).Status(403)
+//
+// auth.CurrentToken is still nil: there is no token.
+func WithScopes(scopes ...string) Option {
+	return Option{func(ctx context.Context, userID string) context.Context {
+		return context.WithValue(ctx, testhook.Scopes{}, testhook.Limit{User: userID, Scopes: scopes})
+	}}
+}
+
 // ActingAs sends a request of an origotest.Client as user, or as a guest for nil,
 // without a password and without running a request guard:
 //
