@@ -27,7 +27,7 @@
 // that view, and the text body is generated from it:
 //
 //	//go:embed *.html
-//	var Templates embed.FS // package mails, holding order-shipped.html
+//	var Templates embed.FS // package mails, in the directory of order-shipped.html
 //
 //	func (m OrderShipped) Build(context.Context) (mail.Message, error) {
 //		return mail.Message{Subject: "Your order is on its way", View: "order-shipped", Data: m}, nil
@@ -68,11 +68,21 @@
 //   - mso writes markup that only Outlook shows, unescaped: pass it literals only.
 //   - config returns the app's configuration, config.App.Name, and config.Mail.LogoURL.
 //
-// A view includes another by its path, as {{template "partials/address" .}}, and one that
-// defines blocks of mail::layout is a layout for the rest. The file
-// vendor/mail/button.html replaces the component mail::button; keep its {{if isText}}
+// A view includes another file by its path, as {{template "partials/address" .}}. One that
+// defines blocks of mail::layout is a layout for the rest. Keep partials in a directory: at
+// the top, footer.html would have the name of a block of mail::layout, and a view that
+// includes it fails New and Run, as does a template that does not parse.
+//
+// The file vendor/mail/button.html replaces the component mail::button. Start from a copy
+// of the original, in the directory views of this module, and keep its {{if isText}}
 // branch, which is the button of the text body. TextView names a .txt template to use as
-// the text body instead. A template that does not parse fails New and Run.
+// the text body instead.
+//
+// A go:embed pattern such as *.html leaves out directories, so name each one, and the .txt
+// files, once the app has them:
+//
+//	//go:embed *.html *.txt partials vendor/mail
+//	var Templates embed.FS
 //
 // # Drivers
 //
@@ -234,7 +244,9 @@ type Config struct {
 	Queue string
 	// Templates is an optional fs.FS of .html/.gohtml and .txt/.gotxt templates,
 	// compiled at startup, for Message.View, Message.TextView and Render. A file in
-	// vendor/mail/, such as vendor/mail/button.html, replaces that mail component.
+	// vendor/mail/, such as vendor/mail/button.html, replaces that mail component. An
+	// embed.FS holds only what its go:embed line names, such as
+	// "*.html *.txt partials vendor/mail": *.html alone leaves out the directories.
 	Templates fs.FS
 	// LogoURL is the public address of the image in the header of mail::layout
 	// (MAIL_LOGO_URL): a PNG 64 pixels tall, since Gmail and Outlook show no SVG. Empty

@@ -176,15 +176,26 @@ func TestBodies(t *testing.T) {
 	}
 }
 
+type failing struct{}
+
+func (failing) Fails() (string, error) { return "", errors.New("s3cret") }
+
 func TestViewErrors(t *testing.T) {
 	templates := fstest.MapFS{
-		"fails.html":      {Data: []byte("<p>\n{{index .Codes \"x\" \"y\"}}</p>")},
-		"empty.html":      {Data: []byte(`{{template "mail::layout" .}}`)},
-		"misspelt.html":   {Data: []byte(`{{template "mail::buton" .}}`)},
-		"odd.html":        {Data: []byte(`{{template "mail::button" (dict "Label")}}`)},
-		"unquoted.html":   {Data: []byte(`{{template "mail::button" (dict 1 2)}}`)},
-		"other.html":      {Data: []byte(`{{define "content"}}private to other{{end}}`)},
-		"failsinside.txt": {Data: []byte(`{{define "x"}}{{.Secret.Missing}}{{end}}{{render "x" .}}`)},
+		"fails.html":         {Data: []byte("<p>\n{{index .Codes \"x\" \"y\"}}</p>")},
+		"empty.html":         {Data: []byte(`{{template "mail::layout" .}}`)},
+		"misspelt.html":      {Data: []byte(`{{template "mail::buton" .}}`)},
+		"odd.html":           {Data: []byte(`{{template "mail::button" (dict "Label")}}`)},
+		"unquoted.html":      {Data: []byte(`{{template "mail::button" (dict 1 2)}}`)},
+		"other.html":         {Data: []byte(`{{define "content"}}private to other{{end}}`)},
+		"failsinside.txt":    {Data: []byte(`{{define "x"}}{{.Secret.Missing}}{{end}}{{render "x" .}}`)},
+		"missingfield.html":  {Data: []byte(`{{.Title}}`)},
+		"method.html":        {Data: []byte(`{{.Fails}}`)},
+		"nilpointer.html":    {Data: []byte(`{{.Item.Name}}`)},
+		"unknownblock.html":  {Data: []byte(`{{render "x" .}}`)},
+		"endless.html":       {Data: []byte(`{{define "a"}}{{render "b" .}}{{end}}{{define "b"}}{{render "a" .}}{{end}}{{render "a" .}}`)},
+		"endless.txt":        {Data: []byte(`{{define "a"}}{{render "a" .}}{{end}}{{render "a" .}}`)},
+		"views/welcome.html": {Data: []byte(`Hi`)},
 	}
 	data := map[string]any{"Codes": map[string]string{"x": "s3cret"}, "Secret": "s3cret"}
 	for name, tt := range map[string]struct {
@@ -192,15 +203,23 @@ func TestViewErrors(t *testing.T) {
 		kind error
 		want string
 	}{
-		"missing view":      {mail.Message{View: "nope"}, mail.ErrTemplate, `mail render: view "nope" not found: add nope.html to Config.Templates`},
-		"missing text view": {mail.Message{TextView: "nope"}, mail.ErrTemplate, `mail render: text view "nope" not found: add nope.txt to Config.Templates`},
+		"missing view":      {mail.Message{View: "nope"}, mail.ErrTemplate, `mail render: view "nope" not found: add nope.html to Config.Templates (check its go:embed line)`},
+		"missing text view": {mail.Message{TextView: "nope"}, mail.ErrTemplate, `mail render: text view "nope" not found: add nope.txt to Config.Templates (check its go:embed line)`},
+		"view in directory": {mail.Message{View: "welcome.html"}, mail.ErrTemplate, `view "welcome.html" not found: did you mean "views/welcome"?`},
+		"view with a file":  {mail.Message{View: "fails.html"}, mail.ErrTemplate, `view "fails.html" not found: leave out the extension: "fails"`},
+		"missing field":     {mail.Message{View: "missingfield", Data: struct{ Name string }{"s3cret"}}, mail.ErrTemplate, `at missingfield.html:1:2 <.Title>: can't evaluate field Title in type struct { Name string }`},
+		"failing method":    {mail.Message{View: "method", Data: failing{}}, mail.ErrTemplate, `at method.html:1:2 <.Fails>`},
+		"nil pointer":       {mail.Message{View: "nilpointer", Data: map[string]*item{"Item": nil}}, mail.ErrTemplate, `<.Item.Name>: nil pointer evaluating *mail_test.item.Name`},
+		"unknown block":     {mail.Message{View: "unknownblock"}, mail.ErrTemplate, `<render "x" .>: no such template`},
+		"endless render":    {mail.Message{View: "endless"}, mail.ErrTemplate, `<render "a" .>: render nests more than 100 deep: does the block render itself?`},
+		"endless text":      {mail.Message{TextView: "endless"}, mail.ErrTemplate, `<render "a" .>: render nests more than 100 deep: does the block render itself?`},
 		"view and HTML":     {mail.Message{View: "empty", HTML: "<p>"}, mail.ErrInvalidMessage, "mail validate: message has both a View and HTML"},
-		"execution":         {mail.Message{View: "fails", Data: data}, mail.ErrTemplate, `mail render: execute HTML template "fails" at fails:2:2`},
-		"text execution":    {mail.Message{TextView: "failsinside", Data: data}, mail.ErrTemplate, `mail render: execute text template "failsinside" at failsinside:1:42`},
+		"execution":         {mail.Message{View: "fails", Data: data}, mail.ErrTemplate, `mail render: execute HTML template "fails" at fails.html:2:2 <index .Codes "x" "y">`},
+		"text execution":    {mail.Message{TextView: "failsinside", Data: data}, mail.ErrTemplate, `mail render: execute text template "failsinside" at failsinside.txt:1:23 <.Secret.Missing>: can't evaluate field Missing in type interface {}`},
 		"no content":        {mail.Message{View: "empty"}, mail.ErrTemplate, `no such template "content"`},
 		"unknown component": {mail.Message{View: "misspelt"}, mail.ErrTemplate, `no such template "mail::buton"`},
-		"odd dict":          {mail.Message{View: "odd"}, mail.ErrTemplate, `execute HTML template "odd" at odd:1:27`},
-		"dict without name": {mail.Message{View: "unquoted"}, mail.ErrTemplate, `execute HTML template "unquoted" at unquoted:1:27`},
+		"odd dict":          {mail.Message{View: "odd"}, mail.ErrTemplate, `execute HTML template "odd" at odd.html:1:27 <dict "Label">: dict takes names and values in pairs, but the number of its arguments is odd`},
+		"dict without name": {mail.Message{View: "unquoted"}, mail.ErrTemplate, `execute HTML template "unquoted" at unquoted.html:1:27 <dict 1 2>: dict takes a string as a name, not int`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := deliver(t, nil, templates, tt.msg)
@@ -223,11 +242,14 @@ func TestBrokenTemplatesFailTheStart(t *testing.T) {
 		templates fs.FS
 		want      string
 	}{
-		"syntax":            {nil, fstest.MapFS{"bad.html": {Data: []byte("a\n{{")}}, `parse template "bad.html"`},
-		"unknown function":  {nil, fstest.MapFS{"bad.txt": {Data: []byte("{{nope}}")}}, `function "nope" not defined`},
-		"unknown component": {nil, fstest.MapFS{"vendor/mail/buton.html": {}}, "vendor/mail/buton.html replaces mail::buton, which is not a mail component"},
-		"two extensions":    {nil, fstest.MapFS{"a.html": {}, "a.gohtml": {}}, `duplicate template "a"`},
-		"logo":              {map[string]string{"MAIL_LOGO_URL": "/secret/logo.png"}, nil, "MAIL_LOGO_URL must be an http or https URL"},
+		"syntax":                          {nil, fstest.MapFS{"bad.html": {Data: []byte("a\n{{")}}, `parse template "bad.html"`},
+		"unknown function":                {nil, fstest.MapFS{"bad.txt": {Data: []byte("{{nope}}")}}, `function "nope" not defined`},
+		"unknown component":               {nil, fstest.MapFS{"vendor/mail/buton.html": {}}, "vendor/mail/buton.html replaces mail::buton, which is not a mail component"},
+		"two extensions":                  {nil, fstest.MapFS{"a.html": {}, "a.gohtml": {}}, `duplicate template "a"`},
+		"partial named as a block":        {nil, fstest.MapFS{"footer.html": {Data: []byte("Shop Inc.")}, "v.html": {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}{{end}}{{define "footer"}}{{template "mail::footer" (render "footer" .)}}{{end}}`)}}, `v.html includes "footer", which is both the file footer.html and a block of mail::layout: rename the file or move it to a directory, such as partials/`},
+		"partial hidden by a block":       {nil, fstest.MapFS{"header.html": {}, "v.html": {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}{{template "header" .}}{{end}}`)}}, `v.html includes "header", which is both the file header.html and a block of mail::layout`},
+		"component with a hidden partial": {nil, fstest.MapFS{"footer.html": {}, "vendor/mail/footer.html": {Data: []byte(`{{template "footer" .}}`)}, "v.html": {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}{{end}}`)}}, `vendor/mail/footer.html includes "footer", which is both the file footer.html and a block of mail::layout`},
+		"logo":                            {map[string]string{"MAIL_LOGO_URL": "/secret/logo.png"}, nil, "MAIL_LOGO_URL must be an http or https URL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := origo.New(shop(tt.env, tt.templates, nil))
@@ -258,6 +280,51 @@ func TestOverriddenComponents(t *testing.T) {
 	}
 	if !strings.Contains(msg.Text, "Track it now: https://shop.example.com/orders/42") || !strings.Contains(msg.Text, "1 Main Street, Shop") {
 		t.Errorf("text:\n%s", msg.Text)
+	}
+}
+
+// A block belongs to its view, also when a file has the same name.
+func TestFilesNamedAsBlocks(t *testing.T) {
+	const idiom = `{{define "welcome"}}Hi {{.}}{{end}}{{template "welcome" .}}`
+	layout, err := os.ReadFile("views/layout.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := func(body string) *fstest.MapFile {
+		return &fstest.MapFile{Data: []byte(`{{template "mail::layout" .}}{{define "content"}}` + body + `{{end}}`)}
+	}
+	templates := fstest.MapFS{
+		"welcome.html":         {Data: []byte(idiom)},
+		"welcome.txt":          {Data: []byte(idiom)},
+		"block.html":           {Data: []byte(`<p>{{block "block" .}}Hi{{end}}</p>`)},
+		"tree.html":            {Data: []byte(`x{{with .}}{{template "tree.html" slice . 1}}{{end}}`)},
+		"deep/tree.html":       {Data: []byte(`y{{with .}}{{template "tree.html" slice . 1}}{{end}}`)},
+		"list.html":            {Data: []byte(`{{define "tree"}}z{{with .}}{{template "tree" slice . 1}}{{end}}{{end}}{{template "tree" .}}`)},
+		"empty.html":           {},
+		"content.html":         view("Content of content"),
+		"footer.html":          view("Content of footer"),
+		"other.html":           view("Content of other"),
+		"partial.html":         view(`{{template "partials/footer"}}`),
+		"partials/footer.html": {Data: []byte("Shop Inc.")},
+	}
+	for name, want := range map[string]mail.Rendered{
+		"welcome": {HTML: "Hi Ada", Text: "Hi Ada"}, "block": {HTML: "<p>Hi</p>"}, "tree": {HTML: "xxxx"}, "deep/tree": {HTML: "yyyy"},
+		"list": {HTML: "zzzz"}, "empty": {},
+	} {
+		if got, err := mail.RenderFS(templates, name, "Ada"); err != nil || got != want {
+			t.Errorf("%s = %+v, %v, want %+v", name, got, err, want)
+		}
+	}
+	for _, own := range []bool{false, true} {
+		if own {
+			templates["vendor/mail/layout.html"] = &fstest.MapFile{Data: layout}
+		}
+		for name, want := range map[string]string{"content": "Content of content", "footer": "Content of footer", "other": "Content of other", "partial": "Shop Inc."} {
+			msg, err := deliver(t, nil, templates, mail.Message{View: name})
+			if err != nil || msg.Text != "Shop\n\n"+want+"\n\n© Shop. All rights reserved." {
+				t.Errorf("%s with a layout of the app %v = %q, %v", name, own, msg.Text, err)
+			}
+		}
 	}
 }
 

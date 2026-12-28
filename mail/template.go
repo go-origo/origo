@@ -1,6 +1,7 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"embed"
 	"errors"
@@ -8,7 +9,10 @@ import (
 	htmltmpl "html/template"
 	"io"
 	"io/fs"
+	"iter"
+	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +32,8 @@ const (
 	componentPrefix = "mail::"
 	// overrideDir is where an app replaces a component with a file of its own.
 	overrideDir = "vendor/mail/"
+	// maxRenderDepth limits how deep calls of the function render nest.
+	maxRenderDepth = 100
 )
 
 // Rendered holds the HTML and/or plain-text bodies produced by Render or RenderFS.
@@ -38,7 +44,7 @@ type Rendered struct {
 
 type templateSet struct {
 	html map[string]htmlView
-	text map[string]*texttmpl.Template
+	text map[string]*view
 
 	bindOnce sync.Once
 	config   viewConfig
@@ -46,8 +52,41 @@ type templateSet struct {
 
 // htmlView is a view compiled twice, since isText is a constant of each.
 type htmlView struct {
-	html *htmltmpl.Template
-	text *htmltmpl.Template
+	html *view
+	text *view
+}
+
+// view is a compiled template. An execution has an instance to itself, whose function
+// render counts how deep its calls nest.
+type view struct {
+	build func() (executor, error)
+	idle  sync.Pool
+}
+
+type executor interface {
+	Execute(w io.Writer, data any) error
+}
+
+func newView(build func() (executor, error)) (*view, error) {
+	t, err := build()
+	if err != nil {
+		return nil, err
+	}
+	v := &view{build: build}
+	v.idle.Put(t)
+	return v, nil
+}
+
+func (v *view) execute(w io.Writer, data any) error {
+	t, ok := v.idle.Get().(executor)
+	if !ok {
+		var err error
+		if t, err = v.build(); err != nil {
+			return err
+		}
+	}
+	defer v.idle.Put(t)
+	return t.Execute(w, data)
 }
 
 // viewConfig is what the function config returns to templates.
@@ -56,13 +95,30 @@ type viewConfig struct {
 	Mail struct{ LogoURL string }
 }
 
-// library is the parsed files of one kind, HTML or text, by template name.
+// library is the parsed files of one kind, HTML or text, by the name that includes them.
 type library map[string]*templateFile
 
 type templateFile struct {
-	path  string        // empty for a component of this package
-	trees []*parse.Tree // of the file and of its {{define}} blocks
-	refs  []string      // the templates it includes
+	name   string // the path without its extension, or a component such as mail::button
+	path   string // empty for a component of this package
+	root   *parse.Tree
+	blocks map[string]*parse.Tree // of its {{define}} and {{block}}
+	refs   []reference
+	slots  []string // the blocks that a component leaves to the view, such as content
+}
+
+// reference is a {{template}} or a render of name in a block of a file, or in its root.
+type reference struct{ block, name string }
+
+// id names the root template of f. Its extension keeps it apart from a block of f named
+// as the file.
+func (f *templateFile) id() string { return cmp.Or(f.path, f.name) }
+
+// viewFiles is a view with the files it includes.
+type viewFiles struct {
+	files  []*templateFile
+	blocks map[string]*parse.Tree
+	owners map[string]*templateFile // the first file to define each block
 }
 
 // compileTemplates walks fsys once and precompiles .html/.gohtml (with
@@ -72,7 +128,7 @@ func compileTemplates(fsys fs.FS) (*templateSet, error) {
 	if fsys == nil {
 		return nil, nil
 	}
-	ts := &templateSet{html: map[string]htmlView{}, text: map[string]*texttmpl.Template{}}
+	ts := &templateSet{html: map[string]htmlView{}, text: map[string]*view{}}
 	if err := ts.compile(fsys); err != nil {
 		return nil, fail(ErrTemplate, "", "templates", err.Error(), err)
 	}
@@ -87,9 +143,17 @@ func (ts *templateSet) compile(fsys fs.FS) error {
 	}
 	if err := walkTemplates(views, func(name, p string, lib library) error {
 		name = componentPrefix + name
-		f, err := parseTemplate(views, name, p)
+		f, err := parseTemplate(views, p, &templateFile{name: name})
+		if err != nil {
+			return err
+		}
+		for _, ref := range f.refs {
+			if !strings.HasPrefix(ref.name, componentPrefix) {
+				f.slots = append(f.slots, ref.name)
+			}
+		}
 		lib[name] = f
-		return err
+		return nil
 	}, html, text); err != nil {
 		return err
 	}
@@ -100,32 +164,42 @@ func (ts *templateSet) compile(fsys fs.FS) error {
 				return fmt.Errorf("%s replaces %s, which is not a mail component", p, name)
 			}
 		}
-		if other := lib[name]; other != nil && other.path != "" {
+		other := lib[name]
+		if other != nil && other.path != "" {
 			return fmt.Errorf("duplicate template %q: %s and %s", name, other.path, p)
 		}
-		f, err := parseTemplate(fsys, name, p)
+		f, err := parseTemplate(fsys, p, &templateFile{name: name, path: p})
 		if err != nil {
 			return fmt.Errorf("parse template %q: %w", p, err)
 		}
-		f.path = p
+		if other != nil {
+			f.slots = other.slots
+		}
 		lib[name] = f
 		return nil
 	}, html, text); err != nil {
 		return err
 	}
-	for name := range html {
-		trees := html.trees(name)
-		var v htmlView
-		if v.html, err = ts.newHTML(name, trees, false); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(html)) {
+		trees, err := html.trees(name)
+		if err != nil {
 			return err
 		}
-		if v.text, err = ts.newHTML(name, trees, true); err != nil {
+		var v htmlView
+		if v.html, err = newView(ts.htmlBuilder(html[name].id(), trees, false)); err != nil {
+			return err
+		}
+		if v.text, err = newView(ts.htmlBuilder(html[name].id(), trees, true)); err != nil {
 			return err
 		}
 		ts.html[name] = v
 	}
-	for name := range text {
-		if ts.text[name], err = ts.newText(name, text.trees(name)); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(text)) {
+		trees, err := text.trees(name)
+		if err != nil {
+			return err
+		}
+		if ts.text[name], err = newView(ts.textBuilder(text[name].id(), trees)); err != nil {
 			return err
 		}
 	}
@@ -137,35 +211,51 @@ func walkTemplates(fsys fs.FS, add func(name, p string, lib library) error, html
 		if err != nil || d.IsDir() {
 			return err
 		}
-		ext := path.Ext(p)
-		name := strings.TrimSuffix(p, ext)
-		switch strings.ToLower(ext) {
-		case ".html", ".gohtml":
-			return add(name, p, html)
-		case ".txt", ".gotxt":
-			return add(name, p, text)
+		if lib := libraryOf(p, html, text); lib != nil {
+			return add(strings.TrimSuffix(p, path.Ext(p)), p, lib)
 		}
 		return nil
 	})
 }
 
-// parseTemplate parses an HTML file with text/template too: html/template escapes a
-// tree only when it executes.
-func parseTemplate(fsys fs.FS, name, p string) (*templateFile, error) {
+// libraryOf returns html or text by the extension of p, or nil for another file.
+func libraryOf(p string, html, text library) library {
+	switch strings.ToLower(path.Ext(p)) {
+	case ".html", ".gohtml":
+		return html
+	case ".txt", ".gotxt":
+		return text
+	}
+	return nil
+}
+
+// parseTemplate fills in f from the file p, an HTML one with text/template too:
+// html/template escapes a tree only when it executes.
+func parseTemplate(fsys fs.FS, p string, f *templateFile) (*templateFile, error) {
 	source, err := fs.ReadFile(fsys, p)
 	if err != nil {
 		return nil, err
 	}
 	stubs := (&templateSet{}).funcs(false)
 	stubs["render"] = func(string, any) string { return "" }
-	t, err := texttmpl.New(name).Funcs(stubs).Parse(string(source))
+	t, err := texttmpl.New(f.id()).Funcs(stubs).Parse(string(source))
 	if err != nil {
 		return nil, err
 	}
-	f := &templateFile{}
+	f.root, f.blocks = t.Tree, map[string]*parse.Tree{}
 	for _, t := range t.Templates() {
-		f.trees = append(f.trees, t.Tree)
-		f.refs = includes(f.refs, t.Root)
+		if t.Name() != f.id() {
+			f.blocks[t.Name()] = t.Tree
+		}
+	}
+	add := func(block string, tree *parse.Tree) {
+		for _, name := range includes(nil, tree.Root) {
+			f.refs = append(f.refs, reference{block, name})
+		}
+	}
+	add("", f.root)
+	for _, block := range slices.Sorted(maps.Keys(f.blocks)) {
+		add(block, f.blocks[block])
 	}
 	return f, nil
 }
@@ -215,61 +305,117 @@ func includes(refs []string, node parse.Node) []string {
 	return refs
 }
 
-// collect adds the trees of the file name to trees, by template name, after those of the
-// files it includes, so that a file replaces the blocks of its layout, also with an empty
-// one, and never those of another view.
-func (l library) collect(name string, trees map[string]*parse.Tree, seen map[string]bool) {
-	f := l[name]
-	if f == nil || seen[name] {
+// collect adds the blocks of f to v after those of the files it includes, so that a file
+// replaces the blocks of its layout, also with an empty one, and never those of another
+// view.
+func (l library) collect(v *viewFiles, f *templateFile) {
+	if slices.Contains(v.files, f) {
 		return
 	}
-	seen[name] = true
+	v.files = append(v.files, f)
 	for _, ref := range f.refs {
-		l.collect(ref, trees, seen)
-	}
-	for _, tree := range f.trees {
-		trees[tree.Name] = tree
-	}
-}
-
-func (l library) trees(name string) map[string]*parse.Tree {
-	trees := map[string]*parse.Tree{}
-	l.collect(name, trees, map[string]bool{})
-	return trees
-}
-
-func (ts *templateSet) newHTML(name string, trees map[string]*parse.Tree, isText bool) (*htmltmpl.Template, error) {
-	t := htmltmpl.New(name)
-	funcs := ts.funcs(isText)
-	funcs["render"] = func(name string, data any) (htmltmpl.HTML, error) {
-		var b strings.Builder
-		err := t.ExecuteTemplate(&b, name, data)
-		return htmltmpl.HTML(b.String()), err //nolint:gosec // the output of html/template, already escaped
-	}
-	t.Funcs(funcs)
-	for name, tree := range trees {
-		if _, err := t.AddParseTree(name, tree.Copy()); err != nil {
-			return nil, err
+		if g := l[ref.name]; g != nil && f.blocks[ref.name] == nil && !slices.Contains(f.slots, ref.name) {
+			l.collect(v, g)
 		}
 	}
-	return t, nil
-}
-
-func (ts *templateSet) newText(name string, trees map[string]*parse.Tree) (*texttmpl.Template, error) {
-	t := texttmpl.New(name)
-	funcs := ts.funcs(true)
-	funcs["render"] = func(name string, data any) (string, error) {
-		var b strings.Builder
-		err := t.ExecuteTemplate(&b, name, data)
-		return b.String(), err
-	}
-	t.Funcs(funcs)
-	for name, tree := range trees {
-		if _, err := t.AddParseTree(name, tree); err != nil {
-			return nil, err
+	for name, tree := range f.blocks {
+		v.blocks[name] = tree
+		if v.owners[name] == nil {
+			v.owners[name] = f
 		}
 	}
-	return t, nil
+}
+
+// trees returns the templates of the view name, by the names that include them.
+func (l library) trees(name string) (map[string]*parse.Tree, error) {
+	view, v := l[name], &viewFiles{blocks: map[string]*parse.Tree{}, owners: map[string]*templateFile{}}
+	l.collect(v, view)
+	if err := l.checkNames(v); err != nil {
+		return nil, err
+	}
+	// A file may include itself by its file name, as html/template names it.
+	trees := map[string]*parse.Tree{path.Base(view.id()): view.root}
+	for _, f := range v.files {
+		trees[f.name] = f.root
+		trees[f.id()] = f.root
+	}
+	maps.Copy(trees, v.blocks)
+	return trees, nil
+}
+
+// checkNames refuses a view that includes a file with the name of one of its blocks: the
+// block would run instead, and a block that means to include that file would include
+// itself without end. A file alone may use its own blocks as it likes.
+func (l library) checkNames(v *viewFiles) error {
+	for _, f := range v.files {
+		for _, ref := range f.refs {
+			file, owner := l[ref.name], v.owners[ref.name]
+			if file == nil || owner == nil || strings.HasPrefix(ref.name, componentPrefix) || slices.Contains(f.slots, ref.name) {
+				continue
+			}
+			if f.blocks[ref.name] == nil || ref.block == ref.name && file != f && len(v.files) > 1 {
+				return fmt.Errorf("%s includes %q, which is both the file %s and a block of %s: rename the file or move it to a directory, such as partials/",
+					f.id(), ref.name, file.path, owner.id())
+			}
+		}
+	}
+	return nil
+}
+
+func (ts *templateSet) htmlBuilder(id string, trees map[string]*parse.Tree, isText bool) func() (executor, error) {
+	return func() (executor, error) {
+		t := htmltmpl.New(id)
+		render := renderer(t.ExecuteTemplate, func(name string) bool { return t.Lookup(name) != nil })
+		funcs := ts.funcs(isText)
+		funcs["render"] = func(name string, data any) (htmltmpl.HTML, error) {
+			markup, err := render(name, data)
+			return htmltmpl.HTML(markup), err //nolint:gosec // the output of html/template, already escaped
+		}
+		t.Funcs(funcs)
+		for name, tree := range trees {
+			if _, err := t.AddParseTree(name, tree.Copy()); err != nil {
+				return nil, err
+			}
+		}
+		return t.Lookup(id), nil
+	}
+}
+
+func (ts *templateSet) textBuilder(id string, trees map[string]*parse.Tree) func() (executor, error) {
+	return func() (executor, error) {
+		t := texttmpl.New(id)
+		funcs := ts.funcs(true)
+		funcs["render"] = renderer(t.ExecuteTemplate, func(name string) bool { return t.Lookup(name) != nil })
+		t.Funcs(funcs)
+		for name, tree := range trees {
+			if _, err := t.AddParseTree(name, tree); err != nil {
+				return nil, err
+			}
+		}
+		return t.Lookup(id), nil
+	}
+}
+
+// renderer returns the function render of one instance of a view. The depth limit of
+// text/template does not apply to it, since each call starts another execution: without
+// one of its own, a block that renders itself overflows the stack, which ends the process.
+func renderer(execute func(w io.Writer, name string, data any) error, defined func(name string) bool) func(string, any) (string, error) {
+	depth := 0
+	return func(name string, data any) (string, error) {
+		if !defined(name) {
+			return "", sourceError("no such template")
+		}
+		if depth == maxRenderDepth {
+			return "", sourceError(fmt.Sprintf("render nests more than %d deep: does the block render itself?", maxRenderDepth))
+		}
+		depth++
+		defer func() { depth-- }()
+		var b strings.Builder
+		if err := execute(&b, name, data); err != nil {
+			return "", locatedError{err, failedAt(err)}
+		}
+		return b.String(), nil
+	}
 }
 
 func (ts *templateSet) funcs(isText bool) htmltmpl.FuncMap {
@@ -285,13 +431,13 @@ func (ts *templateSet) funcs(isText bool) htmltmpl.FuncMap {
 // more than one value.
 func dict(pairs ...any) (map[string]any, error) {
 	if len(pairs)%2 != 0 {
-		return nil, fmt.Errorf("dict takes names and values in pairs, but has %d arguments", len(pairs))
+		return nil, sourceError("dict takes names and values in pairs, but the number of its arguments is odd")
 	}
 	values := make(map[string]any, len(pairs)/2)
 	for pair := range slices.Chunk(pairs, 2) {
 		name, ok := pair[0].(string)
 		if !ok {
-			return nil, fmt.Errorf("dict takes a string as a name, not %T", pair[0])
+			return nil, sourceError(fmt.Sprintf("dict takes a string as a name, not %T", pair[0]))
 		}
 		values[name] = pair[1]
 	}
@@ -324,7 +470,7 @@ func (ts *templateSet) render(name string, data any) (Rendered, error) {
 	ht, hasHTML := ts.html[cleanName(name)]
 	tt, hasText := ts.text[cleanName(name)]
 	if !hasHTML && !hasText {
-		return Rendered{}, fail(ErrTemplate, "", "render", fmt.Sprintf("template %q not found", name), nil)
+		return Rendered{}, notFound("template", name, ".html", maps.Keys(ts.html), maps.Keys(ts.text))
 	}
 	var out Rendered
 	var err error
@@ -357,7 +503,7 @@ func (st *state) renderBodies(ctx context.Context, msg *Message) error {
 		}
 		v, ok := ts.html[cleanName(view)]
 		if !ok {
-			return fail(ErrTemplate, "", "render", fmt.Sprintf("view %q not found: add %s.html to Config.Templates", view, cleanName(view)), nil)
+			return notFound("view", view, ".html", maps.Keys(ts.html))
 		}
 		var err error
 		if msg.HTML, err = execute(v.html, "HTML", view, data); err != nil {
@@ -377,7 +523,7 @@ func (st *state) renderBodies(ctx context.Context, msg *Message) error {
 		}
 		t, ok := ts.text[cleanName(textView)]
 		if !ok {
-			return fail(ErrTemplate, "", "render", fmt.Sprintf("text view %q not found: add %s.txt to Config.Templates", textView, cleanName(textView)), nil)
+			return notFound("text view", textView, ".txt", maps.Keys(ts.text))
 		}
 		text, err := execute(t, "text", textView, data)
 		if err != nil {
@@ -394,26 +540,77 @@ func errNoTemplates() error {
 	return fail(ErrTemplate, "", "render", "Config.Templates is not configured", nil)
 }
 
-func execute(t interface {
-	ExecuteTemplate(w io.Writer, name string, data any) error
-}, kind, name string, data any) (string, error) {
+// notFound says how to name the template meant, when names has one like it.
+func notFound(kind, name, ext string, names ...iter.Seq[string]) error {
+	clean := cleanName(name)
+	if libraryOf(clean, library{}, library{}) != nil {
+		clean = strings.TrimSuffix(clean, path.Ext(clean))
+	}
+	hint := fmt.Sprintf("add %s%s to Config.Templates (check its go:embed line)", clean, ext)
+	var similar []string
+	for _, seq := range names {
+		similar = slices.AppendSeq(similar, seq)
+	}
+	slices.Sort(similar)
+	if slices.Contains(similar, clean) {
+		hint = fmt.Sprintf("leave out the extension: %q", clean)
+	} else if i := slices.IndexFunc(similar, func(s string) bool { return path.Base(s) == path.Base(clean) }); i >= 0 {
+		hint = fmt.Sprintf("did you mean %q?", similar[i])
+	}
+	return fail(ErrTemplate, "", "render", fmt.Sprintf("%s %q not found: %s", kind, name, hint), nil)
+}
+
+func execute(v *view, kind, name string, data any) (string, error) {
 	var b strings.Builder
-	if err := t.ExecuteTemplate(&b, cleanName(name), data); err != nil {
+	if err := v.execute(&b, data); err != nil {
 		return "", fail(ErrTemplate, "", "render", fmt.Sprintf("execute %s template %q%s", kind, name, failedAt(err)), err)
 	}
 	return b.String(), nil
 }
 
-// failedAt says where a template failed, from the parts of err that quote only its
-// source: the reason of an execution error can hold data.
+// sourceError is an error of a template function that quotes none of its data.
+type sourceError string
+
+func (e sourceError) Error() string { return string(e) }
+
+// locatedError is the failure of a block that render executed, with its failedAt.
+type locatedError struct {
+	error
+	at string
+}
+
+func (e locatedError) Unwrap() error { return e.error }
+
+// sourceReason matches the errors of text/template that quote only names and types.
+var sourceReason = regexp.MustCompile(`^(can't evaluate field \S+ in type |nil pointer evaluating |\S+ is an unexported field of |template "[^"]*" not defined$|exceeded maximum template depth )`)
+
+// failedAt says where and why a template failed, from the parts of err that quote only
+// its source: any other reason of an execution error can hold data.
 func failedAt(err error) string {
 	if e, ok := errors.AsType[*htmltmpl.Error](err); ok {
 		return ": " + e.Error()
 	}
-	if at, _, ok := strings.Cut(err.Error(), ": executing "); ok {
-		return " at " + strings.TrimPrefix(at, "template: ")
+	if e, ok := errors.AsType[locatedError](err); ok {
+		return e.at
 	}
-	return ""
+	position, rest, ok := strings.Cut(err.Error(), ": executing ")
+	if !ok {
+		return ""
+	}
+	at := " at " + strings.TrimPrefix(position, "template: ")
+	_, rest, _ = strings.Cut(rest, " at <")
+	source, reason, ok := strings.Cut(rest, ">: ")
+	if !ok {
+		return at
+	}
+	at += " <" + source + ">"
+	if e, ok := errors.AsType[sourceError](err); ok {
+		return at + ": " + e.Error()
+	}
+	if sourceReason.MatchString(reason) {
+		return at + ": " + reason
+	}
+	return at
 }
 
 // Render executes the precompiled HTML and/or text templates named name from
