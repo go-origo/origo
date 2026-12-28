@@ -19,8 +19,25 @@
 // is lost after the commit. It stores one delivery for each endpoint that the owner added
 // for the event:
 //
-//	ep, secret, err := webhook.CreateEndpoint(ctx, account.ID,
-//		webhook.NewEndpoint{URL: in.URL, Events: []string{"order.paid"}})
+//	type AddInput struct {
+//		webhook.NewEndpoint             // url and events
+//		User                models.User `ext:"auth"`
+//	}
+//
+//	type AddOutput struct {
+//		webhook.Endpoint
+//		Secret string `json:"secret"`
+//	}
+//
+//	func Add(ctx context.Context, in AddInput) (AddOutput, core.Err[webhook.Refused]) {
+//		ep, secret, err := webhook.CreateEndpoint(ctx, in.User.AccountID, in.NewEndpoint)
+//		return AddOutput{ep, secret}, err
+//	}
+//
+// The command declares webhook.Refused, whose reason says what is wrong with the URL: without
+// it the customer gets an internal error. In the same way DeleteEndpoint, RotateSecret and
+// Deliveries need webhook.NotFound, and UpdateEndpoint and Redeliver need both, as in
+// core.Err2[webhook.NotFound, webhook.Refused].
 //
 // The owner is any text that names your customer, such as "team:42". Take it from the user
 // who is logged in, never from the input: each function refuses the endpoints and
@@ -29,8 +46,9 @@
 //
 // # Setup
 //
-// The app needs origo/database, origo/queue, HASH_KEY and a migration, and does not start
-// without the queue channel or the key:
+// The app needs origo/database, origo/queue, a migration and HASH_KEY, 32 random bytes in
+// base64 (openssl rand -base64 32), which encrypts the secrets. It does not start without
+// the queue channel or the key:
 //
 //	Channels: []core.Channel{queue.New()}
 //
@@ -49,8 +67,8 @@
 // is otherwise tried 10 times in about 75 hours, each time with the same webhook-id and the
 // same bytes: after 5 seconds, 5 and 30 minutes, then 2, 5, 10, 14, 20 and 24 hours, with up
 // to a tenth more at random, and never before the Retry-After of the answer, up to a day.
-// Redirects are not followed. An endpoint can get a message twice, when a worker dies after
-// sending it, and in another order than they were sent.
+// Redirects are not followed. An endpoint can get a message twice, when a worker dies or the
+// database fails after sending it, and in another order than they were sent.
 //
 // An endpoint that answers 410 is disabled. So is one where a delivery is given up while
 // nothing has succeeded for 5 days. EndpointDisabled then tells your app, and
@@ -167,7 +185,7 @@ func setup(app *core.App, st *state) error {
 		errs = append(errs, errors.New("deliveries need origo/queue: add queue.New() to origo.Config.Channels"))
 	}
 	if _, err := hash.Encrypt(app.AppContext(channel.Key{}, context.Background()), nil); err != nil {
-		errs = append(errs, fmt.Errorf("the secrets of endpoints are stored encrypted: %w", err))
+		errs = append(errs, fmt.Errorf("the secrets of endpoints are stored encrypted, with 32 random bytes in base64 (openssl rand -base64 32): %w", err))
 	}
 	return errors.Join(errs...)
 }

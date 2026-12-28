@@ -49,7 +49,7 @@ func TestSetup(t *testing.T) {
 		want  []string
 	}{
 		{nil, false, []string{"HASH_KEY is not set", "queue.New()"}},
-		{nil, true, []string{"HASH_KEY is not set"}},
+		{nil, true, []string{"HASH_KEY is not set", "openssl rand -base64 32"}},
 		{map[string]string{"HASH_KEY": key}, false, []string{"queue.New()"}},
 		{map[string]string{"HASH_KEY": key, "WEBHOOK_TIMEOUT": "31s"}, true, []string{"WEBHOOK_TIMEOUT"}},
 		{map[string]string{"HASH_KEY": key, "WEBHOOK_TIMEOUT": "0s"}, true, []string{"WEBHOOK_TIMEOUT"}},

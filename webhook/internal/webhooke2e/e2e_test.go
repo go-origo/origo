@@ -1,10 +1,13 @@
 package webhooke2e
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -381,6 +384,97 @@ func TestAnswers(t *testing.T) {
 	}
 }
 
+// raw is a server that answers each request with the bytes of answer and then calls after.
+func raw(t *testing.T, answer string, after func(*net.TCPConn)) (url string) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = conn.Close() }()
+				if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+					return
+				}
+				_, _ = io.WriteString(conn, answer)
+				after(conn.(*net.TCPConn))
+			}()
+		}
+	}()
+	return "http://" + l.Addr().String()
+}
+
+// After a 101 the connection belongs to the caller of net/http, and no timeout ends it.
+func TestSwitchingProtocolsEndsTheAttempt(t *testing.T) {
+	e := start(t, map[string]string{"WEBHOOK_TIMEOUT": "300ms"})
+	release := make(chan struct{})
+	defer close(release)
+	ep, _ := e.endpoint(owner, raw(t, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n", func(*net.TCPConn) { <-release }))
+	e.send(1)
+	done := make(chan struct{})
+	go func() { defer close(done); e.run() }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the attempt never ends")
+	}
+	if d := e.log(ep.ID)[0]; d.Status != webhook.Pending || d.Attempts != 1 || d.ResponseStatus != nil || !strings.Contains(d.Error, "switched protocols") || len(e.jobs.Jobs()) != 1 {
+		t.Errorf("delivery = %+v, %d jobs", d, len(e.jobs.Jobs()))
+	}
+}
+
+// The customer reads the error: it must not name the addresses of the app.
+func TestErrorsHideTheNetwork(t *testing.T) {
+	e := start(t, nil)
+	ep, _ := e.endpoint(owner, raw(t, "", func(c *net.TCPConn) { _ = c.SetLinger(0) }))
+	e.send(1)
+	e.run()
+	if d := e.log(ep.ID)[0]; d.Error != "the connection was closed without an answer" {
+		t.Errorf("error = %q", d.Error)
+	}
+}
+
+// The answer of a URL that was replaced during the attempt says nothing of the new one.
+func TestOldURLAnswersAfterAnUpdate(t *testing.T) {
+	e := start(t, nil)
+	r := webhooktest.NewReceiver(t)
+	var ep webhook.Endpoint
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		e.must(func(ctx context.Context) error {
+			_, err := webhook.UpdateEndpoint(ctx, owner, ep.ID, webhook.NewEndpoint{URL: r.URL, Events: ep.Events})
+			return err
+		})
+		w.WriteHeader(http.StatusGone)
+	}))
+	defer old.Close()
+	ep, secret := e.endpoint(owner, old.URL)
+	r.Secret(secret)
+	e.send(1)
+	e.run()
+	if len(e.disabled) != 0 {
+		t.Fatalf("disabled = %+v", e.disabled)
+	}
+	e.must(func(ctx context.Context) error {
+		var row struct{ FailingSince, DisabledAt *time.Time }
+		err := db.Table("webhook_endpoints").Select("failing_since", "disabled_at").First(ctx, &row)
+		if row.FailingSince != nil || row.DisabledAt != nil {
+			t.Errorf("endpoint = %+v", row)
+		}
+		return err
+	})
+	e.run()
+	if d := e.log(ep.ID)[0]; d.Status != webhook.Succeeded || d.Attempts != 2 || len(r.Received()) != 1 {
+		t.Errorf("delivery = %+v", d)
+	}
+}
+
 func TestRotateSecret(t *testing.T) {
 	e := start(t, nil)
 	var header http.Header
@@ -560,8 +654,26 @@ func TestPrune(t *testing.T) {
 		}
 		return err
 	})
-	// Overdue for so long, its job is lost.
+	// Overdue for more than a week, its job is lost.
 	left([]string{"--older=48h"}, `"deleted": 1`, 0)
+}
+
+// The worker was down for two days: a short --older doesn't lose the events.
+func TestPruneKeepsWhatIsOverdue(t *testing.T) {
+	e := start(t, nil)
+	_, ep := e.receiver()
+	e.send(1)
+	e.clock.Travel(48 * time.Hour)
+	e.must(func(ctx context.Context) error {
+		if n, err := webhook.Prune(ctx, time.Hour); n != 0 || err != nil {
+			t.Errorf("Prune = %d, %v", n, err)
+		}
+		return nil
+	})
+	e.run()
+	if d := e.log(ep.ID); len(d) != 1 || d[0].Status != webhook.Succeeded {
+		t.Errorf("log = %+v", d)
+	}
 }
 
 func TestPruneKeepsWhatWaits(t *testing.T) {
@@ -592,6 +704,8 @@ func TestRefusedEndpoints(t *testing.T) {
 	}{
 		{webhook.NewEndpoint{URL: "http://1.1.1.1/", Events: valid}, "https"},
 		{webhook.NewEndpoint{URL: "https://user:pass@1.1.1.1/", Events: valid}, "password"},
+		{webhook.NewEndpoint{URL: "https://1.1.1.1:99999/", Events: valid}, "port"},
+		{webhook.NewEndpoint{URL: "https://bücher.example/", Events: valid}, "xn--"},
 		{webhook.NewEndpoint{URL: "https://127.0.0.1/", Events: valid}, "public address"},
 		{webhook.NewEndpoint{URL: "https://localhost/", Events: valid}, "public address"},
 		{webhook.NewEndpoint{URL: "https://1.1.1.1/"}, "events"},
@@ -655,6 +769,77 @@ func TestProblemsOfTheApp(t *testing.T) {
 	}
 	if err := e.do(func(ctx context.Context) error { return webhook.Event[paid]("order paid").Send(ctx, owner, paid{}) }); err == nil {
 		t.Error("an event with a space is accepted")
+	}
+}
+
+// onPostgres starts an app whose commands run at the same time, unlike those of dbtest.
+func onPostgres(t *testing.T) (e *env, app func(func(context.Context) error) error) {
+	t.Helper()
+	if !strings.HasPrefix(databaseURL, "postgres") {
+		t.Skip("SQLite has one writer at a time")
+	}
+	e = start(t, nil)
+	var ctx context.Context
+	e.must(func(c context.Context) error { ctx = context.WithoutCancel(c); return nil })
+	return e, func(f func(context.Context) error) error { return f(ctx) }
+}
+
+// Deleting an endpoint while an order is paid doesn't make the payment fail.
+func TestDeleteDuringSend(t *testing.T) {
+	e, do := onPostgres(t)
+	_, ep := e.receiver()
+	sent := make(chan error, 1)
+	if err := do(func(ctx context.Context) error {
+		return db.Transaction(ctx, func(tx context.Context) error {
+			if err := webhook.DeleteEndpoint(tx, owner, ep.ID); err != nil {
+				return err
+			}
+			go func() {
+				sent <- do(func(ctx context.Context) error {
+					return db.Transaction(ctx, func(ctx context.Context) error { return paidHook.Send(ctx, owner, paid{OrderID: 1}) })
+				})
+			}()
+			// Long enough for Send to read the endpoint, or to wait for this transaction.
+			time.Sleep(300 * time.Millisecond)
+			return nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-sent; err != nil {
+		t.Fatalf("Send = %v", err)
+	}
+	e.run() // the delivery that slipped in does nothing
+	if n := len(e.jobs.Jobs()); n != 0 {
+		t.Errorf("%d jobs", n)
+	}
+}
+
+// An open transaction that sent an event doesn't stop the results of other deliveries.
+func TestOpenTransactionDoesNotBlockResults(t *testing.T) {
+	e, do := onPostgres(t)
+	r, ep := e.receiver()
+	e.send(1)
+	jobs := e.jobs.Jobs()
+	start := time.Now()
+	if err := do(func(ctx context.Context) error {
+		return db.Transaction(ctx, func(ctx context.Context) error {
+			if err := paidHook.Send(ctx, owner, paid{OrderID: 2}); err != nil {
+				return err
+			}
+			if got := queuetest.Attempt(t, e.jobs, queue.Job[any](jobs[0].Job), jobs[0].Input); got.Outcome != queue.Succeeded {
+				t.Errorf("the other delivery = %+v", got)
+			}
+			return nil
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 5*time.Second || len(r.Received()) != 1 {
+		t.Errorf("took %v, received %d", took, len(r.Received()))
+	}
+	if d := e.log(ep.ID); len(d) != 2 || d[1].Status != webhook.Succeeded {
+		t.Errorf("log = %+v", d)
 	}
 }
 

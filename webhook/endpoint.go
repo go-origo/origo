@@ -56,7 +56,10 @@ func CreateTables(ctx context.Context) error {
 		schema.Create(ctx, deliveries, func(t *schema.Blueprint) {
 			t.Text("id").Unique()
 			t.Text("message_id").References(messages, "id").CascadeOnDelete()
-			t.Text("endpoint_id").References(endpoints, "id").CascadeOnDelete()
+			// Without a foreign key, whose lock would make a transaction that sends an event
+			// wait for one that deletes the endpoint, and fail, and hold up the results of the
+			// other deliveries to it.
+			t.Text("endpoint_id")
 			t.Text("status")
 			t.Integer("attempts").Default(0)
 			t.Integer("response_status").Nullable()
@@ -244,11 +247,18 @@ func DeleteEndpoint(ctx context.Context, owner, id string) error {
 	if err != nil {
 		return err
 	}
-	n, err := owned(owner, id).Delete(ctx)
-	if err == nil && n == 0 {
-		err = NotFound{}
-	}
-	return err
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		n, err := owned(owner, id).Delete(ctx)
+		if err == nil && n == 0 {
+			err = NotFound{}
+		}
+		if err != nil {
+			return err
+		}
+		// One that Send stores at this moment stays until Prune, and its job does nothing.
+		_, err = db.Table(deliveries).Where(db.Eq("endpoint_id", id)).Delete(ctx)
+		return err
+	})
 }
 
 // RotateSecret gives an endpoint a new secret and returns it, this once. For 24 hours each

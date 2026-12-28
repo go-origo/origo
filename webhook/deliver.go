@@ -33,6 +33,8 @@ const (
 	maxRetryAfter = 24 * time.Hour
 	maxResponse   = 1 << 10
 	recordTimeout = 10 * time.Second
+	// lostAfter is how late an attempt may be before Prune takes its job for lost.
+	lostAfter = 7 * 24 * time.Hour
 )
 
 // waits are those before each retry, the example of the specification.
@@ -213,7 +215,7 @@ func (st *state) try(ctx context.Context, a attempt) error {
 	// The endpoint may have used up the time of the job.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer cancel()
-	return record(ctx, a, d.EndpointID, r)
+	return record(ctx, a, d, r)
 }
 
 // result is what an endpoint answered.
@@ -251,7 +253,7 @@ func (st *state) post(ctx context.Context, d due) (result, error) {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return result{}, ctx.Err() // the worker stops: the job runs again
 		}
-		r := result{err: clean([]byte(err.Error())), took: time.Since(start)}
+		r := result{err: err.Error(), took: time.Since(start)}
 		if one.Err() != nil {
 			r.err = "no answer within " + st.cfg.Timeout.String()
 		}
@@ -283,15 +285,17 @@ func (d due) secrets(ctx context.Context) ([]string, error) {
 }
 
 // record stores the result of an attempt, queues the next one, and disables an endpoint that
-// is gone or keeps failing.
-func record(ctx context.Context, a attempt, endpoint string, r result) error {
+// is gone or keeps failing. The answer of a URL that was replaced during the attempt says
+// nothing of the endpoint: a 410 is then a failure like any other, and the next attempt goes
+// to the new URL.
+func record(ctx context.Context, a attempt, d due, r result) error {
 	return db.Transaction(ctx, func(ctx context.Context) error {
 		var e struct {
 			Endpoint     `db:",embed"`
 			Owner        string
 			FailingSince *time.Time
 		}
-		row := db.Table(endpoints).Where(db.Eq("id", endpoint))
+		row := db.Table(endpoints).Where(db.Eq("id", d.EndpointID))
 		// Locked, so that two failures at once disable it once.
 		err := row.Select(endpointColumns...).Select("owner", "failing_since").ForUpdate().First(ctx, &e)
 		if errors.Is(err, db.ErrNotFound) {
@@ -308,7 +312,9 @@ func record(ctx context.Context, a attempt, endpoint string, r result) error {
 		if r.status != 0 {
 			values["response_status"] = r.status
 		}
-		last := a.Number >= maxAttempts || r.status == http.StatusGone || e.DisabledAt != nil
+		replaced := e.URL != d.URL
+		gone := r.status == http.StatusGone && !replaced
+		last := a.Number >= maxAttempts || gone || e.DisabledAt != nil
 		var wait time.Duration
 		switch {
 		case r.ok():
@@ -328,6 +334,9 @@ func record(ctx context.Context, a attempt, endpoint string, r result) error {
 				return err
 			}
 		}
+		if replaced {
+			return nil
+		}
 		if r.ok() {
 			if e.FailingSince != nil {
 				_, err = row.Update(ctx, db.Values{"failing_since": nil})
@@ -344,7 +353,7 @@ func record(ctx context.Context, a attempt, endpoint string, r result) error {
 		switch {
 		case e.DisabledAt != nil:
 			return nil
-		case r.status == http.StatusGone:
+		case gone:
 			reason = "the endpoint answered 410 Gone"
 		case last && at.Sub(*e.FailingSince) >= failingFor:
 			reason = "every delivery has failed for " + strconv.Itoa(int(failingFor/(24*time.Hour))) + " days"
@@ -454,19 +463,19 @@ func Redeliver(ctx context.Context, owner, id string) error {
 }
 
 // Prune deletes the messages sent more than olderThan ago, with their deliveries, and returns
-// how many messages there were. It keeps those that still wait for an attempt. The command
-// webhook:prune does the same, with --older=720h, 30 days, by default.
+// how many messages there were. It keeps those that still wait for an attempt, unless it is a
+// week late: its job is lost, as after queue:clear. The command webhook:prune does the same,
+// with --older=720h, 30 days, by default.
 func Prune(ctx context.Context, olderThan time.Duration) (int64, error) {
 	if olderThan < 0 {
 		return 0, errors.New("webhook: Prune needs a duration of zero or more")
 	}
-	before := now(ctx).Add(-olderThan)
+	at := now(ctx)
 	return db.Table(messages).Where(
-		db.LT("created_at", before),
+		db.LT("created_at", at.Add(-olderThan)),
 		db.NotExistsQuery(db.Table(deliveries).Where(
 			db.Eq("message_id", db.Col(messages+".id")), db.Eq("status", Pending),
-			// One that is overdue for so long lost its job, as queue:clear does.
-			db.GTE("next_attempt_at", before),
+			db.GTE("next_attempt_at", at.Add(-lostAfter)),
 		)),
 	).Delete(db.Connection(ctx, ""))
 }
