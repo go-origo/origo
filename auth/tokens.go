@@ -99,7 +99,8 @@ type tokenOptions struct {
 }
 
 // WithScopes limits what a token may do to scopes, names of the app that RequireScopes
-// and TokenCan compare as they are. "*" is every scope, and an empty list none.
+// and TokenCan compare as they are. "*" is every scope, and an empty list none. A command
+// without RequireScopes or TokenCan does not look at them and takes the token all the same.
 func WithScopes(scopes ...string) TokenOption {
 	if slices.Contains(scopes, "*") {
 		scopes = []string{"*"}
@@ -126,8 +127,8 @@ func ExpiresIn(lifetime time.Duration) TokenOption {
 //	}
 //	return CreateOutput{Token: token.PlainText()}, nil // shown once
 //
-// Without options a token has every scope and never expires: pass both, so that a leaked
-// one does less, for less long. Check scopes that a client sends against those the app
+// Without options a token has every scope and never expires, as in Laravel for Go: pass both,
+// so that a leaked one does less, for less long. Check scopes that a client sends against those the app
 // has, in the Validate method of the input. A new password does not end the user's tokens:
 // see RevokeAllTokens.
 //

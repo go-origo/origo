@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -246,6 +247,29 @@ func TestAuthorizationHeaderBeatsTheCookies(t *testing.T) {
 	}
 }
 
+// What the docs of the package say about a proxy that asks for HTTP Basic credentials.
+func TestSessionBehindABasicProxy(t *testing.T) {
+	dropBasic := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, _, ok := r.BasicAuth(); ok {
+				r.Header.Del("Authorization")
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+	basic := origotest.Header("Authorization", "Basic YTpi")
+	login := origotest.JSON(users.LoginInput{Email: "ana@example.com", Password: password})
+	e := start(t, setup{configure: func(o *origo.Config, c *auth.Config) {
+		tokensOn(o, c)
+		o.HTTP.Middleware = append(o.HTTP.Middleware, dropBasic)
+	}, routes: tokenRoutes})
+	b := e.browser()
+	b.send("POST /login", basic, login).OK()
+	b.send("GET /me", basic).OK().JSON("name", "Ana")
+	b.send("GET /me", bearer(e.token(&e.bob))).OK().JSON("name", "Bob")
+	b.send("POST /login", token("nonsense"), login).Status(400).Code("session_required")
+}
+
 // The session of the cookie may be another user's than the token.
 func TestTokenHasNoSession(t *testing.T) {
 	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -385,6 +409,35 @@ func TestTokenScopes(t *testing.T) {
 		e.HTTP(tc.target, token("nonsense")).Status(401).Header("WWW-Authenticate", `Bearer error="invalid_token", `+tc.scopes)
 		e.browser().login(false).send(tc.target).OK()
 	}
+}
+
+// As in Laravel for Go: scopes only count where a command asks for one.
+func TestScopeOfABranch(t *testing.T) {
+	type input struct {
+		User models.User `ext:"auth"`
+	}
+	show := func(_ context.Context, in input) (name, core.NoErrors) { return name{in.User.Name}, nil }
+	e := start(t, setup{configure: tokensOn, routes: func(a *app.App) {
+		a.HTTP("PUT /open").Command(show)
+		account := a.RequireScopes("account").Branch()
+		account.HTTP("PUT /email").Command(show)
+		account.RequireScopes("orders:read").HTTP("PUT /phone").Command(show)
+	}})
+	for _, tc := range []struct {
+		options      []auth.TokenOption
+		email, phone int
+	}{
+		{nil, 200, 200},
+		{[]auth.TokenOption{auth.WithScopes()}, 403, 403},
+		{[]auth.TokenOption{auth.WithScopes("orders:read")}, 403, 403},
+		{[]auth.TokenOption{auth.WithScopes("account")}, 200, 403},
+	} {
+		made := e.token(&e.ana, tc.options...)
+		e.HTTP("PUT /open", bearer(made)).OK()
+		e.HTTP("PUT /email", bearer(made)).Status(tc.email)
+		e.HTTP("PUT /phone", bearer(made)).Status(tc.phone)
+	}
+	e.browser().login(false).send("PUT /phone").OK()
 }
 
 func TestTokenCan(t *testing.T) {

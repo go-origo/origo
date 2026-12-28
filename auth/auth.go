@@ -32,17 +32,30 @@
 //	secure.HTTP("DELETE /tokens/{id}").Command(tokens.Revoke)
 //	a.RequireScopes("orders:read").HTTP("GET /orders").Command(orders.List)
 //
-// A command without RequireScopes takes every token, whatever its scopes, so keep those that
-// make, list and revoke tokens behind RequirePassword, which no caller with a token passes. A
-// token may still end itself: see CurrentToken.
+// As in Laravel for Go, CreateToken without options makes a token that has every scope and
+// never expires, so pass WithScopes and ExpiresIn. And a command without RequireScopes takes
+// every token, whatever its scopes, even one with none: WithAuth and ext:"auth" only ask for a
+// user. So name a scope on whatever a limited token must not reach, above all on what changes
+// the user's email, password or other ways into the account. A branch does it for many
+// commands, which then take only sessions and tokens with that scope or with "*":
+//
+//	account := a.RequireScopes("account").Branch()
+//	account.HTTP("PUT /email").Command(accounts.ChangeEmail)
+//
+// Keep the commands that make, list and revoke tokens behind RequirePassword, which no caller
+// with a token passes. A token may still end itself: see CurrentToken.
 //
 // The client sends "Authorization: Bearer <token>" on HTTP, MCP and gRPC, and with the
 // handshake of a WebSocket connection. With tokens on, a request with an Authorization
 // header, of any scheme, has no session and does not use the remember cookie: a token that is
 // wrong, revoked or expired makes a guest, so WithAuth answers 401, and never the user of the
-// session. So a client leaves the header out where it uses the session, as in a login or a
-// registration, whose Attempt or Login otherwise fails with 400, and browsers can't log in
-// behind a proxy that asks for HTTP Basic credentials.
+// session, as on the API routes of Laravel for Go. So a client leaves the header out where it
+// uses the session, as in a login or a registration, whose Attempt or Login otherwise fails
+// with 400.
+//
+// A proxy that asks for HTTP Basic credentials, such as one in front of a staging server, makes
+// browsers send that header with every request. Have the proxy remove it, or a middleware in
+// web.Config.Middleware, which runs first; otherwise nobody can log in.
 //
 // On gRPC a Public command has to take the user to see that of a token. The CLI takes no
 // tokens, since other users of the machine see the arguments of a program. For another kind
@@ -91,7 +104,8 @@ type Config struct {
 	Guard requestGuard
 	// Tokens accepts the personal access tokens of CreateToken: AUTH_TOKENS. They come
 	// before Guard and the session, which serve only requests without an Authorization
-	// header then: a login must not carry one, also not for HTTP Basic.
+	// header then: a login must not carry one, also not for HTTP Basic. Behind a proxy that
+	// asks for Basic credentials, remove the header before it gets here.
 	Tokens bool
 	// TokenPrefix starts new tokens, such as "acme_", so that secret scanners know them:
 	// AUTH_TOKEN_PREFIX. It may have ASCII letters, digits and -._~+/, and changing it does
