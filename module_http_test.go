@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -160,5 +161,110 @@ func TestHTTPReplacesCallingApp(t *testing.T) {
 	}
 	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil || seen != 2 {
 		t.Fatalf("Call: %v, checks=%d", err, seen)
+	}
+}
+
+type mountedConfig struct{ Path string }
+
+type rivalConfig struct{ Path string }
+
+// Two modules that mount a handler on the apps that set their Path.
+var (
+	_ = Register(mountsOf("mountone", func(c mountedConfig) string { return c.Path }))
+	_ = Register(mountsOf("mounttwo", func(c rivalConfig) string { return c.Path }))
+)
+
+func mountsOf[C any](name string, path func(C) string) Module[C, string] {
+	return Module[C, string]{
+		Name:  name,
+		Start: func(c C) (string, error) { return path(c), nil },
+		Mounts: func(path string) []web.Mount {
+			if path == "" {
+				return nil
+			}
+			return []web.Mount{{Path: path, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if _, err := taggedModule.From(r.Context()); err != nil {
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+				_, _ = io.WriteString(w, name)
+			})}}
+		},
+	}
+}
+
+func TestModuleMounts(t *testing.T) {
+	text := func(s string) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, s) })
+	}
+	build := func(app *web.Config, one, two string, routes func(*core.App)) (*core.App, error) {
+		return New(Options[core.App]{
+			Env: NewEnv(nil), Config: Config{HTTP: app}, Routes: routes,
+			Configure: func(cfg *Config, _ *Env) {
+				Section[mountedConfig](cfg).Path = one
+				Section[rivalConfig](cfg).Path = two
+			},
+		})
+	}
+	routes := func(a *core.App) {
+		a.HTTP("GET /files/taken").Handler(text("route"))
+		a.HTTP("GET /files/{id}/raw").Handler(text("param"))
+	}
+	route := func(pattern string) func(*core.App) {
+		return func(a *core.App) { a.HTTP(pattern).Handler(text("route")) }
+	}
+	for _, tc := range []struct {
+		name   string
+		own    []web.Mount
+		routes func(*core.App)
+		want   map[string]string
+	}{
+		{"module", []web.Mount{{Path: "/files/own/a/", Handler: text("own")}}, routes, map[string]string{
+			"GET /files/a": "mountone", "GET /files/taken": "route", "PUT /files/taken": "mountone", "GET /files/7/raw": "param", "GET /files/own/a/b": "own", "GET /two/a": "mounttwo",
+		}},
+		{"app mount wins", []web.Mount{{Path: "/files/", Handler: text("own")}}, nil, map[string]string{"GET /files/a": "own", "GET /two/a": "mounttwo"}},
+		{"app wildcard mount wins", []web.Mount{{Path: "/files/{path...}", Handler: text("own")}}, nil, map[string]string{"GET /files/a": "own"}},
+		{"app route on the path wins", nil, route("GET /files/{name...}"), map[string]string{"GET /files/a": "route", "GET /files/": "route", "PUT /files/a": "mountone"}},
+		{"app route on the root of the path", nil, route("GET /files/"), map[string]string{"GET /files/": "route", "GET /files/a": "mountone"}},
+		{"app catch-all route", nil, route("GET /{path...}"), map[string]string{"GET /files/a": "mountone", "GET /files/a/b": "mountone", "PUT /files/a": "mountone", "GET /": "route", "GET /a/b": "route"}},
+		{"app catch-all mount", []web.Mount{{Path: "/", Handler: text("own")}}, nil, map[string]string{"GET /files/a": "mountone", "POST /": "own"}},
+		{"app catch-all under a parameter", nil, route("GET /{lang}/{path...}"), map[string]string{"GET /files/a": "mountone", "GET /en/a": "route"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Spare capacity: an append in place would write into the caller's slice.
+			own := append(make([]web.Mount, 0, 8), tc.own...)
+			a, err := build(&web.Config{Mounts: own}, "/files/", "/two/", tc.routes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spare := own[:cap(own)][len(own)]; spare.Path != "" {
+				t.Errorf("the caller's Mounts got %q", spare.Path)
+			}
+			h, err := web.Handler(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for target, want := range tc.want {
+				method, path, _ := strings.Cut(target, " ")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+				if rec.Code != http.StatusOK || rec.Body.String() != want {
+					t.Errorf("%s = %d %q, want %q", target, rec.Code, rec.Body, want)
+				}
+			}
+		})
+	}
+	for _, pattern := range []string{"GET /{a}/{b}", "GET /{lang}/b/{path...}", "POST /{a}/files/{b}", "GET /{a}/"} {
+		_, err := build(&web.Config{}, "/files/", "", route(pattern))
+		_, path, _ := strings.Cut(pattern, " ")
+		if err == nil || !strings.Contains(err.Error(), "mountone module: /files/ and "+path+", at ") || !strings.Contains(err.Error(), "module_http_test.go:") {
+			t.Errorf("%s beside a module: %v", pattern, err)
+		}
+	}
+	if _, err := build(nil, "/files/", "/files/", nil); err != nil {
+		t.Errorf("without an HTTP channel: %v", err)
+	}
+	_, err := build(&web.Config{}, "/files/", "/files/", nil)
+	if err == nil || !strings.Contains(err.Error(), "mountone module") || !strings.Contains(err.Error(), "mounttwo module") {
+		t.Errorf("two modules on one path: %v", err)
 	}
 }

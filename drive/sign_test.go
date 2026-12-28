@@ -66,7 +66,7 @@ func TestSignedServing(t *testing.T) {
 					}
 					u.RawQuery = q.Encode()
 				}
-				if w := request("GET", u.String(), "", ""); w.Code != 403 {
+				if w := request("GET", u.String(), "", ""); w.Code != 404 {
 					t.Errorf("tampered %s: %d", field, w.Code)
 				}
 			}
@@ -77,7 +77,7 @@ func TestSignedServing(t *testing.T) {
 			for _, tc := range []struct {
 				body, ct string
 				code     int
-			}{{"ok", "text/plain", 204}, {"ok", "image/png", 415}, {"12345", "text/plain", 413}} {
+			}{{"ok", "text/plain", 204}, {"ok", "image/png", 403}, {"12345", "text/plain", 413}} {
 				if w := request("PUT", upload.URL, tc.body, tc.ct); w.Code != tc.code {
 					t.Errorf("put: %d want %d", w.Code, tc.code)
 				}
@@ -86,7 +86,7 @@ func TestSignedServing(t *testing.T) {
 			q := u.Query()
 			q.Set("sig", "invalid")
 			u.RawQuery = q.Encode()
-			if w := request("PUT", u.String(), "ok", "text/plain"); w.Code != 403 {
+			if w := request("PUT", u.String(), "ok", "text/plain"); w.Code != 404 {
 				t.Errorf("tampered put: %d", w.Code)
 			}
 			got, err := drive.Get(ctx, "up.txt")
@@ -102,16 +102,16 @@ func TestSignedServing(t *testing.T) {
 			for _, tc := range []struct {
 				url  string
 				code int
-			}{{"/files/p?disk=public", 200}, {"/files/private?disk=public", 403}, {"/files/file.txt", 403}} {
+			}{{"/files/p?disk=public", 200}, {"/files/private?disk=public", 404}, {"/files/file.txt", 404}} {
 				if w := request("GET", tc.url, "", ""); w.Code != tc.code {
 					t.Errorf("public %s: %d", tc.url, w.Code)
 				}
 			}
 			now = now.Add(time.Minute + time.Second)
-			if w := request("GET", signed, "", ""); w.Code != 403 {
+			if w := request("GET", signed, "", ""); w.Code != 404 {
 				t.Errorf("expired get: %d", w.Code)
 			}
-			if w := request("PUT", upload.URL, "ok", "text/plain"); w.Code != 403 {
+			if w := request("PUT", upload.URL, "ok", "text/plain"); w.Code != 404 {
 				t.Errorf("expired put: %d", w.Code)
 			}
 			return core.NoOutput{}, nil

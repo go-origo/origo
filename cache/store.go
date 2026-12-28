@@ -13,7 +13,8 @@ import (
 // Store keeps the bytes behind the package functions. Each method is atomic, also
 // between the processes that share the store: limits and locks rely on it.
 //
-// A ttl is always positive; Forever means no expiry. An expired key is the same
+// A key is any string, of any length and not always valid UTF-8, since clients often
+// choose part of it. A ttl is always positive; Forever means no expiry. An expired key is the same
 // as a missing one. Neither side modifies a value after passing it on.
 type Store interface {
 	// Get returns the value of key and whether there is one.
@@ -101,6 +102,11 @@ type entry struct {
 // sweepPerWrite must exceed the one entry a write can add, or a backlog of
 // expired entries would never shrink.
 const sweepPerWrite = 4
+
+// NewMemoryStore returns a store like the memory driver's, for up to DefaultMaxEntries
+// entries: for Config.Store and StoreConfig.Store in tests, as cachetest.Isolate does. A
+// nil now is the app's clock, as for Config.Now.
+func NewMemoryStore(now func() time.Time) Store { return newMemory(clockOf(now), DefaultMaxEntries) }
 
 func newMemory(now func(context.Context) time.Time, limit int) *memory {
 	return &memory{now: now, limit: limit, entries: map[string]*entry{}}

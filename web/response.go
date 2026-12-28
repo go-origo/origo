@@ -102,7 +102,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 	}
 	var payload []byte
 	raw, setJSONContentType := false, false
-	if info.Result != nil && !noBody(status) {
+	if info.Result != nil && !info.HeaderOnly && !noBody(status) {
 		result := info.Of(out)
 		if e.contentType {
 			switch x := result.(type) {
@@ -268,16 +268,24 @@ func textOf(x any) (string, bool) {
 // rawWriter records whether a raw Handler answered, so a later failure knows whether it may still write.
 type rawWriter struct {
 	http.ResponseWriter
+	status          int // 0 until the first final one
 	wrote, hijacked bool
 }
 
-func (w *rawWriter) WriteHeader(code int) {
+func (w *rawWriter) answer(code int) {
 	w.wrote = true
+	if w.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
+		w.status = code
+	}
+}
+
+func (w *rawWriter) WriteHeader(code int) {
+	w.answer(code)
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *rawWriter) Write(b []byte) (int, error) {
-	w.wrote = true
+	w.answer(http.StatusOK)
 	return w.ResponseWriter.Write(b)
 }
 
@@ -285,7 +293,7 @@ func (w *rawWriter) Write(b []byte) (int, error) {
 func (w *rawWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *rawWriter) flush() {
-	w.wrote = true
+	w.answer(http.StatusOK)
 	w.ResponseWriter.(http.Flusher).Flush()
 }
 

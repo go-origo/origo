@@ -3,6 +3,7 @@ package origotest_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -260,6 +261,26 @@ func TestHTTPCLIMCPAssertions(t *testing.T) {
 		Status(1).
 		Category(core.CategoryInvalid).
 		Field("title", "is required")
+}
+
+func TestHTTPTakesAWholeURL(t *testing.T) {
+	c := origotest.New(t, origo.Options[core.App]{
+		Config: origo.Config{HTTP: &web.Config{}},
+		Routes: func(a *core.App) {
+			a.HTTP("GET /files/{path...}").Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, r.Host+" "+r.PathValue("path")+" "+r.URL.RawQuery)
+			}))
+		},
+	})
+	for target, want := range map[string]string{
+		"/files/a?sig=1":                      "localhost a sig=1",
+		"http://localhost:8080/files/a?sig=1": "localhost:8080 a sig=1",
+		"https://api.test/files/a%20b/c":      "api.test a b/c ",
+	} {
+		if got := string(c.HTTP("GET " + target).OK().Body); got != want {
+			t.Errorf("GET %s = %q, want %q", target, got, want)
+		}
+	}
 }
 
 func TestNewOptionsDoNotMutateCallerConfig(t *testing.T) {

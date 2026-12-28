@@ -77,8 +77,8 @@
 // session and those three return ErrNoSession; the next call checks again.
 //
 // Invalidate, SetUser and Regenerate also close the WebSocket connections opened with
-// the session they end, and DestroyOtherSessions those of all the user's sessions, with
-// code 1008, which stops their subscriptions and streams.
+// the session they end, and DestroyOtherSessions and DestroyUserSessions those of all the
+// user's sessions, with code 1008, which stops their subscriptions and streams.
 // Other instances are told through origo.Config.Broker. A session that expired, or that
 // was removed from the store directly, as DestroyByUser of session/database does, is
 // found within a minute; ws.CloseConnections closes at once by a key of your own, such
@@ -159,10 +159,10 @@ type Store interface {
 }
 
 // UserSessions is implemented by a Store that can find the sessions of a user, for
-// DestroyOtherSessions.
+// DestroyOtherSessions and DestroyUserSessions.
 type UserSessions interface {
 	// DestroyOthers deletes the sessions of Record.UserID userID, except the one with
-	// the id except.
+	// the id except. An empty except spares none.
 	DestroyOthers(ctx context.Context, userID, except string) error
 }
 
@@ -250,7 +250,7 @@ type Config struct {
 	CrossOrigin *http.CrossOriginProtection
 }
 
-var _ = origo.Register(origo.Module[Config, *state]{
+var module = origo.Register(origo.Module[Config, *state]{
 	Name: "session",
 	Default: Config{
 		Driver:           Memory,
@@ -471,6 +471,14 @@ func (s *session) Drop() error {
 	s.clear()
 	s.created, s.loaded = time.Time{}, false
 	return nil
+}
+
+// Ignore leaves the session and its cookie as they are at the end of the request, which
+// does not even count as activity: another credential authenticates it.
+func (s *session) Ignore() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ignored = true
 }
 
 // tokenLen is the length of a token: 32 random bytes in base64.
