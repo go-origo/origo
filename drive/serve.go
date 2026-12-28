@@ -278,7 +278,7 @@ func (st *state) receive(w http.ResponseWriter, r *http.Request, entry diskEntry
 		http.Error(w, "the Content-Type is not the signed one", http.StatusForbidden)
 		return
 	}
-	body := &requestBody{r: r.Body}
+	body := &requestBody{r: r.Body, rc: http.NewResponseController(w), start: time.Now()}
 	err := st.putEntry(r.Context(), g.disk, entry, g.path, body, PutOptions{
 		ContentType:  g.contentType,
 		Visibility:   g.vis,
@@ -300,13 +300,31 @@ func (st *state) receive(w http.ResponseWriter, r *http.Request, entry diskEntry
 	}
 }
 
-// requestBody remembers that the client, not the disk, ended an upload early.
+const (
+	// uploadIdle is how long an upload may send nothing, and uploadMax how long it may take.
+	uploadIdle = 30 * time.Second
+	uploadMax  = time.Hour
+)
+
+// requestBody gives a slow upload the time it needs, as S3 does, in place of the
+// ReadTimeout of the server, and remembers that the client, not the disk, ended an
+// upload early.
 type requestBody struct {
-	r      io.Reader
-	failed bool
+	r               io.Reader
+	rc              *http.ResponseController
+	start, extended time.Time
+	failed          bool
 }
 
 func (b *requestBody) Read(p []byte) (int, error) {
+	if now := time.Now(); now.Sub(b.extended) > time.Second {
+		b.extended = now
+		limit := now.Add(uploadIdle)
+		if end := b.start.Add(uploadMax); end.Before(limit) {
+			limit = end
+		}
+		_ = b.rc.SetReadDeadline(limit) // a writer without deadlines keeps those of the server
+	}
 	n, err := b.r.Read(p)
 	b.failed = b.failed || err != nil && err != io.EOF
 	return n, err

@@ -3,6 +3,7 @@ package web
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -150,6 +151,9 @@ func (s *Server) mountModule(path string, h channel.ModuleHandler, modules map[s
 	if h.Handler == nil {
 		return fmt.Errorf("%s %q: nil handler", at, path)
 	}
+	if err := s.checkModulePath(at, path, h.Module); err != nil {
+		return err
+	}
 	if s.moduleMux == nil {
 		s.moduleMux = http.NewServeMux()
 	}
@@ -158,6 +162,27 @@ func (s *Server) mountModule(path string, h channel.ModuleHandler, modules map[s
 	}
 	modules[path] = h.Module
 	s.mounts = append(s.mounts, mountedRoute{label: "Mount", path: path})
+	return nil
+}
+
+// checkModulePath fails for a route or mount of the app that matches some of the paths
+// under path without being more or less specific, such as /{a}/{b} beside /storage/: it
+// would hide a few files of the module. One on path itself replaces the module on purpose.
+func (s *Server) checkModulePath(at, path, module string) error {
+	for _, own := range slices.Sorted(maps.Keys(s.paths)) {
+		pattern := own
+		if !slices.Contains(s.mountSubtrees, own) {
+			pattern = routePattern("", own)
+		}
+		if i := strings.LastIndex(own, "/{"); i >= 0 && strings.HasSuffix(own, "...}") && own[:i+1] == path {
+			continue
+		}
+		mux := http.NewServeMux()
+		mux.Handle(path, http.NotFoundHandler())
+		if handle(mux, at, pattern, http.NotFoundHandler()) != nil && own != path {
+			return fmt.Errorf("%s: %s and %s, at %s, match some of the same paths: change that route, or the path in the settings of the %s module", at, path, own, s.paths[own], module)
+		}
+	}
 	return nil
 }
 

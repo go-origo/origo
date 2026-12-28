@@ -38,10 +38,11 @@ var (
 
 // files is an app with drive and nothing of it wired, on a server a test calls.
 type files struct {
-	t     *testing.T
-	url   string
-	run   func(func(context.Context))
-	clock *origotest.Clock
+	t       *testing.T
+	url     string
+	handler http.Handler
+	run     func(func(context.Context))
+	clock   *origotest.Clock
 }
 
 func serveFiles(t *testing.T, vars map[string]string, routes ...func(*core.App)) *files {
@@ -73,7 +74,7 @@ func serveFiles(t *testing.T, vars map[string]string, routes ...func(*core.App))
 	}
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
-	f.url = srv.URL
+	f.url, f.handler = srv.URL, h
 	f.run = func(fn func(context.Context)) {
 		t.Helper()
 		body = fn
@@ -448,8 +449,6 @@ func TestAppRoutesWinOverServedFiles(t *testing.T) {
 	for pattern, want := range map[string]map[string]string{
 		"GET /storage/taken":      {"/storage/taken": "route", "/storage/free": "file"},
 		"GET /{path...}":          {"/storage/taken": "file", "/": "route", "/about": "route"},
-		"GET /{a}/{b}":            {"/storage/taken": "route", "/storage/dir/free": "file"},
-		"GET /{tenant}/dir/{id}":  {"/storage/taken": "file", "/storage/dir/free": "route"},
 		"GET /storage/{path...}":  {"/storage/taken": "route"},
 		"GET /{lang}/{path...}":   {"/storage/taken": "file", "/en/about": "route"},
 		"GET /storage/dir/{p...}": {"/storage/taken": "file", "/storage/dir/free": "route"},
@@ -467,6 +466,38 @@ func TestAppRoutesWinOverServedFiles(t *testing.T) {
 			f.want(405, "POST", "/storage/taken", "")
 			f.want(204, "PUT", f.upload("taken").URL, "new")
 		})
+	}
+}
+
+// The limit of an upload is for a client that sends nothing, not for a slow one.
+func TestSlowUpload(t *testing.T) {
+	f := serveFiles(t, env())
+	slow := httptest.NewUnstartedServer(f.handler)
+	slow.Config.ReadTimeout = 300 * time.Millisecond
+	slow.Start()
+	t.Cleanup(slow.Close)
+	body, sender := io.Pipe()
+	go func() {
+		for range 8 {
+			_, _ = io.WriteString(sender, "part ")
+			time.Sleep(100 * time.Millisecond)
+		}
+		_ = sender.Close()
+	}()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, slow.URL+f.upload("video").URL, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusNoContent {
+		t.Fatalf("a slow upload = %d", res.StatusCode)
+	}
+	if r := f.want(200, "GET", f.temporary("", "video"), ""); r.body != strings.Repeat("part ", 8) {
+		t.Errorf("stored %q", r.body)
 	}
 }
 

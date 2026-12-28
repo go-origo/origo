@@ -228,9 +228,6 @@ func TestModuleMounts(t *testing.T) {
 		{"app catch-all route", nil, route("GET /{path...}"), map[string]string{"GET /files/a": "mountone", "GET /files/a/b": "mountone", "PUT /files/a": "mountone", "GET /": "route", "GET /a/b": "route"}},
 		{"app catch-all mount", []web.Mount{{Path: "/", Handler: text("own")}}, nil, map[string]string{"GET /files/a": "mountone", "POST /": "own"}},
 		{"app catch-all under a parameter", nil, route("GET /{lang}/{path...}"), map[string]string{"GET /files/a": "mountone", "GET /en/a": "route"}},
-		{"app catch-all below", nil, route("GET /{lang}/b/{path...}"), map[string]string{"GET /files/a": "mountone", "GET /files/b/c": "route"}},
-		{"app parameters", nil, route("GET /{a}/{b}"), map[string]string{"GET /files/a": "route", "GET /files/a/b": "mountone", "PUT /files/a": "mountone"}},
-		{"app parameter around the path", nil, route("GET /{a}/files/{b}"), map[string]string{"GET /files/files/a": "route", "GET /files/a": "mountone"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Spare capacity: an append in place would write into the caller's slice.
@@ -255,6 +252,13 @@ func TestModuleMounts(t *testing.T) {
 				}
 			}
 		})
+	}
+	for _, pattern := range []string{"GET /{a}/{b}", "GET /{lang}/b/{path...}", "POST /{a}/files/{b}", "GET /{a}/"} {
+		_, err := build(&web.Config{}, "/files/", "", route(pattern))
+		_, path, _ := strings.Cut(pattern, " ")
+		if err == nil || !strings.Contains(err.Error(), "mountone module: /files/ and "+path+", at ") || !strings.Contains(err.Error(), "module_http_test.go:") {
+			t.Errorf("%s beside a module: %v", pattern, err)
+		}
 	}
 	if _, err := build(nil, "/files/", "/files/", nil); err != nil {
 		t.Errorf("without an HTTP channel: %v", err)

@@ -152,22 +152,23 @@ func TestModuleInspectionAndStop(t *testing.T) {
 		}
 	}
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
-	const noKey, noPath = "DRIVE_SIGNING_KEY is not set", "BaseURL has no path"
+	const noKey, noPath, noHost = "DRIVE_SIGNING_KEY is not set", "BaseURL has no path", "URLs of its files have no host"
 	for _, tc := range []struct {
-		vars          map[string]string
-		noKey, noPath bool
+		vars                  map[string]string
+		noKey, noPath, noHost bool
 	}{
-		{map[string]string{"DRIVE_DRIVER": "local", "DRIVE_ROOT": "storage"}, true, false},
-		{map[string]string{"DRIVE_DRIVER": "local", "DRIVE_ROOT": "storage", "DRIVE_SIGNING_KEY": key}, false, false},
-		{map[string]string{"DRIVE_SERVE": "false"}, false, false},
-		{map[string]string{"DRIVE_SERVE": "false", "DRIVE_BASE_URL": "https://files.test"}, true, false},
-		{map[string]string{"DRIVE_BASE_URL": "https://api.test/", "DRIVE_SIGNING_KEY": key}, false, true},
-		{map[string]string{"DRIVE_BASE_URL": "https://api.test/files", "DRIVE_SIGNING_KEY": key}, false, false},
-		{map[string]string{"DRIVE_DISKS": "a", "DRIVE_A_BASE_URL": "https://api.test", "DRIVE_SIGNING_KEY": key}, false, true},
-		{map[string]string{"DRIVE_DISKS": "a", "DRIVE_A_BASE_URL": "https://api.test", "DRIVE_A_SERVE": "false", "DRIVE_SIGNING_KEY": key}, false, false},
+		{map[string]string{"DRIVE_DRIVER": "local", "DRIVE_ROOT": "storage"}, true, false, true},
+		{map[string]string{"DRIVE_DRIVER": "local", "DRIVE_ROOT": "storage", "DRIVE_SIGNING_KEY": key}, false, false, true},
+		{map[string]string{"DRIVE_DRIVER": "local", "DRIVE_ROOT": "storage", "DRIVE_SIGNING_KEY": key, "DRIVE_DISKS": "a", "DRIVE_A_DRIVER": "local", "DRIVE_A_ROOT": "a", "DRIVE_BASE_URL": "https://api.test/storage"}, false, false, false},
+		{map[string]string{"DRIVE_SERVE": "false"}, false, false, false},
+		{map[string]string{"DRIVE_SERVE": "false", "DRIVE_BASE_URL": "https://files.test"}, true, false, false},
+		{map[string]string{"DRIVE_BASE_URL": "https://api.test/", "DRIVE_SIGNING_KEY": key}, false, true, false},
+		{map[string]string{"DRIVE_BASE_URL": "https://api.test/files", "DRIVE_SIGNING_KEY": key}, false, false, false},
+		{map[string]string{"DRIVE_DISKS": "a", "DRIVE_A_BASE_URL": "https://api.test", "DRIVE_SIGNING_KEY": key}, false, true, false},
+		{map[string]string{"DRIVE_DISKS": "a", "DRIVE_A_BASE_URL": "https://api.test", "DRIVE_A_SERVE": "false", "DRIVE_SIGNING_KEY": key}, false, false, false},
 	} {
 		code, out := builtin(tc.vars, "deploy:check")
-		if code != 0 || strings.Contains(out, noKey) != tc.noKey || strings.Contains(out, noPath) != tc.noPath {
+		if code != 0 || strings.Contains(out, noKey) != tc.noKey || strings.Contains(out, noPath) != tc.noPath || strings.Contains(out, noHost) != tc.noHost {
 			t.Errorf("deploy:check with %v: %d %s", tc.vars, code, out)
 		}
 	}

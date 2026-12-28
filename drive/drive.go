@@ -22,9 +22,14 @@
 //	// The frontend sends the file with upload.Method to upload.URL.
 //
 // A public disk answers for its public files; everything else needs a signed URL,
-// and so DRIVE_SIGNING_KEY (openssl rand -base64 32). A route of the app that
-// matches the same path wins, except a catch-all for a wider one, such as
-// GET /{path...}. For a frontend on another origin:
+// and so DRIVE_SIGNING_KEY (openssl rand -base64 32). Public are all files of a
+// public local disk that every user of the system may read, also those that something
+// else than this package put in its Root. A route of the app at the same path, or
+// beneath it, wins. One such as GET /{a}/{b}, which would hide some of the files, fails
+// New: change it, or set DRIVE_BASE_URL or DRIVE_SERVE=false.
+//
+// Without DRIVE_BASE_URL a URL is a path, such as /storage/avatars/1. That is enough for
+// a frontend on the same origin, but not for an e-mail. For a frontend on another origin:
 //
 //   - Set DRIVE_BASE_URL to the address of the API with a path, such as
 //     https://api.example.com/storage: without it URLs have no host, and without a
@@ -34,8 +39,12 @@
 //   - Let the CORS settings of the app accept PUT and Content-Type from that
 //     origin, or the browser refuses the upload. If web.Config.CrossOrigin is set,
 //     add the origin with its AddTrustedOrigin.
-//   - An upload is held to MaxFileBytes, not to web.Config.MaxBodyBytes, and must
-//     arrive within web.Config.ReadTimeout, 30 seconds by default.
+//   - An upload is held to MaxFileBytes, not to web.Config.MaxBodyBytes, and may
+//     take an hour as long as it never stops for 30 seconds, whatever
+//     web.Config.ReadTimeout says.
+//
+// If a proxy strips a prefix, so that https://example.com/api/storage reaches the app as
+// /storage, set DRIVE_SERVE=false and mount ServeHandler at the path the app sees.
 //
 // In production a reverse proxy may serve the files of a local disk instead: turn
 // this off with DRIVE_SERVE=false.
@@ -524,7 +533,7 @@ func deploy(cfg Config) []string {
 		}
 	}
 	signs := false
-	checkServed := func(label string, dc DiskConfig) {
+	checkServed := func(label string, dc DiskConfig, shared bool) {
 		_, own := dc.Store.(ownStore)
 		if !own && (dc.Store != nil || dc.Driver != "" && dc.Driver != Memory && dc.Driver != Local) {
 			return
@@ -533,14 +542,19 @@ func deploy(cfg Config) []string {
 		if served && dc.BaseURL != "" && mountPath(dc.BaseURL) == "" {
 			warns = append(warns, label+" BaseURL has no path, so the app does not serve its files: add one, such as /storage, or turn serving off")
 		}
+		if served && dc.BaseURL == "" && !shared && dc.Driver == Local {
+			warns = append(warns, label+": URLs of its files have no host, so they work only for a frontend on the same origin and not in an e-mail: set DRIVE_BASE_URL")
+		}
 		signs = signs || served || dc.BaseURL != ""
 	}
 	checkDisk("DRIVE_DRIVER", cfg.Driver, cfg.BaseURL, cfg.Store != nil)
-	checkServed("DRIVE_DRIVER", DiskConfig{Driver: cfg.Driver, BaseURL: cfg.BaseURL, Store: cfg.Store})
+	checkServed("DRIVE_DRIVER", DiskConfig{Driver: cfg.Driver, BaseURL: cfg.BaseURL, Store: cfg.Store}, false)
+	// The other disks share the BaseURL of a default disk that the app serves.
+	shared := (cfg.Driver == Local || cfg.Driver == Memory) && cfg.Store == nil && !cfg.DisableServe && mountPath(cfg.BaseURL) != ""
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
 		dc := cfg.Disks[name]
 		checkDisk("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc.Driver, dc.BaseURL, dc.Store != nil)
-		checkServed("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc)
+		checkServed("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc, shared)
 	}
 	if signs && cfg.SigningKey == "" {
 		warns = append(warns, "DRIVE_SIGNING_KEY is not set: TemporaryURL and TemporaryUploadURL on local disks will fail")

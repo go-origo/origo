@@ -67,9 +67,10 @@ type Module[C, T any] struct {
 	// the mounted handlers, on apps with an HTTP channel. It may be nil.
 	Middleware func(state T) func(http.Handler) http.Handler
 	// Mounts returns handlers the module serves on apps with an HTTP channel, such as
-	// the files of origo/drive's local disks. A route or mount of the app wins over
-	// one, except a catch-all for a wider path, such as GET /{path...}. Two modules
-	// on one path fail Build. It may be nil.
+	// the files of origo/drive's local disks. A route or mount of the app on the same
+	// path, or on one beneath it, wins over one. Build fails for a route such as
+	// GET /{a}/{b}, which would hide some of its paths, and for two modules on one
+	// path. It may be nil.
 	Mounts func(state T) []web.Mount
 	// Deploy reports what the final configuration lacks for production, one
 	// message each, for deploy:check: such as a database URL without TLS. It
