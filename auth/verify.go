@@ -116,9 +116,16 @@ func SendVerificationLinkWith[U MustVerifyEmail](ctx context.Context, user *U, d
 // The token binds the user ID and the email address exactly as stored: addresses that
 // differ only in case or accents can be different mailboxes. Changing the email
 // invalidates older links. If a user is logged in on ctx, token must belong to them;
-// otherwise VerifyEmail looks up the user from token, so a link works both behind WithAuth
-// and on a Public route. Calling VerifyEmail for a user who is already verified returns the
-// user without dispatching EmailVerified again.
+// otherwise VerifyEmail looks up the user from token. Calling VerifyEmail for a user who is
+// already verified returns the user without dispatching EmailVerified again.
+//
+// Put the command behind WithAuth, so that only the user who is logged in can verify their
+// own address:
+//
+//	a.WithAuth().HTTP("POST /email/verify").Command(account.VerifyEmail)
+//
+// It also works on a Public route, for a link opened on another device, but there anyone can
+// register with the address of somebody else, whose click on the link then verifies it.
 //
 // In a database transaction of the caller, EmailVerified is dispatched once it commits.
 func VerifyEmail[U MustVerifyEmail](ctx context.Context, token string) (*U, error) {
