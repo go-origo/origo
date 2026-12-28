@@ -23,8 +23,10 @@ and log in, a database (SQLite, or PostgreSQL once DATABASE_URL says so), sessio
 cache, mail that goes to the log and files on disk. --with lists something else, and
 --minimal is one example command on HTTP, CLI and MCP. origo add adds the rest later.
 
-It then fetches the modules at the version this origo was built from, writes .env
-with generated keys and makes dir a Git repository, unless it is in one.
+It then fetches the modules at the version this origo was built from, or that of
+--origo-version, writes .env with generated keys and makes dir a Git repository,
+unless it is in one. A version older than a feature lacks its module: leave it out
+with --with or --minimal.
 
 Features of --with:
 `
@@ -93,10 +95,10 @@ func newCmd(ctx context.Context, dir string, args []string, e env) int {
 	printPlan(e.stdout, plan)
 	next := plan.Next
 	if *noInstall {
-		next = goCommands(plan) + next
+		next = goCommands(plan.Run) + next
 	} else {
-		if !e.install(ctx, "new", target, plan) {
-			code = 1
+		if left := e.install(ctx, "new", target, plan); left != nil {
+			next, code = goCommands(left)+next, 1
 		}
 		gitInit(ctx, target, e)
 	}

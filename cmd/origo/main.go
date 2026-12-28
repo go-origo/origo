@@ -21,6 +21,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -95,26 +96,36 @@ func (e env) runGo(ctx context.Context, dir string, args []string) error {
 		return e.goTool(ctx, dir, args, e)
 	}
 	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // G204: the go commands of a recipe
-	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, e.stderr, e.stderr
-	return cmd.Run()
+	var msg bytes.Buffer
+	w := io.MultiWriter(e.stderr, &msg)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, w, w
+	err := cmd.Run()
+	if err != nil && strings.Contains(msg.String(), "does not contain package github.com/go-origo/origo") {
+		return errors.Join(err, errLacksModule)
+	}
+	return err
 }
 
-// install runs the go commands of plan in dir until one fails, which it reports.
-func (e env) install(ctx context.Context, cmd, dir string, plan *scaffold.Plan) bool {
-	for _, args := range plan.Run {
+// errLacksModule is the failure of a recipe newer than the origo version of the app.
+var errLacksModule = errors.New("this version of origo lacks a module the app asks for: use a newer version, or leave the feature out")
+
+// install runs the go commands of plan in dir until one fails, which it reports. It
+// returns those that did not work or run.
+func (e env) install(ctx context.Context, cmd, dir string, plan *scaffold.Plan) [][]string {
+	for i, args := range plan.Run {
 		_, _ = fmt.Fprintf(e.stdout, "run go %s\n", strings.Join(args, " "))
 		if err := e.runGo(ctx, dir, args); err != nil {
-			_, _ = fmt.Fprintf(e.stderr, "origo %s: go %s: %v\nThe files are written: fix the cause and run that command again, then go mod tidy.\n", cmd, args[0], err)
-			return false
+			_, _ = fmt.Fprintf(e.stderr, "origo %s: go %s: %v\nThe files are written: fix the cause, then run what is left under Next.\n", cmd, args[0], err)
+			return plan.Run[i:]
 		}
 	}
-	return true
+	return nil
 }
 
-// goCommands are the go commands of plan, one a line.
-func goCommands(plan *scaffold.Plan) string {
+// goCommands are go commands as typed, one a line.
+func goCommands(run [][]string) string {
 	var b strings.Builder
-	for _, args := range plan.Run {
+	for _, args := range run {
 		b.WriteString("go " + strings.Join(args, " ") + "\n")
 	}
 	return b.String()

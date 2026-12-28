@@ -55,11 +55,14 @@ type devRig struct {
 	// migrated are the binaries whose migrations ran, and failMigrate makes them fail.
 	migrated    []string
 	failMigrate bool
-	builds      int
-	cleaned     int
-	apps        []*devApp
-	stubborn    bool
-	stderr      syncBuffer
+	// apply are the migrations the next run applies, and pending those that did not run.
+	apply, pending []string
+	migrateErr     error
+	builds         int
+	cleaned        int
+	apps           []*devApp
+	stubborn       bool
+	stderr         syncBuffer
 }
 
 type syncBuffer struct {
@@ -140,7 +143,14 @@ func (r *devRig) env(t *testing.T) env {
 				if r.failMigrate {
 					return []string{"one"}, errors.New("exit status 1")
 				}
-				return nil, nil
+				applied := r.apply
+				r.apply = nil
+				return applied, r.migrateErr
+			},
+			pending: func(context.Context, string, string, env) ([]string, error) {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				return r.pending, nil
 			},
 			analyze: func(context.Context, string) ([]check.Diagnostic, error) {
 				return []check.Diagnostic{{File: "x.go", Line: 1, Message: "unregistered origo command X"}}, nil
@@ -271,10 +281,80 @@ func TestDevMigrate(t *testing.T) {
 	}
 }
 
+// A migration waits until it is filled in, and dev says when one it ran has changed.
+func TestDevMigrateWaitsForAnEmptyMigration(t *testing.T) {
+	dir := t.TempDir()
+	const name = "2026_12_28_090000_add_note_to_orders_table"
+	write := func(body string) {
+		t.Helper()
+		src := "package migrations\n\nfunc addNoteToOrdersTable(ctx context.Context) error {\n\treturn schema.Table(ctx, \"orders\", func(t *schema.Blueprint) {\n" + body + "\t})\n}\n"
+		if err := os.WriteFile(filepath.Join(dir, "database", "migrations", name+".go"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "database", "migrations"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write("\t\t// Add the changes.\n")
+	r := &devRig{changes: make(chan struct{}), pending: []string{name}}
+	ctx, cancel := context.WithCancel(context.Background())
+	code := make(chan int, 1)
+	go func() { code <- run(ctx, []string{"-C", dir, "dev", "--migrate", "--", "serve"}, r.env(t)) }()
+	apps := func(n int) func() bool {
+		return func() bool { _, _, apps := r.state(); return len(apps) == n }
+	}
+	eventually(t, "the first app", apps(1))
+	if out := r.stderr.String(); !strings.Contains(out, name+" is empty, so no migration runs until you fill it in") || len(r.migrated) > 0 {
+		t.Fatalf("migrated %q:\n%s", r.migrated, out)
+	}
+
+	write("\t\tt.String(\"note\").Nullable()\n")
+	r.set(func() { r.pending, r.apply = nil, []string{name} })
+	r.change()
+	eventually(t, "the second app", apps(2))
+	if out := r.stderr.String(); !strings.Contains(out, "migrated "+name+"\n") || strings.Contains(out, "changed after it ran") {
+		t.Fatal(out)
+	}
+
+	write("\t\tt.Text(\"note\").Nullable()\n")
+	r.change()
+	eventually(t, "the third app", apps(3))
+	r.change()
+	eventually(t, "the fourth app", apps(4))
+	if out := r.stderr.String(); strings.Count(out, name+" changed after it ran, so the change is not in the database: origo migrate:fresh") != 1 {
+		t.Fatal(out)
+	}
+
+	// Emptied again: it ran, so it holds nothing up.
+	write("")
+	r.set(func() { r.migrateErr = errNoMigrate })
+	r.change()
+	eventually(t, "the app without migrate", apps(5))
+	if out := r.stderr.String(); !strings.Contains(out, "the app has no migrate command, so --migrate does nothing") {
+		t.Fatal(out)
+	}
+	r.set(func() { r.migrateErr = errMigrateAsks })
+	r.change()
+	eventually(t, "the refusal", func() bool {
+		return strings.Contains(r.stderr.String(), "origo migrate asks before it writes to this database")
+	})
+	cancel()
+	if c := <-code; c != 0 {
+		t.Fatalf("exit %d", c)
+	}
+	if !apps(5)() {
+		t.Error("the app started though migrate asks")
+	}
+}
+
 func TestMigrateApp(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the app is a shell script")
 	}
+	t.Setenv("CLI_YES", "")
 	for _, c := range []struct {
 		script  string
 		applied []string
@@ -283,7 +363,9 @@ func TestMigrateApp(t *testing.T) {
 	}{
 		{`echo "{\"target\": \"$*\", \"applied\": [{\"name\": \"one\"}, {\"name\": \"two\"}]}"; echo log >&2`, []string{"one", "two"}, "", "log\n"},
 		{`echo '{"applied": []}'`, []string{}, "", ""},
-		{`read answer; echo "error: $* $CLI_YES $answer"; exit 3`, nil, "exit status 3", "error: migrate true y\n"},
+		{`echo "error: $* $CLI_YES" >&2; exit 3`, nil, "exit status 3", "error: migrate \n"},
+		{`printf 'Write to the production database? [y/N]: ' >&2; read answer || echo 'error: command aborted' >&2; exit 2`, nil, errMigrateAsks.Error(), ""},
+		{`echo "error: unknown command: $*" >&2; exit 2`, nil, errNoMigrate.Error(), ""},
 		{`echo done`, nil, "not that of origo/database/migrate", ""},
 	} {
 		dir := t.TempDir()
@@ -296,6 +378,13 @@ func TestMigrateApp(t *testing.T) {
 		if !slices.Equal(applied, c.applied) || stderr.String() != c.stderr || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("%s: %q, %v, stderr %q", c.script, applied, err, &stderr)
 		}
+	}
+	bin := filepath.Join(t.TempDir(), "app")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho '{\"migrations\": [{\"name\": \"one\", \"status\": \"applied\"}, {\"name\": \"two\", \"status\": \"pending\"}]}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := pendingApp(t.Context(), t.TempDir(), bin, env{stderr: io.Discard}); err != nil || !slices.Equal(pending, []string{"two"}) {
+		t.Errorf("pending %q, %v", pending, err)
 	}
 }
 

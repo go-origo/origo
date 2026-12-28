@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -100,7 +101,7 @@ func TestNewInstalls(t *testing.T) {
 		ran = nil
 		code := run(t.Context(), append([]string{"-C", dir, "new", "--replace", root}, args...), env{stdout: &out, stderr: &errOut,
 			goTool: func(_ context.Context, at string, args []string, _ env) error {
-				if at != filepath.Join(dir, "shop") && at != filepath.Join(dir, "shop", "tool") {
+				if at != filepath.Join(dir, "shop") && at != filepath.Join(dir, "shop", "greeter") {
 					t.Errorf("go ran in %s", at)
 				}
 				ran = append(ran, args[0]+" "+args[1])
@@ -124,10 +125,29 @@ func TestNewInstalls(t *testing.T) {
 
 	// In a repository, and without the modules.
 	failure = errors.New("exit status 1")
-	code, out, errOut = origo("--minimal", "shop/tool")
+	code, out, errOut = origo("--minimal", "shop/greeter")
 	if code != 1 || !slices.Equal(ran, []string{"mod tidy"}) || strings.Contains(out, "git init") || strings.Contains(out, "accounts") ||
-		!strings.Contains(errOut, "origo new: go mod: exit status 1\nThe files are written") {
+		!strings.Contains(errOut, "origo new: go mod: exit status 1\nThe files are written") || !strings.Contains(out, "Next:\n  cd shop/greeter\n  go mod tidy\n  origo dev\n") {
 		t.Fatalf("in a repository: exit %d, ran %q:\n%s%s", code, ran, out, errOut)
+	}
+}
+
+// TestNewWithoutTheModules says which commands are left when the version lacks a module.
+func TestNewWithoutTheModules(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the go command is a shell script")
+	}
+	bin, dir := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\necho 'go: module github.com/go-origo/origo@v0.4.0 found, but does not contain package github.com/go-origo/origo/auth' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o700); err != nil { //nolint:gosec // G306: a script
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	code, out, errOut := runOrigo(t, "-C", dir, "new", "--origo-version=v0.4.0", "shop")
+	_, next, _ := strings.Cut(out, "Next:\n")
+	if code != 1 || !strings.Contains(errOut, "this version of origo lacks a module the app asks for") ||
+		!strings.HasPrefix(next, "  cd shop\n  go get github.com/go-origo/origo/hash@v0.4.0 ") || !strings.Contains(next, "\n  go mod tidy\n  origo dev --migrate\n") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
 	}
 }
 
@@ -421,8 +441,8 @@ func TestAdd(t *testing.T) {
 	}
 
 	failure = errors.New("exit status 1")
-	code, _, errOut = origo("add", "session/redis")
-	if code != 1 || len(ran) != 1 || !strings.Contains(errOut, "origo add: go mod: exit status 1\nThe files are written") {
+	code, out, errOut = origo("add", "session/redis")
+	if code != 1 || len(ran) != 1 || !strings.Contains(out, "\nNext:\n  go mod edit ") || !strings.Contains(out, "\n  go mod tidy\n") || !strings.Contains(errOut, "origo add: go mod: exit status 1\nThe files are written") {
 		t.Fatalf("failing go command: exit %d, ran %q:\n%s", code, ran, errOut)
 	}
 

@@ -297,7 +297,8 @@ const makeResourceUsage = `usage: origo make:resource [flags] <Name>
 make:resource writes the model Name with its migration and factory (as
 --with asks), and a package of commands that create, read, list, change and
 delete its records (Post writes posts/posts.go), with a test that runs them
-against DATABASE_URL in a schema, or SQLite file, of its own. It then prints their
+against DATABASE_URL in a schema, or SQLite file, of its own; without DATABASE_URL, in
+memory in an app with the SQLite driver. It then prints their
 registration, bound only to the channels --channels selects; --register adds
 it, with the model and the migration, to routes, bootstrap and migrations.All
 instead. It works in an app that "origo new --with=db" or "--with=sqlite" created, and never
@@ -420,7 +421,7 @@ func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	}
 	printPlan(e.stdout, plan)
 	s := styleFor(e.stdout)
-	commands := goCommands(plan)
+	commands := goCommands(plan.Run)
 	switch {
 	case commands == "":
 	case *dryRun:
@@ -430,7 +431,8 @@ func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	case *noInstall:
 		_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(commands)))
 	default:
-		if !e.install(ctx, "add", m.Root, plan) {
+		if left := e.install(ctx, "add", m.Root, plan); left != nil {
+			_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(goCommands(left))))
 			code = 1
 		}
 	}
