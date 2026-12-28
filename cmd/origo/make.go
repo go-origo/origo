@@ -14,8 +14,10 @@ make:command writes a command and its parity test in the package directory,
 relative to the module root (todos.Complete writes todos/complete.go and
 todos/complete_test.go), then prints the line that registers it in
 routes.Register; --register adds that line, and the import, to
-routes/routes.go instead. It never overwrites a file, nor reuses a name the
-package declares.
+routes/routes.go instead. If routes.Register has the group origo new writes,
+api := a.HTTP("/api").Branch(), a command bound to HTTP goes on api; the group
+is not recognised in another form. It never overwrites a file, nor reuses a
+name the package declares.
 
 Flags:
 `

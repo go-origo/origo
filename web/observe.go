@@ -14,7 +14,7 @@ import (
 var errPanicked = errors.New("web: the handler panicked or aborted")
 
 // observe reports each request to the app's observers, around the middleware and
-// CrossOrigin, so that they also see the requests those answer.
+// CrossOrigin and CORS, so that they also see the requests those answer.
 func (s *Server) observe(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx, end := observe.Start(r.Context(), observe.Op{Kind: observe.Request, Name: s.requestName(r), Data: r})

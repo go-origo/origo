@@ -62,7 +62,7 @@ func TestNewAdd(t *testing.T) {
 	if len(p.Files) != 1 || p.Files[0].Path != "database/migrations/migrations.go" {
 		t.Errorf("files: %+v", p.Files)
 	}
-	for _, want := range []string{"cli: already in config/origo.go.", "migrate.Commands[App]", "go.mod replaces github.com/go-origo/origo: require and replace github.com/go-origo/origo/hash", "hash.Make(ctx", "auth.Auth[App, models.User]"} {
+	for _, want := range []string{"cli: already in config/origo.go.", "migrate.Commands[App]", `api := a.HTTP("/api").Branch()`, "go.mod replaces github.com/go-origo/origo: require and replace github.com/go-origo/origo/hash", "hash.Make(ctx", "auth.Auth[App, models.User]"} {
 		if !strings.Contains(p.Next, want) {
 			t.Errorf("Next lacks %q:\n%s", want, p.Next)
 		}
