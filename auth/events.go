@@ -69,11 +69,11 @@ type (
 	OtherDevicesLoggedOut[U any] struct {
 		User U `json:"-"`
 	}
-	// PasswordResetRequested is dispatched when SendPasswordReset delivered a token.
-	PasswordResetRequested[U any] struct {
+	// PasswordResetLinkSent is dispatched when SendResetLinkWith delivered a token.
+	PasswordResetLinkSent[U any] struct {
 		User U `json:"-"`
 	}
-	// PasswordResetThrottled is dispatched when SendPasswordReset sends nothing to a user
+	// PasswordResetThrottled is dispatched when SendResetLinkWith sends nothing to a user
 	// who got a token too recently. Login is the email address of the request.
 	PasswordResetThrottled struct {
 		Login      string        `json:"login"`
@@ -107,7 +107,7 @@ func (UserAuthenticated[U]) eventName() string      { return "auth.user_authenti
 func (LoggedOut[U]) eventName() string              { return "auth.logged_out" }
 func (CurrentDeviceLoggedOut[U]) eventName() string { return "auth.current_device_logged_out" }
 func (OtherDevicesLoggedOut[U]) eventName() string  { return "auth.other_devices_logged_out" }
-func (PasswordResetRequested[U]) eventName() string { return "auth.password_reset_requested" }
+func (PasswordResetLinkSent[U]) eventName() string  { return "auth.password_reset_link_sent" }
 func (PasswordResetThrottled) eventName() string    { return "auth.password_reset_throttled" }
 func (PasswordReset[U]) eventName() string          { return "auth.password_reset" }
 func (EmailVerificationSent[U]) eventName() string  { return "auth.email_verification_sent" }

@@ -23,7 +23,7 @@ const (
 	resetInvalid = "This password reset token is invalid."
 )
 
-// PasswordResetConfig configures SendPasswordReset and ResetPassword.
+// PasswordResetConfig configures SendResetLinkWith and ResetPassword.
 type PasswordResetConfig struct {
 	// TTL is how long a token works: 60 minutes by default, and at least a second.
 	TTL time.Duration
@@ -73,11 +73,11 @@ func (c PasswordResetConfig) withDefaults() PasswordResetConfig {
 	return c
 }
 
-// SendPasswordReset makes a password reset token for the user with this email address and
+// SendResetLinkWith makes a password reset token for the user with this email address and
 // gives it to deliver, which sends it, such as in the link of a mail. The token replaces
 // the user's previous one. Only its hash is stored.
 //
-//	err := auth.SendPasswordReset(ctx, in.Email, func(ctx context.Context, user *models.User, token string) error {
+//	err := auth.SendResetLinkWith(ctx, in.Email, func(ctx context.Context, user *models.User, token string) error {
 //		msg, err := mail.To(user).Queued(ctx, mails.ResetPassword{Email: user.Email, Token: token})
 //		if err != nil {
 //			return err
@@ -96,9 +96,9 @@ func (c PasswordResetConfig) withDefaults() PasswordResetConfig {
 //
 // The wait is of the user, so requests for other addresses can't use it up. To limit a
 // client that tries many addresses, put cache.Throttle on the command. It needs no session.
-func SendPasswordReset[U Authenticatable](ctx context.Context, email string, deliver func(ctx context.Context, user *U, token string) error) error {
+func SendResetLinkWith[U Authenticatable](ctx context.Context, email string, deliver func(ctx context.Context, user *U, token string) error) error {
 	if deliver == nil {
-		return errors.New("auth: SendPasswordReset needs a function that delivers the token, not nil")
+		return errors.New("auth: SendResetLinkWith needs a function that delivers the token, not nil")
 	}
 	st, err := module.From(ctx)
 	if err != nil {
@@ -113,7 +113,7 @@ func SendPasswordReset[U Authenticatable](ctx context.Context, email string, del
 		return err
 	}
 	if st.cfg.PasswordReset.DisableThrottle {
-		return sendPasswordReset(ctx, st, user, email, deliver)
+		return sendResetLink(ctx, st, user, email, deliver)
 	}
 	id := (*user).AuthIdentifier()
 	err = cache.Hit(ctx, resetThrottle, id, cache.Limit{Max: 1, Per: st.cfg.PasswordReset.Throttle})
@@ -124,7 +124,7 @@ func SendPasswordReset[U Authenticatable](ctx context.Context, email string, del
 	if err != nil {
 		return err
 	}
-	if err := sendPasswordReset(ctx, st, user, email, deliver); err != nil {
+	if err := sendResetLink(ctx, st, user, email, deliver); err != nil {
 		clean, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkTimeout)
 		defer cancel()
 		if cerr := cache.Clear(clean, resetThrottle, id); cerr != nil {
@@ -135,7 +135,7 @@ func SendPasswordReset[U Authenticatable](ctx context.Context, email string, del
 	return nil
 }
 
-func sendPasswordReset[U Authenticatable](ctx context.Context, st *state, user *U, email string, deliver func(context.Context, *U, string) error) error {
+func sendResetLink[U Authenticatable](ctx context.Context, st *state, user *U, email string, deliver func(context.Context, *U, string) error) error {
 	raw := make([]byte, 32)
 	_, _ = rand.Read(raw)
 	token := base64.RawURLEncoding.EncodeToString(raw)
@@ -155,7 +155,7 @@ func sendPasswordReset[U Authenticatable](ctx context.Context, st *state, user *
 		}
 		return err
 	}
-	dispatch(ctx, PasswordResetRequested[U]{User: *user})
+	dispatch(ctx, PasswordResetLinkSent[U]{User: *user})
 	return nil
 }
 
@@ -166,8 +166,62 @@ func clientIP(ctx context.Context) string {
 	return ""
 }
 
+// ValidateResetToken reports whether ResetPassword would take token for the user with this
+// email address, so that a page can say that the link expired before the user types a
+// password. It returns nil, or the validation error of ResetPassword. The token still works
+// afterwards.
+//
+//	err := auth.ValidateResetToken[models.User](ctx, in.Email, in.Token)
+func ValidateResetToken[U Authenticatable](ctx context.Context, email, token string) error {
+	st, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	users, err := usersOf[U](ctx)
+	if err != nil {
+		return err
+	}
+	_, err = resetUser(ctx, st, users, email, token)
+	return err
+}
+
+// resetUser returns the user with this email address if token is theirs, and otherwise a
+// validation error.
+func resetUser[U Authenticatable](ctx context.Context, st *state, users Users[U], email, token string) (*U, error) {
+	if strings.TrimSpace(email) == "" || token == "" {
+		return nil, invalidField("email", resetInvalid)
+	}
+	user, err := users.FindByEmail(ctx, email)
+	if err != nil {
+		return nil, err
+	}
+	if user == nil {
+		return nil, invalidField("email", resetInvalid)
+	}
+	id := (*user).AuthIdentifier()
+	rec, err := st.cfg.PasswordReset.Tokens.Find(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !rec.opens(hashToken(token), core.Now(ctx)) {
+		return nil, invalidField("email", resetInvalid)
+	}
+	if rec.Email != email {
+		// Another spelling, or an address the user left: whoever reads the old mailbox must
+		// not reset the password. Only the database knows which spellings are the same.
+		owner, err := users.FindByEmail(ctx, rec.Email)
+		if err != nil {
+			return nil, err
+		}
+		if owner == nil || (*owner).AuthIdentifier() != id {
+			return nil, invalidField("email", resetInvalid)
+		}
+	}
+	return user, nil
+}
+
 // ResetPassword stores a new password for the user with this email address, if token is the
-// one SendPasswordReset made for them, and returns the user. The token works once, and no
+// one SendResetLinkWith made for them, and returns the user. The token works once, and no
 // longer once the address it was asked for is not the user's. For a wrong or expired token,
 // and an unknown address, it returns a validation error on "email": "This password reset
 // token is invalid."
@@ -185,37 +239,13 @@ func ResetPassword[U Authenticatable](ctx context.Context, email, token, passwor
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(email) == "" || token == "" {
-		return nil, invalidField("email", resetInvalid)
-	}
-	user, err := users.FindByEmail(ctx, email)
+	// Before the password is hashed, which is slow on purpose: a made-up token must not cost
+	// that. Consume decides.
+	user, err := resetUser(ctx, st, users, email, token)
 	if err != nil {
 		return nil, err
-	}
-	if user == nil {
-		return nil, invalidField("email", resetInvalid)
 	}
 	id, tokens, tokenHash := (*user).AuthIdentifier(), st.cfg.PasswordReset.Tokens, hashToken(token)
-	// Checked before the password is hashed, which is slow on purpose: a made-up token must
-	// not cost that. Consume decides.
-	rec, err := tokens.Find(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	if !rec.opens(tokenHash, core.Now(ctx)) {
-		return nil, invalidField("email", resetInvalid)
-	}
-	if rec.Email != email {
-		// Another spelling, or an address the user left: whoever reads the old mailbox must
-		// not reset the password. Only the database knows which spellings are the same.
-		owner, err := users.FindByEmail(ctx, rec.Email)
-		if err != nil {
-			return nil, err
-		}
-		if owner == nil || (*owner).AuthIdentifier() != id {
-			return nil, invalidField("email", resetInvalid)
-		}
-	}
 	hashed, err := hash.Make(ctx, password)
 	if err != nil {
 		return nil, err

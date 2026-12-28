@@ -70,7 +70,7 @@ func TestPasswordResetWithoutADatabase(t *testing.T) {
 		a.CLI("forgot").Command(func(ctx context.Context, in struct {
 			Name string `json:"name"`
 		}) (core.NoOutput, core.NoErrors) {
-			err := auth.SendPasswordReset(ctx, in.Name, func(_ context.Context, u *user, raw string) error {
+			err := auth.SendResetLinkWith(ctx, in.Name, func(_ context.Context, u *user, raw string) error {
 				if u.Name != in.Name {
 					t.Errorf("a token for %s", u.Name)
 				}
@@ -90,7 +90,7 @@ func TestPasswordResetWithoutADatabase(t *testing.T) {
 			return *u, nil
 		})
 		a.CLI("nil").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
-			if err := auth.SendPasswordReset[user](ctx, "ana", nil); err == nil || !strings.Contains(err.Error(), "not nil") {
+			if err := auth.SendResetLinkWith[user](ctx, "ana", nil); err == nil || !strings.Contains(err.Error(), "not nil") {
 				t.Errorf("without deliver = %v", err)
 			}
 			return core.NoOutput{}, nil
