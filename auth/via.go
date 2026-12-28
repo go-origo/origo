@@ -39,8 +39,8 @@ func (RequestGuard[U]) requestGuard() {}
 // It runs for the commands that take the user or are behind WithAuth, before their
 // middleware. Without a session Attempt, Login, Logout, LogoutCurrentDevice,
 // LogoutOtherDevices, UpdatePassword and ConfirmPassword return an error, and nobody passes
-// RequirePassword. With Config.Tokens it does not run for a request with an Authorization
-// header.
+// RequirePassword; a personal access token is enough only for UpdatePassword. With
+// Config.Tokens it does not run for a request with an Authorization header.
 func Via[U Authenticatable, I any](user func(ctx context.Context, in I) (*U, error)) RequestGuard[U] {
 	return RequestGuard[U]{}.Or(user)
 }
@@ -146,7 +146,7 @@ func (r requestGuards[U]) user(ctx context.Context, users Users[U]) (*U, error) 
 				return nil, err
 			}
 			if header != nil {
-				g = tokenGuard(users)
+				g = tokenGuard(ctx, users)
 				guards, load = nil, func(ctx context.Context) error { return g.authenticate(ctx, *header) }
 			}
 		}

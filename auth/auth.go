@@ -26,16 +26,27 @@
 // makes one with CreateToken, behind RequirePassword, and RequireScopes limits what it may
 // call:
 //
-//	a.RequirePassword().HTTP("POST /tokens").Command(tokens.Create)
+//	secure := a.RequirePassword().Branch()
+//	secure.HTTP("POST /tokens").Command(tokens.Create)
+//	secure.HTTP("GET /tokens").Command(tokens.List)
+//	secure.HTTP("DELETE /tokens/{id}").Command(tokens.Revoke)
 //	a.RequireScopes("orders:read").HTTP("GET /orders").Command(orders.List)
+//
+// A command without RequireScopes takes every token, whatever its scopes, so keep those that
+// make, list and revoke tokens behind RequirePassword, which no caller with a token passes. A
+// token may still end itself: see CurrentToken.
 //
 // The client sends "Authorization: Bearer <token>" on HTTP, MCP and gRPC, and with the
 // handshake of a WebSocket connection. With tokens on, a request with an Authorization
-// header does not use the session and remember cookies: a token that is wrong, revoked or
-// expired makes a guest, so WithAuth answers 401, and never the user of the session. On gRPC
-// a Public command has to take the user to see that of a token. The CLI takes no tokens,
-// since other users of the machine see the arguments of a program. For another kind of
-// credential set Config.Guard with Via.
+// header, of any scheme, has no session and does not use the remember cookie: a token that is
+// wrong, revoked or expired makes a guest, so WithAuth answers 401, and never the user of the
+// session. So a client leaves the header out where it uses the session, as in a login or a
+// registration, whose Attempt or Login otherwise fails with 400, and browsers can't log in
+// behind a proxy that asks for HTTP Basic credentials.
+//
+// On gRPC a Public command has to take the user to see that of a token. The CLI takes no
+// tokens, since other users of the machine see the arguments of a program. For another kind
+// of credential set Config.Guard with Via.
 //
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
@@ -79,7 +90,8 @@ type Config struct {
 	// only the session does.
 	Guard requestGuard
 	// Tokens accepts the personal access tokens of CreateToken: AUTH_TOKENS. They come
-	// before Guard, which runs only for requests without an Authorization header then.
+	// before Guard and the session, which serve only requests without an Authorization
+	// header then: a login must not carry one, also not for HTTP Basic.
 	Tokens bool
 	// TokenPrefix starts new tokens, such as "acme_", so that secret scanners know them:
 	// AUTH_TOKEN_PREFIX. It may have ASCII letters, digits and -._~+/, and changing it does
@@ -147,6 +159,7 @@ type browserSession interface {
 	Peek(key string) (user string, raw []byte)
 	Vary()
 	Drop() error
+	Ignore()
 }
 
 type visitKey struct{}
@@ -155,15 +168,19 @@ type visitKey struct{}
 func (st *state) withVisit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := &visit{w: w}
-		if c, err := r.Cookie(rememberCookie); err == nil {
-			v.sent = c.Value
-		}
-		v.session, _ = r.Context().Value(channel.BrowserSessionKey{}).(browserSession)
 		ctx := context.WithValue(r.Context(), visitKey{}, v)
+		s, _ := ctx.Value(channel.BrowserSessionKey{}).(browserSession)
 		if values := r.Header["Authorization"]; st.cfg.Tokens && len(values) > 0 {
 			v.header = new(strings.Join(values, ", ")) // two of them are no token
-			ctx = st.watchToken(ctx, *v.header)
+			if s != nil {
+				s.Ignore()
+			}
+			ctx = st.watchToken(hideSession(ctx), *v.header)
 		} else {
+			v.session = s
+			if c, err := r.Cookie(rememberCookie); err == nil {
+				v.sent = c.Value
+			}
 			ctx = st.watchLogin(ctx)
 		}
 		inner := r.WithContext(ctx)
@@ -172,6 +189,13 @@ func (st *state) withVisit(next http.Handler) http.Handler {
 		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
 		next.ServeHTTP(w, inner)
 	})
+}
+
+// hideSession takes the session of the cookie out of ctx, which may be another user's than
+// the token, and stops the calls of a WebSocket connection from checking it.
+func hideSession(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, channel.BrowserSessionKey{}, struct{}{})
+	return context.WithValue(ctx, channel.CallContextKey{}, struct{}{})
 }
 
 // watchLogin makes the check that closes a WebSocket connection when its session ends
@@ -412,7 +436,7 @@ func open[U Authenticatable](ctx context.Context, st *state, users Users[U], fro
 	}
 	v, _ := ctx.Value(visitKey{}).(*visit)
 	if acting == nil && v != nil && v.header != nil {
-		g := tokenGuard(users)
+		g := tokenGuard(ctx, users)
 		b.g, b.load = g, func(ctx context.Context) error { return g.authenticate(ctx, *v.header) }
 		return ctx, b
 	}
@@ -446,7 +470,7 @@ func currentOf(ctx context.Context) current {
 	return g
 }
 
-// sessionOf returns the guard for a function that returns an error.
+// sessionOf returns the guard for a function that needs the session.
 func sessionOf(ctx context.Context, operation string) (current, error) {
 	g := find(ctx)
 	if g == nil {

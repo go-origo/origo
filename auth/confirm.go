@@ -30,6 +30,9 @@ type PasswordConfirmationRequired struct {
 	core.Forbidden[PasswordConfirmationRequired] `message:"Password confirmation required." http:"status=423"`
 }
 
+// passwordKey marks a command behind RequirePassword, which no token passes.
+type passwordKey struct{}
+
 // confirmation is what the session holds. It ends with the login that made it, so a new
 // password ends it too; the user is in it for a call that WithUser makes someone else's.
 type confirmation struct {
@@ -57,12 +60,15 @@ func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 	if len(within) == 1 && within[0] > 0 {
 		limit = within[0]
 	}
-	return a.With(func(ctx context.Context, _ signedIn[U], next core.Next) core.Err[PasswordConfirmationRequired] {
-		if !currentOf(ctx).passwordConfirmed(ctx, limit) {
-			return PasswordConfirmationRequired{}
-		}
-		err := next(ctx)
-		return err
+	return a.Chain(func(chain *core.App) {
+		chain.Set(passwordKey{}, true)
+		chain.With(func(ctx context.Context, _ signedIn[U], next core.Next) core.Err[PasswordConfirmationRequired] {
+			if !currentOf(ctx).passwordConfirmed(ctx, limit) {
+				return PasswordConfirmationRequired{}
+			}
+			err := next(ctx)
+			return err
+		})
 	})
 }
 

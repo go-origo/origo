@@ -27,6 +27,7 @@ import (
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/model"
 	"github.com/go-origo/origo/grpc"
+	"github.com/go-origo/origo/session"
 	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
 
@@ -43,12 +44,13 @@ func tokensOn(_ *origo.Config, c *auth.Config) {
 
 func tokenRoutes(a *app.App) {
 	a.WithAuth().HTTP("POST /confirm-password").Command(confirm)
-	a.RequirePassword().HTTP("POST /tokens").Command(tokens.Create)
+	secure := a.RequirePassword().Branch()
+	secure.HTTP("POST /tokens").Command(tokens.Create)
+	secure.HTTP("GET /tokens").Command(tokens.List)
+	secure.HTTP("DELETE /tokens/{id}").Command(tokens.Revoke)
+	secure.HTTP("DELETE /tokens").Command(tokens.RevokeAll)
 	a.Public().HTTP("POST /tokens/device").Command(tokens.Device)
-	a.HTTP("GET /tokens").Command(tokens.List)
-	a.HTTP("DELETE /tokens/{id}").Command(tokens.Revoke)
-	a.HTTP("DELETE /tokens").Command(tokens.RevokeAll)
-	a.WithAuth().HTTP("POST /tokens/logout").Command(tokens.RevokeCurrent)
+	a.WithAuth().HTTP("DELETE /tokens/current").Command(tokens.RevokeCurrent)
 
 	list := func(ctx context.Context, _ core.NoInput) (name, core.NoErrors) {
 		return name{auth.User[models.User](ctx).Name}, nil
@@ -82,8 +84,10 @@ func TestTokensTableOfTheApp(t *testing.T) {
 		return err
 	})
 	made := e.token(&e.ana)
-	e.HTTP("GET /tokens", bearer(made)).OK().JSON("0.name", "CI")
-	e.HTTP(fmt.Sprintf("DELETE /tokens/%d", made.Token.ID), bearer(made)).OK()
+	e.HTTP("GET /me", bearer(made)).OK()
+	b := e.browser().login(false).confirm()
+	b.send("GET /tokens").OK().JSON("0.name", "CI")
+	b.send(fmt.Sprintf("DELETE /tokens/%d", made.Token.ID)).OK()
 }
 
 func (e *env) token(user *models.User, options ...auth.TokenOption) *auth.NewAccessToken {
@@ -122,6 +126,7 @@ func TestPersonalAccessTokens(t *testing.T) {
 	b.post("POST /tokens", in).Status(423)
 	b.confirm()
 	b.post("POST /tokens", map[string]any{"name": "Reports", "scopes": []string{"admin"}}).Status(400).Field("scopes", "has a scope that does not exist")
+	b.post("POST /tokens", map[string]any{"name": "Reports", "scopes": []string{}}).Status(400).Category(core.CategoryInvalid)
 	var made tokens.CreateOutput
 	b.post("POST /tokens", in).OK().Decode(&made)
 	if !strings.HasPrefix(made.Token, "blog_") {
@@ -133,10 +138,12 @@ func TestPersonalAccessTokens(t *testing.T) {
 	e.HTTP("GET /who", token(made.Token)).OK().JSON("name", "Ana")
 	e.HTTP("GET /posts/1", token(made.Token)).OK().JSON("viewer", "1")
 	e.HTTP("GET /who").OK().JSON("name", "guest")
-	// A token makes no other tokens, and has no session to end or to change.
-	e.HTTP("POST /tokens", token(made.Token), origotest.JSON(in)).Status(423)
-	b.send("POST /tokens", token(made.Token), origotest.JSON(in)).Status(423)
-	b.send("POST /logout", token(made.Token)).Status(500)
+	// A token does not manage tokens, and has no session to end.
+	for _, target := range []string{"POST /tokens", "GET /tokens", "DELETE /tokens/1", "DELETE /tokens"} {
+		e.HTTP(target, token(made.Token), origotest.JSON(in)).Status(423)
+		b.send(target, token(made.Token), origotest.JSON(in)).Status(423)
+	}
+	b.send("POST /logout", token(made.Token)).Status(400).Code("session_required")
 	b.send("GET /me").OK()
 
 	var list []auth.PersonalAccessToken
@@ -163,8 +170,10 @@ func TestPersonalAccessTokens(t *testing.T) {
 	b.post("PUT /password", users.UpdatePasswordInput{CurrentPassword: password, Password: "battery staple"}).OK()
 	e.HTTP("GET /me", token(made.Token)).OK()
 
+	b.post("POST /confirm-password", confirmInput{"battery staple"}).OK()
 	bob := e.browser()
 	bob.post("POST /login", users.LoginInput{Email: "bob@example.com", Password: password}).OK()
+	bob.confirm()
 	target := fmt.Sprintf("DELETE /tokens/%d", list[0].ID)
 	bob.send("GET /tokens").OK().JSONEq("[]")
 	bob.send(target).Status(404).Code("not_found")
@@ -184,12 +193,13 @@ func TestMobileAppTokens(t *testing.T) {
 	e.HTTP("POST /tokens/device", origotest.JSON(in)).OK().Decode(&phone)
 	e.HTTP("POST /tokens/device", origotest.JSON(in)).OK().Decode(&tablet)
 	e.HTTP("GET /both", token(phone.Token)).OK() // every scope by default
-	e.HTTP("POST /tokens/logout", token(phone.Token)).OK()
+	e.HTTP("DELETE /tokens/current", token(phone.Token)).OK()
 	e.HTTP("GET /me", token(phone.Token)).Status(401)
 	e.HTTP("GET /me", token(tablet.Token)).OK()
-	e.HTTP("DELETE /tokens", token(tablet.Token)).OK().JSON("revoked", 1)
+	b := e.browser().login(false).confirm()
+	b.send("DELETE /tokens").OK().JSON("revoked", 1)
 	e.HTTP("GET /me", token(tablet.Token)).Status(401)
-	e.browser().login(false).send("POST /tokens/logout").Status(404)
+	b.send("DELETE /tokens/current").Status(404)
 }
 
 // An Authorization header takes the place of the cookies, whatever is in it.
@@ -227,7 +237,115 @@ func TestAuthorizationHeaderBeatsTheCookies(t *testing.T) {
 	}
 	bob.send("GET /me", bearer(ana), bearer(ana)).Status(401).Header("WWW-Authenticate", `Bearer error="invalid_token"`)
 	e.HTTP("GET /me").Status(401).Header("WWW-Authenticate", "Bearer")
-	e.HTTP("POST /login", bearer(ana), origotest.JSON(users.LoginInput{Email: "ana@example.com", Password: password})).Status(500)
+	for _, header := range []string{"Bearer " + ana.PlainText(), "Basic YTpi"} {
+		r := e.HTTP("POST /login", origotest.Header("Authorization", header), origotest.JSON(users.LoginInput{Email: "ana@example.com", Password: password}))
+		r.Status(400).Code("session_required").Category(core.CategoryInvalid)
+		if !strings.Contains(r.Err.Message, "without an Authorization header") {
+			t.Errorf("message = %q", r.Err.Message)
+		}
+	}
+}
+
+// The session of the cookie may be another user's than the token.
+func TestTokenHasNoSession(t *testing.T) {
+	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	e := start(t, setup{configure: tokensOn, options: []origotest.Option{origotest.WithClock(clock)}, routes: func(a *app.App) {
+		tokenRoutes(a)
+		a.WithAuth().HTTP("POST /cart").WS("cart").Command(func(ctx context.Context, _ core.NoInput) (name, core.NoErrors) {
+			before := session.ValueOr(ctx, "cart", "empty")
+			session.Put(ctx, "cart", auth.User[models.User](ctx).Name)
+			return name{fmt.Sprintf("%v %q %s", session.HasSession(ctx), session.UserID(ctx), before)}, nil
+		})
+	}})
+	bobs := e.token(&e.bob)
+	const none = `false "" empty`
+	b := e.browser().login(false)
+	clock.Travel(time.Hour)
+	b.send("POST /cart", bearer(bobs)).OK().JSON("name", none).Header("Set-Cookie", "").Header("Vary", "")
+	b.send("POST /cart").OK().JSON("name", fmt.Sprintf(`true "%d" empty`, e.ana.ID))
+	b.send("POST /cart").OK().JSON("name", fmt.Sprintf(`true "%d" Ana`, e.ana.ID))
+
+	// Nor does the end of that session change anything for a connection of the token.
+	srv := httptest.NewServer(handler(t, e.app))
+	defer srv.Close()
+	conn := dial(t, srv, "Cookie: "+sessionCookie+"="+b.jar[sessionCookie].Value+"\r\nAuthorization: Bearer "+bobs.PlainText())
+	want, err := json.Marshal(none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.expect(t, "cart", string(want))
+	b.send("POST /logout").OK()
+	conn.expect(t, "cart", string(want))
+}
+
+// As in Laravel for Go: a mobile app may change the password.
+func TestTokenChangesThePassword(t *testing.T) {
+	changed := 0
+	type input struct {
+		users.UpdatePasswordInput
+		User models.User `ext:"auth"`
+	}
+	e := start(t, setup{configure: tokensOn, routes: func(a *app.App) {
+		tokenRoutes(a)
+		a.HTTP("PUT /device/password").WS("password").Command(func(ctx context.Context, in input) (name, core.NoErrors) {
+			if err := auth.UpdatePassword(ctx, in.Password); err != nil {
+				return name{}, err
+			}
+			if !auth.CheckPassword(ctx, in.Password) {
+				t.Error("the call still sees the old password")
+			}
+			for operation, err := range map[string]error{
+				"Login": auth.Login(ctx, &in.User, false), "Attempt": auth.Attempt(ctx, in.User.Email, in.Password, false),
+				"Logout": auth.Logout(ctx), "LogoutCurrentDevice": auth.LogoutCurrentDevice(ctx),
+				"LogoutOtherDevices": auth.LogoutOtherDevices(ctx, in.Password), "ConfirmPassword": auth.ConfirmPassword(ctx, in.Password),
+			} {
+				if err == nil {
+					t.Errorf("%s succeeded without a session", operation)
+				}
+			}
+			return name{fmt.Sprint(auth.User[models.User](ctx).Name, " ", auth.CurrentToken(ctx).Name)}, nil
+		})
+		a.On(auth.Event[auth.OtherDevicesLoggedOut[models.User]]()).Command(func(context.Context, auth.OtherDevicesLoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
+			changed++
+			return core.NoOutput{}, nil
+		})
+	}})
+	phone, tablet := e.token(&e.ana, auth.WithScopes("password")), e.token(&e.ana)
+	b := e.browser().login(true)
+	srv := httptest.NewServer(handler(t, e.app))
+	defer srv.Close()
+	page, mobile := b.dial(srv), dial(t, srv, "Authorization: Bearer "+phone.PlainText())
+	mobile.expect(t, "me", `"name":"Ana"`)
+
+	const next = "battery staple"
+	e.HTTP("PUT /device/password", bearer(phone), origotest.JSON(users.UpdatePasswordInput{CurrentPassword: "wrong", Password: next})).
+		Status(400).Field("current_password", "The password is incorrect.")
+	page.expect(t, "me", `"name":"Ana"`)
+	r := e.HTTP("PUT /device/password", bearer(phone), origotest.JSON(users.UpdatePasswordInput{CurrentPassword: password, Password: next})).
+		OK().JSON("name", "Ana CI").Header("Set-Cookie", "")
+	if changed != 1 {
+		t.Errorf("OtherDevicesLoggedOut was dispatched %d times: %s", changed, r.Body)
+	}
+	page.expectRevoked(t)
+	b.send("GET /me").Status(401)
+	b.forgetSession().send("GET /me").Status(401)
+	b.post("POST /login", users.LoginInput{Email: "ana@example.com", Password: next}).OK()
+	e.HTTP("GET /me", bearer(tablet)).OK()
+
+	if got := mobile.call(t, "password", fmt.Sprintf(`{"current_password":%q,"password":%q}`, next, password)); !strings.Contains(got, `"name":"Ana CI"`) {
+		t.Errorf("password = %s", got)
+	}
+	b.send("GET /me").Status(401)
+}
+
+func TestTokenChangesThePasswordOfAUserWhoIsGone(t *testing.T) {
+	e := start(t, setup{configure: func(o *origo.Config, c *auth.Config) { tokensOn(o, c); c.Users = &suspendingUsers{} }, routes: func(a *app.App) {
+		a.WithAuth().HTTP("PUT /device/password").Command(func(ctx context.Context, _ core.NoInput) (name, core.NoErrors) {
+			err := auth.UpdatePassword(ctx, "battery staple")
+			return name{fmt.Sprint(auth.Check(ctx), auth.CurrentToken(ctx) != nil)}, err
+		})
+	}})
+	e.HTTP("PUT /device/password", bearer(e.token(&e.bob))).OK().JSON("name", "false false")
 }
 
 func TestTokenScopes(t *testing.T) {
@@ -560,8 +678,8 @@ func TestRevokingClosesTheConnectionsOfTheToken(t *testing.T) {
 	}
 	one, two, three := e.token(&e.ana), e.token(&e.ana, auth.WithScopes("orders:read")), e.token(&e.ana)
 	a, b, c := open(one), open(two), open(three)
-	browser := e.browser().login(false)
-	session := browser.dial(srv)
+	browser := e.browser().login(false).confirm()
+	page := browser.dial(srv)
 
 	b.expect(t, "orders.list", `"name":"Ana"`)
 	bad := dial(t, srv, "Cookie: "+sessionCookie+"="+browser.jar[sessionCookie].Value+"\r\nAuthorization: Bearer nonsense")
@@ -574,7 +692,7 @@ func TestRevokingClosesTheConnectionsOfTheToken(t *testing.T) {
 	browser.send("DELETE /tokens").OK().JSON("revoked", 2)
 	b.expectRevoked(t)
 	c.expectRevoked(t)
-	session.expect(t, "me", `"name":"Ana"`)
+	page.expect(t, "me", `"name":"Ana"`)
 	bad.expect(t, "me", `"unauthenticated"`)
 	dial(t, srv, "Authorization: Bearer "+two.PlainText()).expect(t, "me", `"unauthenticated"`)
 }
@@ -685,7 +803,7 @@ func TestOpenAPIHasTheBearerScheme(t *testing.T) {
 	}
 	for op, want := range map[string]string{
 		"get /orders": "[map[bearer:[]]]", "get /me": "[map[bearer:[]]]", "get /posts/{id}": "[map[bearer:[]] map[]]",
-		"post /login": "[]", "get /who": "[]",
+		"post /login": "[]", "get /who": "[]", "post /tokens": "[]", "delete /tokens/{id}": "[]", "delete /tokens/current": "[map[bearer:[]]]",
 	} {
 		method, path, _ := strings.Cut(op, " ")
 		if got := fmt.Sprint(doc.Paths[path][method].Security); got != want {

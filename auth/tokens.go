@@ -68,7 +68,7 @@ func (t PersonalAccessToken) Revoke(ctx context.Context) error {
 	if _, err := ownedTokens(t.owner).Where(db.Eq("id", t.id)).Delete(ctx); err != nil {
 		return err
 	}
-	return closeTokens(ctx, t.id)
+	return closeConnections(ctx, tokenConnections(t.id))
 }
 
 // NewAccessToken is a token CreateToken just made, with the text the client sends.
@@ -131,8 +131,8 @@ func ExpiresIn(lifetime time.Duration) TokenOption {
 // has, in the Validate method of the input. A new password does not end the user's tokens:
 // see RevokeAllTokens.
 //
-// Put the command behind Auth.RequirePassword, which no caller with a token passes, so that
-// a token can't make others.
+// Put the command, and those that list and revoke tokens, behind Auth.RequirePassword, which
+// no caller with a token passes, so that a token can't make others or end them.
 func CreateToken[U Authenticatable](ctx context.Context, user *U, name string, options ...TokenOption) (*NewAccessToken, error) {
 	st, err := tokensOf[U](ctx)
 	if err != nil {
@@ -211,7 +211,11 @@ func RevokeAllTokens[U Authenticatable](ctx context.Context, user *U) (int64, er
 	if err != nil {
 		return 0, err
 	}
-	return deleted, closeTokens(ctx, ids...)
+	keys := make([]string, len(ids))
+	for i, id := range ids {
+		keys[i] = tokenConnections(id)
+	}
+	return deleted, closeConnections(ctx, keys...)
 }
 
 // PruneTokens deletes the tokens that expired more than expired ago and returns how many
@@ -342,20 +346,23 @@ func (t *PersonalAccessToken) touch(ctx context.Context) {
 // sessions are hashes.
 func tokenSession(id int64) string { return "token:" + strconv.FormatInt(id, 10) }
 
-// closeTokens closes the WebSocket connections opened with the tokens. Call it after they
-// are deleted: a client reconnects at once, and must then be refused.
-func closeTokens(ctx context.Context, ids ...int64) error {
+func tokenConnections(id int64) string { return channel.SessionConnections(tokenSession(id)) }
+
+// closeConnections closes the WebSocket connections with keys, after the commit in a
+// db.Transaction. Call it after what opened them ended: a client reconnects at once, and must
+// then be refused.
+func closeConnections(ctx context.Context, keys ...string) error {
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
 		v, _ := core.AppValue(ctx, channel.CloseConnectionsKey{})
 		closeKey, ok := v.(func(context.Context, string) error)
 		if !ok {
 			return nil
 		}
-		for _, id := range ids {
-			// The token is gone, so it is no failure of the caller: the minute check finds
-			// what this missed.
-			if err := closeKey(ctx, channel.SessionConnections(tokenSession(id))); err != nil {
-				slog.ErrorContext(ctx, "auth: closing the WebSocket connections of a token", "token_id", id, "error", err)
+		for _, key := range keys {
+			// No failure of the caller, whose change is made: the minute check finds what this
+			// missed.
+			if err := closeKey(ctx, key); err != nil {
+				slog.ErrorContext(ctx, "auth: closing WebSocket connections", "key", key, "error", err)
 			}
 		}
 		return nil

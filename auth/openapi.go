@@ -11,11 +11,14 @@ import (
 
 const bearerScheme = "bearer"
 
-// describe adds to the OpenAPI document that commands with a user take a token. Which ones
-// do is known from OnBuild, which runs first.
+// describe adds to the OpenAPI document that commands with a user take a token, but for those
+// behind RequirePassword. Which ones do is known from OnBuild, which runs first.
 func describe[U any](app *core.App) {
 	optional := map[string]bool{} // by "get /orders"
 	app.OnBuild(func(cmd *core.Info) error {
+		if _, ok := cmd.Value(passwordKey{}); ok {
+			return nil
+		}
 		required := cmd.UsesExt("auth", reflect.TypeFor[U]())
 		if required || takes(cmd.In, reflect.TypeFor[*U]()) {
 			optional[strings.ToLower(cmd.Method("http"))+" "+cmd.Address("http")] = !required

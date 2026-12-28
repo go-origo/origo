@@ -19,7 +19,7 @@ var Scopes = []string{"orders:read", "orders:write"}
 type CreateInput struct {
 	User   models.User `ext:"auth"`
 	Name   string      `json:"name" validate:"required,max=100"`
-	Scopes []string    `json:"scopes" validate:"required"`
+	Scopes []string    `json:"scopes" validate:"required,min=1"`
 }
 
 // Validate checks the scopes.
