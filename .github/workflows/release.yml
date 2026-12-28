@@ -4,10 +4,10 @@ name: Release
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
 #   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
-#   2. In grpc/, hash/, cache/, mail/, sms/, drive/, httpclient/, image/, session/, log/, sentry/, feature/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
+#   2. In grpc/, hash/, cache/, mail/, sms/, drive/, httpclient/, image/, session/, log/, sentry/, tracing/, feature/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
-#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, mail/vX.Y.Z, sms/vX.Y.Z, drive/vX.Y.Z, httpclient/vX.Y.Z, image/vX.Y.Z, session/vX.Y.Z, log/vX.Y.Z, sentry/vX.Y.Z, feature/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
+#   3. Tag grpc/vX.Y.Z, hash/vX.Y.Z, cache/vX.Y.Z, mail/vX.Y.Z, sms/vX.Y.Z, drive/vX.Y.Z, httpclient/vX.Y.Z, image/vX.Y.Z, session/vX.Y.Z, log/vX.Y.Z, sentry/vX.Y.Z, tracing/vX.Y.Z, feature/vX.Y.Z, broker/redis/vX.Y.Z, broker/postgres/vX.Y.Z, database/postgres/vX.Y.Z,
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit.
 #   4. cache/redis, cache/database, mail/ses, drive/s3, session/database,
@@ -44,6 +44,7 @@ on:
       - "session/redis/v*"
       - "log/v*"
       - "sentry/v*"
+      - "tracing/v*"
       - "queue/v*"
       - "queue/redis/v*"
       - "feature/v*"
@@ -142,7 +143,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | httpclient/* | image/* | session/* | log/* | sentry/* | queue/* | feature/* | auth/* | billing/* | webhook/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | httpclient/* | image/* | session/* | log/* | sentry/* | tracing/* | queue/* | feature/* | auth/* | billing/* | webhook/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do

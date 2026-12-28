@@ -3,7 +3,7 @@
 # release.yml requires:
 #
 #   1. tag vX.Y.Z on main (CI there must have passed);
-#   2. PR making grpc, hash, cache, mail, drive, sms, httpclient, image, session, log, sentry, feature, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
+#   2. PR making grpc, hash, cache, mail, drive, sms, httpclient, image, session, log, sentry, tracing, feature, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making the modules that also require one of those (cache/redis,
@@ -39,7 +39,7 @@ fi
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
 # billing joins this list once TestLive of billing/stripe passed with a test account.
-nested=(grpc hash cache mail sms drive httpclient image session log sentry feature broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
+nested=(grpc hash cache mail sms drive httpclient image session log sentry tracing feature broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
 drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis database/search queue auth webhook)
 # These also require a module of drivers.

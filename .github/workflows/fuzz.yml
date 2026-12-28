@@ -32,13 +32,14 @@ jobs:
           cache-dependency-path: |
             grpc/go.sum
             mail/go.sum
+            tracing/go.sum
             examples/go.sum
             database/internal/pgparse/go.sum
 
       - name: Fuzz
         run: |
           status=0
-          for module in . grpc mail examples; do
+          for module in . grpc mail tracing examples; do
             for pkg in $(go -C "$module" list ./...); do
               for fn in $(go -C "$module" test -list='^Fuzz' "$pkg" | grep '^Fuzz' || true); do
                 echo "::group::$pkg $fn"
