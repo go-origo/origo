@@ -324,7 +324,11 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 
 // invalid is a validation error on the login field. Laravel answers those with 422.
 func (st *state) invalid(message string) error {
-	err := core.ValidationErrors(core.FieldError{Field: st.cfg.Username, Message: message})
+	return invalidField(st.cfg.Username, message)
+}
+
+func invalidField(field, message string) error {
+	err := core.ValidationErrors(core.FieldError{Field: field, Message: message})
 	if e, ok := errors.AsType[*core.Error](err); ok {
 		e.Tag = `http:"status=422"`
 	}

@@ -34,6 +34,10 @@ func (m *memoryUsers) FindForLogin(ctx context.Context, login string) (*user, er
 	return m.Find(ctx, login)
 }
 
+func (m *memoryUsers) FindByEmail(ctx context.Context, email string) (*user, error) {
+	return m.Find(ctx, email)
+}
+
 func (m *memoryUsers) UpdatePassword(_ context.Context, u *user, hashed string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -109,7 +113,11 @@ func TestPasswordResetWithoutADatabase(t *testing.T) {
 	if len(token) != 43 {
 		t.Fatalf("token = %q", token)
 	}
-	c.CLI("forgot", "--name", "ana").Category(core.CategoryInvalid)
+	first := token
+	c.CLI("forgot", "--name", "ana").OK()
+	if token != first {
+		t.Error("a second token inside the wait")
+	}
 	if !sawThrottle || throttledIP != "" {
 		t.Errorf("CLI throttle event = %v, %q, want true, \"\"", sawThrottle, throttledIP)
 	}
@@ -126,30 +134,29 @@ func TestPasswordResetWithoutADatabase(t *testing.T) {
 func TestMemoryResetTokens(t *testing.T) {
 	ctx, now := t.Context(), time.Now()
 	s := auth.MemoryResetTokens()
-	put := func(key, hash string, ttl time.Duration) {
+	put := func(user, hash string, ttl time.Duration) {
 		t.Helper()
-		if err := s.Put(ctx, auth.ResetTokenRecord{Key: key, UserID: "1", TokenHash: hash, CreatedAt: now, ExpiresAt: now.Add(ttl)}); err != nil {
+		if err := s.Put(ctx, auth.ResetTokenRecord{UserID: user, Email: user + "@example.com", TokenHash: hash, CreatedAt: now, ExpiresAt: now.Add(ttl)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	consume := func(key, user, hash string, want bool) {
+	consume := func(user, hash string, want bool) {
 		t.Helper()
-		if ok, err := s.Consume(ctx, key, user, hash, now); ok != want || err != nil {
-			t.Errorf("Consume(%s, %s, %s) = %v, %v", key, user, hash, ok, err)
+		if ok, err := s.Consume(ctx, user, hash, now); ok != want || err != nil {
+			t.Errorf("Consume(%s, %s) = %v, %v", user, hash, ok, err)
 		}
 	}
 	put("ana", "old", time.Hour)
 	put("ana", "h", time.Hour)
 	put("bob", "h", 0)
-	consume("nobody", "1", "h", false)
-	consume("ana", "1", "old", false)
-	consume("ana", "2", "h", false)
-	consume("bob", "1", "h", false) // it expires now
+	consume("nobody", "h", false)
+	consume("ana", "old", false)
+	consume("bob", "h", false) // it expires now
 	if n, err := s.Prune(ctx, now); n != 1 || err != nil {
 		t.Errorf("Prune = %d, %v", n, err)
 	}
-	consume("ana", "1", "h", true)
-	consume("ana", "1", "h", false)
+	consume("ana", "h", true)
+	consume("ana", "h", false)
 	put("ana", "h", time.Hour)
 	if err := s.Delete(ctx, "ana"); err != nil {
 		t.Fatal(err)
