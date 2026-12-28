@@ -39,6 +39,10 @@ func TestParseURL(t *testing.T) {
 			"s3://bucket?endpoint=https://acct.r2.cloudflarestorage.com&region=auto",
 			parsedURL{Bucket: "bucket", Endpoint: "https://acct.r2.cloudflarestorage.com", Region: "auto"},
 		},
+		"path_style off": {
+			"s3://bucket?endpoint=http://minio:9000&path_style=false",
+			parsedURL{Bucket: "bucket", Endpoint: "http://minio:9000"},
+		},
 		"acl on":  {"s3://bucket?acl=true", parsedURL{Bucket: "bucket", UseACL: true}},
 		"acl off": {"s3://bucket?acl=false&path_style=0", parsedURL{Bucket: "bucket"}},
 	} {
@@ -49,6 +53,76 @@ func TestParseURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEndpointDefaults(t *testing.T) {
+	for host, want := range map[string]struct {
+		region string
+		path   bool
+	}{
+		"ACCT.R2.CloudflareStorage.com":    {"auto", false},
+		"acct.eu.r2.cloudflarestorage.com": {"auto", false},
+		"s3.us-west-004.backblazeb2.com":   {"us-west-004", false},
+		"s3.us-west-1.idrivee2.com":        {"us-west-1", false},
+		"s3.eu-central-1.wasabisys.com":    {"eu-central-1", false},
+		"s3.us-gov-west-1.amazonaws.com":   {"us-gov-west-1", false},
+		"nyc3.digitaloceanspaces.com":      {"", false},
+		"t3.storage.dev":                   {"", false},
+		"s3.internal.example.com":          {"", false},
+		"s3.my-corp.example.com":           {"", false},
+		"s3.corp-1.example.com":            {"", false},
+		"notr2.cloudflarestorage.com":      {"", false},
+		"minio":                            {"", true},
+		"localhost:9000":                   {"", true},
+		"127.0.0.1:9000":                   {"", true},
+		"[::1]:9000":                       {"", true},
+	} {
+		p, err := parseURL("s3://bucket?endpoint=http://" + host)
+		if err != nil || p.Region != want.region || p.PathStyle != want.path {
+			t.Errorf("%s: region %q, path style %v, %v", host, p.Region, p.PathStyle, err)
+		}
+	}
+}
+
+// The endpoint copied with its bucket would store every file under a wrong key.
+func TestEndpointWithBucket(t *testing.T) {
+	for query, want := range map[string]string{
+		"endpoint=https://acct.r2.cloudflarestorage.com/bucket":                  "must not have a path",
+		"endpoint=http://minio:9000/bucket":                                      "must not have a path",
+		"endpoint=https://acct.r2.cloudflarestorage.com/bucket&path_style=false": "must not have a path",
+		"endpoint=https://Bucket.nyc3.digitaloceanspaces.com":                    "must not contain the bucket",
+		"endpoint=https://acct.r2.cloudflarestorage.com/":                        "",
+		"endpoint=https://example.com/s3&path_style=true":                        "",
+		"endpoint=https://bucket.example.com&path_style=true":                    "",
+		"endpoint=https://bucket.example.com&path_style=false":                   "",
+		"endpoint=https://buckets.example.com":                                   "",
+	} {
+		_, err := parseURL("s3://bucket?" + query)
+		if (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", query, err, want)
+		}
+	}
+}
+
+func FuzzParseURL(f *testing.F) {
+	for _, seed := range []string{
+		testCreds + "?endpoint=http://minio:9000&region=x", "s3://b/p?endpoint=https://s3.a-1.b.c&path_style=0",
+		"s3://b?endpoint=http://[::1%25en0]:9000", "s3://b?endpoint=http://.", "s3:", "s3://b?endpoint=http://s3..-.x",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, raw string) {
+		p, err := parseURL(raw)
+		if err != nil {
+			if len(raw) > 12 && strings.Contains(err.Error(), raw) {
+				t.Errorf("error quotes the URL: %v", err)
+			}
+			return
+		}
+		if p.Bucket == "" || (p.AccessKey == "") != (p.SecretKey == "") || (p.Endpoint == "" && p.PathStyle && !strings.Contains(raw, "path_style")) {
+			t.Errorf("parseURL(%q) = %+v", raw, p)
+		}
+	})
 }
 
 // No error may quote any part of the URL that could be a secret.
@@ -98,6 +172,7 @@ func TestParseURLInvalid(t *testing.T) {
 		"endpoint userinfo":       testCreds + "?endpoint=https://u:" + testSK + "@" + testHost,
 		"endpoint query":          testCreds + "?endpoint=https://" + testHost + "%3Fa%3Db",
 		"endpoint fragment":       testCreds + "?endpoint=https://" + testHost + "%23f",
+		"endpoint path":           testCreds + "?endpoint=http://" + testHost + "/" + testSK,
 		"endpoint bad":            testCreds + "?endpoint=http://" + testHost + ":port",
 		"path_style":              testCreds + "?path_style=" + testSK,
 		"acl":                     testCreds + "?acl=" + testSK,

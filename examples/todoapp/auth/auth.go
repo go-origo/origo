@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/go-origo/origo"
@@ -163,6 +164,8 @@ func (a *Auth[S]) WithRole(role string) *S {
 // Public marks a command or branch as intentionally accessible without authentication.
 func (a *Auth[S]) Public() *S { return a.Set(publicKey{}, true) }
 
+// checkAuth refuses a command that clients reach and that does not say who may call it.
+// Jobs, schedules and CLI commands run on the server, and modules bind some of their own.
 func checkAuth(cmd *core.Info) error {
 	needsUser := cmd.UsesExt("auth", reflect.TypeFor[User]())
 	optional := cmd.UsesExt("auth", reflect.TypeFor[OptionalUser]())
@@ -170,10 +173,17 @@ func checkAuth(cmd *core.Info) error {
 	switch {
 	case isPublic && needsUser:
 		return errors.New("auth: marked .Public(), but still requires login")
-	case !isPublic && !needsUser && !optional:
+	case !isPublic && !needsUser && !optional && clientsReach(cmd):
 		return errors.New("auth: missing login check: use auth.User, auth.OptionalUser, .WithAuth(), or mark .Public()")
 	}
 	return nil
+}
+
+func clientsReach(cmd *core.Info) bool {
+	return slices.ContainsFunc([]string{"http", "ws", "mcp", "grpc"}, func(channel string) bool {
+		_, ok := cmd.For(channel)
+		return ok
+	})
 }
 
 // Me returns the currently authenticated user.

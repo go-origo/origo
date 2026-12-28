@@ -19,7 +19,7 @@ import (
 // meaning once released, and its message never quotes a value.
 type deployFinding struct {
 	Code     string `json:"code"`
-	Severity string `json:"severity"` // error or warning
+	Severity string `json:"severity"` // error, warning or info
 	Message  string `json:"message"`
 }
 
@@ -51,7 +51,7 @@ func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
 	}
 	cfg, env, cfgErr := configure(o)
 	r := deployReport{Env: cfg.App.Env, Findings: deployFindings(cfg, env, cfgErr, *envFile == "")}
-	r.OK = !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity == "error" || *strict })
+	r.OK = !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity == "error" || *strict && f.Severity == "warning" })
 	if *asJSON {
 		b, err := channel.MarshalJSON(r)
 		if err != nil {
@@ -61,7 +61,7 @@ func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
 			return err
 		}
 	} else {
-		if len(r.Findings) == 0 {
+		if !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity != "info" }) {
 			_, _ = fmt.Fprintf(w, "ready for %s\n", term.Sanitize(cmp.Or(r.Env, "an unnamed environment")))
 		}
 		for _, f := range r.Findings {
@@ -93,6 +93,14 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 	if cfg.App.Version == "" {
 		add("warning", "deploy-version", "APP_VERSION is not set: logs, OpenAPI and MCP cannot tell releases apart")
 	}
+	if msg := deployURL(cfg.App.URL); msg != "" {
+		add("warning", "deploy-url", "APP_URL %s", msg)
+	}
+	if cfg.App.FrontendURL != cfg.App.URL {
+		if msg := deployURL(cfg.App.FrontendURL); msg != "" {
+			add("warning", "deploy-url", "APP_FRONTEND_URL %s", msg)
+		}
+	}
 	if dotEnv {
 		var fromFile []string
 		for _, v := range vars {
@@ -112,11 +120,18 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 		if err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
 			add("warning", "deploy-addr", "HTTP listens on the loopback address only, unreachable from outside the host or container: set HTTP_ADDR, such as :8080")
 		}
+		if h.Health == "" {
+			add("warning", "deploy-health", "HTTP has no health route, so a load balancer or container platform cannot tell that the app is up: set web.Config.Health or HTTP_HEALTH, such as /up, or - for none")
+		}
 		if h.Docs != nil {
 			add("warning", "deploy-docs", "the interactive OpenAPI docs are enabled: anyone who reaches the server can browse and call the API")
 		}
 		if h.CrossOrigin == nil {
 			add("warning", "deploy-csrf", "HTTP has no CrossOrigin protection: browsers can send unsafe requests from other sites; set web.Config.CrossOrigin")
+		}
+		if c := h.CORS; !h.DisableCORS && c.AllowCredentials &&
+			(len(c.AllowedOrigins)+len(c.AllowedOriginPatterns) == 0 || slices.Contains(c.AllowedOrigins, "*")) {
+			add("warning", "deploy-cors", "CORS allows credentials from every origin: any site can call the app as the visitor who is logged in; list the origins you trust in web.CORSConfig.AllowedOrigins")
 		}
 		if h.ReadTimeout == web.NoTimeout {
 			add("warning", "deploy-timeouts", "HTTP_READ_TIMEOUT is disabled: slow clients can hold connections open")
@@ -149,20 +164,17 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 			for _, msg := range m.deploy(c) {
 				add("warning", "deploy-module", "%s: %s", m.name(), msg)
 			}
+			if uses := m.uses(c); uses != "" {
+				add("info", "deploy-uses", "%s: %s", m.name(), uses)
+			}
 		}
 	}
-	slices.SortStableFunc(out, func(a, b deployFinding) int { // errors first
-		return cmp.Compare(boolRank(a.Severity != "error"), boolRank(b.Severity != "error"))
+	severities := []string{"error", "warning", "info"}
+	slices.SortStableFunc(out, func(a, b deployFinding) int {
+		return cmp.Compare(slices.Index(severities, a.Severity), slices.Index(severities, b.Severity))
 	})
 	if out == nil {
 		out = []deployFinding{}
 	}
 	return out
-}
-
-func boolRank(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }

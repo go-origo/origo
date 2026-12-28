@@ -5,8 +5,16 @@
 //
 // with CACHE_DRIVER=redis and CACHE_URL=redis://user:password@host:6379/1, or
 // rediss:// for TLS. The query takes the options of go-redis's ParseURL, such as
-// pool_size. The first command that uses the cache connects. It needs Redis 5 or
-// later, or Valkey. For a cluster or Sentinel, pass your client to NewStore.
+// pool_size. The first command that uses the cache connects.
+//
+// A failover moves on once a call failed, which takes up to 25 seconds with the timeouts
+// of go-redis. Set shorter ones for a server that can't be reached and for one that stops
+// answering:
+//
+//	CACHE_URL=redis://cache:6379?dial_timeout=1s&dialer_retries=1&read_timeout=1s
+//
+// It needs Redis 5 or later, or Valkey. For a cluster or Sentinel, pass your client to
+// NewStore.
 //
 // It is a separate module, so that go-redis stays out of apps that do not use it.
 package redis
@@ -24,13 +32,29 @@ import (
 )
 
 // Driver connects origo/cache to Redis.
-var Driver = cache.Driver{Name: "redis", Open: open}
+var Driver = cache.Driver{Name: "redis", Open: open, Validate: validate}
 
-func open(url string) (cache.Store, error) {
+func parse(url string) (*goredis.Options, error) {
+	if url == "" {
+		return nil, errors.New("redis: the URL is not set: use redis://user:password@host:6379/0, or rediss:// for TLS")
+	}
 	opts, err := goredis.ParseURL(url)
 	if err != nil {
 		// go-redis's message can quote the URL, password included.
 		return nil, errors.New("redis: invalid URL: use redis://user:password@host:6379/0, or rediss:// for TLS")
+	}
+	return opts, nil
+}
+
+func validate(url string) error {
+	_, err := parse(url)
+	return err
+}
+
+func open(url string) (cache.Store, error) {
+	opts, err := parse(url)
+	if err != nil {
+		return nil, err
 	}
 	// A command that timed out may have run. Sent again, a lock it took would look
 	// taken by someone else, and a call would count twice.

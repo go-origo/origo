@@ -145,17 +145,17 @@ func VerifyEmail[U MustVerifyEmail](ctx context.Context, token string) (*U, erro
 		return nil, err
 	}
 	if !valid {
-		return nil, invalidField("token", verifyInvalid)
+		return nil, invalid("token", verifyInvalid)
 	}
 	if loggedIn := ID(ctx); loggedIn != "" && loggedIn != p.ID {
-		return nil, invalidField("token", verifyInvalid)
+		return nil, invalid("token", verifyInvalid)
 	}
-	user, err := users.Find(ctx, p.ID)
+	user, err := Found(users.Find(ctx, p.ID))
 	if err != nil {
 		return nil, err
 	}
 	if user == nil || !equal(p.EmailHash, hashToken((*user).EmailForVerification())) {
-		return nil, invalidField("token", verifyInvalid)
+		return nil, invalid("token", verifyInvalid)
 	}
 	g, _ := find(ctx).(*guard[U])
 	if (*user).HasVerifiedEmail() {
@@ -174,12 +174,12 @@ func VerifyEmail[U MustVerifyEmail](ctx context.Context, token string) (*U, erro
 	if err != nil {
 		return nil, err
 	}
-	fresh, err := users.Find(ctx, p.ID)
+	fresh, err := Found(users.Find(ctx, p.ID))
 	if err != nil {
 		return nil, err
 	}
 	if fresh == nil || !equal(p.EmailHash, hashToken((*fresh).EmailForVerification())) || !(*fresh).HasVerifiedEmail() {
-		return nil, invalidField("token", verifyInvalid)
+		return nil, invalid("token", verifyInvalid)
 	}
 	if updated || g != nil {
 		verified := *fresh

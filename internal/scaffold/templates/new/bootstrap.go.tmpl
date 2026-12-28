@@ -7,7 +7,9 @@ import (
 {{- if .DB}}
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/migrate"
-	"github.com/go-origo/origo/database/{{.Driver}}"
+{{- end}}
+{{- range .Drivers}}
+	"github.com/go-origo/origo/database/{{.}}"
 {{- end}}
 
 	"{{.Module}}/app"
@@ -22,29 +24,14 @@ import (
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
 {{- if .DB}}
-		App: app.App{Commands: migrate.New[app.App](migrate.Options{
-			Migrations: migrations.All,
-			// Environment is empty, so migrate asks before it writes; set it from
-			// your deployment, such as "local", once you know where the app runs.
-{{- if .SQLite}}
-			FreshSchema: "main", // the database itself, for migrate:fresh
-{{- end}}
-		})},
+		App: app.App{ {{- template "new/migrate.tmpl" .}}},
 {{- end}}
 		Config: config.Origo(),
 		// Configure is where modules take their settings: .env and the process
 		// environment are applied before it.
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 {{- if .DB}}
-			c := origo.Section[db.Config](cfg)
-			// Models lists every model: origo make:model prints the line to add,
-			// or adds it with --register.
-			c.Models = []db.Model{}
-			// DATABASE_URL selects the database. Unset, the app starts and the
-			// database stays off; set but empty, the app fails to start.
-			if c.URL != "" {
-				c.Drivers = []db.Driver{ {{- .Driver}}.Driver}
-			}
+			{{template "new/configure_db.tmpl" .}}
 {{- end}}
 		},
 		Routes: routes.Register,

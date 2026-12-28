@@ -2,8 +2,12 @@ package scaffold
 
 import (
 	"errors"
+	"go/parser"
+	"go/token"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,4 +156,52 @@ func TestRegisterResourceBuilds(t *testing.T) {
 	if err != nil || len(diags) > 0 {
 		t.Fatalf("origo check: %v %v", diags, err)
 	}
+}
+
+// FuzzRegister makes the edits of every recipe in any file: the result parses, and making
+// them again changes nothing.
+func FuzzRegister(f *testing.F) {
+	a := &adder{data: appData{Module: "example.com/demo", Snake: "demo", HTTP: true}}
+	render := func(s *string) {
+		out, err := a.render(*s)
+		if err != nil {
+			f.Fatal(err)
+		}
+		*s = out
+	}
+	var edits []Registration
+	for _, r := range Recipes {
+		for _, e := range r.Edits {
+			e.Imports = slices.Clone(e.Imports)
+			render(&e.Entry)
+			for i := range e.Imports {
+				render(&e.Imports[i].Path)
+			}
+			edits = append(edits, e)
+		}
+	}
+	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Version: "v0.5.0", With: []string{"http", "db"}})
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, file := range plan.Files {
+		if path.Ext(file.Path) == ".go" {
+			f.Add(string(file.Body))
+		}
+	}
+	f.Fuzz(func(t *testing.T, src string) {
+		for _, r := range edits {
+			out, _, err := insert("x.go", []byte(src), r)
+			if err != nil {
+				continue
+			}
+			if _, err := parser.ParseFile(token.NewFileSet(), "x.go", out, 0); err != nil {
+				t.Fatalf("%v %s: %v\n%s", r.Anchor, r.Entry, err, out)
+			}
+			again, _, err := insert("x.go", out, r)
+			if err != nil || string(again) != string(out) {
+				t.Fatalf("%v %s: again: %v\n%s\nafter\n%s", r.Anchor, r.Entry, err, again, out)
+			}
+		}
+	})
 }

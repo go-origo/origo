@@ -226,12 +226,15 @@ func TestBuildErrors(t *testing.T) {
 		})
 	}
 
+	// The command without a channel needs no login check: clients do not reach it, as the
+	// job of a module.
 	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
 		HTTP: &web.Config{},
 		CLI:  &cli.Config{},
 	}, func(a *app.App) {
 		a.Public().HTTP("POST /tree").Command(echo[tree])
 		a.HTTP("POST /embedded").Command(echo[embedded])
+		a.Command(ok)
 		a.Rule("positive", func(string, string) error { return nil }) // same name, other type: an overload
 	})
 	if err != nil {

@@ -42,6 +42,7 @@ type session struct {
 	othersOf    string // the user of DestroyOtherSessions, or ""
 	dirty       bool
 	used        bool        // the app read or changed it
+	ignored     bool        // Ignore was called
 	varies      atomic.Bool // Vary was called
 	locked      error       // why it can't change any more
 	err         error       // a change that failed, and so fails the response

@@ -4,10 +4,13 @@ package drivetest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"io/fs"
 	"maps"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -48,7 +51,15 @@ func (f *Fake) Reset() {
 	}
 }
 
-// Isolate replaces configured stores after the caller's configuration.
+// signingKey signs the URLs of an app that has no DRIVE_SIGNING_KEY, such as one
+// whose disks are on S3.
+var signingKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+// Isolate replaces configured stores after the caller's configuration. The app
+// serves the fake disks, those of a remote driver or with DRIVE_SERVE=false too, so
+// the URLs of drive.TemporaryURL and drive.TemporaryUploadURL work in the test with
+// origotest's Client.HTTP. It signs them with a key of its own when none is set, and
+// drops a BaseURL without a path, such as that of a CDN, where no app serves files.
 func Isolate[S any](o origo.Options[S]) (origo.Options[S], *Fake) {
 	f := New()
 	configure := o.Configure
@@ -57,14 +68,24 @@ func Isolate[S any](o origo.Options[S]) (origo.Options[S], *Fake) {
 			configure(cfg, env)
 		}
 		c := origo.Section[drive.Config](cfg)
-		c.Store = f
+		c.Store, c.BaseURL, c.DisableServe = f, servedURL(c.BaseURL), false
+		if c.SigningKey == "" {
+			c.SigningKey = signingKey
+		}
 		c.Disks = maps.Clone(c.Disks)
 		for name, dc := range c.Disks {
-			dc.Store = f.Disk(name)
+			dc.Store, dc.BaseURL, dc.DisableServe = f.Disk(name), servedURL(dc.BaseURL), false
 			c.Disks[name] = dc
 		}
 	}
 	return o, f
+}
+
+func servedURL(baseURL string) string {
+	if u, err := url.Parse(baseURL); err == nil && strings.Trim(u.Path, "/") == "" {
+		return ""
+	}
+	return baseURL
 }
 
 // AssertExists requires path to exist.
@@ -124,7 +145,9 @@ func AssertCount(t testing.TB, f *Fake, want int) {
 	}
 }
 
-// Run checks a store's basic operations and cancellation contract.
+// Run checks a store's basic operations and cancellation contract. A store
+// whose SetVisibility fails with drive.ErrUnsupported, such as a bucket without
+// object ACLs, skips the check of public files.
 func Run(t *testing.T, s drive.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -155,12 +178,13 @@ func Run(t *testing.T, s drive.Store) {
 			t.Fatalf("list recursive=%v: %v %v", tc.recursive, files, err)
 		}
 	}
-	if err := s.SetVisibility(ctx, "contract/a", drive.Public); err != nil {
+	if err := s.SetVisibility(ctx, "contract/a", drive.Public); err == nil {
+		info, err = s.Stat(ctx, "contract/a")
+		if err != nil || info.Visibility != drive.Public {
+			t.Fatalf("visibility: %+v %v", info, err)
+		}
+	} else if !errors.Is(err, drive.ErrUnsupported) {
 		t.Fatal(err)
-	}
-	info, err = s.Stat(ctx, "contract/a")
-	if err != nil || info.Visibility != drive.Public {
-		t.Fatalf("visibility: %+v %v", info, err)
 	}
 	if err := s.Delete(ctx, "contract/a"); err != nil {
 		t.Fatal(err)
