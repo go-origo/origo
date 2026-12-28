@@ -46,6 +46,17 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Disposable server for the drive/s3 integration tests, which read only
+      # ORIGO_TEST_S3_URL. The MinIO project is archived and its images are gone:
+      # this is a maintained fork, pinned by digest.
+      minio:
+        image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+        command: server /data
+        env:
+          MINIO_ROOT_USER: origotest
+          MINIO_ROOT_PASSWORD: origotest
+        ports:
+          - 9000:9000
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -237,12 +248,18 @@ jobs:
         # skip a shell that is missing.
         run: sudo apt-get install -y --no-install-recommends fish && fish --version && pwsh --version && bash --version | head -1
 
+      - name: Create the MinIO bucket
+        run: |
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors --aws-sigv4 aws:amz:us-east-1:s3 \
+            --user origotest:origotest -X PUT http://127.0.0.1:9000/origo-test
+
       # database/sqlite and database/internal/sqlitetest run here too: SQLite
       # needs no service.
-      - name: Test gRPC, examples, database and Redis modules against local modules
+      - name: Test gRPC, examples, database, Redis and S3 modules against local modules
         env:
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
           ORIGO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          ORIGO_TEST_S3_URL: s3://origotest:origotest@origo-test?endpoint=http://127.0.0.1:9000
         run: bash .github/scripts/test-workspace.sh
 
       - name: Verify golangci-lint config
