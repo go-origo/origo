@@ -169,6 +169,22 @@ func (st *state) kinds() []string {
 // busy reports whether this process has jobs to work in queues.
 func (st *state) busy(queues map[string]int) bool { return running(queues) > 0 && len(st.kinds()) > 0 }
 
+// begin returns the context of the workers, which o can end before ctx, the function that
+// ends it, and what they call after each attempt.
+func (st *state) begin(ctx context.Context, o workOptions) (_ context.Context, stop context.CancelFunc, done func()) {
+	ctx, stop = context.WithCancel(st.built.AppContext(channel.Key{}, ctx))
+	if o.maxTime > 0 {
+		timer := time.AfterFunc(o.maxTime, stop)
+		context.AfterFunc(ctx, func() { timer.Stop() })
+	}
+	var jobs atomic.Int64
+	return ctx, stop, func() {
+		if n := jobs.Add(1); o.maxJobs > 0 && n >= int64(o.maxJobs) {
+			stop()
+		}
+	}
+}
+
 // work runs the jobs of the queues with workers until ctx is canceled or o says so.
 func (e *stored) work(ctx context.Context, o workOptions) error {
 	st := e.st
@@ -179,17 +195,8 @@ func (e *stored) work(ctx context.Context, o workOptions) error {
 		<-ctx.Done()
 		return nil
 	}
-	ctx, stop := context.WithCancel(st.built.AppContext(channel.Key{}, ctx))
+	ctx, stop, done := st.begin(ctx, o)
 	defer stop()
-	if o.maxTime > 0 {
-		defer time.AfterFunc(o.maxTime, stop).Stop()
-	}
-	var jobs atomic.Int64
-	done := func() {
-		if n := jobs.Add(1); o.maxJobs > 0 && n >= int64(o.maxJobs) {
-			stop()
-		}
-	}
 	c, err := database(ctx)
 	if err != nil {
 		return err
@@ -225,7 +232,12 @@ func (e *stored) work(ctx context.Context, o workOptions) error {
 		if err != nil {
 			return fmt.Errorf("queue: %w", err)
 		}
-		go stopWhenEmpty(ctx, stop, c, string(names), string(kinds), st.cfg.PollInterval)
+		go stopWhenEmpty(ctx, stop, st.cfg.PollInterval, func() (busy bool, err error) {
+			if err = c.Pool.QueryRowContext(ctx, anyLeft.of(c), string(names), string(kinds)).Scan(&busy); err != nil {
+				err = c.Fail(ctx, err)
+			}
+			return busy, err
+		})
 	}
 	<-client.Stopped()
 	if ctx.Err() == nil {
@@ -245,21 +257,19 @@ var anyLeft = query{
 			AND queue NOT IN (SELECT name FROM river_queue WHERE paused_at IS NOT NULL)))`,
 }
 
-// stopWhenEmpty calls stop once queues have no job of kinds, both JSON arrays, running or
-// ready to run. The waiting jobs of a paused queue are not ready.
-func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues, kinds string, every time.Duration) {
+// stopWhenEmpty calls stop once busy reports that no job of the worker runs or is ready to.
+// The waiting jobs of a paused queue are not ready.
+func stopWhenEmpty(ctx context.Context, stop func(), every time.Duration, busy func() (bool, error)) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(every):
 		}
-		var busy bool
-		err := c.Pool.QueryRowContext(ctx, anyLeft.of(c), queues, kinds).Scan(&busy)
-		switch {
+		switch left, err := busy(); {
 		case err != nil:
-			slog.WarnContext(ctx, "queue: count the jobs left", "error", c.Fail(ctx, err))
-		case !busy:
+			slog.WarnContext(ctx, "queue: count the jobs left", "error", err)
+		case !left:
 			stop()
 		}
 	}
@@ -341,9 +351,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 			outcome, wait = Snoozed, settleRetry
 		}
 	}
-	if err != nil {
-		w.logFailure(ctx, unexpected, outcome, at, err)
-	}
+	w.job.logFailure(ctx, unexpected, outcome, at, err)
 	w.st.ended(after, w.job, rj.Args.data, at, outcome, time.Since(start), err)
 	switch outcome {
 	case Succeeded, Skipped:
@@ -358,11 +366,14 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 
 // logFailure logs the error of an attempt: a warning when the job runs again. An error that
 // ends the job, and that it does not declare, is reported with the ctx unexpected.
-func (w *worker) logFailure(ctx, unexpected context.Context, outcome Outcome, at Attempt, err error) {
+func (j *job) logFailure(ctx, unexpected context.Context, outcome Outcome, at Attempt, err error) {
+	if err == nil {
+		return
+	}
 	attrs := []any{"job", at.Job, "id", at.ID, "attempt", at.Number, "of", at.Max}
 	switch {
 	case outcome == Failed && unexpected != nil:
-		w.job.cmd.ReportFailure(channel.Key{}, unexpected, "queue", "queue: job failed", err, attrs...)
+		j.cmd.ReportFailure(channel.Key{}, unexpected, "queue", "queue: job failed", err, attrs...)
 	case outcome == Failed:
 		slog.ErrorContext(ctx, "queue: job failed", append(attrs, "error", err)...)
 	case outcome == Retrying:
@@ -409,6 +420,13 @@ func (j *job) failed(ctx context.Context, data []byte, at Attempt, cause error) 
 // attempt runs a command once through its queue view. wait is that of a snooze. unexpected
 // is the ctx to report cause with, or nil when clients of the command would see cause.
 func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (o Outcome, wait time.Duration, unexpected context.Context, cause error) {
+	defer func() {
+		// Core lets http.ErrAbortHandler through, and the methods of an error can panic.
+		if p := recover(); p != nil {
+			o, wait, unexpected, cause = Retrying, 0, context.WithValue(ctx, attemptKey{}, at), core.Recovered(channel.Key{}, p)
+		}
+		cause = readable(cause)
+	}()
 	read, checkEmpty := core.JSONRequest(channel.Key{}, data, j.fields)
 	var raw error
 	unexpected = context.WithValue(ctx, attemptKey{}, at)
@@ -460,6 +478,20 @@ func permanent(err error) bool {
 		return len(errs) > 0 && !slices.ContainsFunc(errs, func(err error) bool { return !permanent(err) })
 	}
 	return false
+}
+
+// readable returns err, or an error in its place when its Error method panics, as that of
+// a nil pointer returned as an error does.
+func readable(err error) (out error) {
+	defer func() {
+		if p := recover(); p != nil {
+			out = fmt.Errorf("an error of type %T, whose Error method panics: %v", err, p)
+		}
+	}()
+	if err != nil {
+		_ = err.Error()
+	}
+	return err
 }
 
 // retryAfter returns the Retry-After header of a failure, which is in seconds.

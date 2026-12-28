@@ -3,6 +3,8 @@ package queue
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"time"
 
 	"github.com/go-origo/origo/core"
@@ -17,7 +19,7 @@ const (
 	driverDiscard  = "discard"
 )
 
-// engine is what a driver does with checked jobs: stored, or inline.
+// engine is what a driver does with checked jobs: stored, leased, or inline.
 type engine interface {
 	// insert takes all of rs or none, with the transaction of ctx.
 	insert(ctx context.Context, rs []ready) error
@@ -39,24 +41,60 @@ type engine interface {
 type state struct {
 	cfg    Config // Driver is empty until pickEngine
 	engine engine
+	closer io.Closer       // of a store that a driver opened
 	auto   bool            // pickEngine chose sync
 	about  string          // the engine, for Describe
 	jobs   map[string]*job // nil without the channel
 	built  *core.Built
 }
 
-func newState(cfg Config) *state {
+func newState(cfg Config) (*state, error) {
 	st := &state{cfg: cfg, about: cfg.Driver}
-	st.engine = &stored{st: st}
-	if cfg.Driver == driverSync || cfg.Driver == driverDiscard {
+	d, err := cfg.driver()
+	switch {
+	case err != nil:
+		return nil, err
+	case cfg.Store != nil:
+		st.engine, st.about = &leased{st: st, store: cfg.Store}, "custom store"
+	case d != nil:
+		store, err := d.Open(cfg.URL, cfg.Prefix)
+		if err != nil {
+			return nil, fmt.Errorf("QUEUE_URL: %w", err)
+		}
+		st.engine = &leased{st: st, store: store}
+		st.closer, _ = store.(io.Closer)
+	case cfg.Driver == driverSync || cfg.Driver == driverDiscard:
 		st.engine = &inline{st: st, discard: cfg.Driver == driverDiscard}
+	default:
+		st.engine = &stored{st: st}
 	}
-	return st
+	return st, nil
+}
+
+// driver returns the one of Drivers that c selects, nil for a built-in one or Store.
+func (c Config) driver() (*Driver, error) {
+	if c.Store != nil {
+		return nil, nil
+	}
+	switch c.Driver {
+	case "", driverDatabase, driverSync, driverDiscard:
+		return nil, nil
+	}
+	for i, d := range c.Drivers {
+		if d.Name != c.Driver {
+			continue
+		}
+		if c.URL == "" {
+			return nil, fmt.Errorf("QUEUE_DRIVER is %s but QUEUE_URL is not set", d.Name)
+		}
+		return &c.Drivers[i], nil
+	}
+	return nil, errors.New("QUEUE_DRIVER must be database, sync or discard, or a driver that bootstrap lists in queue.Config.Drivers")
 }
 
 // pickEngine settles an empty Config.Driver, once ctx reaches the database module.
 func (st *state) pickEngine(ctx context.Context) error {
-	if _, ok := st.engine.(*inline); ok {
+	if _, ok := st.engine.(*stored); !ok {
 		return nil
 	}
 	c, err := database(ctx)
