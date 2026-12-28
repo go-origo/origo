@@ -35,6 +35,10 @@ func from(ctx context.Context) values {
 // A new value replaces the one ctx already has for its key. What the line itself
 // has wins over an attribute of the same key here, so time, level, msg and
 // message never show one.
+//
+// The lines that origo writes outside the middleware that called With, such as
+// "command failed" and the one of the request, do not have the attributes. Their
+// request_id leads to those that do.
 func With(ctx context.Context, args ...any) context.Context {
 	v := from(ctx)
 	v.attrs = slices.Clone(v.attrs)
