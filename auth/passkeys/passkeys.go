@@ -172,7 +172,7 @@ var module = origo.Register(origo.Module[Config, Config]{
 		if u, err := url.Parse(app.FrontendURL); err == nil {
 			c.RelyingPartyID = cmp.Or(c.RelyingPartyID, u.Hostname())
 		}
-		// Browsers compare it with the host of the page, which is lowercase, as it is.
+		// Browsers compare it as written with the host of the page, which is lowercase.
 		c.RelyingPartyID = strings.ToLower(c.RelyingPartyID)
 	},
 	Validate: validate,
