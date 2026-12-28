@@ -24,7 +24,9 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
@@ -35,6 +37,8 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Driver is the algorithm Make uses.
@@ -115,6 +119,9 @@ var defaults = Config{
 // name the defaults, never the configured values.
 func deploy(c Config) []string {
 	var warns []string
+	if c.Key == "" {
+		warns = append(warns, "HASH_KEY is not set: Encrypt fails, and with it a login of origo/auth with remember")
+	}
 	switch c.Driver {
 	case Argon2id:
 		d := defaults.Argon2
@@ -180,8 +187,36 @@ func Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 	return plaintext, err
 }
 
+// MAC returns the HMAC-SHA256 of message under HASH_KEY, for the packages of origo that
+// need the same value for a message every time, such as origo/auth/passkeys. Start message
+// with what the value is for. Another HASH_KEY gives another value: previous keys play no
+// part.
+func MAC(_ channel.Key, ctx context.Context, message string) ([]byte, error) {
+	h, err := module.From(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if h.key == nil {
+		return nil, ErrNoKey
+	}
+	mac := hmac.New(sha256.New, h.key)
+	mac.Write([]byte(message))
+	return mac.Sum(nil), nil
+}
+
+// HasKey reports whether app has HASH_KEY, for the packages of origo that do not work
+// without MAC and say so when the app starts.
+func HasKey(_ channel.Key, app *core.App) (bool, error) {
+	h, err := module.Of(app)
+	if err != nil {
+		return false, err
+	}
+	return h.key != nil, nil
+}
+
 type hasher struct {
 	cfg     Config
+	key     []byte        // HASH_KEY, or nil
 	aeads   []cipher.AEAD // current key first
 	argon2P argon2Params
 }
@@ -215,16 +250,17 @@ func newHasher(cfg Config) (*hasher, error) {
 	}
 	h := &hasher{cfg: cfg}
 	if cfg.Key != "" {
-		a, err := newAEAD(cfg.Key)
+		a, key, err := newAEAD(cfg.Key)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("HASH_KEY: %w", err))
 		}
+		h.key = key
 		h.aeads = append(h.aeads, a)
 	} else if len(cfg.PreviousKeys) > 0 {
 		errs = append(errs, errors.New("HASH_PREVIOUS_KEYS is set without HASH_KEY"))
 	}
 	for i, k := range cfg.PreviousKeys {
-		a, err := newAEAD(k)
+		a, _, err := newAEAD(k)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("HASH_PREVIOUS_KEYS[%d]: %w", i, err))
 		}
@@ -237,16 +273,17 @@ func newHasher(cfg Config) (*hasher, error) {
 	return h, nil
 }
 
-func newAEAD(key string) (cipher.AEAD, error) {
-	raw, err := base64.StdEncoding.DecodeString(key)
+func newAEAD(key string) (a cipher.AEAD, raw []byte, err error) {
+	raw, err = base64.StdEncoding.DecodeString(key)
 	if err != nil || len(raw) != 32 {
-		return nil, errors.New("must be 32 bytes in standard base64 (openssl rand -base64 32)")
+		return nil, nil, errors.New("must be 32 bytes in standard base64 (openssl rand -base64 32)")
 	}
 	block, err := aes.NewCipher(raw)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return cipher.NewGCM(block)
+	a, err = cipher.NewGCM(block)
+	return a, raw, err
 }
 
 func (h *hasher) make(password string) (string, error) {

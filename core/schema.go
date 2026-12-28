@@ -17,11 +17,27 @@ type Schemas struct {
 	s     *shared
 	ref   string
 	names map[string]reflect.Type
+	nulls bool
 }
 
 // Schemas starts a set. ref is where the document keeps the named types.
 func (b *Built) Schemas(ref string) *Schemas {
-	return &Schemas{b.s, ref, map[string]reflect.Type{}}
+	return &Schemas{s: b.s, ref: ref, names: map[string]reflect.Type{}}
+}
+
+// WithNulls makes s describe a pointer that is always encoded as its type or null:
+// a result, an element, and a field without omitempty or omitzero. It returns s.
+func (s *Schemas) WithNulls() *Schemas {
+	s.nulls = true
+	return s
+}
+
+// orNull is o, the schema of t, or null when t is a pointer and s has nulls.
+func (s *Schemas) orNull(t reflect.Type, o *Schema) *Schema {
+	if !s.nulls || t.Kind() != reflect.Pointer {
+		return o
+	}
+	return &Schema{OneOf: []*Schema{o, {Type: "null"}}}
 }
 
 // Named returns the named types used so far.
@@ -36,6 +52,14 @@ func (s *Schemas) Named() map[string]*Schema {
 		}
 	}
 	return out
+}
+
+// Package returns the last element of the import path of the named type name.
+func (s *Schemas) Package(name string) string {
+	if t := s.names[name]; t != nil {
+		return path.Base(t.PkgPath())
+	}
+	return ""
 }
 
 // Object is an object with these fields of an input.
@@ -70,6 +94,10 @@ func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
 func (s *Schemas) fieldValue(f Field, pathTypes []reflect.Type) *Schema {
 	o := *s.describe(f.Type, pathTypes)
 	base := indirectType(f.Type)
+	quoted := f.quoted()
+	if quoted {
+		o = Schema{Type: "string", Pattern: quotedPattern(base)}
+	}
 	for _, r := range f.rules {
 		c, err := compileRule(r, f.Type, s.s.rules)
 		if err != nil {
@@ -78,7 +106,7 @@ func (s *Schemas) fieldValue(f Field, pathTypes []reflect.Type) *Schema {
 		switch r.name {
 		case "min", "max", "len", "gt", "gte", "lt", "lte":
 			switch {
-			case base == durationT:
+			case base == durationT || quoted:
 				o.Description = strings.TrimSpace(o.Description + " Value " + c.message + ".")
 			case sized(base) == "length":
 				schemaLength(&o.MinLength, &o.MaxLength, c)
@@ -131,7 +159,7 @@ func (s *Schemas) fieldValue(f Field, pathTypes []reflect.Type) *Schema {
 		case "json":
 			o.ContentMediaType = "application/json"
 		case "multipleof":
-			if base == durationT {
+			if base == durationT || quoted {
 				o.Description = strings.TrimSpace(o.Description + " Value " + c.message + ".")
 			} else {
 				step := c.number
@@ -193,9 +221,32 @@ func lower[T int | float64](bound **T, limit T) {
 
 var jsonWriters = []reflect.Type{reflect.TypeFor[json.Marshaler](), reflect.TypeFor[json.MarshalerTo]()}
 
+// quoted reports whether JSON holds the number of f as a string, as json:",string" says,
+// so that JavaScript does not round an ID above 2^53.
+func (f Field) quoted() bool {
+	_, options, _ := strings.Cut(f.Tag.Get("json"), ",")
+	if !slices.Contains(strings.Split(options, ","), "string") {
+		return false
+	}
+	t := indirectType(f.ValueType())
+	ptr := reflect.PointerTo(t)
+	return t != durationT && t.Kind() >= reflect.Int && t.Kind() <= reflect.Float64 &&
+		!ptr.Implements(reflect.TypeFor[encoding.TextMarshaler]()) && !slices.ContainsFunc(jsonWriters, ptr.Implements)
+}
+
+func quotedPattern(t reflect.Type) string {
+	switch k := t.Kind(); {
+	case k == reflect.Float32 || k == reflect.Float64:
+		return `^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`
+	case k >= reflect.Uint:
+		return "^[0-9]+$"
+	}
+	return "^-?[0-9]+$"
+}
+
 // Type is the schema of any type.
 func (s *Schemas) Type(t reflect.Type) *Schema {
-	return s.describe(t, nil)
+	return s.orNull(t, s.describe(t, nil))
 }
 
 func cloneBound[T int | float64](bound *T) *T {
@@ -283,9 +334,9 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	case (k == reflect.Slice || k == reflect.Array) && t.Elem().Kind() == reflect.Uint8 && t.Elem().PkgPath() == "":
 		return &Schema{Type: "string", Format: "byte"}
 	case k == reflect.Slice || k == reflect.Array:
-		return &Schema{Type: "array", Items: s.describe(t.Elem(), append(pathTypes, t))}
+		return &Schema{Type: "array", Items: s.orNull(t.Elem(), s.describe(t.Elem(), append(pathTypes, t)))}
 	case k == reflect.Map:
-		return &Schema{Type: "object", AdditionalProperties: s.describe(t.Elem(), append(pathTypes, t))}
+		return &Schema{Type: "object", AdditionalProperties: s.orNull(t.Elem(), s.describe(t.Elem(), append(pathTypes, t)))}
 	case k != reflect.Struct:
 		return &Schema{}
 	case t.Name() == "":
@@ -320,11 +371,14 @@ func (s *Schemas) object(t reflect.Type, pathTypes []reflect.Type) *Schema {
 				name = f.Name
 			}
 			rules := readRules(f.Tag)
-			field := Field{Name: name, Type: f.Type, rules: rules}
+			field := Field{Name: name, Type: f.Type, Tag: f.Tag, rules: rules}
 			o.Properties[name] = s.field(field, pathTypes)
 			opts := strings.Split(options, ",")
-			required[name] = !field.Sometimes() && (slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) ||
-				!slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero"))
+			always := !slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero")
+			if always {
+				o.Properties[name] = s.orNull(f.Type, o.Properties[name])
+			}
+			required[name] = !field.Sometimes() && (slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) || always)
 		}
 	}
 	walk(t)

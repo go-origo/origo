@@ -95,7 +95,7 @@ func main() {
 }
 ```
 
-Point `DATABASE_URL` at your disposable database. Check the target before confirming the migration. The example leaves the environment unset, so the CLI prompts before writing.
+Point `DATABASE_URL` at your disposable database. Check the target before confirming the migration. Without `APP_ENV`, or with `APP_ENV=production`, the CLI prompts before writing.
 
 ```sh
 export DATABASE_URL='postgres://localhost:5432/origo_demo'
@@ -121,7 +121,7 @@ c.Drivers = []db.Driver{sqlite.Driver}
 | URL | Database |
 | --- | --- |
 | `sqlite:///var/lib/app/app.db` | a file at an absolute path; its directory must exist |
-| `sqlite://storage/app.db` | a file relative to the working directory |
+| `sqlite://storage/app.db` | a file relative to the working directory; its directory must exist |
 | `sqlite://:memory:` | a new in-memory database for each pool, lost when the app stops; `deploy:check` warns about it |
 
 Each connection turns on foreign keys, waits up to 5 seconds for a lock (`busy_timeout=5000`), makes `LIKE` match case as PostgreSQL does, and rejects double-quoted string literals, so a misspelled `"column"` fails instead of reading as text. A file database uses WAL, so readers do not block the writer. A new database file is created readable by its owner only (`0600`), and its `-wal` and `-shm` files take the same mode; an existing file keeps its own. The URL may set `busy_timeout`, `journal_mode` (`wal`, `delete`, `truncate`, `persist`) and `synchronous` (`off`, `normal`, `full`, `extra`); any other parameter fails startup, and no error or message quotes the URL. An in-memory database is shared by every connection of its pool, so `MaxConnections` applies to it too, but without WAL a write waits for every open read (see Locks below).
@@ -133,7 +133,7 @@ The builder, models, schema builder, `dbtest.Isolate` and migrations run unchang
 - **Types.** The schema builder writes SQLite types with `CHECK` constraints where SQLite would otherwise accept anything: integers in range, numbers in `Float`, the length of `String`, `0` or `1` for `Boolean`, valid JSON, and lowercase UUID text. A raw `numeric` column rounds to a float: keep exact decimals as text or as an integer of the smallest unit. `ID` is `integer PRIMARY KEY AUTOINCREMENT`. Times are stored as UTC text that sorts in time order (`2006-01-02 15:04:05.999999999-07:00`). Only a timestamp column reads back as `time.Time`: an expression such as `max(at)` or `coalesce(at, ...)` has no declared type and returns the text, which does not scan into a `time.Time`. Select the column itself (`ORDER BY at DESC LIMIT 1`), or scan into a `string` and parse it with that layout.
 - **Ordering and text.** SQLite sorts `NULL` first in ascending order, PostgreSQL last; add an explicit order on a nullable column where it matters. Text compares byte by byte, not by locale.
 - **SQL text.** `ToSQL` returns the PostgreSQL form; `Get` adds `LIMIT -1` before an `OFFSET` without a `LIMIT` and drops locking clauses. Raw SQL passed to `db.Select` or `db.Exec` runs as written, `$n` placeholders included, so write it for SQLite.
-- **Migrations.** Goose uses its `sqlite3` dialect. The migration lock is a lock on `<database>-migrate.lock` next to the file, released by the operating system if the runner dies; for an in-memory database it is a lock of its connection in the app. `migrate:fresh` needs `FreshSchema: "main"` and drops every table and view of the database in one transaction. `schema.Drop` refuses a table that others reference, since SQLite would delete or orphan their rows; the [schema package](schema/schema.go) shows how to rebuild such a table.
+- **Migrations.** Goose uses its `sqlite3` dialect. The migration lock is a lock on `<database>-migrate.lock` next to the file, released by the operating system if the runner dies; for an in-memory database it is a lock of its connection in the app. `migrate:fresh` needs no `FreshSchema` and drops every table and view of the database in one transaction. `schema.Drop` refuses a table that others reference, since SQLite would delete or orphan their rows; the [schema package](schema/schema.go) shows how to rebuild such a table.
 - **Isolated tests.** `dbtest.Isolate` gives each test a new database file in `t.TempDir()` instead of a schema; an in-memory URL already gives each app its own database.
 
 These parts need PostgreSQL and say so on SQLite: `schema.CreateIndexConcurrently` and every call of the [database cache driver](../cache/database/) fail with `db.ErrUnsupported`, and the [PostgreSQL broker](../broker/postgres/) refuses a `sqlite://` URL with `ErrSQLite` (use [broker/redis](../broker/redis/) or the in-process broker). The differential fuzz test of `db.Raw` against PostgreSQL's parser covers PostgreSQL only; a second check in `FuzzRaw` keeps fragments within their bounds for SQLite's lexer.
@@ -232,6 +232,37 @@ for a, err := range model.Query[Account]().WithTrashed().Where(db.NotNull("githu
 ```
 
 Do the same for every encrypted column, and run it again. Remove the old key only when `renewed` is 0: without it, a value that still uses it is lost.
+
+## See the queries
+
+At the debug level, `log/slog` gets a line for each statement: its SQL with placeholders, how long it took (for a query, until its rows closed) and the dialect. A failed statement also has the class of its error, such as `SQLSTATE 23505`. Bound values are never logged, but a literal written into raw SQL is part of the SQL: bind it instead. The level is that of slog's default logger. With `origo/log`, set it in `.env`:
+
+```sh
+LOG_LEVEL=debug
+# level=DEBUG msg=query sql="SELECT * FROM \"posts\" WHERE \"user_id\" = $1" duration_ms=0.4 dialect=postgres
+```
+
+Without it, set the level of the standard logger in `Configure`:
+
+```go
+slog.SetLogLoggerLevel(slog.LevelDebug)
+```
+
+To report only the slow ones in production, set a listener in `Configure`:
+
+```go
+origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.ExecutedQuery) {
+	if q.Duration > 200*time.Millisecond {
+		slog.WarnContext(ctx, "slow query", "connection", q.Connection, "sql", q.SQL, "took", q.Duration, "error", q.ErrorClass)
+	}
+}
+```
+
+It runs after each statement of every connection, including the begin, commit, rollback and savepoints of transactions, and before the call returns, so keep it fast. It gets failed statements too, such as a slow one that the timeout of its command cut off: `ErrorClass` is then the class of the error, and empty for the others.
+
+Do not query the app's database in the listener: log, or hand the data to a goroutine. After a `begin` the transaction already holds a connection. A query of the listener then waits for another one, which can last forever when the pool is full, and on SQLite a write waits for the transaction's lock until the busy timeout and fails.
+
+The statements of `cache/database` and `session/database` are among them, so a test that counts queries sees them too when the cache or the sessions are in the database. Those that `origo/queue` runs for itself, such as polling, reach neither the log nor the listener, nor do the begin, the commit and the version table of `database/migrate`. The statements inside a migration are reported.
 
 ## Keep related writes together
 

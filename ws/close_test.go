@@ -38,7 +38,7 @@ func closeApp(t *testing.T, broker core.Broker, revoked *atomic.Bool, recheck ti
 	if recheck > 0 {
 		ch.recheckEvery = recheck
 	}
-	app := boot.NewWith(core.App{}, map[any]any{channel.CloseConnectionsKey{}: Closer(channel.Key{}, ch, broker)}, events, ch)
+	app := boot.NewWith(core.App{}, map[any]any{channel.CloseConnectionsKey{}: Closer(channel.Key{}, ch, broker)}, events, nil, ch)
 	app.WS("close").Command(func(ctx context.Context, in struct {
 		User string `json:"user"`
 	}) (core.NoOutput, core.NoErrors) {
@@ -191,6 +191,17 @@ func (b *binding) Defer(_ context.Context, fn func(context.Context) error) error
 	return nil
 }
 
+// A connection has a key for its session and one for its user: one check covers both.
+func TestRecheckAllAsksEachConnectionOnce(t *testing.T) {
+	var ws watched
+	w := ws.add([]string{"session:1", "user:7"}, func() {})
+	w.recheck = make(chan struct{}, 2)
+	ws.recheckAll()
+	if n := len(w.recheck); n != 1 {
+		t.Errorf("rechecks = %d, want 1", n)
+	}
+}
+
 func TestCloseConnectionsNeedsAnAppAndWaitsForTheCommit(t *testing.T) {
 	if CloseConnections(t.Context(), "ada") == nil {
 		t.Error("no error outside an app")
@@ -200,7 +211,7 @@ func TestCloseConnectionsNeedsAnAppAndWaitsForTheCommit(t *testing.T) {
 	app := boot.NewWith(core.App{}, map[any]any{channel.CloseConnectionsKey{}: func(_ context.Context, key string) error {
 		closed = append(closed, key)
 		return nil
-	}}, nil)
+	}}, nil, nil)
 	cmd := app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 		if err := CloseConnections(commit.With(ctx, b), "ada", "", "bob"); err != nil {
 			t.Error(err)

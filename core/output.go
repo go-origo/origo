@@ -17,6 +17,7 @@ import (
 type Output struct {
 	Result     reflect.Type // nil without a result
 	NoDuration bool         // true when Result's static type graph cannot contain time.Duration
+	HeaderOnly bool         // HTTP sends Result in a header and no body: the URL of a Redirect
 	Headers    []Field      // Name is the header
 	Statuses   []int
 	status     []int
@@ -125,6 +126,10 @@ func readOutputType(t reflect.Type) *Output {
 	walk(t, nil)
 	if len(untagged) > 0 {
 		fail("%v.%s has no tag, but other fields do: add result:\"*\" if it is the result, or the tag of a channel", t, untagged[0])
+	}
+	if index, ok := redirectIn(t); ok && o.Result == nil {
+		url, _ := redirectT.FieldByName("URL")
+		o.Result, o.index, o.HeaderOnly = url.Type, slices.Concat(index, url.Index), true
 	}
 	if o.err == nil && o.Result != nil {
 		o.NoDuration = !containsDurationOrInterface(o.Result, nil)

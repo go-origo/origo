@@ -130,13 +130,25 @@ func withBroker(b core.Broker) origotest.Option {
 
 const subscribe = `{"topic":"secret.sent"}`
 
-// A password change closes the connections of every session of the user, on every store,
-// so that their subscriptions end too.
+// UpdatePassword and LogoutOtherDevices close the connections of every session of the
+// user, on every store, so that their subscriptions end too.
 func TestUpdatePasswordClosesConnections(t *testing.T) {
-	for name, configure := range map[string]func(*origo.Config, *auth.Config){"target": nil, "database": databaseSessions} {
+	change := func(b *browser) {
+		b.post("PUT /password", users.UpdatePasswordInput{CurrentPassword: password, Password: "battery staple"}).OK()
+	}
+	logoutOthers := func(b *browser) {
+		b.post("POST /logout-others", users.LogoutOthersInput{Password: password}).OK()
+	}
+	for name, tc := range map[string]struct {
+		configure func(*origo.Config, *auth.Config)
+		end       func(*browser)
+	}{
+		"UpdatePassword": {nil, change}, "UpdatePassword database": {databaseSessions, change},
+		"LogoutOtherDevices": {nil, logoutOthers}, "LogoutOtherDevices database": {databaseSessions, logoutOthers},
+	} {
 		t.Run(name, func(t *testing.T) {
-			e := start(t, setup{configure: configure, routes: subscriptions, options: []origotest.Option{withBroker(core.NewMemoryBroker())}})
-			if configure != nil {
+			e := start(t, setup{configure: tc.configure, routes: subscriptions, options: []origotest.Option{withBroker(core.NewMemoryBroker())}})
+			if tc.configure != nil {
 				e.db(sessiondb.CreateTable)
 			}
 			srv := httptest.NewServer(handler(t, e.app))
@@ -149,7 +161,7 @@ func TestUpdatePasswordClosesConnections(t *testing.T) {
 					t.Fatalf("$subscribe = %s", got)
 				}
 			}
-			laptop.post("PUT /password", users.UpdatePasswordInput{CurrentPassword: password, Password: "battery staple"}).OK()
+			tc.end(laptop)
 			mine.expectRevoked(t)
 			theirs.expectRevoked(t)
 			laptop.send("POST /secret").OK()
@@ -182,11 +194,12 @@ func (b *slowBroker) Subscribe(ctx context.Context, topic string, deliver func([
 	return b.MemoryBroker.Subscribe(ctx, topic, deliver)
 }
 
-// An instance that never hears of a password change finds it when it checks its
-// connections: here once its broker is up, and else every minute.
+// An instance that never hears of a password change, or whose Users turn a user away,
+// finds it when it checks its connections: here once its broker is up, and else every
+// minute.
 func TestMissedPasswordChangeClosesTheConnection(t *testing.T) {
-	b := &slowBroker{core.NewMemoryBroker(), make(chan struct{})}
-	e := start(t, setup{options: []origotest.Option{withBroker(b)}, routes: func(a *app.App) {
+	b, store := &slowBroker{core.NewMemoryBroker(), make(chan struct{})}, &suspendingUsers{}
+	e := start(t, setup{configure: func(_ *origo.Config, c *auth.Config) { c.Users = store }, options: []origotest.Option{withBroker(b)}, routes: func(a *app.App) {
 		a.Public().HTTP("POST /raw").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			err := session.SetUser(ctx, "1")
 			return core.NoOutput{}, err
@@ -196,20 +209,26 @@ func TestMissedPasswordChangeClosesTheConnection(t *testing.T) {
 	defer srv.Close()
 	raw := e.browser() // the app's own session.SetUser is not a login that can end
 	raw.send("POST /raw").OK()
-	ana, own := e.browser().login(false), raw.dial(srv)
-	e.d.Reset()
-	conn := ana.dial(srv)
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
-		if strings.Contains(strings.Join(e.d.Stats().Statements, "\n"), `FROM "users"`) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the connection never checked its user")
+	ana, bob, own := e.browser().login(false), e.browser(), raw.dial(srv)
+	bob.post("POST /login", users.LoginInput{Email: "bob@example.com", Password: password}).OK()
+	checked := func(b *browser) wsConn {
+		e.d.Reset()
+		conn := b.dial(srv)
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+			if strings.Contains(strings.Join(e.d.Stats().Statements, "\n"), `FROM "users"`) {
+				return conn
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the connection never checked its user")
+			}
 		}
 	}
+	changed, suspended := checked(ana), checked(bob)
 	e.db(func(ctx context.Context) error { return model.Update(ctx, &e.ana, db.Values{"password": "changed"}) })
+	store.suspended.Store(true)
 	close(b.release)
-	conn.expectRevoked(t)
+	changed.expectRevoked(t)
+	suspended.expectRevoked(t)
 	if got := own.call(t, "me", `{}`); !strings.Contains(got, `"unauthenticated"`) {
 		t.Errorf("me = %s", got)
 	}
