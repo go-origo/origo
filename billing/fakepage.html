@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fake billing</title>
+<style>
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 34rem; margin: 3rem auto; padding: 0 1rem; color-scheme: light dark; }
+form { display: inline; }
+button { font: inherit; padding: .4rem 1rem; margin: 0 .3rem .3rem 0; }
+li { margin-bottom: 1rem; }
+</style>
+</head>
+<body>
+<p><small>The fake provider of origo/billing: nobody pays here.</small></p>
+{{- with .Message}}
+<p>{{.}}</p>
+{{- end}}
+{{- with .Checkout}}
+<h1>Checkout</h1>
+<p>{{if .Subscription}}Subscription to {{.Price}}{{with .TrialDays}}, {{.}} days of trial{{end}}{{else}}{{.Quantity}} &times; {{.Price}}{{end}}</p>
+{{- if .Status}}
+<p>This checkout is {{.Status}}.</p>
+{{- else}}
+<form method="post" action="{{$.Path}}/pay"><button>Pay</button></form>
+<form method="post" action="{{$.Path}}/decline"><button>Decline</button></form>
+{{- end}}
+{{- end}}
+{{- if .Portal}}
+<h1>Subscriptions</h1>
+<ul>
+{{- range $s := .Subscriptions}}
+<li>{{range .Prices}}{{.}} {{end}}&ndash; {{.Status}}{{with .EndsAt}}, ends {{.Format "2006-01-02 15:04"}}{{end}}
+{{- if not .Ended}}<br>
+{{- range $.Actions}}
+<form method="post" action="{{$.Path}}/{{$s.ID}}/{{.}}"><button>{{.}}</button></form>
+{{- end}}
+{{- end}}</li>
+{{- else}}
+<li>None</li>
+{{- end}}
+</ul>
+<h1>Invoices</h1>
+<ul>
+{{- range .Invoices}}
+<li id="{{.ID}}">{{.Number}}: {{.Total}} cents {{.Currency}}, {{if .Paid}}paid{{else}}open{{end}}</li>
+{{- else}}
+<li>None</li>
+{{- end}}
+</ul>
+{{- with .ReturnURL}}
+<p><a href="{{.}}">Back to the app</a></p>
+{{- end}}
+{{- end}}
+</body>
+</html>
