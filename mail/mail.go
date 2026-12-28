@@ -21,9 +21,83 @@
 //
 // An app without origo/queue sends it right after the database transaction, or at once.
 //
-// Built-in drivers are "log" (the default for local development), "smtp"
-// (stdlib net/smtp with mandatory STARTTLS by default or implicit TLS via
-// smtps://), and "failover" (tries named mailers in order).
+// # Views
+//
+// A mailable names a template of Config.Templates and passes it data. The HTML body is
+// that view, and the text body is generated from it:
+//
+//	//go:embed *.html
+//	var Templates embed.FS // package mails, in the directory of order-shipped.html
+//
+//	func (m OrderShipped) Build(context.Context) (mail.Message, error) {
+//		return mail.Message{Subject: "Your order is on its way", View: "order-shipped", Data: m}, nil
+//	}
+//
+//	Configure: func(cfg *origo.Config, _ *origo.Env) {
+//		origo.Section[mail.Config](cfg).Templates = mails.Templates
+//	},
+//
+// The layout and the components are those of Laravel, with their styles inline:
+//
+//	{{template "mail::layout" .}}
+//
+//	{{define "content"}}
+//	<h1>Hello {{.Name}}</h1>
+//	{{template "mail::panel" (render "eta" .)}}
+//	{{template "mail::button" (dict "Label" "Track it" "URL" .TrackingURL)}}
+//	{{end}}
+//
+//	{{define "eta"}}Arriving on {{.Day}}{{end}}
+//
+// The components, each of which takes one value:
+//
+//   - mail::layout has the blocks content, which the view must define, and subcopy,
+//     header, footer, head and lang, which it may.
+//   - mail::button takes Label, URL and, optionally, "Secondary" true and "Align" "center"
+//     or "right". Without a label or a whole http, https or mailto URL the mail fails: pass
+//     a link to an app, such as shopapp://orders/1, as a template.URL of html/template.
+//   - mail::panel sets content apart, mail::table wraps a <table>, and mail::subcopy is
+//     fine print for the block subcopy.
+//   - mail::header shows the image at MAIL_LOGO_URL, or the app's name, APP_NAME.
+//   - mail::footer shows the text it is given. That of the layout is a copyright line, in
+//     English when MAIL_LANG is.
+//
+// The functions, besides those of html/template:
+//
+//   - dict makes one value of names and values.
+//   - render returns the HTML of a {{define}} block of the view.
+//   - isText is true while the view renders for the text body.
+//   - mso writes markup that only Outlook shows, unescaped: pass it literals only.
+//   - buttonURL returns its second value, the URL of a button whose label is the first, or
+//     fails as mail::button does.
+//   - config returns the app's configuration, config.App.Name, config.Mail.LogoURL and
+//     config.Mail.Lang.
+//
+// A view includes another file by its path, as {{template "partials/address" .}}. One that
+// defines blocks of mail::layout is a layout for the rest. Keep partials in a directory: at
+// the top, footer.html would have the name of a block of mail::layout, and a view that
+// includes it fails New and Run. So does a template that does not parse, or that includes
+// a name which no file, block or component has, such as mail::buton. A layout may leave
+// blocks to the views, and needs at least one.
+//
+// The file vendor/mail/button.html replaces the component mail::button. Start from a copy
+// of the original, in the directory views of this module, and keep its {{if isText}}
+// branch, which is the button of the text body. TextView names a .txt template to use as
+// the text body instead.
+//
+// A go:embed pattern such as *.html leaves out directories, so name each one, and the .txt
+// files, once the app has them:
+//
+//	//go:embed *.html *.txt partials vendor/mail
+//	var Templates embed.FS
+//
+// # Drivers
+//
+// Built-in drivers are "log" (the default for local development, which writes the
+// recipients and the subject of each message to the log and, when APP_ENV is local or
+// testing, its text), "smtp" (stdlib
+// net/smtp with mandatory STARTTLS by default or implicit TLS via smtps://), and
+// "failover" (tries named mailers in order).
 //
 // # Providers
 //
@@ -176,15 +250,27 @@ type Config struct {
 	// an app whose processes name different queues: one that queues and its worker
 	// could otherwise choose different ones, and the mail would wait.
 	Queue string
-	// Templates is an optional fs.FS of .html/.gohtml and .txt/.gotxt templates
-	// compiled at startup and rendered with Render.
+	// Templates is an optional fs.FS of .html/.gohtml and .txt/.gotxt templates,
+	// compiled at startup, for Message.View, Message.TextView and Render. A file in
+	// vendor/mail/, such as vendor/mail/button.html, replaces that mail component. An
+	// embed.FS holds only what its go:embed line names, such as
+	// "*.html *.txt partials vendor/mail": *.html alone leaves out the directories.
 	Templates fs.FS
+	// LogoURL is the public address of the image in the header of mail::layout
+	// (MAIL_LOGO_URL): a PNG 64 pixels tall, since Gmail and Outlook show no SVG. Empty
+	// shows the app's name.
+	LogoURL string
+	// Lang is the language of the mails for mail::layout (MAIL_LANG), such as "it" or
+	// "pt-BR". Empty is "en". A view in another one defines the block lang.
+	Lang string
 	// Drivers are additional drivers besides Log, SMTP, and Failover.
 	Drivers []Driver
 	// Transport replaces the default mailer with a custom Transport (such as
 	// mailtest.Fake). Whoever sets it closes it.
 	Transport Transport
-	// Logger is used by the Log driver. Nil uses slog.Default().
+	// Logger is used by the Log driver, which writes the recipients and the subject and,
+	// when APP_ENV is local or testing, the text body at the info level and the HTML body
+	// at the debug level. Nil uses slog.Default().
 	Logger *slog.Logger
 	// Now sets the Date header clock. Nil uses core.Now (the app's clock).
 	Now func() time.Time
@@ -210,6 +296,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
 		c.MaxAttachmentBytes = env.Int64("MAX_ATTACHMENT_BYTES", c.MaxAttachmentBytes)
 		c.Queue = env.String("QUEUE", c.Queue)
+		c.LogoURL = env.String("LOGO_URL", c.LogoURL)
+		c.Lang = env.String("LANG", c.Lang)
 		for _, name := range env.List("MAILERS") {
 			if c.Mailers == nil {
 				c.Mailers = map[string]MailerConfig{}
@@ -247,6 +335,8 @@ type state struct {
 	timeout       time.Duration
 	maxAttach     int64
 	templates     *templateSet
+	logoURL       string
+	lang          string
 	now           func(context.Context) time.Time
 	queue         string
 	queued        bool // the app has a queue channel, set by setup
@@ -386,6 +476,14 @@ func validate(cfg Config) error {
 			errs = append(errs, errors.New("MAIL_ALWAYS_TO: "+err.Error()))
 		}
 	}
+	if cfg.LogoURL != "" {
+		if u, err := url.Parse(cfg.LogoURL); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
+			errs = append(errs, errors.New("MAIL_LOGO_URL must be an http or https URL"))
+		}
+	}
+	if cfg.Lang != "" && !languageTag.MatchString(cfg.Lang) {
+		errs = append(errs, errors.New("MAIL_LANG must be a language tag, such as en or pt-BR"))
+	}
 	def := MailerConfig{Driver: cfg.Driver, URL: cfg.URL, Failover: cfg.Failover, Transport: cfg.Transport}
 	if def.Driver == "" && def.Transport == nil {
 		def.Driver = Log
@@ -463,6 +561,8 @@ func start(cfg Config) (*state, error) {
 		timeout:   timeout,
 		maxAttach: maxAttach,
 		templates: ts,
+		logoURL:   cfg.LogoURL,
+		lang:      cfg.Lang,
 		now:       clockOf(cfg.Now),
 		queue:     cfg.Queue,
 	}
@@ -717,6 +817,9 @@ func (st *state) build(ctx context.Context, p Pending, m Mailable) (mailerEntry,
 		return mailerEntry{}, Message{}, err
 	}
 	msg = msg.clone()
+	if err := st.renderBodies(ctx, &msg); err != nil {
+		return mailerEntry{}, Message{}, err
+	}
 	msg.To = append(msg.To, p.to...)
 	msg.Cc = append(msg.Cc, p.cc...)
 	msg.Bcc = append(msg.Bcc, p.bcc...)

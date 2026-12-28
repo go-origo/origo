@@ -84,14 +84,25 @@ type Message struct {
 	// is a new UUIDv7 for each Send or Queue, which a queued message keeps when it is
 	// tried again. Set it to make a retry of your own safe: at most 256 visible ASCII
 	// characters, without <, > and @.
-	ID          string            `json:"id,omitzero"`
-	From        Address           `json:"from"`
-	To          []Address         `json:"to,omitzero"`
-	Cc          []Address         `json:"cc,omitzero"`
-	Bcc         []Address         `json:"bcc,omitzero"`
-	ReplyTo     []Address         `json:"reply_to,omitzero"`
-	Subject     string            `json:"subject,omitzero"`
-	Text        string            `json:"text,omitzero"`
+	ID      string    `json:"id,omitzero"`
+	From    Address   `json:"from"`
+	To      []Address `json:"to,omitzero"`
+	Cc      []Address `json:"cc,omitzero"`
+	Bcc     []Address `json:"bcc,omitzero"`
+	ReplyTo []Address `json:"reply_to,omitzero"`
+	Subject string    `json:"subject,omitzero"`
+	// View is the HTML body as a template of Config.Templates: its path without the
+	// extension, such as "order-shipped" for order-shipped.html. The text body is
+	// generated from the same view, unless TextView or Text sets another. Sending and
+	// queuing replace View, Data and TextView with the bodies they render.
+	View string `json:"-"`
+	// Data is what View and TextView display.
+	Data any `json:"-"`
+	// TextView is the text body as a .txt template of Config.Templates.
+	TextView string `json:"-"`
+	// Text is the text body, instead of one from TextView or generated from the HTML.
+	Text string `json:"text,omitzero"`
+	// HTML is an HTML body for a message without a View.
 	HTML        string            `json:"html,omitzero"`
 	Headers     map[string]string `json:"headers,omitzero"`
 	Attachments []Attachment      `json:"attachments,omitzero"`
@@ -244,7 +255,7 @@ func validateMessage(msg Message, maxAttachmentBytes int64) error {
 		return fail(ErrInvalidMessage, "", "validate", "Subject contains control characters", nil)
 	}
 	if msg.Text == "" && msg.HTML == "" {
-		return fail(ErrInvalidMessage, "", "validate", "message must have a Text or HTML body", nil)
+		return fail(ErrInvalidMessage, "", "validate", "message must have a View, Text or HTML body", nil)
 	}
 	for k, v := range msg.Headers {
 		if !validHeaderName(k) {
