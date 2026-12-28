@@ -520,6 +520,29 @@ func TestAddEnv(t *testing.T) {
 	})
 }
 
+func TestAddDocker(t *testing.T) {
+	dir, m := newApp(t, "cli", "sqlite")
+	writeTestFile(t, dir, "Dockerfile", "FROM scratch\n")
+	add(t, m, "docker")
+	if got := readFile(t, dir, "Dockerfile"); got != "FROM scratch\n" {
+		t.Errorf("the Dockerfile was overwritten:\n%s", got)
+	}
+	if got := readFile(t, dir, ".dockerignore"); got != ".env*\n.git\nstorage\ndemo.db*\n" {
+		t.Errorf(".dockerignore:\n%s", got)
+	}
+	nothing(t, m, "docker")
+
+	// Without HTTP there is no port.
+	dir, m = newApp(t, "cli")
+	p := add(t, m, "docker")
+	if got := readFile(t, dir, "Dockerfile"); strings.Contains(got, "PORT") || strings.Contains(got, "EXPOSE") || !strings.Contains(got, "\nENV APP_ENV=production\nENTRYPOINT [\"/app\"]\n") {
+		t.Errorf("Dockerfile:\n%s", got)
+	}
+	if strings.Contains(p.Next, "8080") || strings.Contains(p.Next, "Health") {
+		t.Errorf("Next: %s", p.Next)
+	}
+}
+
 func TestAddAuth(t *testing.T) {
 	t.Run("users of its own", func(t *testing.T) {
 		dir, m := newApp(t, "http", "cli")
@@ -664,7 +687,9 @@ import (
 func TestOptions(t *testing.T) {
 	opts := bootstrap.Options()
 	opts.Env = origo.NewEnv(map[string]string{%s})
-	origotest.New(t, opts).CLI("hello", "--name", "Ada").OK().JSON("message", "Hello, Ada!")
+	c := origotest.New(t, opts)
+	c.CLI("hello", "--name", "Ada").OK().JSON("message", "Hello, Ada!")
+	c.HTTP("GET /up").OK()
 }
 `
 

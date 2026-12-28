@@ -24,7 +24,7 @@ const Version = "0.1.0"
 func Origo() origo.Config {
 	return origo.Config{
 		App:  origo.AppConfig{Name: "demo", Version: Version},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
+		HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
 		CLI:  &cli.Config{},
 		WS:   &ws.Config{},
 	}
