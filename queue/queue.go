@@ -57,7 +57,8 @@
 // side effects leaves the job to be run again, and so does a batch job that could not be
 // counted as given up, after a few seconds. A failed job is retried with a growing
 // delay until it used up its Attempts. An error of category invalid is final, since
-// the same input fails again, as is one from Discard; Snooze runs the job later without
+// the same input fails again, as is one from Discard or with a method Permanent() bool
+// that returns true, such as that of origo/mail for a refused recipient; Snooze runs the job later without
 // using up an attempt, and so does an error of category limited with a Retry-After
 // header, such as the one of cache.Throttle. OnFailure runs when a job is given up. The
 // queue:failed and queue:retry commands of Console list and rerun what is left. The error
@@ -70,6 +71,13 @@
 // as a job queued in the transaction that dispatches the event. Chain runs jobs one after
 // another, and Batch runs them together and then others. A job of a batch that
 // queue:clear, queue:forget or queue:flush deletes counts as given up.
+//
+// # Jobs of other modules
+//
+// A module such as origo/mail binds a job of its own, "mail.deliver" for mail.Queue, when
+// the app has this channel. It waits in DefaultQueue, in the queue that the module's
+// configuration names, or, when Config.Queues has no DefaultQueue, in the first of its
+// queues by name.
 //
 // Tests record the dispatched jobs, without a database, with queuetest.Isolate.
 package queue

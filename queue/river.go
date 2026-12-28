@@ -374,6 +374,9 @@ func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (
 	if discard, ok := errors.AsType[*river.JobCancelError](err); ok {
 		return Failed, 0, cmp.Or(errors.Unwrap(discard), err)
 	}
+	if permanent(err) {
+		return Failed, 0, err
+	}
 	if pub != nil {
 		if pub.Base() == core.CategoryInvalid {
 			return Failed, 0, err
@@ -383,6 +386,22 @@ func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (
 		}
 	}
 	return Retrying, 0, err
+}
+
+// permanent reports whether err, or the first error it wraps that can tell, has a
+// Permanent method that returns true. Joined errors must all be permanent, since a retry
+// may fix the others.
+func permanent(err error) bool {
+	switch err := err.(type) {
+	case interface{ Permanent() bool }:
+		return err.Permanent()
+	case interface{ Unwrap() error }:
+		return permanent(err.Unwrap())
+	case interface{ Unwrap() []error }:
+		errs := err.Unwrap()
+		return len(errs) > 0 && !slices.ContainsFunc(errs, func(err error) bool { return !permanent(err) })
+	}
+	return false
 }
 
 // retryAfter returns the Retry-After header of a failure, which is in seconds.
