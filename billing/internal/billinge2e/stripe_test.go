@@ -160,6 +160,24 @@ func TestStripeWrongKeyKeepsTheSubscriptions(t *testing.T) {
 	c.HTTP("GET /reports", as(ana)).OK()
 }
 
+// The way out in the documentation of the driver for a customer created with the wrong key.
+func TestStripeCustomerOfTheWrongKey(t *testing.T) {
+	c, _, _ := startStripe(t)
+	c.HTTP("POST /subscribe", as(ana)).OK()
+	c.HTTP("POST /subscribe", as(bob)).OK()
+	exec := func(query string) {
+		t.Helper()
+		c.run(func(ctx context.Context) error { _, err := db.Exec(ctx, query); return err })
+	}
+	exec("UPDATE billing_customers SET provider_id = 'cus_other', created_at = '2026-12-01 09:00:01+00:00' WHERE customer_id = '2'")
+	c.HTTP("POST /subscribe", as(bob)).Status(500)
+	exec("DELETE FROM billing_customers WHERE provider = 'stripe' AND created_at BETWEEN '2026-12-01 09:00+00' AND '2026-12-01 11:30+00'")
+	if n := c.count("billing_customers"); n != 1 {
+		t.Errorf("%d customers are left, want that of ana", n)
+	}
+	c.HTTP("POST /subscribe", as(bob)).OK()
+}
+
 func TestStripeDeletedCustomer(t *testing.T) {
 	c, api, _ := startStripe(t)
 	var out billinge2e.SubscribeOutput

@@ -766,6 +766,10 @@ func TestStripeMockTakesEveryCall(t *testing.T) {
 	if err != nil || len(subs) == 0 || subs[0].ID == "" || len(subs[0].Prices) == 0 || subs[0].CreatedAt.Unix() == 0 {
 		t.Fatalf("Subscriptions = %+v, %v", subs, err)
 	}
+	refused := errors.New("the customer is unknown")
+	if err := p.gone(t.Context(), "cus_1", refused); !errors.Is(err, refused) {
+		t.Errorf("gone = %v for a customer who was not deleted", err)
+	}
 	canceled := subscription{CancelAtPeriodEnd: true}
 	portal := subscription{CancelAt: new(int64(1))}
 	for name, err := range map[string]error{

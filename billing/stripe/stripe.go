@@ -51,8 +51,9 @@
 // The customers are apart too, and the app stores their IDs: use a database for each mode. With a
 // key of another mode or account, every call for a customer in billing_customers fails. The app
 // keeps the subscriptions it has, and answers 500 to the webhooks about them, which Stripe sends
-// again for up to three days in live mode. If the key is the mistake, set the right one and
-// delete nothing.
+// again for up to three days in live mode. If the key is the mistake, set the right one and keep
+// the rows. Only the customers created with the wrong key stay unknown, and their checkouts fail:
+// delete the rows of the time when it was set.
 //
 // A customer deleted in the Dashboard has no subscriptions any more, and the checkouts and the
 // portal fail. For such a customer, or if the new mode or account is the right one, delete the
@@ -61,6 +62,9 @@
 //
 //	DELETE FROM billing_customers WHERE provider = 'stripe'                       -- a new mode or account
 //	DELETE FROM billing_customers WHERE provider = 'stripe' AND customer_id = '7' -- one deleted customer
+//
+//	-- created with the wrong key, the times in UTC
+//	DELETE FROM billing_customers WHERE provider = 'stripe' AND created_at BETWEEN '2026-12-28 09:00+00' AND '2026-12-28 11:30+00'
 //
 // # Tax
 //
