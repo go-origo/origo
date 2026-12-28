@@ -111,6 +111,7 @@ type Server struct {
 	paramMountOverlap [7]bool
 	mountExact        map[string]bool
 	mountSubtrees     []string
+	moduleMux         *http.ServeMux // the mounts of modules, or nil without one
 	handler           http.Handler
 	appContext        func(context.Context) context.Context // adds the app, for core.AppValue
 	spec              []byte

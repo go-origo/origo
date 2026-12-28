@@ -46,13 +46,13 @@ func stripRegisteredAt(s string) string {
 }
 
 // handle registers a route. net/http panics on conflicting patterns: report them instead.
-func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
+func handle(mux *http.ServeMux, at, pattern string, h http.Handler) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%s: %s: %s", at, pattern, stripRegisteredAt(fmt.Sprint(r)))
 		}
 	}()
-	s.mux.Handle(pattern, h)
+	mux.Handle(pattern, h)
 	return nil
 }
 
@@ -76,6 +76,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	s.paramMountOverlap = [7]bool{}
 	s.mountExact = nil
 	s.mountSubtrees = nil
+	s.moduleMux = nil
 	s.paths = map[string]string{}
 	s.mounts = nil
 	s.openAPIRoute = ""
@@ -180,13 +181,17 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if err := s.attachDocs(); err != nil {
 		return err
 	}
+	observed := b.Observed(channel.Key{})
 	var h http.Handler = http.HandlerFunc(s.route)
+	if observed && len(s.cfg.Middleware) > 0 {
+		h = s.renameRequest(h)
+	}
 	for _, mw := range slices.Backward(s.cfg.Middleware) { // [0] ends up outermost
 		if mw != nil {
 			h = mw(h)
 		}
 	}
-	if len(s.cfg.Middleware) > 0 {
+	if len(s.cfg.Middleware) > 0 && !observed {
 		h = s.inApp(h)
 	}
 	if s.cfg.CrossOrigin != nil {
@@ -195,6 +200,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if !s.cfg.DisableCORS {
 		cors.next = h
 		h = cors
+	}
+	if observed {
+		h = s.inApp(s.observe(h))
 	}
 	if s.cfg.Health != "" {
 		h = health(s.cfg.Health, h)
@@ -343,9 +351,13 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	mux := s.mux
+	if s.moduleMux != nil && s.takenByModule(r) {
+		mux = s.moduleMux
+	}
 	pw := getProbeWriter(w)
 	defer putProbeWriter(pw)
-	s.mux.ServeHTTP(pw, r)
+	mux.ServeHTTP(pw, r)
 	if !pw.handled {
 		writeUnrouted(w, r, pw)
 	}

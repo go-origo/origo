@@ -35,7 +35,7 @@
 - Struct tags define input validation, OpenAPI schemas and MCP tool arguments.
 - Typed errors map to HTTP and gRPC status codes and CLI exit codes.
 - Commands share middleware and can stream results as they arrive.
-- Optional modules add authentication, sessions, caching and background jobs.
+- Optional modules add authentication, sessions, caching, background jobs and OpenTelemetry tracing.
 - [Database models](database/README.md) support PostgreSQL and SQLite.
 - [The Origo CLI](https://go-origo.github.io/website/docs/how-to/origo-command) generates commands, checks your code and lists routes.
 

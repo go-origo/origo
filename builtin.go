@@ -22,7 +22,7 @@ import (
 
 // builtins are the commands every app answers before its own, even without a CLI
 // channel. A CLI command whose first word is one of them fails New and Run.
-var builtins = []string{"about", "command:call", "deploy:check", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
+var builtins = []string{"about", "command:call", "deploy:check", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:clear-cache", "schedule:list", "schedule:run"}
 
 // Builtin answers the inspection commands every app has, for a main that calls New
 // instead of Run:
@@ -45,6 +45,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 //	openapi:dump  [-o file]
 //	proto:dump    [-o dir] [--force]
 //	schedule:list [--json]
+//	schedule:clear-cache [job]
 //	schedule:run  <job>
 //
 // Inspecting runs project code: like New it reads the environment, runs Configure,
@@ -64,7 +65,8 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // deploy:check stops after Configure too, and reports what the configuration
 // lacks for production, never quoting a value: errors for what env:check finds,
 // and warnings (which fail it only with --strict) for an APP_ENV other than
-// production, no APP_VERSION, variables read from .env, CLI_YES, HTTP on loopback only,
+// production, no APP_VERSION, no APP_URL, an APP_URL or APP_FRONTEND_URL that is
+// localhost or not https, variables read from .env, CLI_YES, HTTP on loopback only,
 // no health route, the docs UI, no CrossOrigin protection, disabled timeouts, MCP and WebSocket
 // that accept only loopback hosts, MCP without RequireInitialize, and each
 // module's Deploy messages.
@@ -75,9 +77,13 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // --force.
 //
 // schedule:list shows the cron jobs with their next run; an @every job has none
-// until the scheduler starts. schedule:run runs one job now, through the cron
-// channel as the scheduler would, with the modules started: it is the only
-// built-in that runs the app's own code, and it exits with the job's status.
+// until the scheduler starts. It marks a job [locked] while its
+// cron.WithoutOverlapping lock is held, and warns when cron.OnOneRunner or
+// cron.WithoutOverlapping lock on the memory cache. schedule:clear-cache releases the
+// WithoutOverlapping lock of one job, or of all of them, for a run that hangs: run it only
+// then, as it also releases the locks of jobs that still run. schedule:run runs one job now,
+// through the cron channel as the scheduler would, with the modules started: it is
+// the only built-in that runs the app's own code, and it exits with the job's status.
 //
 // env:check stops earlier, after Configure: it starts no module, so it reports every
 // missing or invalid variable the configuration reads (with its source but never its
@@ -106,13 +112,18 @@ func Builtin[S any, P interface {
 	case "proto:dump":
 		err = protoDump[S, P](o, args[1:], stdout)
 	case "schedule:list":
-		err = scheduleList[S, P](o, args[1:], stdout)
+		err = scheduleList[S, P](o, args[1:], stdout, stderr)
+	case "schedule:clear-cache":
+		err = scheduleClearCache[S, P](o, args[1:], stdout)
 	case "schedule:run":
 		err = scheduleRun[S, P](o, args[1:], stdout)
 	case "about":
 		err = about(args[1:], stdout, func() (m *manifest.Manifest, mods []moduleAbout, err error) {
 			err = withAppCloser[S, P](o, func(_ *S, _ *core.Built, got *manifest.Manifest, c *closer) error {
-				m, mods = got, c.modules
+				m = got
+				for _, describe := range c.modules {
+					mods = append(mods, describe())
+				}
 				return nil
 			})
 			return m, mods, err
@@ -198,6 +209,7 @@ func withAppCloser[S any, P interface {
 	return f(a, built, manifest.Build(manifest.Source{
 		App:     manifest.App{Name: c.app.Name, Version: c.app.Version},
 		Modules: modules,
+		Mounts:  c.mounts,
 		Built:   built,
 	}), c)
 }

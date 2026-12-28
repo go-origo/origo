@@ -283,6 +283,15 @@ func TestBuildHooksMustPassBeforeAttach(t *testing.T) {
 	}
 }
 
+func TestBuildHookErrorNamesTheJob(t *testing.T) {
+	app := New(App{}, &testChannel{name: "queue"})
+	app.Queue("mail.deliver").Command(emptyCommand)
+	app.OnBuild(func(*Info) error { return errors.New("refused") })
+	if err := app.Build(); err == nil || !strings.Contains(err.Error(), `job "mail.deliver": refused`) {
+		t.Fatalf("Build = %v", err)
+	}
+}
+
 func TestHTTPViewsAndPrefixes(t *testing.T) {
 	type input struct {
 		ID int `json:"id" http:"path=key"`
