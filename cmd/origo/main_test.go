@@ -48,6 +48,10 @@ func fakeApp(args []string) {
 			}
 		}
 	case "deploy:check":
+		if slices.Contains(args, "ready.env") {
+			fmt.Println(`{"ok": true, "env": "production", "findings": [{"code": "deploy-uses", "severity": "info", "message": "mail: postmark"}]}`)
+			os.Exit(0)
+		}
 		if slices.Contains(args, "--env-file") {
 			fmt.Println(`{"ok": true, "env": "production", "findings": [{"code": "deploy-docs", "severity": "warning", "message": "the docs UI is enabled"}]}`)
 			os.Exit(0)

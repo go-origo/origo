@@ -144,6 +144,26 @@ func TestEnvMethods(t *testing.T) {
 	}
 }
 
+func TestEnvGlobal(t *testing.T) {
+	e := NewEnv(map[string]string{"AWS_REGION": "eu-west-1", "EMPTY": "", "APP_AWS_REGION": "no"})
+	view := e.WithPrefix("APP_").WithPrefix("DRIVE_")
+	if v, ok := view.Global("AWS_REGION"); !ok || v != "eu-west-1" {
+		t.Errorf("Global(AWS_REGION) = (%q, %v)", v, ok)
+	}
+	if v, ok := view.Global("EMPTY"); !ok || v != "" {
+		t.Errorf("Global(EMPTY) = (%q, %v)", v, ok)
+	}
+	if v, ok := view.Global("MISSING"); ok || v != "" {
+		t.Errorf("Global(MISSING) = (%q, %v)", v, ok)
+	}
+	if v, ok := (*Env)(nil).Global("AWS_REGION"); ok || v != "" {
+		t.Errorf("nil Global = (%q, %v)", v, ok)
+	}
+	if !e.seen.has("AWS_REGION") || e.seen.has("APP_DRIVE_AWS_REGION") {
+		t.Error("Global did not record the plain name")
+	}
+}
+
 func TestEnvExportDoesNotOverwriteProcessEnv(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("ORIGO_EXPORT_NEW=fromdot\nORIGO_EXPORT_KEEP=fromdot\n"), 0o600); err != nil {
