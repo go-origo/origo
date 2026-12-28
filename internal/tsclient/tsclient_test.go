@@ -67,7 +67,7 @@ func TestGolden(t *testing.T) {
 			if !bytes.Equal(got, want) {
 				t.Errorf("%s is out of date: run go test ./internal/tsclient -run TestGolden -update and read the diff\n%s", path, got)
 			}
-			for _, left := range []string{"/hidden", "/raw", "sid", "debug"} {
+			for _, left := range []string{"/hidden", "/leave", "/raw", "sid", "debug"} {
 				if strings.Contains(string(got), left) {
 					t.Errorf("the client holds %q", left)
 				}

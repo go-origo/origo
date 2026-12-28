@@ -6,7 +6,8 @@
 // todos.Service.Create, where the package is the last element of its import path.
 // Doc.OperationID replaces the function's name; a function
 // literal needs one, and as it has no package its call is client.<operationId>.
-// Raw handlers and commands with web.Undocumented are left out.
+// Raw handlers and commands with web.Undocumented are left out, and so are those that
+// return a core.Redirect: a page links to them, since fetch would follow to the other site.
 package tsclient
 
 import (
@@ -116,7 +117,7 @@ func (g *generator) operations() ([]*operation, error) {
 	groups := map[string]string{}
 	for _, c := range g.m.Commands {
 		b, ok := c.Bindings["http"]
-		if !ok || c.Raw || c.Undocumented {
+		if !ok || c.Raw || c.Undocumented || redirects(c) {
 			continue
 		}
 		place := c.At + " (" + b.String() + ")"
@@ -161,6 +162,12 @@ func (g *generator) operations() ([]*operation, error) {
 		return slices.Compare([]string{a.group, a.name}, []string{b.group, b.name})
 	})
 	return ops, nil
+}
+
+// redirects reports whether every answer of c sends the browser elsewhere.
+func redirects(c *manifest.Command) bool {
+	return c.Output != nil && len(c.Output.Statuses) > 0 &&
+		!slices.ContainsFunc(c.Output.Statuses, func(status int) bool { return status < 300 || status > 399 })
 }
 
 // used returns the sorted names of the $defs the operations reach, so the client

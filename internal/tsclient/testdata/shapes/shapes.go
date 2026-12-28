@@ -160,6 +160,11 @@ type Internal struct {
 	Debug string `json:"debug"`
 }
 
+// Leave sends the browser to another site.
+func Leave(context.Context, core.NoInput) (core.Redirect, core.NoErrors) {
+	return core.Redirect{URL: "https://example.com"}, nil
+}
+
 // Hidden is left out of the client, with its type.
 func Hidden(context.Context, core.NoInput) (Internal, core.NoErrors) {
 	return Internal{}, nil
@@ -175,6 +180,7 @@ func Routes(a *core.App) {
 	a.HTTP("GET /changes").Command(Changes)
 	a.HTTP("POST /watch").Stream(Watch)
 	a.HTTP("GET /hidden", web.Undocumented()).Command(Hidden)
+	a.HTTP("GET /leave").Command(Leave)
 	a.HTTP("GET /raw").Handler(http.NotFoundHandler())
 	a.HTTP("GET /health").Doc(core.Doc{OperationID: "health-check"}).
 		Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "ok", nil })

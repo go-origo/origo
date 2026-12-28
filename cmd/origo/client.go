@@ -32,9 +32,10 @@ functions with the same name.
 
 A call returns { ok: true, data } or { ok: false, error } and never throws: a
 request without an answer has the code "network". A stream command gives an
-async iterator of such results. Raw handlers and commands with web.Undocumented
-are left out. An object inside an input requires each of its fields, also those
-the API would accept without: give a field omitzero to make it optional.
+async iterator of such results. Raw handlers, commands with web.Undocumented and
+those that return a core.Redirect, which a page links to, are left out. An object
+inside an input requires each of its fields, also those the API would accept
+without: give a field omitzero to make it optional.
 
 The client sends cookies, for sessions. When the frontend has another origin
 than the API, the API must allow that origin and credentials with CORS.
