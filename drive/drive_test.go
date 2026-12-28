@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,86 @@ func TestModuleInspectionAndStop(t *testing.T) {
 	}
 	if !store.closed {
 		t.Fatal("store not closed")
+	}
+}
+
+func TestDriverHooks(t *testing.T) {
+	var opened []map[string]string
+	hooks := drive.Driver{
+		Name: "hooks",
+		Vars: []string{"HOOKS_KEY", "HOOKS_EMPTY", "HOOKS_UNSET"},
+		OpenVars: func(_ string, vars map[string]string) (drive.Store, error) {
+			opened = append(opened, vars)
+			return drive.NewMemoryStore(), nil
+		},
+		Validate: func(url string) error {
+			if url != "good" {
+				return errors.New("use good")
+			}
+			return nil
+		},
+		Deploy: func(string) []string { return []string{"clear text"} },
+	}
+	options := func(vars map[string]string, d drive.Driver) origo.Options[core.App] {
+		return origo.Options[core.App]{Env: origo.NewEnv(vars), EnvPrefix: "APP_", Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[drive.Config](cfg).Drivers = []drive.Driver{d}
+		}}
+	}
+	vars := map[string]string{
+		"APP_DRIVE_DRIVER": "hooks", "APP_DRIVE_URL": "good",
+		"APP_DRIVE_DISKS": "exports", "APP_DRIVE_EXPORTS_DRIVER": "hooks", "APP_DRIVE_EXPORTS_URL": "good",
+		"HOOKS_KEY": "secret-value", "HOOKS_EMPTY": "",
+	}
+	app, err := origo.New(options(vars, hooks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"HOOKS_KEY": "secret-value"}
+	if len(opened) != 2 || !maps.Equal(opened[0], want) || !maps.Equal(opened[1], want) {
+		t.Errorf("OpenVars got %v", opened)
+	}
+
+	builtin := func(command string) string {
+		var out, errOut bytes.Buffer
+		origo.Builtin(options(vars, hooks), []string{command}, &out, &errOut)
+		return out.String() + errOut.String()
+	}
+	check, deploy := builtin("env:check"), builtin("deploy:check")
+	for _, name := range hooks.Vars {
+		if !strings.Contains(check, name) {
+			t.Errorf("env:check does not list %s:\n%s", name, check)
+		}
+	}
+	for _, label := range []string{"DRIVE_DRIVER: clear text", "DRIVE_EXPORTS_DRIVER: clear text"} {
+		if !strings.Contains(deploy, label) {
+			t.Errorf("deploy:check does not show %q:\n%s", label, deploy)
+		}
+	}
+	if strings.Contains(check+deploy, "secret-value") {
+		t.Error("an inspection command shows a variable")
+	}
+	if len(opened) != 2 {
+		t.Error("an inspection command opened the driver")
+	}
+
+	lax := hooks
+	lax.Validate = nil
+	for name, tc := range map[string]struct {
+		driver    drive.Driver
+		url, want string
+	}{
+		"bad URL":                {hooks, "bad", "default disk: use good"},
+		"empty URL":              {hooks, "", `driver "hooks" requires a URL: use good`},
+		"empty without Validate": {lax, "", `driver "hooks" requires a URL`},
+		"nothing to open":        {drive.Driver{Name: "hooks"}, "good", "nil Open"},
+	} {
+		_, err := origo.New(options(map[string]string{"APP_DRIVE_DRIVER": "hooks", "APP_DRIVE_URL": tc.url}, tc.driver))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: New = %v, want %q", name, err, tc.want)
+		}
 	}
 }
 
