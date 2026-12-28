@@ -37,7 +37,7 @@
 // every token, whatever its scopes, even one with none: WithAuth and ext:"auth" only ask for a
 // user. So name a scope on whatever a limited token must not reach, above all on what changes
 // the user's email, password or other ways into the account. A branch does it for many
-// commands, which then take only sessions and tokens with that scope or with "*":
+// commands, which then refuse a token with neither that scope nor "*":
 //
 //	account := a.RequireScopes("account").Branch()
 //	account.HTTP("PUT /email").Command(accounts.ChangeEmail)
