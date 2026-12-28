@@ -106,6 +106,7 @@ type fieldSource struct {
 	shown, want     string
 	setText         textSetter
 	setSingle       singleSetter
+	quoted          bool
 }
 
 var (
@@ -146,7 +147,7 @@ func (s *shared) compileInput(t reflect.Type, own bool) (*inputPlan, error) {
 			errs = append(errs, fmt.Errorf("%v.%s: a middleware or resolver header, cookie or flag cannot also have json", t, f.Name))
 		}
 		setText, setSingle := compileTextSetters(f.Type, nil)
-		sources = append(sources, fieldSource{field: f, want: "must be " + describe(f.Type), setText: setText, setSingle: setSingle})
+		sources = append(sources, fieldSource{field: f, want: "must be " + describe(f.Type), setText: setText, setSingle: setSingle, quoted: f.quoted()})
 		v, err := s.compileFieldValidation(t, *f, nested)
 		errs = append(errs, err)
 		validation = append(validation, v)
@@ -271,7 +272,7 @@ func hasSpecialJSONOption(opts string) bool {
 	}
 	for opt := range strings.SplitSeq(opts, ",") {
 		switch opt {
-		case "nocase", "case:ignore", "inline", "embed", "unknown":
+		case "nocase", "case:ignore", "inline", "embed", "unknown", "string":
 			return true
 		}
 	}
