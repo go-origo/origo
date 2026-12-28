@@ -37,7 +37,8 @@ type Store interface {
 	// does, when another worker has reserved the job since.
 	Renew(ctx context.Context, job Reserved, lease time.Duration) (held bool, err error)
 	// Settle ends the attempt of job and stores end.Next, in one step. When another
-	// worker has the job it changes nothing and reports false.
+	// worker has the job it changes nothing and reports false, as when it is called again:
+	// the worker does so after an error, since the store may have done it.
 	Settle(ctx context.Context, job Reserved, end End) (held bool, err error)
 
 	// Sizes counts the jobs of every queue that ever had one or was worked. A job whose

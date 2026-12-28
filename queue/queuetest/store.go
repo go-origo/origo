@@ -35,6 +35,7 @@ func Run(t *testing.T, open func(t *testing.T) queue.Store) {
 		{"OneWinner", oneWinner},
 		{"Lease", leases},
 		{"Snooze", snoozes},
+		{"SettleTwice", settleTwice},
 		{"Next", next},
 		{"Unique", unique},
 		{"UniqueUntil", uniqueUntil},
@@ -270,6 +271,23 @@ func snoozes(s store) {
 	if j := s.one(); j.Attempt != 3 || string(j.Payload) != "job" {
 		s.t.Errorf("after two retries %+v", j)
 	}
+}
+
+// settleTwice is a worker that did not get the answer to its first call.
+func settleTwice(s store) {
+	for _, o := range []queue.Outcome{queue.Succeeded, queue.Snoozed, queue.Retrying, queue.Failed} {
+		s.push(record(string(o)))
+		job, end := s.one(), queue.End{Outcome: o, Error: "broken"}
+		if o == queue.Succeeded {
+			end.Next = []queue.Record{record("next", func(r *queue.Record) { r.Queue = "b" })}
+		} else {
+			end.At = time.Now().Add(long)
+		}
+		s.settle(job, end, true)
+		s.settle(job, end, false)
+	}
+	s.size(queue.Size{Queue: "a", Delayed: 2, Failed: 1})
+	s.size(queue.Size{Queue: "b", Waiting: 1})
 }
 
 func next(s store) {

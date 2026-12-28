@@ -67,6 +67,8 @@
 //   - a worker holds a job for a minute at a time and renews that while it runs, so the
 //     jobs of one that died run again within about a minute, not after an hour as with
 //     River. That uses up an attempt;
+//   - a worker that can't reach the server when a job ends tries for 30 seconds. After that
+//     the job counts as one whose worker died, although it ran;
 //   - a job that no command is bound to goes back for 10 seconds, for the worker of a newer
 //     release, without using up an attempt;
 //   - Migrate is not needed.

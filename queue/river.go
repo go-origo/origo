@@ -404,6 +404,13 @@ func (j *job) failed(ctx context.Context, data []byte, at Attempt, cause error) 
 
 // attempt runs a command once through its queue view. wait is that of a snooze.
 func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (o Outcome, wait time.Duration, cause error) {
+	defer func() {
+		// Core lets http.ErrAbortHandler through, and the methods of an error can panic.
+		if p := recover(); p != nil {
+			o, wait, cause = Retrying, 0, fmt.Errorf("panic: %v\n%s", p, debug.Stack())
+		}
+		cause = readable(cause)
+	}()
 	read, checkEmpty := core.JSONRequest(channel.Key{}, data, j.fields)
 	var raw error
 	_, err := j.cmd.Run(channel.Key{}, context.WithValue(ctx, attemptKey{}, at), "queue", channel.Request{
@@ -431,6 +438,20 @@ func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (
 		}
 	}
 	return Retrying, 0, err
+}
+
+// readable returns err, or an error in its place when its Error method panics, as that of
+// a nil pointer returned as an error does.
+func readable(err error) (out error) {
+	defer func() {
+		if p := recover(); p != nil {
+			out = fmt.Errorf("an error of type %T, whose Error method panics: %v", err, p)
+		}
+	}()
+	if err != nil {
+		_ = err.Error()
+	}
+	return err
 }
 
 // retryAfter returns the Retry-After header of a failure, which is in seconds.

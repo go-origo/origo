@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -25,6 +27,9 @@ const (
 	heartbeat = 15 * time.Second
 	// unknownWait is how long a job this app does not bind is left to workers that do.
 	unknownWait = 10 * time.Second
+	// settleTimeout is how long a worker tries to store how a job ended, and then has for
+	// what follows. The lease lasts longer: at least 45 seconds after the last heartbeat.
+	settleTimeout = 30 * time.Second
 )
 
 // leased is the engine of a Store: it keeps the jobs, and the workers here run them.
@@ -160,7 +165,13 @@ func (e *leased) serve(ctx, jobs context.Context, queue string, n int, done func
 			for _, r := range reserved {
 				free--
 				go func() {
-					defer func() { ended <- struct{}{} }()
+					defer func() {
+						// A bug in one job must not end the process, which may serve HTTP too.
+						if p := recover(); p != nil {
+							slog.ErrorContext(jobs, "queue: panic in the worker", "job", r.Job, "id", r.ID, "panic", p, "stack", string(debug.Stack()))
+						}
+						ended <- struct{}{}
+					}()
 					e.run(jobs, r, done)
 				}()
 			}
@@ -177,21 +188,23 @@ func (e *leased) serve(ctx, jobs context.Context, queue string, n int, done func
 	}
 }
 
-// errLost fails a job that is out of attempts although none of them failed.
-var errLost = errors.New("queue: the worker of the last attempt stopped before it ended")
+// errLost fails a job that is out of attempts although none of them failed: its worker
+// died, or could not reach the store when the job ended.
+var errLost = errors.New("queue: no attempt is left, and how the last one ended was not stored")
 
 // run runs an attempt, then what depends on its outcome.
 func (e *leased) run(ctx context.Context, r Reserved, done func()) {
 	st, start := e.st, time.Now()
 	j := st.jobs[r.Job]
 	if j == nil || st.faked(r.Job) {
-		if _, err := e.store.Settle(ctx, r, End{Outcome: Snoozed, At: start.Add(unknownWait)}); err != nil {
+		if _, err := e.end(ctx, r, End{Outcome: Snoozed, At: start.Add(unknownWait)}); err != nil {
 			slog.ErrorContext(ctx, "queue: put back a job of another release", "job", r.Job, "id", r.ID, "error", err)
 		}
 		return
 	}
 	defer done()
 	release := e.hold(ctx, r)
+	defer release() // also when the job ends its goroutine
 	at := Attempt{ID: r.ID, Job: r.Job, Queue: r.Queue, Number: r.Attempt, Max: r.Max}
 	var b body
 	var next ready
@@ -215,11 +228,8 @@ func (e *leased) run(ctx context.Context, r Reserved, done func()) {
 		outcome = Failed
 	}
 
-	// The time limit of the job does not cut what follows it.
-	rest, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
 	release()
-	held, serr := e.settle(rest, r, outcome, wait, err, next)
+	held, serr := e.settle(ctx, r, outcome, wait, err, next)
 	switch {
 	case serr != nil: // the job runs again once its lease ends
 		outcome, err = Retrying, errors.Join(fmt.Errorf("queue: store how the job ended: %w", serr), err)
@@ -227,6 +237,9 @@ func (e *leased) run(ctx context.Context, r Reserved, done func()) {
 		outcome, err = Snoozed, errStale
 	}
 	logFailed(ctx, at, outcome, err)
+	// The time limit of the job does not cut what follows it.
+	rest, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
 	st.ended(rest, j, b.Input, at, outcome, time.Since(start), err)
 }
 
@@ -253,11 +266,32 @@ func (e *leased) settle(ctx context.Context, r Reserved, o Outcome, wait time.Du
 	if o == Retrying || o == Failed {
 		end.Error = cause.Error()
 	}
-	held, err := e.store.Settle(ctx, r, end)
+	held, err := e.end(ctx, r, end)
 	if err == nil && held && faked != nil {
 		err = e.st.insertFake(ctx, faked)
 	}
 	return held, err
+}
+
+// end settles r, and tries again while the store fails: a job that ran must not run a
+// second time, or count as lost, because its server restarted meanwhile.
+func (e *leased) end(ctx context.Context, r Reserved, end End) (held bool, err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 3*time.Second) {
+		held, serr := e.store.Settle(ctx, r, end)
+		if serr == nil {
+			// After an error, not held most likely means that the store did it and only the
+			// answer was lost.
+			return held || err != nil, nil
+		}
+		err = cmp.Or(err, serr)
+		select {
+		case <-ctx.Done():
+			return false, err
+		case <-time.After(wait):
+		}
+	}
 }
 
 // hold renews the lease of r until release is called.

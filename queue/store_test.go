@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ type memory struct {
 	unique map[string]holder
 	paused map[string]bool // of every known queue
 	err    error           // of Settle, while it is set
+	late   bool            // Settle does its work before it returns err
 }
 
 type kept struct {
@@ -175,7 +177,7 @@ func (m *memory) Settle(_ context.Context, r queue.Reserved, end queue.End) (boo
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := m.held(r)
-	if k == nil || m.err != nil {
+	if k == nil || m.err != nil && !m.late {
 		return false, m.err
 	}
 	k.until, k.At, k.error = time.Time{}, end.At, end.Error
@@ -191,7 +193,7 @@ func (m *memory) Settle(_ context.Context, r queue.Reserved, end queue.End) (boo
 		m.remove(func(o *kept) bool { return o == k })
 	}
 	m.push(end.Next)
-	return true, nil
+	return m.err == nil, m.err
 }
 
 func (m *memory) remove(which func(*kept) bool) (n int64) {
@@ -436,7 +438,7 @@ func TestStoreLostWorkers(t *testing.T) {
 		die()
 		die()
 		work()
-		l.want(t, "gave up b: queue: the worker of the last attempt stopped before it ended", "step failed")
+		l.want(t, "gave up b: queue: no attempt is left, and how the last one ended was not stored", "step failed")
 
 		l = trace{}
 		h.must(func(ctx context.Context) error {
@@ -447,6 +449,64 @@ func TestStoreLostWorkers(t *testing.T) {
 			t.Error(err)
 		}
 		l.want(t, "late", "step snoozed")
+	})
+}
+
+// TestStoreIsDownForAMoment: a short outage when a job ends changes nothing, whether the
+// store had done its work or not.
+func TestStoreIsDownForAMoment(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			var l trace
+			m := newMemory()
+			m.late = late
+			h := start(t, onStore(t, m), false, func(a *core.App) {
+				a.Queue("step", queue.Attempts(1), queue.OnFailure(func(_ context.Context, in step, err error) error {
+					l.add("gave up " + in.Name + ": " + err.Error())
+					return nil
+				})).Command(func(_ context.Context, in step) (core.NoOutput, core.NoErrors) {
+					l.add(in.Name)
+					down := func(err error) { m.mu.Lock(); m.err = err; m.mu.Unlock() }
+					down(errors.New("the server restarts"))
+					time.AfterFunc(5*time.Second, func() { down(nil) })
+					if in.Fail {
+						return core.NoOutput{}, errors.New("broken")
+					}
+					return core.NoOutput{}, nil
+				})
+				outcomes(&l)(a)
+			})
+			h.must(func(ctx context.Context) error {
+				return queue.Chain(stepJob.With(step{Name: "a"}), stepJob.With(step{Name: "b", Fail: true})).Dispatch(ctx)
+			})
+			if _, err := h.cli("queue:work", "--stop-when-empty"); err != nil {
+				t.Error(err)
+			}
+			slices.Sort(l.log) // the next job may start before the answer about the last one
+			l.want(t, "a", "b", "gave up b: broken", "step failed", "step succeeded")
+		})
+	}
+}
+
+// TestStoreJobEndsItsGoroutine: a job that does so runs again, once its lease ends.
+func TestStoreJobEndsItsGoroutine(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var l trace
+		h := start(t, onStore(t, newMemory()), false, func(a *core.App) {
+			a.Queue("step").Command(func(ctx context.Context, _ step) (core.NoOutput, core.NoErrors) {
+				if at, _ := queue.AttemptOf(ctx); at.Number == 1 {
+					l.add("exit")
+					runtime.Goexit()
+				}
+				l.add("run")
+				return core.NoOutput{}, nil
+			})
+		})
+		h.must(func(ctx context.Context) error { return stepJob.Dispatch(ctx, step{}) })
+		if _, err := h.cli("queue:work", "--stop-when-empty"); err != nil {
+			t.Error(err)
+		}
+		l.want(t, "exit", "run")
 	})
 }
 

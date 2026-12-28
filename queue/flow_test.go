@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -108,6 +109,54 @@ func testAttemptsAndHooks(t *testing.T, on target) {
 	for want, n := range map[string]int{"run": 2, "gave up": 1, "emails.welcome retrying": 1, "limited snoozed": 1, "within the limit": 1} {
 		if l.count(want) != n {
 			t.Errorf("%q happened %d times, want %d: %q", want, l.count(want), n, l.all())
+		}
+	}
+}
+
+// broken is an error that panics when it is nil inside, which is easy to return by mistake.
+type broken struct{ text string }
+
+func (b *broken) Error() string { return b.text }
+
+func TestJobsThatPanic(t *testing.T) { onEvery(t, testJobsThatPanic) }
+
+// testJobsThatPanic: a job that breaks in a way the framework does not expect fails like
+// any other, and the process works on.
+func testJobsThatPanic(t *testing.T, on target) {
+	var l trace
+	h := start(t, on, true, func(a *core.App) {
+		steps(&l, nil)(a)
+		breaks := func(name, text string, run func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)) {
+			a.Queue(name, queue.Attempts(2), queue.Backoff(0), queue.OnFailure(func(_ context.Context, _ core.NoInput, err error) error {
+				if !strings.Contains(err.Error(), text) {
+					t.Errorf("OnFailure of %s = %v, want %q", name, err, text)
+				}
+				l.add(name + " gave up")
+				return nil
+			})).Command(run)
+		}
+		breaks("nil", "*queue_test.broken", func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			var b *broken
+			return core.NoOutput{}, b
+		})
+		breaks("abort", "abort Handler", func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			panic(http.ErrAbortHandler)
+		})
+		outcomes(&l)(a)
+	})
+	h.must(func(ctx context.Context) error {
+		return errors.Join(
+			queue.Job[core.NoInput]("nil").Dispatch(ctx, core.NoInput{}),
+			queue.Job[core.NoInput]("abort").Dispatch(ctx, core.NoInput{}),
+		)
+	})
+	h.serve()
+	eventually(t, "both jobs", func() bool { return l.count("nil failed") == 1 && l.count("abort failed") == 1 })
+	h.must(func(ctx context.Context) error { return stepJob.Dispatch(ctx, step{Name: "after"}) })
+	eventually(t, "the job after them", func() bool { return l.count("after") == 1 })
+	for _, want := range []string{"nil retrying", "abort retrying", "nil gave up", "abort gave up"} {
+		if l.count(want) != 1 {
+			t.Errorf("%q happened %d times: %q", want, l.count(want), l.all())
 		}
 	}
 }
