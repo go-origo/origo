@@ -81,11 +81,18 @@ func TestErrorIdentity(t *testing.T) {
 	}
 }
 
-func TestRequirePasswordTakesOneDuration(t *testing.T) {
-	defer func() {
-		if recover() == nil {
-			t.Error("two durations did not panic")
-		}
-	}()
-	new(app).RequirePassword(1, 2)
+func TestOnlyOneDuration(t *testing.T) {
+	for name, call := range map[string]func(){
+		"RequirePassword":   func() { new(app).RequirePassword(1, 2) },
+		"PasswordConfirmed": func() { _ = auth.PasswordConfirmed(auth.WithUser(t.Context(), &user{}), 1, 2) },
+	} {
+		func() {
+			defer func() {
+				if got, want := recover(), "auth: "+name+" takes at most one duration"; got != want {
+					t.Errorf("panic = %v, want %s", got, want)
+				}
+			}()
+			call()
+		}()
+	}
 }
