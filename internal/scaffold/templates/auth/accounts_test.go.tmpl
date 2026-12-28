@@ -57,6 +57,11 @@ func TestAccounts(t *testing.T) {
 	c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
 	loggedIn := c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: "Ada@Example.com", Password: ada.Password})).OK()
 	c.HTTP("GET {{.Prefix}}/me", session(t, loggedIn)).OK().JSON("name", "Ada")
+
+	for range 3 {
+		c.HTTP("POST {{.Prefix}}/register", origotest.JSON(ada)).Status(http.StatusConflict)
+	}
+	c.HTTP("POST {{.Prefix}}/register", origotest.JSON(ada)).Status(http.StatusTooManyRequests)
 }
 
 // session sends the session cookie r set.

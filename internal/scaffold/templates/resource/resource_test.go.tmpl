@@ -12,14 +12,23 @@ import (
 {{- end}}
 
 	"github.com/go-origo/origo"
+{{- if .Owner}}
+	"github.com/go-origo/origo/auth"
+{{- end}}
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/dbtest"
 	"github.com/go-origo/origo/database/migrate"
+{{- if .Owner}}
+	"github.com/go-origo/origo/database/model"
+{{- end}}
 
 	"{{.Module}}/app"
 	"{{.Module}}/bootstrap"
 	"{{.Module}}/database/migrations"
 	"{{.Import}}"
+{{- if .Owner}}
+	{{if .ModelAlias}}{{.ModelPackage}} {{end}}"{{.ModelImport}}"
+{{- end}}
 )
 
 {{- if .SQLite}}
@@ -64,7 +73,18 @@ func Test{{.Model}}Commands(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+{{- if .Owner}}
+	ada := {{.ModelPackage}}.User{Name: "Ada", Email: "ada@example.com"}
+	bob := {{.ModelPackage}}.User{Name: "Bob", Email: "bob@example.com"}
+	if err := d.Setup(func(ctx context.Context) error {
+		return errors.Join(model.Create(ctx, &ada), model.Create(ctx, &bob))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := auth.WithUser(t.Context(), &ada)
+{{- else}}
 	ctx := t.Context()
+{{- end}}
 
 	in := {{.Package}}.CreateInput{
 {{- range .Fields}}
@@ -89,6 +109,23 @@ func Test{{.Model}}Commands(t *testing.T) {
 		t.Fatalf("Update = %+v, %v", updated, err)
 	}
 {{- end}}
+{{- if .Owner}}
+
+	// Another user finds none of it.
+	other := auth.WithUser(t.Context(), &bob)
+	if _, err := get.Call(other, {{.Package}}.GetInput{ID: created.ID}); !errors.As(err, new({{.Package}}.NotFound)) {
+		t.Fatalf("Get by another user = %v, want NotFound", err)
+	}
+	if _, err := update.Call(other, {{.Package}}.UpdateInput{ID: created.ID}); !errors.As(err, new({{.Package}}.NotFound)) {
+		t.Fatalf("Update by another user = %v, want NotFound", err)
+	}
+	if _, err := del.Call(other, {{.Package}}.DeleteInput{ID: created.ID}); !errors.As(err, new({{.Package}}.NotFound)) {
+		t.Fatalf("Delete by another user = %v, want NotFound", err)
+	}
+	if page, err := list.Call(other, {{.Package}}.ListInput{}); err != nil || page.Total != 0 {
+		t.Fatalf("List by another user = %+v, %v", page, err)
+	}
+{{end}}
 	if _, err := del.Call(ctx, {{.Package}}.DeleteInput{ID: created.ID}); err != nil {
 		t.Fatalf("Delete = %v", err)
 	}

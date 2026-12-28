@@ -94,6 +94,60 @@ func TestNewResourceRejects(t *testing.T) {
 	}
 }
 
+// TestNewResourceOwner gives the records of an app with auth to the user who creates them,
+// unless Shared.
+func TestNewResourceOwner(t *testing.T) {
+	t.Parallel()
+	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: []string{"http", "sqlite", "auth"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "demo")
+	if err := plan.Write(dir); err != nil {
+		t.Fatal(err)
+	}
+	m := Module{Root: dir, Path: "example.com/demo"}
+	source := func(mr MakeResource) (files, next string) {
+		t.Helper()
+		mr.Channels, mr.Now = []string{"http"}, resourceNow
+		p, err := NewResource(m, mr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range p.Files {
+			files += string(f.Body)
+		}
+		return files, p.Next
+	}
+	src, next := source(MakeResource{Name: "Order"})
+	for _, want := range []string{"`ext:\"auth\"`", `db.Eq("user_id", user.ID)`, `t.ForeignID("user_id").Constrained().CascadeOnDelete()`, "UserID: in.User.ID"} {
+		if !strings.Contains(src, want) {
+			t.Errorf("no %q in:\n%s", want, src)
+		}
+	}
+	if strings.Contains(src, `json:"user_id"`) || strings.Contains(next, "WithAuth()") || !strings.Contains(next, "--shared") {
+		t.Errorf("the owner is an input, or the notes are wrong:\n%s\n%s", src, next)
+	}
+	if src, next = source(MakeResource{Name: "Order", Shared: true}); strings.Contains(src, "user_id") || !strings.Contains(next, "WithAuth()") {
+		t.Errorf("shared:\n%s\n%s", src, next)
+	}
+
+	write := func(fields string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "models", "note.go"), []byte("package models\n\ntype Note struct {\n\tID int64\n\tBody string\n"+fields+"}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("")
+	if _, err := NewResource(m, MakeResource{Name: "Note", With: []string{}}); err == nil || !strings.Contains(err.Error(), "--shared") {
+		t.Errorf("a model without an owner: %v", err)
+	}
+	write("\tUserID int64 `db:\"author\"`\n")
+	if src, _ = source(MakeResource{Name: "Note", With: []string{}}); !strings.Contains(src, `db.Eq("author", user.ID)`) || strings.Contains(src, `json:"author"`) {
+		t.Errorf("an existing model:\n%s", src)
+	}
+}
+
 // TestNewResourceArticle writes "an" before a name with a vowel, in the
 // comments and the printed summaries.
 func TestNewResourceArticle(t *testing.T) {

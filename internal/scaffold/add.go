@@ -550,6 +550,11 @@ func checkBroker(name string) func(*adder) (presence, error) {
 // finishAuth registers the commands of accounts, and lets guests call the example command
 // of origo new: with auth, every command that clients reach says who may call it.
 func finishAuth(a *adder, again bool) (bool, error) {
+	if !again {
+		if err := a.sessionsInDatabase(); err != nil {
+			return false, err
+		}
+	}
 	group := findGroup(a.m.Root)
 	var lines []string
 	if group.Name == "" {
@@ -565,7 +570,7 @@ func finishAuth(a *adder, again bool) (bool, error) {
 	}
 	bound, wired := 0, false
 	for _, c := range []struct{ guard, http, fn, summary string }{
-		{".Public()", "POST /register", "Register", "creates an account and logs it in"},
+		{".Public().With(accounts.LimitRegister)", "POST /register", "Register", "creates an account and logs it in"},
 		{".Public()", "POST /login", "Login", "logs a user in"},
 		{".WithAuth()", "POST /logout", "Logout", "logs the user out"},
 		{"", "GET /me", "Me", "returns the logged-in user"},
@@ -573,6 +578,9 @@ func finishAuth(a *adder, again bool) (bool, error) {
 		wired = wired || a.refers[a.m.Path+"/accounts."+c.fn]
 		if again && !declared[c.fn] {
 			continue
+		}
+		if again && !declared["LimitRegister"] {
+			c.guard = strings.TrimSuffix(c.guard, ".With(accounts.LimitRegister)")
 		}
 		bound++
 		lines = append(lines, Command{

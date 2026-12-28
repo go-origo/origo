@@ -35,6 +35,12 @@ type EmailTaken struct {
 	core.Conflict[EmailTaken] `message:"this email already has an account"`
 }
 
+// LimitRegister lets the clients of one network register five times a minute and thirty times
+// an hour.
+var LimitRegister = cache.Throttle("register",
+	func(ctx context.Context, _ core.NoInput) string { return core.ClientNetwork(ctx).String() },
+	cache.Limit{Max: 5, Per: time.Minute}, cache.Limit{Max: 30, Per: time.Hour})
+
 // Register creates an account and logs it in.
 func Register(ctx context.Context, in RegisterInput) (models.User, core.Err[EmailTaken]) {
 	hashed, err := hash.Make(ctx, in.Password)

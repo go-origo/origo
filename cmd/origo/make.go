@@ -301,8 +301,10 @@ against DATABASE_URL in a schema, or SQLite file, of its own; without DATABASE_U
 memory in an app with the SQLite driver. It then prints their
 registration, bound only to the channels --channels selects; --register adds
 it, with the model and the migration, to routes, bootstrap and migrations.All
-instead. It works in an app that "origo new --with=db" or "--with=sqlite" created, and never
-overwrites a file.
+instead. In an app with auth each record belongs to the user who creates it,
+and the commands find no other; --shared writes them for records that every
+logged-in user reads and changes. It works in an app that "origo new
+--with=db" or "--with=sqlite" created, and never overwrites a file.
 
 Flags:
 `
@@ -314,6 +316,7 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	channels := set.String("channels", "", "the channels the printed registration binds, some of "+strings.Join(scaffold.ResourceChannels, ","))
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
+	shared := set.Bool("shared", false, "in an app with auth, let every logged-in user read and change every record")
 	set.Usage = func() {
 		writeUsage(e.stderr, makeResourceUsage, set)
 	}
@@ -336,7 +339,7 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	if w == nil {
 		w = []string{}
 	}
-	p, err := scaffold.NewResource(m, scaffold.MakeResource{Name: rest[0], With: w, Channels: split(*channels), Now: e.now()})
+	p, err := scaffold.NewResource(m, scaffold.MakeResource{Name: rest[0], With: w, Channels: split(*channels), Shared: *shared, Now: e.now()})
 	if err != nil {
 		return failMake(e, "make:resource", err)
 	}

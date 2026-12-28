@@ -35,7 +35,7 @@ update bootstrap/bootstrap.go
     origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver}
     model.Of[models.User](),
 update routes/routes.go
-    api.Public().HTTP("POST /register").
+    api.Public().With(accounts.LimitRegister).HTTP("POST /register").
     Doc(core.Doc{Summary: "Creates an account and logs it in"}).
     Command(accounts.Register)
     api.Public().HTTP("POST /login").
@@ -110,6 +110,12 @@ func (in *RegisterInput) InTransform(context.Context) error {
 type EmailTaken struct {
 	core.Conflict[EmailTaken] `message:"this email already has an account"`
 }
+
+// LimitRegister lets the clients of one network register five times a minute and thirty times
+// an hour.
+var LimitRegister = cache.Throttle("register",
+	func(ctx context.Context, _ core.NoInput) string { return core.ClientNetwork(ctx).String() },
+	cache.Limit{Max: 5, Per: time.Minute}, cache.Limit{Max: 30, Per: time.Hour})
 
 // Register creates an account and logs it in.
 func Register(ctx context.Context, in RegisterInput) (models.User, core.Err[EmailTaken]) {
@@ -201,6 +207,11 @@ func TestAccounts(t *testing.T) {
 	c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
 	loggedIn := c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: "Ada@Example.com", Password: ada.Password})).OK()
 	c.HTTP("GET /api/me", session(t, loggedIn)).OK().JSON("name", "Ada")
+
+	for range 3 {
+		c.HTTP("POST /api/register", origotest.JSON(ada)).Status(http.StatusConflict)
+	}
+	c.HTTP("POST /api/register", origotest.JSON(ada)).Status(http.StatusTooManyRequests)
 }
 
 // session sends the session cookie r set.
@@ -413,7 +424,7 @@ func Register(a *app.App) {
 	api.Public().HTTP("POST /hello").CLI("hello").
 		Doc(core.Doc{Summary: "Greets someone by name"}).
 		Command(hello.Greet)
-	api.Public().HTTP("POST /register").
+	api.Public().With(accounts.LimitRegister).HTTP("POST /register").
 		Doc(core.Doc{Summary: "Creates an account and logs it in"}).
 		Command(accounts.Register)
 	api.Public().HTTP("POST /login").

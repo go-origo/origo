@@ -171,6 +171,9 @@ func TestNewAccountsBuilds(t *testing.T) {
 				func() (*Plan, error) {
 					return NewResource(m, MakeResource{Name: "Order", Channels: []string{"http", "cli"}, Now: addNow})
 				},
+				func() (*Plan, error) {
+					return NewResource(m, MakeResource{Name: "Notice", Channels: []string{"http"}, Shared: true, Now: addNow})
+				},
 			} {
 				p, err := plan()
 				if err != nil {
@@ -181,8 +184,8 @@ func TestNewAccountsBuilds(t *testing.T) {
 				}
 			}
 			t.Setenv("DATABASE_URL", "")
-			if out := builds(t, dir); !strings.Contains(out, "--- PASS: TestOrderCommands") {
-				t.Errorf("the test of the resource did not run:\n%s", out)
+			if out := builds(t, dir); !strings.Contains(out, "--- PASS: TestOrderCommands") || !strings.Contains(out, "--- PASS: TestNoticeCommands") {
+				t.Errorf("the tests of the resources did not run:\n%s", out)
 			}
 			_ = os.Unsetenv("DATABASE_URL") // the file of .env again
 			// .env says APP_ENV=local, where migrate does not ask and migrate:fresh may run.
