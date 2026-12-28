@@ -523,22 +523,31 @@ func TestAddEnv(t *testing.T) {
 func TestAddDocker(t *testing.T) {
 	dir, m := newApp(t, "cli", "sqlite")
 	writeTestFile(t, dir, "Dockerfile", "FROM scratch\n")
-	add(t, m, "docker")
+	p := add(t, m, "docker")
 	if got := readFile(t, dir, "Dockerfile"); got != "FROM scratch\n" {
 		t.Errorf("the Dockerfile was overwritten:\n%s", got)
 	}
 	if got := readFile(t, dir, ".dockerignore"); got != ".env*\n.git\nstorage\ndemo.db*\n" {
 		t.Errorf(".dockerignore:\n%s", got)
 	}
+	// The database file outlives its container, for the release step and for the app.
+	for _, command := range []string{"--rm -v demo-data:/home/nonroot --env-file .env.production demo migrate --yes", "-v demo-data:/home/nonroot --env-file .env.production demo\n"} {
+		if !strings.Contains(p.Next, "\tdocker run "+command) {
+			t.Errorf("Next lacks %q: %s", command, p.Next)
+		}
+	}
+	if strings.Contains(p.Next, "queue") {
+		t.Errorf("Next has the queue, which needs PostgreSQL: %s", p.Next)
+	}
 	nothing(t, m, "docker")
 
 	// Without HTTP there is no port.
 	dir, m = newApp(t, "cli")
-	p := add(t, m, "docker")
+	p = add(t, m, "docker")
 	if got := readFile(t, dir, "Dockerfile"); strings.Contains(got, "PORT") || strings.Contains(got, "EXPOSE") || !strings.Contains(got, "\nENV APP_ENV=production\nENTRYPOINT [\"/app\"]\n") {
 		t.Errorf("Dockerfile:\n%s", got)
 	}
-	if strings.Contains(p.Next, "8080") || strings.Contains(p.Next, "Health") {
+	if strings.Contains(p.Next, "8080") || strings.Contains(p.Next, "Health") || strings.Contains(p.Next, "HTTP_ADDR") || strings.Contains(p.Next, "/home/nonroot") {
 		t.Errorf("Next: %s", p.Next)
 	}
 }

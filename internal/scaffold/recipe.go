@@ -236,12 +236,19 @@ var Recipes = []Recipe{
 			{Path: ".dockerignore", Name: "add/dockerignore.tmpl"},
 		},
 		Ignore: []string{".env.production"},
-		Next: `docker build -t {{.Snake}} . builds the image, for every role of the app. No .env goes into it, so pass the variables:
+		Next: `docker build -t {{.Snake}} . builds the image, for every role of the app. No .env goes into it: write the variables of production in .env.production, without quotes around the values, which Docker would keep{{if .HTTP}}, and without HTTP_ADDR, so that the app listens on PORT, 8080 in the image{{end}}. Then, in this order:
 
-	docker run{{if .HTTP}} -p 8080:8080{{end}} --env-file .env.production {{.Snake}}
-	docker run --rm --env-file .env.production {{.Snake}} deploy:check             # what the configuration lacks
-	docker run --rm --env-file .env.production {{.Snake}} migrate --yes            # with a database, before each release
+	docker run --rm --env-file .env.production {{.Snake}} deploy:check   # what the configuration lacks
+	docker run --rm{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}} migrate --yes  # with a database, before each release
+	docker run{{if .HTTP}} -p 8080:8080{{end}}{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}}
+{{- if .SQLite}}
+
+The volume {{.Snake}}-data keeps the database file, which would go away with its container.
+{{- else}}
 	docker run --stop-timeout 40 --env-file .env.production {{.Snake}} queue:work  # with origo/queue, a worker
+
+With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too.
+{{- end}}
 {{- if .HTTP}}
 
 The app answers health checks at Health of web.Config, /up in an app of origo new.{{end}}`,

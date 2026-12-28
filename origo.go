@@ -37,7 +37,8 @@
 //
 // # Deploying
 //
-// origo add docker writes the Dockerfile. The one image has every role an app needs:
+// origo add docker writes the Dockerfile. The one image has every role an app needs, with
+// the variables of .env.production. Docker keeps quotes around their values, so write none:
 //
 //	docker run --rm --env-file .env.production shop migrate --yes
 //	docker run -p 8080:8080 --env-file .env.production -e QUEUE_QUEUES=default=0 shop
@@ -51,6 +52,9 @@
 // Point the platform's health check at web.Config.Health. A platform that sets PORT needs
 // nothing else: without HTTP_ADDR, the app listens there on every interface. Run
 // deploy:check in the image to see what the configuration still lacks.
+//
+// The file of a SQLite database goes away with its container: keep it in a volume on the
+// working directory of the image, with -v shop-data:/home/nonroot in every command.
 //
 // # Inspecting
 //
