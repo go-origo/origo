@@ -176,12 +176,15 @@ func TestBuiltinScheduleUsesAppClock(t *testing.T) {
 
 // lockCache stands for origo/cache, on a store that is shared or not.
 func lockCache(t *testing.T, shared bool) {
-	runlock.Lock = func(context.Context, string, time.Duration) (func(context.Context) error, error) {
-		return func(context.Context) error { return nil }, nil
+	runlock.Lock = func(context.Context, string, time.Duration) (*runlock.Held, error) {
+		return &runlock.Held{
+			Refresh: func(context.Context, time.Duration) error { return nil },
+			Release: func(context.Context) error { return nil },
+		}, nil
 	}
 	runlock.Shared = func(context.Context) bool { return shared }
-	runlock.Held = func(context.Context, string) (bool, error) { return false, nil }
-	t.Cleanup(func() { runlock.Lock, runlock.Shared, runlock.Held, runlock.Clear = nil, nil, nil, nil })
+	runlock.IsHeld = func(context.Context, string) (bool, error) { return false, nil }
+	t.Cleanup(func() { runlock.Lock, runlock.Shared, runlock.IsHeld, runlock.Clear = nil, nil, nil, nil })
 }
 
 func TestScheduleListLocks(t *testing.T) {
@@ -218,11 +221,11 @@ func TestScheduleClearCache(t *testing.T) {
 	lockCache(t, true)
 	held := true // the lock of Report, the first job
 	var down error
-	runlock.Held = func(_ context.Context, key string) (bool, error) {
+	runlock.IsHeld = func(_ context.Context, key string) (bool, error) {
 		return held && strings.Contains(key, "Report"), down
 	}
 	runlock.Clear = func(ctx context.Context, key string) (bool, error) {
-		if ok, _ := runlock.Held(ctx, key); ok {
+		if ok, _ := runlock.IsHeld(ctx, key); ok {
 			held = false
 			return true, nil
 		}
@@ -248,8 +251,8 @@ func TestScheduleClearCache(t *testing.T) {
 	if _, code, out, errOut := runBuiltin(t, o, "schedule:clear-cache"); code != 1 || out != "Overlap lock cleared for `origo.purgeJob.Report`.\n" || !strings.Contains(errOut, "cache down") {
 		t.Fatalf("schedule:clear-cache = %d %q %q", code, out, errOut)
 	}
-	if _, code, _, errOut := runBuiltin(t, o, "schedule:list"); code != 1 || !strings.Contains(errOut, "cache down") {
-		t.Fatalf("schedule:list = %d %q", code, errOut)
+	if _, code, out, errOut := runBuiltin(t, o, "schedule:list"); code != 0 || !strings.Contains(out, "purgeJob.Purge") || !strings.Contains(errOut, "warning: cannot tell which jobs are locked") || !strings.Contains(errOut, "cache down") {
+		t.Fatalf("schedule:list = %d %q %q", code, out, errOut)
 	}
 	down = nil
 	noCron := Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: &web.Config{}}, Routes: func(a *core.App) { a.HTTP("GET /x").Command(greet) }}
@@ -258,8 +261,24 @@ func TestScheduleClearCache(t *testing.T) {
 			t.Fatalf("schedule:clear-cache = %d %q %q", code, out, errOut)
 		}
 	}
-	if _, code, _, _ := runBuiltin(t, o, "schedule:clear-cache", "purgeJob.Purge"); code != 2 {
-		t.Fatalf("schedule:clear-cache with an argument = %d, want 2", code)
+	held = true
+	for _, tc := range []struct {
+		args     []string
+		code     int
+		out, err string
+	}{
+		{[]string{"purgeJob.Purge"}, 0, "No overlap locks found.\n", ""},
+		{[]string{"purgeJob.Missing"}, 5, "", "no scheduled job matches"},
+		{[]string{"purgeJob.Purge", "purgeJob.Report"}, 2, "", "at most one job"},
+		{[]string{"purgeJob.Report"}, 0, "Overlap lock cleared for `origo.purgeJob.Report`.\n", ""},
+	} {
+		if _, code, out, errOut := runBuiltin(t, o, append([]string{"schedule:clear-cache"}, tc.args...)...); code != tc.code || out != tc.out || !strings.Contains(errOut, tc.err) {
+			t.Errorf("schedule:clear-cache %v = %d %q %q", tc.args, code, out, errOut)
+		}
+	}
+	runlock.Shared = func(context.Context) bool { return false }
+	if _, code, out, errOut := runBuiltin(t, o, "schedule:clear-cache"); code != 1 || out != "" || !strings.Contains(errOut, "memory cache") {
+		t.Errorf("schedule:clear-cache on the memory cache = %d %q %q", code, out, errOut)
 	}
 }
 

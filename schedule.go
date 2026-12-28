@@ -2,6 +2,7 @@ package origo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -70,7 +71,8 @@ func scheduleList[S any, P interface {
 		var locked []*core.Info
 		if len(jobs) > 0 {
 			if locked, err = cron.Locked(context.Background(), any(a).(cron.App)); err != nil {
-				return err
+				// The list is most useful when something is wrong.
+				_, _ = fmt.Fprintf(stderr, "warning: cannot tell which jobs are locked: %s\n", term.Sanitize(err.Error()))
 			}
 		}
 		ids := manifest.IDs(built)
@@ -151,19 +153,30 @@ func scheduleClearCache[S any, P interface {
 	if err != nil {
 		return err
 	}
-	if len(pos) > 0 {
-		return usage("takes no arguments, got %q", pos[0])
+	if len(pos) > 1 {
+		return usage("takes at most one job, such as todos.Service.PurgeExpired: see schedule:list")
 	}
 	return withApp[S, P](o, func(a *S, built *core.Built, m *manifest.Manifest) error {
 		jobs, err := appJobs(a, built)
 		if err != nil {
 			return err
 		}
-		var cleared []*core.Info
-		if len(jobs) > 0 {
-			cleared, err = cron.ClearLocks(context.Background(), any(a).(cron.App))
-		}
 		ids := manifest.IDs(built)
+		var only []*core.Info
+		if len(pos) == 1 {
+			_, job, err := findJob(m, ids, jobs, pos[0])
+			if err != nil {
+				return err
+			}
+			only = append(only, job)
+		}
+		var cleared []*core.Info
+		if slices.ContainsFunc(jobs, func(j cron.Job) bool { return j.WithoutOverlapping }) {
+			if !sharedLocks(built) {
+				return errors.New("the memory cache keeps the locks in the process of the app, where they end with it: this command cannot see them")
+			}
+			cleared, err = cron.ClearLocks(context.Background(), any(a).(cron.App), only...)
+		}
 		for _, cmd := range cleared {
 			_, _ = fmt.Fprintf(w, "Overlap lock cleared for `%s`.\n", term.Sanitize(shortID(m, ids[cmd])))
 		}
@@ -191,37 +204,44 @@ func scheduleRun[S any, P interface {
 		if err != nil {
 			return err
 		}
-		ids := manifest.IDs(built)
-		byID := map[string]*core.Info{}
-		for _, j := range jobs {
-			byID[ids[j.Command]] = j.Command
-		}
-		var found []*manifest.Command
-		for _, c := range m.Find(pos[0]) {
-			if byID[c.ID] != nil {
-				found = append(found, c)
-			}
-		}
-		switch len(found) {
-		case 0:
-			return core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_job", fmt.Sprintf("no scheduled job matches %q: see schedule:list", pos[0]))
-		case 1:
-		default:
-			names := make([]string, len(found))
-			for i, c := range found {
-				names[i] = manifest.ShortID(c)
-			}
-			return core.ChannelError(channel.Key{}, core.CategoryInvalid, "ambiguous_job", fmt.Sprintf("%q matches %d jobs: %s", pos[0], len(found), strings.Join(names, ", ")))
+		found, job, err := findJob(m, manifest.IDs(built), jobs, pos[0])
+		if err != nil {
+			return err
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
 		start := time.Now()
-		if err := cron.Trigger(ctx, any(a).(cron.App), byID[found[0].ID]); err != nil {
+		if err := cron.Trigger(ctx, any(a).(cron.App), job); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(w, "%s: done in %s\n", term.Sanitize(manifest.ShortID(found[0])), time.Since(start).Round(time.Millisecond))
+		_, err = fmt.Fprintf(w, "%s: done in %s\n", term.Sanitize(manifest.ShortID(found)), time.Since(start).Round(time.Millisecond))
 		return err
 	})
+}
+
+// findJob returns the only job that name matches.
+func findJob(m *manifest.Manifest, ids map[*core.Info]string, jobs []cron.Job, name string) (*manifest.Command, *core.Info, error) {
+	byID := map[string]*core.Info{}
+	for _, j := range jobs {
+		byID[ids[j.Command]] = j.Command
+	}
+	var found []*manifest.Command
+	for _, c := range m.Find(name) {
+		if byID[c.ID] != nil {
+			found = append(found, c)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return nil, nil, core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_job", fmt.Sprintf("no scheduled job matches %q: see schedule:list", name))
+	case 1:
+		return found[0], byID[found[0].ID], nil
+	}
+	names := make([]string, len(found))
+	for i, c := range found {
+		names[i] = manifest.ShortID(c)
+	}
+	return nil, nil, core.ChannelError(channel.Key{}, core.CategoryInvalid, "ambiguous_job", fmt.Sprintf("%q matches %d jobs: %s", name, len(found), strings.Join(names, ", ")))
 }
 
 // appJobs returns the jobs of a's cron channel, none without one.

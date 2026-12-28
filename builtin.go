@@ -45,7 +45,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 //	openapi:dump  [-o file]
 //	proto:dump    [-o dir] [--force]
 //	schedule:list [--json]
-//	schedule:clear-cache
+//	schedule:clear-cache [job]
 //	schedule:run  <job>
 //
 // Inspecting runs project code: like New it reads the environment, runs Configure,
@@ -79,7 +79,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // until the scheduler starts. It marks a job [locked] while its
 // cron.WithoutOverlapping lock is held, and warns when cron.OnOneRunner or
 // cron.WithoutOverlapping lock on the memory cache. schedule:clear-cache releases the
-// WithoutOverlapping locks of every job, after a crash left one behind: run it only
+// WithoutOverlapping lock of one job, or of all of them, for a run that hangs: run it only
 // then, as it also releases the locks of jobs that still run. schedule:run runs one job now,
 // through the cron channel as the scheduler would, with the modules started: it is
 // the only built-in that runs the app's own code, and it exits with the job's status.
