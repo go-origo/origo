@@ -434,7 +434,7 @@ func applyEnv(cfg *Config, e *Env) {
 	cfg.App.Env = e.String("APP_ENV", cfg.App.Env)
 
 	if cfg.HTTP != nil {
-		cfg.HTTP.Addr = e.String("HTTP_ADDR", cfg.HTTP.Addr)
+		cfg.HTTP.Addr = envHTTPAddr(e, cfg.HTTP.Addr)
 		cfg.HTTP.MaxBodyBytes = envPositiveInt64(e, "HTTP_MAX_BODY_BYTES", cfg.HTTP.MaxBodyBytes)
 		cfg.HTTP.ReadHeaderTimeout = envPositiveDuration(e, "HTTP_READ_HEADER_TIMEOUT", cfg.HTTP.ReadHeaderTimeout)
 		cfg.HTTP.ReadTimeout = envOptionalTimeout(e, "HTTP_READ_TIMEOUT", cfg.HTTP.ReadTimeout)
@@ -442,6 +442,7 @@ func applyEnv(cfg *Config, e *Env) {
 		cfg.HTTP.IdleTimeout = envOptionalTimeout(e, "HTTP_IDLE_TIMEOUT", cfg.HTTP.IdleTimeout)
 		cfg.HTTP.ShutdownTimeout = envPositiveDuration(e, "HTTP_SHUTDOWN_TIMEOUT", cfg.HTTP.ShutdownTimeout)
 		cfg.HTTP.OpenAPIPath = e.String("HTTP_OPENAPI_PATH", cfg.HTTP.OpenAPIPath)
+		cfg.HTTP.Health = e.String("HTTP_HEALTH", cfg.HTTP.Health)
 		cfg.HTTP.DisableStartupMessage = e.Bool("HTTP_DISABLE_STARTUP_MESSAGE", cfg.HTTP.DisableStartupMessage)
 	}
 
@@ -489,6 +490,32 @@ func applyEnv(cfg *Config, e *Env) {
 		}
 		cfg.Cron.Overlap = e.Bool("CRON_OVERLAP", cfg.Cron.Overlap)
 	}
+}
+
+// envHTTPAddr reads HTTP_ADDR. Without it, the PORT a container platform sets makes the
+// app listen there on every interface. PORT is the platform's name, so it has no
+// EnvPrefix, and it counts only in the process environment: in a .env file it is often
+// another program's.
+func envHTTPAddr(e *Env, fallback string) string {
+	if addr := e.String("HTTP_ADDR", ""); addr != "" {
+		return addr
+	}
+	const name = "PORT"
+	platform := *e
+	platform.prefix = ""
+	if platform.source(name) != "process" {
+		return fallback
+	}
+	v := platform.String(name, "")
+	if v == "" {
+		return fallback
+	}
+	port, err := strconv.ParseUint(strings.TrimSpace(v), 10, 16)
+	if err != nil || port == 0 {
+		platform.invalid(name, fmt.Errorf("origo: env %s=%q: must be a port from 1 to 65535", name, v))
+		return fallback
+	}
+	return fmt.Sprintf("0.0.0.0:%d", port)
 }
 
 func envPositiveInt(e *Env, name string, fallback int) int {

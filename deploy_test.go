@@ -43,6 +43,7 @@ func TestBuiltinDeployCheck(t *testing.T) {
 		"warning deploy-version",
 		"warning deploy-cli-yes",
 		"warning deploy-addr",
+		"warning deploy-health",
 		"warning deploy-docs",
 		"warning deploy-csrf",
 		"warning deploy-timeouts: HTTP_READ_TIMEOUT",
@@ -60,7 +61,7 @@ func TestBuiltinDeployCheck(t *testing.T) {
 	}
 
 	ready := Config{
-		HTTP: &web.Config{Addr: ":8080", CrossOrigin: http.NewCrossOriginProtection()},
+		HTTP: &web.Config{Addr: ":8080", Health: "/up", CrossOrigin: http.NewCrossOriginProtection()},
 		MCP:  &mcp.Config{Path: "/mcp", AllowedHosts: []string{"api.example.com"}, RequireInitialize: true},
 		WS:   &ws.Config{AllowedHosts: []string{"api.example.com"}},
 	}
@@ -85,7 +86,7 @@ func TestBuiltinDeployCheckEnvFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte("APP_ENV=production\nAPP_VERSION=1\nAPI_SECRET=x\nHTTP_ADDR=:80\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o := deployOptions(nil, Config{HTTP: &web.Config{CrossOrigin: http.NewCrossOriginProtection()}})
+	o := deployOptions(nil, Config{HTTP: &web.Config{Health: "-", CrossOrigin: http.NewCrossOriginProtection()}})
 	if _, code, out, errOut := runBuiltin(t, o, "deploy:check", "--env-file", file); code != 0 || out != "ready for production\n" {
 		t.Fatalf("--env-file = %d %q %s", code, out, errOut)
 	}
