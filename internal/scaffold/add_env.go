@@ -55,21 +55,8 @@ func (a *adder) appendLines(name string, lines ...string) error {
 	return a.tree.change(name, body, strings.TrimLeft(strings.Join(lines, "\n"), "\n"))
 }
 
-// example documents the variables of r in .env.example and adds its lines of .gitignore.
-// It reports whether it added any.
+// example documents the variables of r in .env.example, and reports whether it added any.
 func (a *adder) example(r Recipe) (bool, error) {
-	added := false
-	for _, pattern := range r.Ignore {
-		pattern, err := a.render(pattern)
-		if err != nil {
-			return false, err
-		}
-		ignored, err := a.ignore(pattern)
-		if err != nil {
-			return false, err
-		}
-		added = added || ignored
-	}
 	body, _, err := a.textFile(exampleFile)
 	if err != nil {
 		body = nil // appendLines reports it
@@ -100,7 +87,7 @@ func (a *adder) example(r Recipe) (bool, error) {
 		lines = append(lines, line)
 	}
 	if len(lines) == 0 {
-		return added, nil
+		return false, nil
 	}
 	if len(body) > 0 {
 		lines = slices.Insert(lines, 0, "")
@@ -118,27 +105,36 @@ func (a *adder) database() (postgres, sqlite bool) {
 	if postgres || sqlite {
 		return postgres, sqlite
 	}
-	body, _, err := a.textFile(exampleFile)
-	if err != nil {
-		return false, false
-	}
-	if m := databaseScheme.FindSubmatch(body); m != nil {
-		return string(m[1]) != "sqlite", string(m[1]) == "sqlite"
-	}
-	return false, false
+	scheme := a.scheme()
+	return scheme == "postgres", scheme == "sqlite"
 }
 
-// ignore adds pattern to .gitignore unless it is there, and reports whether it did.
-func (a *adder) ignore(pattern string) (bool, error) {
+// scheme is the driver DATABASE_URL names in .env or else .env.example, sqlite or postgres,
+// or "".
+func (a *adder) scheme() string {
+	for _, name := range []string{envFile, exampleFile} {
+		body, _, err := a.textFile(name)
+		if err != nil {
+			continue
+		}
+		if m := databaseScheme.FindSubmatch(body); m != nil {
+			return strings.TrimSuffix(string(m[1]), "ql")
+		}
+	}
+	return ""
+}
+
+// ignore adds pattern to .gitignore unless it is there.
+func (a *adder) ignore(pattern string) error {
 	body, _, err := a.textFile(ignoreFile)
 	if err == nil {
 		for line := range strings.Lines(string(body)) {
 			if strings.Trim(strings.TrimSpace(line), "/") == strings.Trim(pattern, "/") {
-				return false, nil
+				return nil
 			}
 		}
 	}
-	return true, a.appendLines(ignoreFile, pattern)
+	return a.appendLines(ignoreFile, pattern)
 }
 
 // dotenv sets the variables of recipes in .env: those it lacks, and an empty one that has
@@ -214,8 +210,7 @@ func (a *adder) dotenv(recipes []Recipe) error {
 			return err
 		}
 	}
-	_, err = a.ignore(envFile)
-	return err
+	return a.ignore(envFile)
 }
 
 // commands lists the go commands that fetch the modules of recipes go.mod lacks, and tidy

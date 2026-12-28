@@ -21,7 +21,7 @@ func TestGroup(t *testing.T) {
 		"another prefix":   {group: "api := a.Timeout(5).HTTP(\"/v2\").Branch()\n", bind: `api.HTTP("POST /todos/archive").CLI(`, testing: `a.HTTP("POST /v2/todos/archive").CLI(`},
 		"older app":        {group: "api := a\n", bind: `	a.HTTP("POST /todos/archive").CLI(`, testing: `a.HTTP("POST /todos/archive").CLI(`},
 		"not on HTTP":      {channels: []string{"cli"}, bind: `	a.CLI("todos archive")`, testing: `a.CLI("todos archive")`},
-		"app without HTTP": {with: []string{"cli"}, bind: `	a.HTTP("POST /todos/archive").CLI(`, testing: `a.HTTP("POST /todos/archive").CLI(`},
+		"app without HTTP": {with: []string{"cli"}, channels: []string{"http", "cli"}, bind: `	a.HTTP("POST /todos/archive").CLI(`, testing: `a.HTTP("POST /todos/archive").CLI(`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, m := newApp(t, c.with...)

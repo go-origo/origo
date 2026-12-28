@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -20,7 +21,9 @@ var CommandChannels = []string{"http", "cli", "mcp", "ws", "grpc"}
 type MakeCommand struct {
 	// Ref is <package dir>.<Func>, such as todos.Complete or internal/todos.Complete,
 	// with the directory relative to the module root.
-	Ref     string
+	Ref string
+	// With lists the channels to bind it to, some of CommandChannels, and those of
+	// DefaultChannels the app has when nil.
 	With    []string
 	Summary string
 }
@@ -83,7 +86,7 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	}
 	with := mc.With
 	if with == nil {
-		with = DefaultChannels
+		with = defaultChannels(m)
 	}
 	for _, ch := range with {
 		switch ch {
@@ -108,6 +111,20 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	p.Next = fmt.Sprintf("Register it in routes.Register, importing %q:\n\n\t%s\n", c.Import, c.Bind())
 	p.Registrations = []Registration{c.registration()}
 	return p, nil
+}
+
+// defaultChannels are those of DefaultChannels that the app of m configures, or all of them
+// when origo.Config is not where origo new puts it.
+func defaultChannels(m Module) []string {
+	_, src, err := newTree(m.Root).find("config", ConfigOrigo)
+	if err != nil {
+		return DefaultChannels
+	}
+	keys, err := configKeys(src)
+	if err != nil {
+		return DefaultChannels
+	}
+	return slices.DeleteFunc(slices.Clone(DefaultChannels), func(ch string) bool { return !keys[strings.ToUpper(ch)] })
 }
 
 func cutLast(s, sep string) (string, string, bool) {

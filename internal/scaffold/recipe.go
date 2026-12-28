@@ -22,8 +22,6 @@ type Recipe struct {
 	// Migrations are listed in the app's migrations.All, each in a file of its own.
 	Migrations []MakeMigration
 	Env        []EnvVar
-	// Ignore are lines of .gitignore.
-	Ignore []string
 	// PostgreSQL is set for what does not work on SQLite.
 	PostgreSQL bool
 	// Next is printed once the recipe is added: how to use it.
@@ -55,6 +53,10 @@ type Template struct {
 	// Declares skips the file when its package already declares this name.
 	Declares string
 }
+
+// storageIgnore keeps what the app writes to storage out of the repository, and the
+// directory in it.
+var storageIgnore = Template{Path: "storage/.gitignore", Name: "new/storage.gitignore.tmpl"}
 
 // EnvVar is a variable a recipe documents in .env.example and sets in .env.
 type EnvVar struct {
@@ -97,7 +99,7 @@ var Recipes = []Recipe{
 		Next:  `schedule commands in routes.Register with a.Cron("@every 1h"), or write one with origo make:job.`,
 	},
 	database("db", "postgres", "postgres://localhost:5432/{{.Snake}}"),
-	database("sqlite", "sqlite", "sqlite://{{.Snake}}.db"),
+	database("sqlite", "sqlite", "sqlite://storage/app.db"),
 	{
 		Name:    "grpc",
 		Modules: []string{"grpc"},
@@ -134,14 +136,14 @@ var Recipes = []Recipe{
 	{
 		Name:    "drive",
 		Modules: []string{"drive"},
+		Files:   []Template{storageIgnore},
 		Edits:   []Registration{linked("drive")},
 		Env: []EnvVar{
 			{Name: "DRIVE_DRIVER", Example: "local"},
 			{Name: "DRIVE_ROOT", Example: "storage/app"},
 			{Name: "DRIVE_SIGNING_KEY", Generate: randomKey, Comment: "Signs temporary URLs: openssl rand -base64 32 makes one."},
 		},
-		Ignore: []string{"/storage/"},
-		Next:   `call drive.Put, drive.Get or drive.Disk(name) on the ctx of a command.`,
+		Next: `call drive.Put, drive.Get or drive.Disk(name) on the ctx of a command.`,
 	},
 	{
 		Name:    "session",
@@ -322,8 +324,8 @@ func database(name, driver, url string) Recipe {
 		Next: `origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.`,
 	}
 	if driver == "sqlite" {
-		r.Env[0].Comment = "A file in the working directory, created on first use."
-		r.Ignore = []string{"/{{.Snake}}.db*"}
+		r.Env[0].Comment = "A file in storage, created on first use."
+		r.Files = append(r.Files, storageIgnore)
 	}
 	return r
 }

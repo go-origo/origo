@@ -245,7 +245,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		fmt.Fprintf(&after, "\nThey are bound to no channel yet: --channels=%s adds the bindings.\n", strings.Join(ResourceChannels, ","))
 	}
 	where, url := "a schema", "postgres://..."
-	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil && requires(mod, "github.com/go-origo/origo/database/sqlite") && !requires(mod, "github.com/go-origo/origo/database/postgres") {
+	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil && requires(mod, "github.com/go-origo/origo/database/sqlite") {
 		where, url = "a file", "sqlite://test.db"
 	}
 	fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in %s of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=%s go test ./%s\n", where, url, r.Package)
