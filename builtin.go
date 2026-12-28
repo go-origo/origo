@@ -67,7 +67,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // and warnings (which fail it only with --strict) for an APP_ENV other than
 // production, no APP_VERSION, no APP_URL, an APP_URL or APP_FRONTEND_URL that is
 // localhost or not https, variables read from .env, CLI_YES, HTTP on loopback only,
-// the docs UI, no CrossOrigin protection, disabled timeouts, MCP and WebSocket
+// no health route, the docs UI, no CrossOrigin protection, disabled timeouts, MCP and WebSocket
 // that accept only loopback hosts, MCP without RequireInitialize, and each
 // module's Deploy messages.
 //

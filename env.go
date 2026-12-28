@@ -1,9 +1,11 @@
 package origo
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -441,7 +443,7 @@ func applyEnv(cfg *Config, e *Env) {
 	cfg.App.FrontendURL = e.String("APP_FRONTEND_URL", cfg.App.FrontendURL)
 
 	if cfg.HTTP != nil {
-		cfg.HTTP.Addr = e.String("HTTP_ADDR", cfg.HTTP.Addr)
+		cfg.HTTP.Addr = envHTTPAddr(e, cfg.HTTP.Addr)
 		cfg.HTTP.MaxBodyBytes = envPositiveInt64(e, "HTTP_MAX_BODY_BYTES", cfg.HTTP.MaxBodyBytes)
 		cfg.HTTP.ReadHeaderTimeout = envPositiveDuration(e, "HTTP_READ_HEADER_TIMEOUT", cfg.HTTP.ReadHeaderTimeout)
 		cfg.HTTP.ReadTimeout = envOptionalTimeout(e, "HTTP_READ_TIMEOUT", cfg.HTTP.ReadTimeout)
@@ -449,6 +451,10 @@ func applyEnv(cfg *Config, e *Env) {
 		cfg.HTTP.IdleTimeout = envOptionalTimeout(e, "HTTP_IDLE_TIMEOUT", cfg.HTTP.IdleTimeout)
 		cfg.HTTP.ShutdownTimeout = envPositiveDuration(e, "HTTP_SHUTDOWN_TIMEOUT", cfg.HTTP.ShutdownTimeout)
 		cfg.HTTP.OpenAPIPath = e.String("HTTP_OPENAPI_PATH", cfg.HTTP.OpenAPIPath)
+		cfg.HTTP.Health = e.String("HTTP_HEALTH", cfg.HTTP.Health)
+		if cfg.HTTP.Docs != nil && !e.Bool("HTTP_DOCS", true) {
+			cfg.HTTP.Docs = nil
+		}
 		cfg.HTTP.DisableStartupMessage = e.Bool("HTTP_DISABLE_STARTUP_MESSAGE", cfg.HTTP.DisableStartupMessage)
 	}
 
@@ -496,6 +502,46 @@ func applyEnv(cfg *Config, e *Env) {
 		}
 		cfg.Cron.Overlap = e.Bool("CRON_OVERLAP", cfg.Cron.Overlap)
 	}
+}
+
+// envHTTPAddr reads HTTP_ADDR or, without it, puts HTTP_HOST and the PORT a container
+// platform sets in fallback. PORT alone never opens the app to the network, since the
+// shell may have it for another program. It is the platform's name, so it has no
+// EnvPrefix, and it counts only in the process environment: in a .env file it is often
+// another program's.
+func envHTTPAddr(e *Env, fallback string) string {
+	if addr := e.String("HTTP_ADDR", ""); addr != "" {
+		return addr
+	}
+	host := strings.Trim(strings.TrimSpace(e.String("HTTP_HOST", "")), "[]")
+	port := envPlatformPort(e)
+	if host == "" && port == "" {
+		return fallback
+	}
+	h, p, err := net.SplitHostPort(cmp.Or(fallback, "127.0.0.1:8080"))
+	if err != nil {
+		return fallback // Build reports the address of the configuration
+	}
+	return net.JoinHostPort(cmp.Or(host, h), cmp.Or(port, p))
+}
+
+func envPlatformPort(e *Env) string {
+	const name = "PORT"
+	platform := *e
+	platform.prefix = ""
+	if platform.source(name) != "process" {
+		return ""
+	}
+	v := strings.TrimSpace(platform.String(name, ""))
+	if v == "" {
+		return ""
+	}
+	port, err := strconv.ParseUint(v, 10, 16)
+	if err != nil || port == 0 {
+		platform.invalid(name, fmt.Errorf("origo: env %s=%q: must be a port from 1 to 65535", name, v))
+		return ""
+	}
+	return strconv.FormatUint(port, 10)
 }
 
 func envPositiveInt(e *Env, name string, fallback int) int {

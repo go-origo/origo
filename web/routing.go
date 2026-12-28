@@ -90,7 +90,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	var errs []error
 	var endpoints []*endpoint
 	var getParams []*endpoint
-	registered := map[[2]string]bool{}
+	registered := map[[2]string]string{} // the place of each method and path
 	hasHeadWildcard := false
 	for _, cmd := range b.Commands {
 		e, err := newEndpoint(cmd, s.cfg.MaxBodyBytes)
@@ -105,7 +105,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			errs = append(errs, err)
 			continue
 		}
-		registered[[2]string{e.method, e.path}] = true
+		registered[[2]string{e.method, e.path}] = cmd.At
 		hasWildcard := strings.Contains(e.path, "{")
 		hasHeadWildcard = hasHeadWildcard || e.method == http.MethodHead && hasWildcard
 		if !hasWildcard && !strings.Contains(e.path, "%") {
@@ -124,13 +124,21 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	const headIdx = 1
 	if !s.disableParam[headIdx] && !hasHeadWildcard {
 		for _, e := range getParams {
-			if !registered[[2]string{http.MethodHead, e.path}] {
+			if _, ok := registered[[2]string{http.MethodHead, e.path}]; !ok {
 				s.addParamRoute(headIdx, e)
 			}
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
+	}
+	if s.cfg.Health != "" {
+		for _, method := range []string{http.MethodGet, http.MethodHead, ""} {
+			if at, taken := registered[[2]string{method, s.cfg.Health}]; taken {
+				return fmt.Errorf("web: Health %q is already used at %s", s.cfg.Health, at)
+			}
+		}
+		s.paths[s.cfg.Health] = "web: Health"
 	}
 	s.routeCount = len(b.Commands)
 	apiPath := s.openAPIPath()
@@ -195,6 +203,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	if observed {
 		h = s.inApp(s.observe(h))
+	}
+	if s.cfg.Health != "" {
+		h = health(s.cfg.Health, h)
 	}
 	s.handler = s.track(h)
 	return nil
