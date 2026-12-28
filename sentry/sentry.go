@@ -1,0 +1,243 @@
+// Package sentry sends the unexpected errors of an origo app to Sentry, or to a server that
+// speaks its protocol, such as GlitchTip or Bugsink.
+//
+// Importing the package and setting SENTRY_DSN is all the setup:
+//
+//	import _ "github.com/go-origo/origo/sentry"
+//
+//	# .env: empty locally, errors stay in the log
+//	SENTRY_DSN=https://key@o1.ingest.sentry.io/2
+//
+// It sends what origo.Config.Errors.Report gets: undeclared errors and panics of commands on
+// every channel, the error that ends a job, and what the app passes to origo.Report. An
+// error that origo.Config.Errors.Ignore drops is not sent.
+//
+// # What an event holds
+//
+// An event has the errors with their messages and types, the stack of a panic or of the
+// call of origo.Report, and the tags command, channel, request_id and, in a queued job, job.
+// The SDK adds the host name, the Go version and the modules of the program.
+// It never has the input, the body, headers, cookies, the query, the IP address or the
+// user. An error message may still quote such a value: keep them out of messages, or remove
+// them in Config.BeforeSend.
+//
+// Events of the same command whose innermost errors have the same type are one issue.
+//
+// # Delivery
+//
+// Events are sent in the background, so a server that is slow or down neither delays nor
+// fails a request: events are dropped when too many wait. When the app closes, it waits at
+// most 2 seconds for those that are left.
+package sentry
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"math"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	sentrygo "github.com/getsentry/sentry-go"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
+)
+
+// Config is the sentry module configuration. Each field but BeforeSend has an environment
+// variable, shown in its comment. Override it in bootstrap with
+// origo.Section[sentry.Config](cfg).
+type Config struct {
+	// DSN is the address of the project, with its public key (SENTRY_DSN). Without it,
+	// nothing is sent.
+	DSN string
+	// Environment is the environment of the events (SENTRY_ENVIRONMENT, default APP_ENV).
+	Environment string
+	// Release is the version of the app (SENTRY_RELEASE, default name@version from
+	// APP_NAME and APP_VERSION, when there is a version).
+	Release string
+	// SampleRate is the share of the errors to send, above 0 and at most 1
+	// (SENTRY_SAMPLE_RATE, default 1).
+	SampleRate float64
+	// BeforeSend changes an event before it is sent, or drops it by returning nil. The hint
+	// has the original error. It runs before the client gets its response.
+	BeforeSend func(*sentrygo.Event, *sentrygo.EventHint) *sentrygo.Event
+}
+
+// flushTimeout limits how long closing the app waits for events.
+const flushTimeout = 2 * time.Second
+
+var _ = origo.Register(origo.Module[Config, *reporter]{
+	Name:    "sentry",
+	Default: Config{SampleRate: 1},
+	Env: func(c *Config, env *origo.Env) {
+		c.DSN = env.String("DSN", c.DSN)
+		c.Environment = env.String("ENVIRONMENT", c.Environment)
+		c.Release = env.String("RELEASE", c.Release)
+		if s := env.String("SAMPLE_RATE", ""); s != "" {
+			rate, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				rate = math.NaN() // which validate rejects
+			}
+			c.SampleRate = rate
+		}
+		// sentry-cli reads these in the same .env file.
+		for _, name := range []string{"AUTH_TOKEN", "ORG", "PROJECT"} {
+			env.Lookup(name)
+		}
+	},
+	Validate: validate,
+	Start:    start,
+	Stop:     func(ctx context.Context, r *reporter) error { return r.stop(ctx) },
+	Report: func(r *reporter) func(context.Context, error) {
+		if r.client == nil {
+			return nil
+		}
+		return r.report
+	},
+	Deploy: func(c Config) []string {
+		if c.DSN == "" {
+			return []string{"SENTRY_DSN is not set: errors are only in the log"}
+		}
+		return nil
+	},
+	Describe: func(r *reporter) string { return cmp.Or(r.host, "off") },
+})
+
+func validate(c Config) error {
+	var errs []error
+	if c.DSN != "" {
+		if _, err := sentrygo.NewDsn(c.DSN); err != nil {
+			errs = append(errs, errors.New("SENTRY_DSN is not the DSN of a project, such as https://key@host/1")) // err quotes it
+		}
+	}
+	if inRange := c.SampleRate > 0 && c.SampleRate <= 1; !inRange {
+		errs = append(errs, errors.New("SENTRY_SAMPLE_RATE must be a number above 0 and at most 1; to send nothing, leave SENTRY_DSN empty"))
+	}
+	return errors.Join(errs...)
+}
+
+// reporter is the state of the module. client is nil without a DSN.
+type reporter struct {
+	client *sentrygo.Client
+	host   string
+	cfg    Config
+}
+
+// noRelease keeps the SDK from running git to find a release. No event has it.
+const noRelease = "none"
+
+func start(c Config) (*reporter, error) {
+	r := &reporter{cfg: c}
+	if c.DSN == "" {
+		return r, nil
+	}
+	dsn, err := sentrygo.NewDsn(c.DSN)
+	if err != nil {
+		return nil, errors.New("SENTRY_DSN is not valid")
+	}
+	r.host = dsn.GetHost()
+	// The app's own client: the global hub stays free for the app.
+	r.client, err = sentrygo.NewClient(sentrygo.ClientOptions{
+		Dsn: c.DSN, Release: noRelease, SampleRate: c.SampleRate, BeforeSend: c.BeforeSend,
+	})
+	if err != nil {
+		return nil, errors.New("the Sentry client did not start")
+	}
+	r.client.AddEventProcessor(func(e *sentrygo.Event, _ *sentrygo.EventHint) *sentrygo.Event {
+		if e.Release == noRelease {
+			e.Release = ""
+		}
+		return e
+	})
+	return r, nil
+}
+
+func (r *reporter) stop(ctx context.Context) error {
+	if r.client == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, flushTimeout)
+	defer cancel()
+	if r.client.FlushWithContext(ctx) {
+		r.client.Close()
+		return nil
+	}
+	slog.WarnContext(ctx, "sentry: the server did not take every error in time")
+	go r.client.Close() // waits longer for a server that is down
+	return nil
+}
+
+// report queues an event for err.
+func (r *reporter) report(ctx context.Context, err error) {
+	event := r.client.EventFromException(err, sentrygo.LevelError)
+	trimStack(event, err)
+	app, _ := origo.AppOf(ctx)
+	event.Environment = cmp.Or(r.cfg.Environment, app.Env)
+	event.Release = r.cfg.Release
+	if event.Release == "" && app.Version != "" {
+		event.Release = strings.TrimPrefix(app.Name+"@"+app.Version, "@")
+	}
+	event.Tags = map[string]string{}
+	if run := core.Current(ctx); run.Command != nil {
+		event.Tags["command"] = run.Command.String()
+		event.Fingerprint = []string{innermostType(err), run.Command.String()}
+	}
+	if run := core.Outermost(channel.Key{}, ctx); run.Command != nil {
+		event.Tags["channel"] = run.Channel
+		if run.Channel == "queue" {
+			event.Tags["job"] = run.Command.Address("queue")
+		}
+	}
+	if id := channel.RequestID(ctx); id != "" {
+		event.Tags["request_id"] = id
+	}
+	r.client.CaptureEvent(event, &sentrygo.EventHint{OriginalException: err, Context: ctx}, nil)
+}
+
+// trimStack corrects the stack the SDK gives to an error without one, that of its caller.
+// It shows where the app called origo.Report. For an error that a command returned, it has
+// only frames of origo, and is left out.
+func trimStack(event *sentrygo.Event, err error) {
+	if len(event.Exception) == 0 || sentrygo.ExtractStacktrace(err) != nil {
+		return
+	}
+	last := &event.Exception[len(event.Exception)-1]
+	if last.Stacktrace == nil {
+		return
+	}
+	frames := last.Stacktrace.Frames // the outermost first
+	at := slices.IndexFunc(frames, func(f sentrygo.Frame) bool {
+		return f.Module == "github.com/go-origo/origo" && f.Function == "Report"
+	})
+	if at < 0 {
+		last.Stacktrace = nil
+		return
+	}
+	last.Stacktrace.Frames = frames[:at]
+}
+
+// innermostType returns the type of the error that err wraps last, the first one of
+// joined errors.
+func innermostType(err error) string {
+	for {
+		var next error
+		switch e := err.(type) {
+		case interface{ Unwrap() error }:
+			next = e.Unwrap()
+		case interface{ Unwrap() []error }:
+			if errs := e.Unwrap(); len(errs) > 0 {
+				next = errs[0]
+			}
+		}
+		if next == nil {
+			return reflect.TypeOf(err).String()
+		}
+		err = next
+	}
+}
