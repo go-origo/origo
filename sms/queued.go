@@ -50,9 +50,9 @@ func (p Pending) Delay(d time.Duration) Pending {
 //
 // A worker tries three times, 10 seconds and then a minute apart, and queue:failed lists
 // what it gives up. An *Error that is Permanent, such as a refused recipient, is given up at
-// once. So is ErrUnconfirmed: Twilio takes no idempotency key, so a message whose answer was
-// lost, or is a server error, is not sent again, or people get it twice. Telnyx knows Message.ID, and gets another
-// attempt.
+// once. So is ErrUnconfirmed: Twilio takes no idempotency key, so a message is not sent again
+// after a server error or a lost answer, since people could get it twice. Telnyx knows
+// Message.ID, and gets another attempt.
 //
 // A rate limit, or a sender with too many messages waiting, uses up no attempt: the message
 // waits for as long as the provider asks, or a minute, as often as it takes, so a large batch
