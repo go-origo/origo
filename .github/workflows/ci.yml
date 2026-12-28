@@ -423,7 +423,7 @@ jobs:
 
       # database/sqlite and database/internal/sqlitetest run here too: SQLite
       # needs no service.
-      - name: Test gRPC, examples, database, search and Redis and S3 modules against local modules
+      - name: Test gRPC, examples, database, search, Redis and S3 modules against local modules
         env:
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
           ORIGO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
