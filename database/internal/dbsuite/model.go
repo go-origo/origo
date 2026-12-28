@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/model"
@@ -76,9 +77,9 @@ type Role struct {
 
 // newRel adds the relationship tables to a NewApp database, through package
 // schema.
-func newRel(t *testing.T, tg Target, maxConns int) *App {
+func newRel(t *testing.T, tg Target, maxConns int, configure ...func(*origo.Config)) *App {
 	t.Helper()
-	p := NewApp(t, tg, maxConns)
+	p := NewApp(t, tg, maxConns, configure...)
 	if err := p.Run(func(ctx context.Context) error {
 		steps := []func() error{
 			func() error {

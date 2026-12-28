@@ -3,6 +3,7 @@ package origo
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -144,6 +145,47 @@ func TestEnvMethods(t *testing.T) {
 	}
 }
 
+// A client that Configure can't open fails the app and env:check, which name the variable.
+func TestEnvInvalid(t *testing.T) {
+	o := Options[core.App]{
+		Config: Config{CLI: &cli.Config{}},
+		Env:    NewEnv(map[string]string{"BROKER_URL": "redis:"}),
+		Configure: func(_ *Config, env *Env) {
+			if url := env.String("BROKER_URL", ""); url != "" {
+				env.Invalid("BROKER_URL", errors.New("no host"))
+			}
+			env.Invalid("OTHER", nil)
+		},
+	}
+	if _, err := New(o); err == nil || err.Error() != "origo: env BROKER_URL: no host" {
+		t.Errorf("New = %v", err)
+	}
+	r, code, _ := envCheckJSON(t, o, "--example=")
+	if code == 0 || !slices.Equal(r.Problems, []string{"BROKER_URL is invalid"}) || varOf(r, "BROKER_URL").Status != "invalid" {
+		t.Errorf("env:check: exit %d, %+v", code, r)
+	}
+}
+
+func TestEnvGlobal(t *testing.T) {
+	e := NewEnv(map[string]string{"AWS_REGION": "eu-west-1", "EMPTY": "", "APP_AWS_REGION": "no"})
+	view := e.WithPrefix("APP_").WithPrefix("DRIVE_")
+	if v, ok := view.Global("AWS_REGION"); !ok || v != "eu-west-1" {
+		t.Errorf("Global(AWS_REGION) = (%q, %v)", v, ok)
+	}
+	if v, ok := view.Global("EMPTY"); !ok || v != "" {
+		t.Errorf("Global(EMPTY) = (%q, %v)", v, ok)
+	}
+	if v, ok := view.Global("MISSING"); ok || v != "" {
+		t.Errorf("Global(MISSING) = (%q, %v)", v, ok)
+	}
+	if v, ok := (*Env)(nil).Global("AWS_REGION"); ok || v != "" {
+		t.Errorf("nil Global = (%q, %v)", v, ok)
+	}
+	if !e.seen.has("AWS_REGION") || e.seen.has("APP_DRIVE_AWS_REGION") {
+		t.Error("Global did not record the plain name")
+	}
+}
+
 func TestEnvExportDoesNotOverwriteProcessEnv(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("ORIGO_EXPORT_NEW=fromdot\nORIGO_EXPORT_KEEP=fromdot\n"), 0o600); err != nil {
@@ -190,6 +232,7 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 		"HTTP_IDLE_TIMEOUT":            "off",
 		"HTTP_SHUTDOWN_TIMEOUT":        "30s",
 		"HTTP_OPENAPI_PATH":            "-",
+		"HTTP_HEALTH":                  "/up",
 		"HTTP_DISABLE_STARTUP_MESSAGE": "true",
 		"CLI_YES":                      "true",
 		"CLI_NO_COLOR":                 "1",
@@ -223,7 +266,7 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 	if cfg.HTTP.Addr != "0.0.0.0:9090" || cfg.HTTP.MaxBodyBytes != 64 ||
 		cfg.HTTP.ReadHeaderTimeout != 3*time.Second || cfg.HTTP.ReadTimeout != web.NoTimeout ||
 		cfg.HTTP.WriteTimeout != 12*time.Second || cfg.HTTP.IdleTimeout != web.NoTimeout ||
-		cfg.HTTP.ShutdownTimeout != 30*time.Second || cfg.HTTP.OpenAPIPath != "-" ||
+		cfg.HTTP.ShutdownTimeout != 30*time.Second || cfg.HTTP.OpenAPIPath != "-" || cfg.HTTP.Health != "/up" ||
 		!cfg.HTTP.DisableStartupMessage {
 		t.Errorf("HTTP = %+v", cfg.HTTP)
 	}
@@ -250,6 +293,89 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 	if baseHTTP.Addr != "127.0.0.1:8080" || baseHTTP.ShutdownTimeout != 5*time.Second ||
 		baseMCP.Path != "/old-mcp" || baseWS.Path != "/old-ws" || baseCron.Overlap {
 		t.Error("applyEnv mutated caller config structs")
+	}
+}
+
+func TestHTTPDocsOff(t *testing.T) {
+	for v, on := range map[string]bool{"": true, "true": true, "false": false} {
+		docs := &web.DocsConfig{}
+		base := &web.Config{Docs: docs}
+		cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: base}, Env: NewEnv(map[string]string{"HTTP_DOCS": v})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (cfg.HTTP.Docs != nil) != on || base.Docs != docs {
+			t.Errorf("HTTP_DOCS=%q: docs on = %v, want %v, with the app's own config unchanged", v, cfg.HTTP.Docs != nil, on)
+		}
+	}
+	cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: &web.Config{}}, Env: NewEnv(map[string]string{"HTTP_DOCS": "true"})})
+	if err != nil || cfg.HTTP.Docs != nil {
+		t.Errorf("HTTP_DOCS=true gave docs to an app without them: %v, %v", cfg.HTTP.Docs, err)
+	}
+}
+
+func TestHTTPAddrAndPORT(t *testing.T) {
+	type vars = map[string]string
+	const configured = "127.0.0.1:8080"
+	for name, tc := range map[string]struct {
+		process, dotEnv, options vars
+		prefix                   string
+		want                     string // the address, or the error when it starts with !
+	}{
+		"neither":                  {want: configured},
+		"PORT":                     {process: vars{"PORT": "10000"}, want: "127.0.0.1:10000"},
+		"PORT has no prefix":       {process: vars{"PORT": "10000"}, prefix: "SHOP_", want: "127.0.0.1:10000"},
+		"HTTP_ADDR in the process": {process: vars{"PORT": "10000", "HTTP_ADDR": ":9000"}, want: ":9000"},
+		"HTTP_ADDR with a prefix":  {process: vars{"PORT": "10000", "SHOP_HTTP_ADDR": ":9000"}, prefix: "SHOP_", want: ":9000"},
+		"HTTP_ADDR in .env":        {process: vars{"PORT": "10000"}, dotEnv: vars{"HTTP_ADDR": ":9000"}, want: ":9000"},
+		"HTTP_ADDR in options":     {process: vars{"PORT": "10000"}, options: vars{"HTTP_ADDR": ":9000"}, want: ":9000"},
+		"HTTP_ADDR empty":          {process: vars{"PORT": "10000", "HTTP_ADDR": ""}, want: "127.0.0.1:10000"},
+		"HTTP_HOST":                {process: vars{"HTTP_HOST": "0.0.0.0"}, want: "0.0.0.0:8080"},
+		"HTTP_HOST and PORT":       {process: vars{"HTTP_HOST": "0.0.0.0", "PORT": "10000"}, want: "0.0.0.0:10000"},
+		"HTTP_HOST in .env, IPv6":  {process: vars{"PORT": "10000"}, dotEnv: vars{"HTTP_HOST": "[::]"}, want: "[::]:10000"},
+		"HTTP_HOST and HTTP_ADDR":  {process: vars{"HTTP_HOST": "0.0.0.0", "HTTP_ADDR": ":9000"}, want: ":9000"},
+		"PORT in .env":             {dotEnv: vars{"PORT": "10000"}, want: configured},
+		"PORT in options":          {options: vars{"PORT": "10000"}, want: configured},
+		"PORT empty":               {process: vars{"PORT": ""}, want: configured},
+		"PORT not a number":        {process: vars{"PORT": "tcp://10.0.0.1:80"}, want: `!origo: env PORT="tcp://10.0.0.1:80": must be a port`},
+		"PORT zero":                {process: vars{"PORT": "0"}, want: `!origo: env PORT="0": must be a port`},
+		"PORT too large":           {process: vars{"PORT": "65536"}, want: `!origo: env PORT="65536": must be a port`},
+		"invalid but not used":     {process: vars{"PORT": "x", "HTTP_ADDR": ":9000"}, want: ":9000"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, k := range []string{"PORT", "HTTP_HOST", "HTTP_ADDR", "SHOP_HTTP_ADDR"} {
+				t.Setenv(k, "") // restores it
+				if v, ok := tc.process[k]; ok {
+					t.Setenv(k, v)
+				} else if err := os.Unsetenv(k); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := t.TempDir()
+			var file strings.Builder
+			for k, v := range tc.dotEnv {
+				file.WriteString(k + "=" + v + "\n")
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(file.String()), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, _, err := configure(Options[core.App]{
+				Config: Config{HTTP: &web.Config{Addr: configured}}, Env: ReadEnv(dir).With(tc.options), EnvPrefix: tc.prefix,
+			})
+			if want, ok := strings.CutPrefix(tc.want, "!"); ok {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("err = %v, want %q", err, want)
+				}
+			} else if err != nil || cfg.HTTP.Addr != tc.want {
+				t.Fatalf("Addr = %q, %v, want %q", cfg.HTTP.Addr, err, tc.want)
+			}
+		})
+	}
+
+	// An app whose Env is not the process's does not see its PORT.
+	t.Setenv("PORT", "10000")
+	if cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: &web.Config{Addr: configured}}, Env: NewEnv(nil)}); err != nil || cfg.HTTP.Addr != configured {
+		t.Errorf("NewEnv(nil): Addr = %q, %v", cfg.HTTP.Addr, err)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,6 +122,34 @@ func TestLoggerAndWebIntegration(t *testing.T) {
 	middleware.Logger(nil)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/default", nil))
+}
+
+// A panic passes through Logger unchanged, and its request still has a line.
+func TestLoggerWritesThePanickedRequest(t *testing.T) {
+	for path, want := range map[string]string{
+		"/before": "status=500 bytes=0",
+		"/after":  "status=202 bytes=2",
+	} {
+		var buf bytes.Buffer
+		h := middleware.Logger(slog.New(slog.NewTextHandler(&buf, nil)))(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/after" {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = io.WriteString(w, "ok")
+			}
+			panic("boom")
+		}))
+		func() {
+			defer func() {
+				if p := recover(); p != "boom" {
+					t.Errorf("%s: recovered %v", path, p)
+				}
+			}()
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+		}()
+		if strings.Count(buf.String(), "\n") != 1 || !strings.Contains(buf.String(), want) {
+			t.Errorf("%s: log = %q, want %s", path, buf.String(), want)
+		}
+	}
 }
 
 func TestLoggerAndRecovererResponseControllerUnwrap(t *testing.T) {

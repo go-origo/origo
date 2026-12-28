@@ -56,8 +56,10 @@ func put(s *s3.Store, p, data string, opts drive.PutOptions) error {
 func TestContract(t *testing.T) {
 	for _, prefix := range []string{"", "tenant/a"} {
 		t.Run("prefix="+prefix, func(t *testing.T) {
-			s, _ := newStore(t, s3.Options{Prefix: prefix, UseACL: true})
-			drivetest.Run(t, s)
+			for _, useACL := range []bool{true, false} {
+				s, _ := newStore(t, s3.Options{Prefix: prefix, UseACL: useACL})
+				drivetest.Run(t, s)
+			}
 		})
 	}
 }
@@ -570,8 +572,9 @@ func TestTemporaryURL(t *testing.T) {
 		t.Errorf("input = %+v", in)
 	}
 	for name, want := range map[string]string{
-		"report.csv": "report.csv", "a/b/c.txt": "c.txt", `C:\dir\c.txt`: "c.txt", "with space;x": "with space;x",
-		"": "", "/": "", "//": "", ".": "", "..": "", `a"b`: "", "a\r\nb": "", "a\x00b": "", "a\x7fb": "",
+		"report.csv": `"report.csv"`, "a/b/c.txt": `"c.txt"`, `C:\dir\c.txt`: `"c.txt"`, "with space;x": `"with space;x"`,
+		"/": `"f"`, "//": `"f"`, ".": `"f"`, "..": `"f"`, `a"b`: `"a_b"; filename*=UTF-8''a%22b`, "é.pdf": `"_.pdf"; filename*=UTF-8''%C3%A9.pdf`,
+		"": "", "a\r\nb": "", "a\x00b": "", "a\x7fb": "",
 	} {
 		_, err := s.TemporaryURL(t.Context(), "f", time.Hour, drive.URLOptions{DownloadFilename: name, ContentType: "text/csv"})
 		if name == "" {
@@ -584,9 +587,15 @@ func TestTemporaryURL(t *testing.T) {
 			continue
 		}
 		in := last[*awss3.GetObjectInput](f, "PresignGetObject")
-		if err != nil || aws.ToString(in.ResponseContentDisposition) != `attachment; filename="`+want+`"` || aws.ToString(in.ResponseContentType) != "text/csv" {
+		if err != nil || aws.ToString(in.ResponseContentDisposition) != `attachment; filename=`+want || aws.ToString(in.ResponseContentType) != "text/csv" {
 			t.Errorf("filename %q: %v, %q", name, err, aws.ToString(in.ResponseContentDisposition))
 		}
+	}
+	if _, err := s.TemporaryURL(t.Context(), "f", time.Hour, drive.URLOptions{InlineFilename: "report.pdf"}); err != nil {
+		t.Fatal(err)
+	}
+	if in := last[*awss3.GetObjectInput](f, "PresignGetObject"); aws.ToString(in.ResponseContentDisposition) != `inline; filename="report.pdf"` {
+		t.Errorf("inline: %q", aws.ToString(in.ResponseContentDisposition))
 	}
 }
 
@@ -873,7 +882,7 @@ func TestAppDriver(t *testing.T) {
 	}
 
 	for url, want := range map[string]string{
-		"": "requires a URL",
+		"": "requires a URL: s3: invalid URL",
 		"s3://AKIDLEAK:SecretLeak@bkt?acl=SecretLeak": "acl must be",
 		"http://AKIDLEAK:SecretLeak@bkt":              "s3: invalid URL",
 	} {

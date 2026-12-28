@@ -1,8 +1,12 @@
 package scaffold
 
 import (
+	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
 	"go/token"
 	"io/fs"
 	"os"
@@ -28,6 +32,13 @@ type MakeMigration struct {
 	Now           time.Time
 	// fields are the columns a create migration adds besides id and the timestamps.
 	fields []field
+	// call replaces the body with a call of a module's own migration, which imports and
+	// doc describe; noTransaction is for one that can't run in a transaction.
+	call, doc     string
+	imports       []Import
+	noTransaction bool
+	// pkg is the package of Dir when it is not on disk yet.
+	pkg string
 }
 
 var (
@@ -61,11 +72,13 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 		return "", err
 	}
 	data := struct {
-		Package, Func, Name, Table string
-		Create, NewPackage         bool
-		Fields                     []field
-	}{Func: Camel(mm.Name), Name: mm.Name, Fields: mm.fields}
+		Package, Func, Name, Table, Call, Doc string
+		Create, NewPackage                    bool
+		Fields                                []field
+		Imports                               []Import
+	}{Func: Camel(mm.Name), Name: mm.Name, Call: mm.call, Doc: mm.doc, Fields: mm.fields, Imports: mm.imports}
 	switch {
+	case mm.call != "":
 	case mm.Create != "":
 		data.Table, data.Create = mm.Create, true
 	case mm.Table != "":
@@ -81,6 +94,7 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	pkg = cmp.Or(pkg, mm.pkg)
 	data.Package, data.NewPackage = packageName(pkg, mm.Dir), pkg == ""
 	if !token.IsIdentifier(data.Package) {
 		return "", fmt.Errorf("%q: not a usable package name", path.Base(mm.Dir))
@@ -106,9 +120,18 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err := p.Add(mm.Dir+"/"+full+".go", body); err != nil {
 		return "", err
 	}
-	entry := fmt.Sprintf("{Name: %s, Run: %s}", strconv.Quote(full), data.Func)
+	entry := mm.entry(full)
 	p.Registrations = append(p.Registrations, Registration{Dir: mm.Dir, Anchor: MigrationsAll, Entry: entry})
 	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t%s,\n", data.Package, mm.Dir, entry), nil
+}
+
+// entry is the element of All for mm, whose file is full.go.
+func (mm MakeMigration) entry(full string) string {
+	entry := fmt.Sprintf("{Name: %s, Run: %s", strconv.Quote(full), Camel(mm.Name))
+	if mm.noTransaction {
+		entry += ", NoTransaction: true"
+	}
+	return entry + "}"
 }
 
 // MakeModel describes the model origo make:model generates.
@@ -208,6 +231,68 @@ func NewModel(m Module, mm MakeModel) (*Plan, error) {
 	}
 	p.Next = next.String()
 	return p, nil
+}
+
+// MigrationFile is a migration in database/migrations, as its file is now.
+type MigrationFile struct {
+	Name string
+	Sum  [sha256.Size]byte
+	// Empty is set while the migration changes nothing, as make:migration writes one that
+	// does not create a table.
+	Empty bool
+}
+
+// MigrationFiles returns the migrations in database/migrations of the module in root. It
+// leaves out a file that does not parse, which the compiler reports.
+func MigrationFiles(root string) []MigrationFile {
+	dir := filepath.Join(root, "database", "migrations")
+	entries, _ := os.ReadDir(dir)
+	var out []MigrationFile
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".go")
+		if !ok || strings.HasSuffix(name, "_test") || len(name) <= len(migrationLayout) {
+			continue
+		}
+		if _, err := time.Parse(migrationLayout, name[:len(migrationLayout)]); err != nil {
+			continue
+		}
+		src, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // G304: a file of the module the user runs origo in
+		if err != nil {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+		if err != nil {
+			continue
+		}
+		out = append(out, MigrationFile{Name: name, Sum: sha256.Sum256(src), Empty: emptyMigration(f, Camel(name[len(migrationLayout)+1:]))})
+	}
+	return out
+}
+
+// emptyMigration reports whether all the function fn of f does is return nil, or call
+// schema.Table with a function without a body.
+func emptyMigration(f *ast.File, fn string) bool {
+	for _, decl := range f.Decls {
+		d, ok := decl.(*ast.FuncDecl)
+		if !ok || d.Name.Name != fn || d.Body == nil || len(d.Body.List) != 1 {
+			continue
+		}
+		ret, ok := d.Body.List[0].(*ast.ReturnStmt)
+		if !ok || len(ret.Results) != 1 {
+			return false
+		}
+		switch x := ret.Results[0].(type) {
+		case *ast.Ident:
+			return x.Name == "nil"
+		case *ast.CallExpr:
+			if len(x.Args) == 0 {
+				return false
+			}
+			define, ok := x.Args[len(x.Args)-1].(*ast.FuncLit)
+			return ok && len(define.Body.List) == 0
+		}
+	}
+	return false
 }
 
 // usedStamps returns the times that start the names of the files in dir.

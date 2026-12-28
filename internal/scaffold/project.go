@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"go/build"
 	"io/fs"
+	"os"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"text/template"
+	"time"
 )
 
 //go:embed templates
@@ -36,12 +38,15 @@ var templates = func() *template.Template {
 	return t
 }()
 
-// Channels are the values of origo new --with, in the order they are listed. db is
-// the database module on PostgreSQL, sqlite the same module on SQLite.
-var Channels = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc"}
+// base are the features the templates of new write. The recipes add the others.
+var base = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc"}
 
-// DefaultChannels is what origo new uses without --with.
+// DefaultChannels are the channels of origo new --minimal.
 var DefaultChannels = []string{"http", "cli", "mcp"}
+
+// Preset is what origo new adds without --with: a complete API that needs no server and no
+// account. DATABASE_URL picks one of its two database drivers, SQLite at first.
+var Preset = []string{"http", "cli", "db", "sqlite", "hash", "cache", "mail", "drive", "session", "auth"}
 
 // Project describes the app origo new creates.
 type Project struct {
@@ -52,24 +57,36 @@ type Project struct {
 	// Replace, when set, is the directory of an origo checkout go.mod points
 	// every origo module at.
 	Replace string
-	With    []string
+	// With lists what to add, some of Features, and Preset when nil.
+	With []string
+	// Minimal, instead of With, is the example command on DefaultChannels and nothing else.
+	Minimal bool
+	Now     time.Time // the version of the first migration
 }
 
 type projectData struct {
 	Project
-	HTTP, CLI, MCP, WS, Cron, DB, GRPC bool
-	SQLite                             bool // the driver of DB, instead of PostgreSQL
-	Hello                              Command
+	HTTP, CLI, MCP, WS, Cron, GRPC bool
+	SQLite, PostgreSQL             bool
+	Auth                           bool
+	Hello                          Command
 }
+
+// DB reports whether the app has a database.
+func (d projectData) DB() bool { return d.SQLite || d.PostgreSQL }
 
 func (d projectData) Snake() string { return Snake(d.Name) }
 
-// Driver is the package of database/ with the driver of DB.
-func (d projectData) Driver() string {
+// Drivers are the packages of database/ with the drivers of the app.
+func (d projectData) Drivers() []string {
+	var drivers []string
 	if d.SQLite {
-		return "sqlite"
+		drivers = append(drivers, "sqlite")
 	}
-	return "postgres"
+	if d.PostgreSQL {
+		drivers = append(drivers, "postgres")
+	}
+	return drivers
 }
 
 // ReplacePath is the directory of an origo module in the checkout of Replace.
@@ -80,8 +97,16 @@ func (d projectData) ReplacePath(sub string) string {
 // ChannelList is "HTTP, CLI and MCP".
 func (d projectData) ChannelList() string {
 	var names []string
-	for _, ch := range d.With {
-		names = append(names, map[string]string{"http": "HTTP", "cli": "CLI", "mcp": "MCP", "ws": "WebSocket", "cron": "cron", "db": "PostgreSQL", "sqlite": "SQLite", "grpc": "gRPC"}[ch])
+	for _, c := range []struct {
+		has  bool
+		name string
+	}{
+		{d.HTTP, "HTTP"}, {d.CLI, "CLI"}, {d.MCP, "MCP"}, {d.WS, "WebSocket"}, {d.Cron, "cron"},
+		{d.PostgreSQL && !d.SQLite, "PostgreSQL"}, {d.SQLite, "SQLite"}, {d.GRPC, "gRPC"},
+	} {
+		if c.has {
+			names = append(names, c.name)
+		}
 	}
 	if len(names) < 2 {
 		return strings.Join(names, "")
@@ -89,13 +114,17 @@ func (d projectData) ChannelList() string {
 	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
 }
 
-// NewProject plans the files of a new app, relative to its directory.
+// NewProject plans the files of a new app, relative to its directory, and the go commands
+// that fetch its modules.
 func NewProject(p Project) (*Plan, error) {
 	if !validName(p.Name) {
 		return nil, fmt.Errorf("%q: an app name starts with a letter and has only letters, digits, '-' and '_'", p.Name)
 	}
 	if p.Module == "" {
-		if stdPackage(p.Name) {
+		switch {
+		case slices.Contains([]string{"all", "cmd", "std", "tool", "work"}, p.Name):
+			return nil, fmt.Errorf("%q is a word of the go command, so a module of that name cannot build: pass --module, such as example.com/%s", p.Name, p.Name)
+		case stdPackage(p.Name):
 			return nil, fmt.Errorf("%q is a package of the standard library, so a module of that name cannot build: pass --module, such as example.com/%s", p.Name, p.Name)
 		}
 		p.Module = p.Name
@@ -103,44 +132,28 @@ func NewProject(p Project) (*Plan, error) {
 	if err := validModule(p.Module); err != nil {
 		return nil, err
 	}
-	if p.With == nil {
+	switch {
+	case p.Minimal && p.With != nil:
+		return nil, errors.New("--minimal and --with: give one")
+	case p.Minimal:
 		p.With = DefaultChannels
+	case p.With == nil:
+		p.With = Preset
 	}
-	d := projectData{Project: p}
-	for _, ch := range p.With {
-		switch ch {
-		case "http":
-			d.HTTP = true
-		case "cli":
-			d.CLI = true
-		case "mcp":
-			d.MCP = true
-		case "ws":
-			d.WS = true
-		case "cron":
-			d.Cron = true
-		case "db":
-			d.DB = true
-		case "sqlite":
-			d.DB, d.SQLite = true, true
-		case "grpc":
-			d.GRPC = true
-		default:
-			return nil, fmt.Errorf("--with: unknown %q, want some of %s", ch, strings.Join(Channels, ","))
+	for _, f := range p.With {
+		if !slices.Contains(Features, f) {
+			return nil, fmt.Errorf("--with: unknown %q, want some of %s", f, strings.Join(Features, ","))
 		}
 	}
-	if d.DB && !d.CLI {
-		// migrate's commands are CLI-only.
-		d.CLI = true
+	want := withNeeds(p.With)
+	if want["sqlite"] && !slices.Contains(p.With, "db") { // needed by a recipe, and there
+		delete(want, "db")
 	}
-	if d.WS && !d.HTTP {
-		// WebSocket is served by the web server.
-		d.HTTP = true
+	d := projectData{
+		Project: p, HTTP: want["http"], CLI: want["cli"], MCP: want["mcp"], WS: want["ws"], Cron: want["cron"], GRPC: want["grpc"],
+		SQLite: want["sqlite"], PostgreSQL: want["db"], Auth: want["auth"],
 	}
-	d.With = slices.DeleteFunc(slices.Clone(Channels), func(ch string) bool {
-		return !map[string]bool{"http": d.HTTP, "cli": d.CLI, "mcp": d.MCP, "ws": d.WS, "cron": d.Cron, "db": d.DB && !d.SQLite, "sqlite": d.SQLite, "grpc": d.GRPC}[ch]
-	})
-	if !d.HTTP && !d.CLI && !d.MCP && !d.WS && !d.GRPC {
+	if !d.HTTP && !d.CLI && !d.MCP && !d.GRPC {
 		return nil, errors.New("--with: add at least one channel that runs commands: http, cli, mcp, ws or grpc")
 	}
 	switch {
@@ -158,7 +171,7 @@ func NewProject(p Project) (*Plan, error) {
 		Summary: "greets someone by name",
 	}
 	if d.HTTP {
-		d.Hello.HTTP = "POST /hello"
+		d.Hello.HTTP, d.Hello.Group = "POST /hello", apiGroup
 	}
 	if d.CLI {
 		d.Hello.CLI = "hello"
@@ -186,8 +199,15 @@ func NewProject(p Project) (*Plan, error) {
 		{"Justfile", "new/Justfile.tmpl"},
 		{"README.md", "new/README.md.tmpl"},
 	}
-	if d.DB {
-		files = append(files, struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"})
+	if d.DB() {
+		files = append(files, struct{ name, tmpl string }{"app/migrations.go", "new/app_migrations.go.tmpl"},
+			struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"})
+	}
+	if d.SQLite {
+		files = append(files, struct{ name, tmpl string }{storageIgnore.Path, storageIgnore.Name})
+	}
+	if !d.Minimal {
+		files = append(files, struct{ name, tmpl string }{"AGENTS.md", "new/AGENTS.md.tmpl"}, struct{ name, tmpl string }{"CLAUDE.md", "new/CLAUDE.md.tmpl"})
 	}
 	for _, f := range files {
 		body, err := render(f.tmpl, d)
@@ -202,8 +222,50 @@ func NewProject(p Project) (*Plan, error) {
 	if err := d.Hello.commandFiles(plan, "hello"); err != nil {
 		return nil, err
 	}
-	plan.Next = "go mod tidy\norigo dev\n"
+	plan.Run = [][]string{{"mod", "tidy"}}
+	plan.Next = "origo dev\n"
+	if d.DB() {
+		plan.Next = "origo dev --migrate\n"
+	}
+	if d.Auth {
+		plan.Next += fmt.Sprintf("curl --json '{\"name\":\"Ada\",\"email\":\"ada@example.com\",\"password\":\"correct horse\"}' localhost:8080%s/register   # in another terminal\n", apiGroup.Prefix)
+	}
+	if slices.ContainsFunc(p.With, func(f string) bool { return !slices.Contains(base, f) || f == "db" || f == "sqlite" }) {
+		if err := plan.add(p.Module, p.With, p.Now); err != nil {
+			return nil, err
+		}
+	}
 	return plan, nil
+}
+
+// add applies the recipes of features to the new app that p writes. They read an app from
+// disk, so it is written to a temporary directory first.
+func (p *Plan) add(module string, features []string, now time.Time) error {
+	dir, err := os.MkdirTemp("", "origo-new-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	if err := p.Write(dir); err != nil {
+		return err
+	}
+	added, err := NewAdd(Module{Root: dir, Path: module}, features, now)
+	if err != nil {
+		return err
+	}
+	if len(added.Manual) > 0 {
+		return fmt.Errorf("scaffold: a new app lacks the place of a recipe: %s", strings.Join(added.Manual, "\n"))
+	}
+	for i, f := range p.Files {
+		if at := slices.IndexFunc(added.Edits, func(e Edit) bool { return e.Path == f.Path }); at >= 0 {
+			p.Files[i].Body = added.Edits[at].After
+		}
+	}
+	p.Files = append(p.Files, added.Files...)
+	if len(added.Run) > 0 {
+		p.Run = added.Run
+	}
+	return nil
 }
 
 // validVersion accepts vMAJOR.MINOR.PATCH with an optional -prerelease, which

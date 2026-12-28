@@ -9,8 +9,8 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/sesv2 v1.80.3
 	github.com/aws/aws-sdk-go-v2/service/sts v1.53.3
 	github.com/aws/smithy-go v1.28.11
-	github.com/go-origo/origo v0.4.0
-	github.com/go-origo/origo/mail v0.4.0
+	github.com/go-origo/origo v0.4.1-0.20261228114342-a2444c89e6f9
+	github.com/go-origo/origo/mail v0.4.1-0.20261228114342-a2444c89e6f9
 )
 
 require (
@@ -23,4 +23,5 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/signin v1.14.3 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sso v1.39.8 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.44.8 // indirect
+	golang.org/x/net v0.65.0 // indirect
 )

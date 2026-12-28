@@ -21,6 +21,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -37,6 +38,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/go-origo/origo/internal/scaffold"
 )
 
 func main() {
@@ -59,6 +62,8 @@ type env struct {
 	start func(ctx context.Context, dir, bin string, args []string, e env) int
 	// clock is the time generators use, time.Now when nil.
 	clock func() time.Time
+	// goTool replaces the go command that origo new and add run in dir, when set.
+	goTool func(ctx context.Context, dir string, args []string, e env) error
 	// dev replaces what origo dev watches and runs, when set.
 	dev *devHooks
 	// cacheDir returns the directory where origo keeps the app's binary and the
@@ -84,6 +89,46 @@ func (e env) now() time.Time {
 		return e.clock()
 	}
 	return time.Now()
+}
+
+func (e env) runGo(ctx context.Context, dir string, args []string) error {
+	if e.goTool != nil {
+		return e.goTool(ctx, dir, args, e)
+	}
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // G204: the go commands of a recipe
+	var msg bytes.Buffer
+	w := io.MultiWriter(e.stderr, &msg)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, w, w
+	err := cmd.Run()
+	if err != nil && strings.Contains(msg.String(), "does not contain package github.com/go-origo/origo") {
+		return errors.Join(err, errLacksModule)
+	}
+	return err
+}
+
+// errLacksModule is the failure of a recipe newer than the origo version of the app.
+var errLacksModule = errors.New("this version of origo lacks a module the app asks for: use a newer version, or leave the feature out")
+
+// install runs the go commands of plan in dir until one fails, which it reports. It
+// returns those that did not work or run.
+func (e env) install(ctx context.Context, cmd, dir string, plan *scaffold.Plan) [][]string {
+	for i, args := range plan.Run {
+		_, _ = fmt.Fprintf(e.stdout, "run go %s\n", strings.Join(args, " "))
+		if err := e.runGo(ctx, dir, args); err != nil {
+			_, _ = fmt.Fprintf(e.stderr, "origo %s: go %s: %v\nThe files are written: fix the cause, then run what is left under Next.\n", cmd, args[0], err)
+			return plan.Run[i:]
+		}
+	}
+	return nil
+}
+
+// goCommands are go commands as typed, one a line.
+func goCommands(run [][]string) string {
+	var b strings.Builder
+	for _, args := range run {
+		b.WriteString("go " + strings.Join(args, " ") + "\n")
+	}
+	return b.String()
 }
 
 const usage = `usage: origo [-C dir] [-p package] <command> [arguments]
@@ -113,12 +158,16 @@ Commands every app has:
   proto:dump     write the gRPC .proto files (-o dir)
   schedule:list  list the cron jobs and their next run
   schedule:run   run one cron job now, with the modules started
+  schedule:clear-cache [job]
+                 release the overlap lock of a cron job that hangs, or all of them
 
 Any other command is the app's own, such as "origo migrate:status".
 
 Commands of origo itself:
-  new            create an app (see "origo new -h")
-  dev            rebuild and restart the app on every change (see "origo dev -h")
+  new            create an app with accounts, a database and more, or a
+                 --minimal one (see "origo new -h")
+  dev            rebuild and restart the app on every change, with --migrate
+                 after its migrations (see "origo dev -h")
   make:command   write a command and its test (see "origo make:command -h")
   make:migration write a migration (see "origo make:migration -h")
   make:model     write a model, with --migration and --factory (see "origo make:model -h")
@@ -129,9 +178,8 @@ Commands of origo itself:
   make:module    write a package that registers an origo module
   make:resource  write a model and its CRUD commands with their test
   make:test      write a parity test for an existing command (--channels)
-  add            add channels or features to an app: http, cli, mcp, ws, cron,
-                 db, grpc, hash, cache, mail, drive, session,
-                 queue, auth
+  add            add a feature or driver to an app, such as auth, queue or
+                 mail/resend: files, wiring, variables and modules
                  (see "origo add -h")
   model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and
@@ -152,7 +200,7 @@ var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []s
 	"check": checkCmd,
 	"diff":  diffCmd,
 	"dev":   devCmd,
-	"new":   func(_ context.Context, dir, _ string, args []string, e env) int { return newCmd(dir, args, e) },
+	"new":   func(ctx context.Context, dir, _ string, args []string, e env) int { return newCmd(ctx, dir, args, e) },
 	"make:command": func(_ context.Context, dir, _ string, args []string, e env) int {
 		return makeCommandCmd(dir, args, e)
 	},
@@ -168,7 +216,7 @@ var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []s
 	"make:resource": func(_ context.Context, dir, _ string, args []string, e env) int { return makeResourceCmd(dir, args, e) },
 	"make:module":   func(_ context.Context, dir, _ string, args []string, e env) int { return makeModuleCmd(dir, args, e) },
 	"make:test":     func(_ context.Context, dir, _ string, args []string, e env) int { return makeTestCmd(dir, args, e) },
-	"add":           func(_ context.Context, dir, _ string, args []string, e env) int { return addCmd(dir, args, e) },
+	"add":           func(ctx context.Context, dir, _ string, args []string, e env) int { return addCmd(ctx, dir, args, e) },
 	"model:show": func(ctx context.Context, dir, _ string, args []string, e env) int {
 		return modelShowCmd(ctx, dir, args, e)
 	},
