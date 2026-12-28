@@ -171,13 +171,16 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if err := s.attachDocs(); err != nil {
 		return err
 	}
+	observed := b.Observed(channel.Key{})
 	var h http.Handler = http.HandlerFunc(s.route)
+	if observed && len(s.cfg.Middleware) > 0 {
+		h = s.renameRequest(h)
+	}
 	for _, mw := range slices.Backward(s.cfg.Middleware) { // [0] ends up outermost
 		if mw != nil {
 			h = mw(h)
 		}
 	}
-	observed := b.Observed(channel.Key{})
 	if len(s.cfg.Middleware) > 0 && !observed {
 		h = s.inApp(h)
 	}

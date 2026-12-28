@@ -105,6 +105,37 @@ func TestObserveRequests(t *testing.T) {
 	}
 }
 
+// A middleware can rewrite the path, so the route is known only after it.
+func TestObserveNamesTheRouteThatRan(t *testing.T) {
+	h, rec := newObserved(t, web.Config{Middleware: []func(http.Handler) http.Handler{
+		func(next http.Handler) http.Handler { return http.StripPrefix("/api", next) },
+	}})
+	for target, want := range map[string]string{
+		"/api/orders/7": "> request GET\n  > command web_test.showOrder\n  < command web_test.showOrder channel=http\n< request GET /orders/{id} status=204",
+		"/api/secret":   "> request GET\n< request GET status=404",
+		"/orders/7":     "> request GET /orders/{id}\n< request GET /orders/{id} status=404", // the middleware answers
+	} {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, target, nil))
+		if got := strings.Join(rec.Take(), "\n"); got != want {
+			t.Errorf("%s: got:\n%s\nwant:\n%s", target, got, want)
+		}
+	}
+}
+
+// http.TimeoutHandler answers while the handler still runs, so the race detector
+// checks the name here.
+func TestObserveTimeoutHandler(t *testing.T) {
+	h, rec := newObserved(t, web.Config{Middleware: []func(http.Handler) http.Handler{
+		func(next http.Handler) http.Handler { return http.TimeoutHandler(next, time.Nanosecond, "") },
+	}})
+	for range 20 {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/dir/", nil))
+	}
+	if n := strings.Count(strings.Join(rec.Take(), "\n"), "< request GET /dir/ status="); n != 20 {
+		t.Errorf("%d requests ended, want 20", n)
+	}
+}
+
 // The command runs with the context of the request's observer, and its original
 // error reaches the observer while the client gets a generic one.
 func TestObserveNestsCommandsInRequests(t *testing.T) {

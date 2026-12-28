@@ -31,7 +31,7 @@ func (o tracer) Start(ctx context.Context, op *Op) context.Context {
 }
 
 func (o tracer) End(ctx context.Context, op *Op, took time.Duration, err error) {
-	line := "end " + ctx.Value(tracked{}).(string) + " " + err.Error()
+	line := "end " + ctx.Value(tracked{}).(string) + " " + op.Name + " " + err.Error()
 	for _, a := range op.Attrs {
 		line += " " + a.String()
 	}
@@ -59,7 +59,24 @@ func TestObserversNest(t *testing.T) {
 	}
 	time.Sleep(time.Millisecond)
 	end(errors.New("boom"), slog.Int("status", 500))
-	want := []string{"start >a SELECT", "start >a>b SELECT", "end >a>b boom n=1 status=500", "end >a boom n=1 status=500"}
+	want := []string{"start >a SELECT", "start >a>b SELECT", "end >a>b SELECT boom n=1 status=500", "end >a SELECT boom n=1 status=500"}
+	if !slices.Equal(log, want) {
+		t.Errorf("got %q, want %q", log, want)
+	}
+}
+
+func TestRename(t *testing.T) {
+	Rename(t.Context(), "no op")
+	var log []string
+	withObservers(t, tracer{name: "a", log: &log})
+	outer, endOuter := Start(t.Context(), Op{Kind: Request, Name: "GET"})
+	inner, endInner := Start(outer, Op{Kind: Command, Name: "orders.Show"})
+	Rename(inner, "orders.List")
+	Rename(outer, "GET /orders")
+	time.Sleep(time.Millisecond)
+	endInner(errors.New("boom"))
+	endOuter(errors.New("boom"))
+	want := []string{"start >a GET", "start >a>a orders.Show", "end >a>a orders.List boom", "end >a GET /orders boom"}
 	if !slices.Equal(log, want) {
 		t.Errorf("got %q, want %q", log, want)
 	}
@@ -80,7 +97,7 @@ func TestPanickingObserverIsLogged(t *testing.T) {
 	time.Sleep(time.Millisecond)
 	end(errors.New("boom"))
 	// a never started, so it does not end.
-	want := []string{"start >b SELECT", "start >b>c SELECT", "end >b>c boom", "end >b boom"}
+	want := []string{"start >b SELECT", "start >b>c SELECT", "end >b>c SELECT boom", "end >b SELECT boom"}
 	if !slices.Equal(log, want) {
 		t.Errorf("got %q, want %q", log, want)
 	}

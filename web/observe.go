@@ -42,6 +42,15 @@ func (s *Server) observe(next http.Handler) http.Handler {
 	})
 }
 
+// renameRequest names the op of a request after the path that is left when the
+// middleware, such as http.StripPrefix, has run.
+func (s *Server) renameRequest(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observe.Rename(r.Context(), s.requestName(r))
+		next.ServeHTTP(w, r)
+	})
+}
+
 // requestName is the method and route pattern of r, such as "GET /orders/{id}", or
 // the method alone without a route. The path and an unknown method come from the
 // client, so neither is in it.

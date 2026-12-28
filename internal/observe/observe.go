@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"slices"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,7 +26,8 @@ type Op struct {
 	Kind string
 	// Name is the same for each run of the operation: the package and function
 	// of a command, the method and route pattern of a request, or the first
-	// keyword of a statement.
+	// keyword of a statement. It can differ in End: a request is then named
+	// after the route that ran, which middleware can change by rewriting the path.
 	Name string
 	// Data is for observers that keep what they see inside the process. It may
 	// hold input, so an exporter must not read it. A request sets its
@@ -72,6 +74,8 @@ func start(ctx context.Context, observers []Observer, op Op) (context.Context, f
 		ctx      context.Context
 	}
 	all := make([]started, 0, len(observers))
+	renamed := new(atomic.Pointer[string])
+	ctx = context.WithValue(ctx, renamedKey{}, renamed)
 	for _, o := range observers {
 		guard(ctx, &op, func() {
 			ctx = o.Start(ctx, &op)
@@ -82,9 +86,21 @@ func start(ctx context.Context, observers []Observer, op Op) (context.Context, f
 	return ctx, func(err error, attrs ...slog.Attr) {
 		took := time.Since(began)
 		op.Attrs = slices.Concat(op.Attrs, attrs)
+		if name := renamed.Load(); name != nil {
+			op.Name = *name
+		}
 		for _, s := range slices.Backward(all) {
 			guard(s.ctx, &op, func() { s.observer.End(s.ctx, &op, took, err) })
 		}
+	}
+}
+
+type renamedKey struct{}
+
+// Rename sets the Name that the observers get in End for the innermost op of ctx.
+func Rename(ctx context.Context, name string) {
+	if renamed, ok := ctx.Value(renamedKey{}).(*atomic.Pointer[string]); ok {
+		renamed.Store(&name)
 	}
 }
 
