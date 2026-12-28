@@ -247,7 +247,7 @@ The volume {{.Snake}}-data keeps the database file, which would go away with its
 {{- else}}
 	docker run --stop-timeout 40 --env-file .env.production {{.Snake}} queue:work  # with origo/queue, a worker
 
-With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too.
+With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too: name every queue there, as in default=0,mail=0.
 {{- end}}
 {{- if .HTTP}}
 

@@ -45,12 +45,15 @@
 //	docker run --stop-timeout 40 --env-file .env.production shop queue:work
 //
 // The first is the release step, before the new version starts. The second serves and,
-// with QUEUE_QUEUES=default=0, leaves the jobs to the third, a worker. On SIGTERM a worker
+// with QUEUE_QUEUES=default=0, leaves the jobs to the third, a worker. Name every queue of
+// the app there, as in default=0,mail=0; where Configure sets the queues, the variable is
+// ignored. On SIGTERM a worker
 // lets its jobs finish for QUEUE_SHUTDOWN_TIMEOUT, 30 seconds by default, so the platform
 // must wait longer before it kills it: Docker waits 10 seconds unless told otherwise.
 //
 // Point the platform's health check at web.Config.Health. A platform that sets PORT needs
-// nothing else: without HTTP_ADDR, the app listens there on every interface. Run
+// nothing else: without HTTP_ADDR, the app listens there, and the image sets HTTP_HOST to
+// 0.0.0.0, every interface. It also sets HTTP_DOCS=false, which turns the docs off. Run
 // deploy:check in the image to see what the configuration still lacks.
 //
 // The file of a SQLite database goes away with its container: keep it in a volume on the
@@ -239,7 +242,7 @@ type Options[S any] struct {
 	// Env supplies environment variables that override enabled channel settings in
 	// Config and are passed to Configure. When nil, New and Run read the process
 	// environment and a .env file in the working directory (process variables win), and
-	// without HTTP_ADDR the PORT of the process makes HTTP listen on 0.0.0.0:$PORT.
+	// without HTTP_ADDR the PORT of the process and HTTP_HOST replace those parts of Addr.
 	// Pass NewEnv(nil) in tests to ignore the process environment and .env.
 	Env *Env
 	// EnvPrefix prepends a prefix (such as "TODOAPP_") to every built-in environment

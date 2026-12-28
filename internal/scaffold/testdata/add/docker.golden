@@ -10,7 +10,7 @@ docker: docker build -t demo . builds the image, for every role of the app. No .
 	docker run -p 8080:8080 --env-file .env.production demo
 	docker run --stop-timeout 40 --env-file .env.production demo queue:work  # with origo/queue, a worker
 
-With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too.
+With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too: name every queue there, as in default=0,mail=0.
 
 The app answers health checks at Health of web.Config, /up in an app of origo new.
 
@@ -24,14 +24,18 @@ FROM golang:1.27 AS build
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app .
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app . \
+    && mkdir -p /home/storage
 
 # This image has no shell: run the app's own commands in it, such as
 #   docker run --rm --env-file .env.production demo about
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /app /app
-# Without HTTP_ADDR the app listens on 0.0.0.0:$PORT. A platform that sets PORT replaces it.
-ENV APP_ENV=production PORT=8080
+# The working directory, where the app may write its files. Keep it in a volume.
+COPY --from=build --chown=nonroot:nonroot /home/storage /home/nonroot/storage
+# Without HTTP_ADDR the app listens on HTTP_HOST:PORT. A platform that sets PORT replaces it.
+# HTTP_DOCS=false turns off the interactive API docs.
+ENV APP_ENV=production HTTP_HOST=0.0.0.0 PORT=8080 HTTP_DOCS=false
 EXPOSE 8080
 ENTRYPOINT ["/app"]
 

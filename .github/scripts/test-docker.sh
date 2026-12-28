@@ -33,6 +33,8 @@ for port in 8080 10000; do
 		docker logs "$name" >&2
 		exit 1
 	}
+	code=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$url/docs")
+	[ "$code" = 404 ] || { echo "/docs answers $code, want 404" >&2; exit 1; }
 	docker stop "$name" >/dev/null # SIGTERM
 	code=$(docker inspect -f '{{.State.ExitCode}}' "$name")
 	if [ "$code" != 0 ]; then

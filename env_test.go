@@ -276,6 +276,24 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 	}
 }
 
+func TestHTTPDocsOff(t *testing.T) {
+	for v, on := range map[string]bool{"": true, "true": true, "false": false} {
+		docs := &web.DocsConfig{}
+		base := &web.Config{Docs: docs}
+		cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: base}, Env: NewEnv(map[string]string{"HTTP_DOCS": v})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (cfg.HTTP.Docs != nil) != on || base.Docs != docs {
+			t.Errorf("HTTP_DOCS=%q: docs on = %v, want %v, with the app's own config unchanged", v, cfg.HTTP.Docs != nil, on)
+		}
+	}
+	cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: &web.Config{}}, Env: NewEnv(map[string]string{"HTTP_DOCS": "true"})})
+	if err != nil || cfg.HTTP.Docs != nil {
+		t.Errorf("HTTP_DOCS=true gave docs to an app without them: %v, %v", cfg.HTTP.Docs, err)
+	}
+}
+
 func TestHTTPAddrAndPORT(t *testing.T) {
 	type vars = map[string]string
 	const configured = "127.0.0.1:8080"
@@ -285,13 +303,17 @@ func TestHTTPAddrAndPORT(t *testing.T) {
 		want                     string // the address, or the error when it starts with !
 	}{
 		"neither":                  {want: configured},
-		"PORT":                     {process: vars{"PORT": "10000"}, want: "0.0.0.0:10000"},
-		"PORT has no prefix":       {process: vars{"PORT": "10000"}, prefix: "SHOP_", want: "0.0.0.0:10000"},
+		"PORT":                     {process: vars{"PORT": "10000"}, want: "127.0.0.1:10000"},
+		"PORT has no prefix":       {process: vars{"PORT": "10000"}, prefix: "SHOP_", want: "127.0.0.1:10000"},
 		"HTTP_ADDR in the process": {process: vars{"PORT": "10000", "HTTP_ADDR": ":9000"}, want: ":9000"},
 		"HTTP_ADDR with a prefix":  {process: vars{"PORT": "10000", "SHOP_HTTP_ADDR": ":9000"}, prefix: "SHOP_", want: ":9000"},
 		"HTTP_ADDR in .env":        {process: vars{"PORT": "10000"}, dotEnv: vars{"HTTP_ADDR": ":9000"}, want: ":9000"},
 		"HTTP_ADDR in options":     {process: vars{"PORT": "10000"}, options: vars{"HTTP_ADDR": ":9000"}, want: ":9000"},
-		"HTTP_ADDR empty":          {process: vars{"PORT": "10000", "HTTP_ADDR": ""}, want: "0.0.0.0:10000"},
+		"HTTP_ADDR empty":          {process: vars{"PORT": "10000", "HTTP_ADDR": ""}, want: "127.0.0.1:10000"},
+		"HTTP_HOST":                {process: vars{"HTTP_HOST": "0.0.0.0"}, want: "0.0.0.0:8080"},
+		"HTTP_HOST and PORT":       {process: vars{"HTTP_HOST": "0.0.0.0", "PORT": "10000"}, want: "0.0.0.0:10000"},
+		"HTTP_HOST in .env, IPv6":  {process: vars{"PORT": "10000"}, dotEnv: vars{"HTTP_HOST": "[::]"}, want: "[::]:10000"},
+		"HTTP_HOST and HTTP_ADDR":  {process: vars{"HTTP_HOST": "0.0.0.0", "HTTP_ADDR": ":9000"}, want: ":9000"},
 		"PORT in .env":             {dotEnv: vars{"PORT": "10000"}, want: configured},
 		"PORT in options":          {options: vars{"PORT": "10000"}, want: configured},
 		"PORT empty":               {process: vars{"PORT": ""}, want: configured},
@@ -301,7 +323,7 @@ func TestHTTPAddrAndPORT(t *testing.T) {
 		"invalid but not used":     {process: vars{"PORT": "x", "HTTP_ADDR": ":9000"}, want: ":9000"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, k := range []string{"PORT", "HTTP_ADDR", "SHOP_HTTP_ADDR"} {
+			for _, k := range []string{"PORT", "HTTP_HOST", "HTTP_ADDR", "SHOP_HTTP_ADDR"} {
 				t.Setenv(k, "") // restores it
 				if v, ok := tc.process[k]; ok {
 					t.Setenv(k, v)
