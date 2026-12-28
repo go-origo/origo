@@ -30,9 +30,16 @@
 // tokens encrypted with HASH_KEY, and RequireVerifiedEmail guards commands that require a
 // verified address. The app delivers the token and the user model implements MustVerifyEmail.
 //
+// Two-factor authentication, with an authenticator app and recovery codes, needs a column and
+// two methods on the user model: see TwoFactorAuthenticatable, and EnableTwoFactor for the
+// commands. Attempt then returns ErrTwoFactorRequired for a user who turned it on, and
+// CompleteTwoFactorChallenge finishes the login. A command that hands out tokens has to call
+// VerifyTwoFactor itself.
+//
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
-// UpdatePassword, LogoutOtherDevices and ResetPassword those of all the user's sessions.
+// UpdatePassword, LogoutOtherDevices, ResetPassword, ConfirmTwoFactor and DisableTwoFactor
+// those of all the user's sessions, this one's included.
 // origo.Config.Broker tells the other instances, which otherwise find out within a minute,
 // except of a logout with the cookie driver. Connections of a Config.Guard credential need
 // keys of their own: see ws.Config.ConnectionKeys.
@@ -287,7 +294,8 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		return *in.User, nil
 	})
 	app.OnBuild(checkDeclared[U])
-	return nil
+	// Last: without the resolvers every command that takes the user would report an error too.
+	return checkTwoFactor(app, users)
 }
 
 // checkDeclared refuses a command that clients reach and that does not say who may

@@ -72,3 +72,9 @@ func (e *Ext[S]) AppValue(key any) (any, bool) {
 	v, ok := e.n.values[key]
 	return v, ok
 }
+
+// AppContext returns a ctx for the functions of the app's modules, for an extension that
+// checks one in Setup.
+func (e *Ext[S]) AppContext(_ channel.Key, ctx context.Context) context.Context {
+	return context.WithValue(ctx, appCtxKey{}, e.n.shared)
+}
