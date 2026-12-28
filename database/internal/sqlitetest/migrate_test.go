@@ -316,6 +316,20 @@ func TestSeedRollbackAndSelection(t *testing.T) {
 	}
 }
 
+// Without an environment, or in production, migrate asks and here nobody answers.
+func TestMigrateAsks(t *testing.T) {
+	for env, asks := range map[string]bool{"": true, "production": true, "local": false} {
+		opts := migrate.Options{Migrations: []migrate.Migration{createPosts}, Environment: env}
+		a := newApp(t, newFile(t), opts)
+		if err := a.app.Exec(context.Background(), "migrate"); (err != nil) != asks {
+			t.Errorf("%q: migrate: %v", env, err)
+		}
+		if err := a.app.Exec(context.Background(), "migrate", "--yes"); (err == nil) != asks {
+			t.Errorf("%q: migrate --yes: %v", env, err)
+		}
+	}
+}
+
 func TestFreshRefusalsAndRun(t *testing.T) {
 	for url, schema := range map[string]string{newFile(t): "", sqlite.Memory: "main"} {
 		base := migrate.Options{Migrations: []migrate.Migration{createPosts, seedPost}, FreshSchema: schema, Disposable: []string{"testing"}}
