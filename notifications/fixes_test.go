@@ -89,16 +89,25 @@ func TestSwitchingProtocolsDoesNotHang(t *testing.T) {
 
 func TestSlackTextLimits(t *testing.T) {
 	type message = notifications.SlackMessage
+	markdown := func(texts ...string) (m message) {
+		for _, text := range texts {
+			m.Blocks = append(m.Blocks, map[string]any{"type": "markdown", "text": text})
+		}
+		return m
+	}
 	run(t, options(setup{env: insecure}), func(ctx context.Context) {
 		for name, c := range map[string]struct {
 			limit int
 			build func(text string) message
 		}{
-			"header":  {150, message{}.Header},
-			"section": {3000, message{}.Section},
-			"context": {3000, message{}.Context},
-			"button":  {75, func(s string) message { return message{}.Button(s, "https://example.com") }},
-			"url":     {3000, func(s string) message { return message{}.Button("Open", s) }},
+			"header":   {150, message{}.Header},
+			"section":  {3000, message{}.Section},
+			"context":  {3000, message{}.Context},
+			"button":   {75, func(s string) message { return message{}.Button(s, "https://example.com") }},
+			"url":      {3000, func(s string) message { return message{}.Button("Open", s) }},
+			"markdown": {12000, func(s string) message { return markdown(s) }},
+			// Slack counts the markdown blocks of a message together.
+			"two markdown blocks": {12000, func(s string) message { return markdown(s[:len("é")*7000], s[len("é")*7000:]) }},
 		} {
 			for extra, want := range []error{nil, notifications.ErrInvalid} {
 				m := c.build(strings.Repeat("é", c.limit+extra))

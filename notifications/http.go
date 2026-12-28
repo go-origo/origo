@@ -30,6 +30,8 @@ const (
 	maxSlackText   = 3000
 	maxSlackHeader = 150
 	maxSlackButton = 75
+	// All the markdown blocks of a message together.
+	maxSlackMarkdown = 12000
 )
 
 // WebhookNotification is a Notification that ChannelWebhook posts to a URL.
@@ -184,7 +186,15 @@ func checkSlackLengths(blocks []map[string]any) error {
 		}
 		return nil
 	}
+	markdown := 0
 	for _, b := range blocks {
+		if b["type"] == "markdown" {
+			text, _ := b["text"].(string)
+			if markdown += utf8.RuneCountInString(text); markdown > maxSlackMarkdown {
+				return invalid(fmt.Sprintf("the markdown blocks of the Slack message are longer than %d characters together", maxSlackMarkdown))
+			}
+			continue
+		}
 		limit := maxSlackText
 		if b["type"] == "header" {
 			limit = maxSlackHeader
