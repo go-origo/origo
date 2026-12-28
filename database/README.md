@@ -203,7 +203,7 @@ It runs after each successful statement of every connection, including the begin
 
 Do not query the app's database in the listener: log, or hand the data to a goroutine. After a `begin` the transaction already holds a connection. A query of the listener then waits for another one, which can last forever when the pool is full, and on SQLite a write waits for the transaction's lock until the busy timeout and fails.
 
-Some statements reach neither the log nor the listener: those that `origo/queue`, `cache/database` and `session/database` run for themselves, such as polling, and the begin, the commit and the version table of `database/migrate`. The statements inside a migration are reported.
+Some statements reach neither the log nor the listener: those that `origo/queue` runs for itself, such as polling, and the begin, the commit and the version table of `database/migrate`. Those of `cache/database` and `session/database`, and the ones inside a migration, are reported.
 
 ## Encrypt a column
 

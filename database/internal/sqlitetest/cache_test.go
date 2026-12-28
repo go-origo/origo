@@ -25,6 +25,7 @@ import (
 	"github.com/go-origo/origo/database/postgres"
 	"github.com/go-origo/origo/database/schema"
 	"github.com/go-origo/origo/database/sqlite"
+	sessiondb "github.com/go-origo/origo/session/database"
 	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
 )
@@ -111,6 +112,32 @@ func TestDatabaseCacheStore(t *testing.T) {
 				})
 			})
 		}
+	}
+}
+
+// The listener also sees what the cache and the sessions do in the database, as
+// db.Config.QueryListener says.
+func TestQueryListenerSeesTheStores(t *testing.T) {
+	o := cacheOptions(sqlite.Memory)
+	configure := o.Configure
+	var seen []string
+	o.Configure = func(cfg *origo.Config, env *origo.Env) {
+		configure(cfg, env)
+		origo.Section[db.Config](cfg).QueryListener = func(_ context.Context, q db.ExecutedQuery) { seen = append(seen, q.SQL) }
+	}
+	sessions, err := sessiondb.Driver.Open("sessions", "")
+	must(t, err)
+	_, run := cacheApp(t, o)
+	run(func(ctx context.Context) {
+		must(t, cachedb.CreateTable(ctx))
+		must(t, sessiondb.CreateTable(ctx))
+		seen = nil
+		must(t, cache.Put(ctx, "k", 1, time.Hour))
+		_, _, err := sessions.Read(ctx, strings.Repeat("0", 64))
+		must(t, err)
+	})
+	if got := strings.Join(seen, "\n"); len(seen) != 2 || !strings.Contains(got, "cache") || !strings.Contains(got, "sessions") {
+		t.Errorf("the listener saw %q", seen)
 	}
 }
 
