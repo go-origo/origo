@@ -24,8 +24,9 @@ func (RequestGuard[U]) requestGuard() {}
 
 // Via authenticates each request with user instead of the session. user is the app's
 // own function: its input says where the credential comes from, as any input of origo
-// does, and it returns nil, nil when nobody matches, which leaves a guest. So does an
-// input that does not bind or validate, without calling user. An error fails the call.
+// does, and it returns ErrUserNotFound, db.ErrNotFound or nil, nil when nobody matches,
+// which leaves a guest. So does an input that does not bind or validate, without calling
+// user. Any other error fails the call.
 //
 //	type Token struct {
 //		Header string `http:"header=Authorization" ws:"header=Authorization" mcp:"header=Authorization"`
@@ -36,8 +37,9 @@ func (RequestGuard[U]) requestGuard() {}
 //	origo.Section[auth.Config](cfg).Guard = auth.Via(apitokens.User).OrSession()
 //
 // It runs for the commands that take the user or are behind WithAuth, before their
-// middleware. Without a session Attempt, Login, Logout, LogoutCurrentDevice and
-// UpdatePassword return an error.
+// middleware. Without a session Attempt, Login, Logout, LogoutCurrentDevice,
+// LogoutOtherDevices, UpdatePassword and ConfirmPassword return an error, and nobody passes
+// RequirePassword.
 func Via[U Authenticatable, I any](user func(ctx context.Context, in I) (*U, error)) RequestGuard[U] {
 	return RequestGuard[U]{}.Or(user)
 }
@@ -59,7 +61,7 @@ func (m RequestGuard[U]) Or[I any](user func(ctx context.Context, in I) (*U, err
 				if err != nil {
 					return nil, err
 				}
-				found, err := user(ctx, in)
+				found, err := Found(user(ctx, in))
 				return found, err
 			}
 		})
