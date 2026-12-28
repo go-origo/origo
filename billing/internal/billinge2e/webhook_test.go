@@ -1,9 +1,11 @@
 package billinge2e_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -165,6 +167,34 @@ func TestWebhookRefusals(t *testing.T) {
 		t.Errorf("the app received %q, want %q", got.received, want)
 	}
 	c.HTTP("GET /reports", as(ana)).Status(402)
+}
+
+// The answer is 200, since the event can be of another app on the same account, but a payment
+// that nobody delivers must not pass in silence.
+func TestPaidCheckoutOfAnUnknownCustomer(t *testing.T) {
+	c, _, got := startStub(t, nil)
+	var out bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(before)
+	c.send(billing.Event{ID: "evt_1", Type: "updated", CustomerID: "cus_unknown"}).OK()
+	if out.Len() != 0 {
+		t.Errorf("an event without a payment logged %s", &out)
+	}
+	c.send(billing.Event{ID: "evt_2", Type: "completed", CustomerID: "cus_unknown", Checkout: &billing.CompletedCheckout{
+		ID: "chk_1", Price: "price_1", Reference: "ana@example.com",
+	}}).OK()
+	for _, want := range []string{"level=WARN", "evt_2", "chk_1", "cus_unknown"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the log lacks %q: %s", want, &out)
+		}
+	}
+	if strings.Contains(out.String(), "ana@example.com") {
+		t.Errorf("the log quotes what the app gave the checkout: %s", &out)
+	}
+	if n := c.count("billing_events"); n != 0 || len(got.completed) != 0 {
+		t.Errorf("%d events were recorded and %+v completed", n, got.completed)
+	}
 }
 
 func TestUnavailableProvider(t *testing.T) {

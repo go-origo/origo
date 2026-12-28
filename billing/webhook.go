@@ -66,9 +66,11 @@ type webhook struct{}
 //	a.Public().HTTP("POST /billing/webhook").Handler(billing.Webhook())
 //
 // It answers 400 without a valid signature, and 200 also to an event it had before or of a
-// customer it does not know, such as one of another app on the same account. The order in which
-// events arrive does not matter: each one makes the app read the subscriptions again. An answer
-// of 500 or 503 makes the provider send the event again.
+// customer it does not know, such as one of another app on the same account. It logs a warning
+// when such an event is a complete checkout, since after a restore of the database it can be a
+// payment that nobody delivers. The order in which events arrive does not matter: each one
+// makes the app read the subscriptions again. An answer of 500 or 503 makes the provider send
+// the event again.
 func Webhook() http.Handler { return webhook{} }
 
 // ServeHTTP implements http.Handler.
@@ -116,8 +118,15 @@ func receive(ctx context.Context, header http.Header, body []byte) error {
 	var version int64
 	var subs []Subscription
 	if event.CustomerID != "" {
-		if c, err = st.findCustomer(ctx, "provider_id", event.CustomerID); c == nil || err != nil {
+		if c, err = st.findCustomer(ctx, "provider_id", event.CustomerID); err != nil {
 			return err
+		}
+		if c == nil {
+			if event.Checkout != nil {
+				slog.WarnContext(ctx, "billing: a checkout is complete at the provider for a customer the app does not know: nothing was delivered",
+					"event", event.ID, "checkout", event.Checkout.ID, "customer", event.CustomerID)
+			}
+			return nil
 		}
 		received.Customer = c.CustomerID
 		if version, subs, err = st.fetch(ctx, c); err != nil {
