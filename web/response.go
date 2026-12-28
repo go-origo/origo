@@ -102,7 +102,7 @@ func (e *endpoint) reply(ctx context.Context, w http.ResponseWriter, out any, hd
 	}
 	var payload []byte
 	raw, setJSONContentType := false, false
-	if info.Result != nil && !noBody(status) {
+	if info.Result != nil && !info.HeaderOnly && !noBody(status) {
 		result := info.Of(out)
 		if e.contentType {
 			switch x := result.(type) {

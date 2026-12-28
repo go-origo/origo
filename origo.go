@@ -33,7 +33,7 @@
 // Packages that need configuration, such as origo/hash, register a Module instead
 // of asking the app to build and wire an object: importing them is enough, .env and
 // Configure (through Section) adjust them, and commands reach them from ctx.
-// Commands read the app's own settings with AppOf.
+// Commands read the app's own settings with AppOf, and build links with URL and FrontendURL.
 //
 // An error of a command that clients only see as the internal one is reported once, on
 // every channel: it is logged, then passed to Config.Errors.Report and to the modules that
@@ -74,24 +74,35 @@ type AppConfig struct {
 	Description string // web Description
 	// Env names the environment the app runs in, such as "local", "staging" or
 	// "production", from APP_ENV. origo only reads it in deploy:check, which
-	// expects "production"; an app may pass it on, as to migrate.Options.Environment.
+	// expects "production"; modules see it in Module.Defaults, and an app may pass
+	// it on, as to migrate.Options.Environment.
 	Env string
+	// URL is the public address of the app, from APP_URL: http or https, with an optional
+	// path. The default, http://localhost with the port of HTTP_ADDR (8080 without an HTTP
+	// channel), is right only for local work, so deploy:check warns about it. The default is
+	// set after Configure, which sees "". Build links with the function URL.
+	URL string
+	// FrontendURL is the public address of the frontend, from APP_FRONTEND_URL, and by
+	// default URL. Build links with the function FrontendURL.
+	FrontendURL string
 }
 
 type appConfigKey struct{}
 
 // AppOf returns the AppConfig of the app running the invocation ctx belongs to,
-// after the APP_* variables and Configure, so a command reads the app's name or
-// version without having it wired in:
+// after the APP_* variables and Configure, so a command reads the app's name, version
+// or addresses without having them wired in:
 //
 //	app, err := origo.AppOf(ctx)
 //	// app.Version
 //
 // It fails when ctx comes from outside an invocation, such as context.Background.
-func AppOf(ctx context.Context) (AppConfig, error) {
+func AppOf(ctx context.Context) (AppConfig, error) { return appOf(ctx, "AppOf") }
+
+func appOf(ctx context.Context, caller string) (AppConfig, error) {
 	v, ok := core.AppValue(ctx, appConfigKey{})
 	if !ok {
-		return AppConfig{}, errors.New("origo: AppOf: ctx is not from a command of an origo app")
+		return AppConfig{}, fmt.Errorf("origo: %s: ctx is not from a command of an origo app", caller)
 	}
 	return v.(AppConfig), nil
 }
@@ -313,8 +324,9 @@ func Run[S any, P interface {
 }
 
 // configure resolves the environment overrides, the modules' configuration and
-// Configure, and validates the modules' configuration, without starting anything. It returns the Env it read, whose lookups
-// env:check reports, with every error at once.
+// Configure, then the app's addresses and the modules' Defaults, and validates the modules'
+// configuration, without starting anything. It returns the Env it read, whose lookups env:check
+// reports, with every error at once.
 func configure[S any](o Options[S]) (Config, *Env, error) {
 	var env *Env
 	if o.Env != nil {
@@ -329,7 +341,9 @@ func configure[S any](o Options[S]) (Config, *Env, error) {
 	if o.Configure != nil {
 		o.Configure(&cfg, env)
 	}
-	err := errors.Join(env.Err(), errors.Join(cfg.errs...), unreadModuleVars(prefixed), validateModules(&cfg))
+	urlErr := resolveURLs(&cfg, prefixed)
+	deriveModules(&cfg)
+	err := errors.Join(env.Err(), errors.Join(cfg.errs...), urlErr, unreadModuleVars(prefixed), validateModules(&cfg))
 	return cfg, env, err
 }
 
