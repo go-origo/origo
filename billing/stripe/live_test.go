@@ -1,6 +1,7 @@
 package stripe
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -43,7 +44,11 @@ func TestLive(t *testing.T) {
 		id := create("/v1/prices", url.Values{
 			"product_data[name]": {name}, "unit_amount": {amount}, "currency": {"eur"}, "recurring[interval]": {"month"},
 		})
-		t.Cleanup(func() { _ = p.post(t.Context(), "/v1/prices/"+id, url.Values{"active": {"false"}}, nil) })
+		t.Cleanup(func() { // t.Context is canceled by now
+			if err := p.post(context.WithoutCancel(ctx), "/v1/prices/"+id, url.Values{"active": {"false"}}, nil); err != nil {
+				t.Error(err)
+			}
+		})
 		return id
 	}
 	pro, team := price("origo test pro", "900"), price("origo test team", "1900")

@@ -44,6 +44,8 @@ type Answer struct {
 	Status int
 	Header http.Header
 	Body   string
+	// Applied makes the call take effect all the same, as when only its answer is lost.
+	Applied bool
 }
 
 // Server is the API.
@@ -142,11 +144,25 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	if len(s.next) > 0 {
 		a := s.next[0]
 		s.next = s.next[1:]
+		if a.Applied {
+			s.reply(r, key, form, err)
+		}
 		maps.Copy(w.Header(), a.Header)
 		w.WriteHeader(a.Status)
 		_, _ = io.WriteString(w, a.Body)
 		return
 	}
+	status, answer := s.reply(r, key, form, err)
+	out, err := json.Marshal(answer)
+	if err != nil {
+		panic(err)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(out) //nolint:gosec // G705: JSON for the client of a test
+}
+
+func (s *Server) reply(r *http.Request, key string, form url.Values, err error) (int, object) {
 	status, answer := http.StatusOK, s.replays[key]
 	switch {
 	case r.Header.Get("Authorization") != "Bearer "+Key:
@@ -159,13 +175,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			s.replays[key] = answer
 		}
 	}
-	out, err := json.Marshal(answer)
-	if err != nil {
-		panic(err)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_, _ = w.Write(out) //nolint:gosec // G705: JSON for the client of a test
+	return status, answer
 }
 
 func (s *Server) answer(method, path string, form url.Values) (int, object) {

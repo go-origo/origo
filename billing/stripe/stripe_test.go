@@ -247,6 +247,54 @@ func TestSwapDeclined(t *testing.T) {
 	}
 }
 
+func TestCancelNowWithALostAnswer(t *testing.T) {
+	lost := stripetest.Answer{Status: 500, Applied: true}
+	p, s := start(t, "")
+	customer := newCustomer(t, p)
+	sub := subscribe(t, p, s, customer)
+	s.Answer(lost)
+	if err := p.Cancel(t.Context(), sub, true); err != nil {
+		t.Fatalf("Cancel = %v, though Stripe canceled the subscription", err)
+	}
+	if sub = only(t, p, customer); !sub.Ended() {
+		t.Errorf("the subscription is %+v", sub)
+	}
+
+	p, s = start(t, "")
+	sub = subscribe(t, p, s, newCustomer(t, p))
+	s.Answer(stripetest.Answer{Status: 403})
+	if e, ok := errors.AsType[*APIError](p.Cancel(t.Context(), sub, true)); !ok || e.Status != 403 {
+		t.Errorf("Cancel of a subscription that goes on = %v, want the refusal", e)
+	}
+	s.Calls()
+	s.Answer(stripetest.Answer{Status: 500}, stripetest.Answer{Status: 500}, stripetest.Answer{Status: 500})
+	if err := p.Cancel(t.Context(), sub, true); !errors.Is(err, billing.ErrUnavailable) || len(s.Calls()) != 3 {
+		t.Errorf("Cancel without Stripe = %v, want ErrUnavailable after 3 calls", err)
+	}
+}
+
+func TestUnknownCustomer(t *testing.T) {
+	p, _ := start(t, "")
+	for name, err := range map[string]error{
+		"Checkout": second(p.Checkout(t.Context(), request("cus_other"))),
+		"Portal":   second(p.Portal(t.Context(), "cus_other", "https://app.example.com")),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "does not know the customer") || strings.Contains(err.Error(), "cus_other") || strings.Contains(err.Error(), "settings") {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+}
+
+func TestPortalWithoutSettings(t *testing.T) {
+	p, s := start(t, "")
+	customer := newCustomer(t, p)
+	s.Answer(stripetest.Answer{Status: 400, Body: `{"error":{"type":"invalid_request_error","message":"No configuration provided for customer@example.com"}}`})
+	_, err := p.Portal(t.Context(), customer, "https://app.example.com")
+	if e, ok := errors.AsType[*APIError](err); !ok || e.Status != 400 || !strings.Contains(err.Error(), "settings of the customer portal") || strings.Contains(err.Error(), "example.com") {
+		t.Errorf("Portal = %v", err)
+	}
+}
+
 func TestInvoices(t *testing.T) {
 	p, s := start(t, "")
 	customer := newCustomer(t, p)

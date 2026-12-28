@@ -14,6 +14,7 @@ import (
 	"github.com/go-origo/origo/billing/internal/stripetest"
 	"github.com/go-origo/origo/billing/stripe"
 	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
 	origotest "github.com/go-origo/origo/testing"
 
 	"github.com/go-origo/origo/billing/internal/billinge2e"
@@ -114,6 +115,20 @@ func TestStripe(t *testing.T) {
 	if len(*completed) != 2 || (*completed)[1].Reference != "order-7" || (*completed)[1].Quantity != 3 || (*completed)[1].Price != "credits" || (*completed)[1].Customer != "1" {
 		t.Errorf("the app received the checkouts %+v", *completed)
 	}
+}
+
+// A live key on the database of a test key, and the way out in the documentation of the driver.
+func TestStripeOtherMode(t *testing.T) {
+	c, _, _ := startStripe(t)
+	c.HTTP("POST /subscribe", as(ana)).OK()
+	exec := func(query string) {
+		t.Helper()
+		c.run(func(ctx context.Context) error { _, err := db.Exec(ctx, query); return err })
+	}
+	exec("UPDATE billing_customers SET provider_id = 'cus_test_mode'")
+	c.HTTP("POST /subscribe", as(ana)).Status(500)
+	exec("DELETE FROM billing_customers WHERE provider = 'stripe'")
+	c.HTTP("POST /subscribe", as(ana)).OK()
 }
 
 func TestStripeUnavailable(t *testing.T) {

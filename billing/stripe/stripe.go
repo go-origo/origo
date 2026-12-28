@@ -48,6 +48,14 @@
 //
 //	stripe listen --all-snapshot --forward-to localhost:8080/billing/webhook
 //
+// The customers are apart too, and the app stores their IDs: use a database for each mode. A live
+// key on the database of a test key fails the checkouts and the portal of everybody who is in
+// billing_customers, and so does a customer deleted in the Dashboard. Delete their rows, and the
+// next checkout creates the customers again:
+//
+//	DELETE FROM billing_customers WHERE provider = 'stripe'                       -- a new mode or account
+//	DELETE FROM billing_customers WHERE provider = 'stripe' AND customer_id = '7' -- one deleted customer
+//
 // # Tax
 //
 // Stripe computes no tax by default. stripe://sk_live_...@default?tax=automatic turns on Stripe
@@ -65,12 +73,14 @@
 // and Stripe makes no invoice for a one-time payment.
 //
 // Failed calls return an *APIError. A call is sent up to three times when Stripe is busy or
-// broken, with an idempotency key, so nothing happens twice.
+// broken. An idempotency key keeps a repeated call from doing something twice, and an immediate
+// cancellation that fails is a success if the subscription is canceled all the same.
 package stripe
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -274,6 +284,10 @@ func (p *provider) Checkout(ctx context.Context, r billing.CheckoutRequest) (bil
 func (p *provider) Portal(ctx context.Context, customerID, returnURL string) (billing.Portal, error) {
 	var out billing.Portal
 	err := p.post(ctx, "/v1/billing_portal/sessions", url.Values{"customer": {customerID}, "return_url": {returnURL}}, &out)
+	if e, ok := errors.AsType[*APIError](err); ok && e.Status == http.StatusBadRequest && e.Code == "" {
+		// Only Stripe's message, which APIError leaves out, says that there are no settings.
+		err = fmt.Errorf("%w: are the settings of the customer portal saved in the Dashboard, for the mode of the key?", err)
+	}
 	return out, err
 }
 
@@ -364,10 +378,19 @@ func subscriptionPath(id string) string { return "/v1/subscriptions/" + url.Path
 
 // Cancel implements billing.Provider.
 func (p *provider) Cancel(ctx context.Context, s billing.Subscription, now bool) error {
-	if now {
-		return p.do(ctx, http.MethodDelete, subscriptionPath(s.ID), nil, nil)
+	if !now {
+		return p.post(ctx, subscriptionPath(s.ID), url.Values{"cancel_at_period_end": {"true"}}, nil)
 	}
-	return p.post(ctx, subscriptionPath(s.ID), url.Values{"cancel_at_period_end": {"true"}}, nil)
+	err := p.do(ctx, http.MethodDelete, subscriptionPath(s.ID), nil, nil)
+	if err == nil || errors.Is(err, billing.ErrUnavailable) {
+		return err
+	}
+	// A DELETE has no idempotency key: Stripe refuses the second one when only the answer to the
+	// first was lost.
+	if current, readErr := p.subscription(ctx, s.ID); readErr == nil && status(current.Status) == billing.StatusCanceled {
+		return nil
+	}
+	return err
 }
 
 // Resume implements billing.Provider.
