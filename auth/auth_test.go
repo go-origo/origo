@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -101,6 +102,20 @@ func TestLoginAndLogout(t *testing.T) {
 	c.HTTP("GET /me", origotest.Cookie(cookie)).OK().JSON("name", "ana")
 	c.HTTP("POST /logout", origotest.Cookie(cookie)).OK()
 	c.HTTP("GET /me", origotest.Cookie(cookie)).Status(401)
+}
+
+func TestFailedListenerIsReported(t *testing.T) {
+	broken := errors.New("the mail server is down")
+	opts := options(app{}, &user{Name: "ana"}, func(a *app) {
+		a.On(auth.Event[auth.LoggedIn[user]]()).Command(func(context.Context, auth.LoggedIn[user]) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, broken
+		})
+		a.Public().HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			err := auth.Login(ctx, &user{Name: "ana"}, false)
+			return core.NoOutput{}, err
+		})
+	})
+	origotest.New(t, opts).HTTP("POST /login").OK().Reported(broken)
 }
 
 // audit adds a hook that takes the user to every command.

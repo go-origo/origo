@@ -9,8 +9,9 @@
 //	SENTRY_DSN=https://key@o1.ingest.sentry.io/2
 //
 // It sends what origo.Config.Errors.Report gets: undeclared errors and panics of commands on
-// every channel, the error that ends a job, and what the app passes to origo.Report. An
-// error that origo.Config.Errors.Ignore drops is not sent.
+// every channel, the error that ends a job, what the app passes to origo.Report, and the
+// failures around commands that origo.Errors lists. An error that origo.Config.Errors.Ignore
+// drops is not sent.
 //
 // # What an event holds
 //
@@ -21,7 +22,9 @@
 // user. An error message may still quote such a value: keep them out of messages, or remove
 // them in Config.BeforeSend.
 //
-// Events of the same command whose innermost errors have the same type are one issue.
+// Events of the same command whose innermost errors have the same type are one issue. So
+// every error of errors.New in a command is one, whatever its message: give errors a type
+// of their own, or set Event.Fingerprint in Config.BeforeSend.
 //
 // # Delivery
 //
