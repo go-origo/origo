@@ -96,3 +96,35 @@ func TestCallJSON(t *testing.T) {
 		t.Fatal("nil Info CallJSON succeeded")
 	}
 }
+
+type callJSONGone struct{ NotFound[callJSONGone] }
+
+func (callJSONGone) Error() string { return "no such order" }
+
+func TestInfoPublic(t *testing.T) {
+	var reported []error
+	app := New(App{}, &testChannel{name: "http"})
+	app.n.values = map[any]any{channel.ReportersKey{}: channel.Reporters{Report: []func(context.Context, error){
+		func(_ context.Context, err error) { reported = append(reported, err) },
+	}}}
+	secret := errors.New("secret of the database")
+	find := app.Command(func(_ context.Context, in struct {
+		Gone bool `json:"gone"`
+	}) (NoOutput, Err[callJSONGone]) {
+		if in.Gone {
+			return NoOutput{}, callJSONGone{}
+		}
+		return NoOutput{}, secret
+	}).Info()
+	requireBuild(t, app)
+	call := func(data string) string {
+		_, err := find.CallJSON(channel.Key{}, t.Context(), []byte(data), nil, nil)
+		return find.Public(channel.Key{}, t.Context(), err).Error()
+	}
+	if got := call(`{"gone":true}`); !strings.Contains(got, "no such order") || len(reported) != 0 {
+		t.Errorf("declared error = %q, reported %v", got, reported)
+	}
+	if got := call(`{}`); strings.Contains(got, "secret") || len(reported) != 1 || !errors.Is(reported[0], secret) {
+		t.Errorf("internal error = %q, reported %v", got, reported)
+	}
+}

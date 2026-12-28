@@ -17,7 +17,10 @@ import (
 	"strings"
 )
 
-const corePkgPath = "github.com/go-origo/origo/core"
+const (
+	corePkgPath = "github.com/go-origo/origo/core"
+	aiPkgPath   = "github.com/go-origo/origo/ai"
+)
 
 var registrationMethods = map[string]bool{
 	"Command":   true,
@@ -154,7 +157,7 @@ func Analyze(ctx context.Context, dir string, patterns ...string) ([]Diagnostic,
 				if fn == nil {
 					return true
 				}
-				if registrationMethods[sel.Sel.Name] && isCoreOrExtMethod(fn) {
+				if registrationMethods[sel.Sel.Name] && isCoreOrExtMethod(fn) || isAIFunction(fn) {
 					for _, arg := range call.Args {
 						if argFn := resolveFuncObj(cp.info, arg); argFn != nil {
 							registered[makeFuncKey(argFn)] = true
