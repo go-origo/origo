@@ -26,6 +26,9 @@ func (c *Info) plan() error {
 	c.input, err = c.s.compileInput(c.In, true)
 	c.output = readOutputType(c.Out)
 	errs := []error{err, c.output.err}
+	if c.output.err == nil && c.output.Result != nil {
+		errs = append(errs, checkEncrypted(c.output.Result, map[reflect.Type]bool{}))
+	}
 	if c.Stream && c.output.err == nil {
 		errs = append(errs, c.output.checkStreamItem())
 	}

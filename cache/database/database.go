@@ -4,8 +4,8 @@
 //
 //	origo.Section[cache.Config](cfg).Drivers = []cache.Driver{database.Driver}
 //
-// with CACHE_DRIVER=database and CACHE_URL set to the name of the table, such as
-// cache or app.cache. A migration creates it:
+// with CACHE_DRIVER=database. CACHE_URL names the table, cache by default, or
+// app.cache. A migration creates it:
 //
 //	{Name: "2026_01_01_000000_create_cache_table", Run: database.CreateTable}
 //
@@ -30,18 +30,23 @@
 //     from several goroutines, nor while a cursor of the transaction is read. Expiry
 //     follows the clock of the app (core.Now), to the millisecond.
 //
+// A key over 255 bytes, or one PostgreSQL can't keep as text, is stored as its SHA-256.
+//
 // It is a separate module, so that the cache module does not depend on the
 // database packages.
 package database
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
@@ -53,13 +58,20 @@ import (
 
 // Driver stores origo/cache in the table of the app's database that CACHE_URL
 // names.
-var Driver = cache.Driver{Name: "database", Open: func(table string) (cache.Store, error) {
-	s, err := open(table)
-	if err != nil {
-		return nil, err
-	}
-	return s, nil
-}}
+var Driver = cache.Driver{
+	Name: "database",
+	Validate: func(table string) error {
+		_, err := open(table)
+		return err
+	},
+	Open: func(table string) (cache.Store, error) {
+		s, err := open(table)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	},
+}
 
 // CreateTable creates the table cache in a migration. For another name use
 // schema.Create(ctx, name, Table).
@@ -104,6 +116,9 @@ type statements struct {
 }
 
 func open(table string) (*store, error) {
+	if table == "" {
+		table = "cache"
+	}
 	t, err := quote(table)
 	if err != nil {
 		return nil, err
@@ -152,7 +167,7 @@ func quote(table string) (string, error) {
 	for _, part := range parts {
 		if !dbmeta.ValidIdent(part) {
 			// Never quote table: it comes from CACHE_URL.
-			return "", errors.New("database: CACHE_URL must name the cache table, such as cache or app.cache")
+			return "", errors.New("database: it must name the cache table, such as cache or app.cache")
 		}
 	}
 	return `"` + strings.Join(parts, `"."`) + `"`, nil
@@ -239,6 +254,20 @@ func (c call) failed(err error) error {
 	return fmt.Errorf("cache: the database store failed; does its table exist (see CreateTable of cache/database)? %w", err)
 }
 
+// maxKey is the longest key stored as it is.
+const maxKey = 255
+
+// storedKey keeps out what PostgreSQL refuses, since clients often choose part of a key:
+// one too long for the index, a NUL byte and invalid UTF-8. The keys of the cache package
+// have value:, lock: or limit: in them, so none looks like a hash.
+func storedKey(key string) string {
+	if len(key) <= maxKey && utf8.ValidString(key) && !strings.Contains(key, "\x00") {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 type row struct{ Value []byte }
 
 func (c call) get(key string) ([]byte, bool, error) {
@@ -268,7 +297,7 @@ func (s *store) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
-	return c.get(key)
+	return c.get(storedKey(key))
 }
 
 // Put implements cache.Store.
@@ -277,7 +306,7 @@ func (s *store) Put(ctx context.Context, key string, value []byte, ttl time.Dura
 	if err != nil {
 		return err
 	}
-	if _, err := c.exec(c.put, key, value, c.expiry(ttl)); err != nil {
+	if _, err := c.exec(c.put, storedKey(key), value, c.expiry(ttl)); err != nil {
 		return err
 	}
 	s.prune(c)
@@ -290,7 +319,7 @@ func (s *store) CompareAndSwap(ctx context.Context, key string, old, value []byt
 	if err != nil {
 		return false, err
 	}
-	return s.compareAndSwap(c, key, old, value, ttl)
+	return s.compareAndSwap(c, storedKey(key), old, value, ttl)
 }
 
 // Increment implements cache.Store: it reads the counter and swaps it, and tries
@@ -303,6 +332,7 @@ func (s *store) Increment(ctx context.Context, key string, by int64, ttl time.Du
 	if err != nil {
 		return 0, err
 	}
+	key = storedKey(key)
 	for {
 		raw, ok, err := c.get(key)
 		if err != nil {
@@ -338,7 +368,7 @@ func (s *store) Forget(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.exec(c.forget, key)
+	_, err = c.exec(c.forget, storedKey(key))
 	return err
 }
 
@@ -348,7 +378,7 @@ func (s *store) ForgetIf(ctx context.Context, key string, value []byte) (bool, e
 	if err != nil {
 		return false, err
 	}
-	n, err := c.exec(c.forgetIf, c.now(key, value)...)
+	n, err := c.exec(c.forgetIf, c.now(storedKey(key), value)...)
 	return n > 0, err
 }
 

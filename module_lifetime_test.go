@@ -43,6 +43,8 @@ type lifeConfig struct {
 	PanicStop  bool
 	// DeployMessage is what the module's Deploy reports, if anything.
 	DeployMessage string
+	// UsesMessage is what the module's Uses returns.
+	UsesMessage string
 	// Invalid is the error the module's Validate returns, if anything.
 	Invalid string
 }
@@ -82,6 +84,7 @@ func lifeModule[C any](name string, get func(C) lifeConfig) *Registered[C, *life
 			}
 			return nil
 		},
+		Uses: func(c C) string { return get(c).UsesMessage },
 		Stop: func(_ context.Context, s *lifeState) error {
 			s.cfg.Log.add("stop " + name)
 			s.stopped = true

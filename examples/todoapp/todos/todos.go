@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -256,6 +257,23 @@ func (s *Service) List(_ context.Context, in Search) (Page, core.NoErrors) {
 		}
 	}
 	return page, nil
+}
+
+// Stream sends each todo as one item, on HTTP as a Server-Sent Event.
+func (s *Service) Stream(_ context.Context, _ core.NoInput, out *core.Stream[Todo]) core.NoErrors {
+	s.mu.Lock()
+	err := s.loadLocked()
+	list := slices.Clone(s.todos)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, t := range list {
+		if err := out.Send(t); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteAll clears all todos.

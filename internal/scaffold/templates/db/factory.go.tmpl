@@ -13,7 +13,11 @@ import (
 var {{.Type}} = factory.New(func(f *factory.Faker) {{.ModelPackage}}.{{.Type}} {
 	return {{.ModelPackage}}.{{.Type}}{
 {{- range .Fields}}
+{{- if .Fake}}
 		{{.Name}}: {{.Fake}},
+{{- else}}
+		// {{.Name}} has no default: {{$.Type}}.State(func(m *{{$.ModelPackage}}.{{$.Type}}) { m.{{.Name}} = ... }).
+{{- end}}
 {{- end}}
 	}
 })

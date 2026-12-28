@@ -27,15 +27,32 @@ type Command struct {
 	// Stream marks a stream command, bound with Stream instead of Command.
 	Stream bool
 
-	// Bindings, empty when the command is not bound to the channel.
+	// Group is what its HTTP registration goes on.
+	Group Group
+
+	// Auth is set in an app with auth, which starts only when each command that clients
+	// reach says who may call it: such a command goes behind WithAuth.
+	Auth bool
+
+	// Bindings, empty when the command is not bound to the channel. HTTP leaves out the
+	// prefix of Group.
 	HTTP, CLI, MCP, WS, GRPC string
 }
 
-// Bind is the registration of the command on recv, such as
-// a.HTTP("POST /todos/complete").CLI("todos complete").Doc(...).Command(todos.Complete).
-func (c Command) Bind(recv string) string {
+// Bind is the registration of the command in routes.Register, such as
+// api.HTTP("POST /todos/complete").CLI("todos complete").Doc(...).Command(todos.Complete).
+// Without a group, or an HTTP binding, it goes on a, the app.
+func (c Command) Bind() string {
 	var b strings.Builder
-	b.WriteString(recv)
+	grouped := c.HTTP != "" && c.Group.Name != ""
+	if grouped {
+		b.WriteString(c.Group.Name)
+	} else {
+		b.WriteString("a")
+	}
+	if c.Auth && c.clients() && (!grouped || !c.Group.Declared) {
+		b.WriteString(".WithAuth()")
+	}
 	for _, x := range []struct{ method, address string }{
 		{"HTTP", c.HTTP}, {"CLI", c.CLI}, {"MCP", c.MCP}, {"WS", c.WS}, {"GRPC", c.GRPC},
 	} {
@@ -51,22 +68,40 @@ func (c Command) Bind(recv string) string {
 	return b.String()
 }
 
+// clients reports whether clients reach the command, for which auth wants to know who.
+func (c Command) clients() bool { return c.HTTP != "" || c.MCP != "" || c.WS != "" || c.GRPC != "" }
+
+// authNote says whom WithAuth lets through, or is empty when Bind does not write it.
+func (c Command) authNote() string {
+	if !strings.Contains(c.Bind(), ".WithAuth()") {
+		return ""
+	}
+	if c.CLI != "" {
+		return "WithAuth() lets only logged-in users through, so the command line, which has none, is refused.\nPublic() in its place lets anybody through.\n"
+	}
+	return "WithAuth() lets only logged-in users through. Public() in its place lets anybody through.\n"
+}
+
 // registration is the Bind line in routes.Register, with the imports it needs.
 func (c Command) registration() Registration {
 	im := Import{Path: c.Import}
 	if c.Alias {
 		im.Name = c.Package
 	}
-	return Registration{Dir: "routes", Anchor: RoutesRegister, Entry: c.Bind("a"), Imports: []Import{
+	return Registration{Dir: "routes", Anchor: RoutesRegister, Entry: c.Bind(), Imports: []Import{
 		{Path: "github.com/go-origo/origo/core"}, im,
 	}}
 }
 
-// TestBind is the registration in the generated test, which serves only the
-// channels origotest drives: Call, HTTP, CLI and MCP.
-func (c Command) TestBind(recv string) string {
-	test := Command{Package: c.Package, Func: c.Func, Summary: c.Summary, Stream: c.Stream, HTTP: c.HTTP, CLI: c.CLI, MCP: c.MCP}
-	return test.Bind(recv)
+// TestBind is the registration in the generated test, which has no group, so the
+// path is the whole one, and serves only the channels origotest drives: Call, HTTP,
+// CLI and MCP.
+func (c Command) TestBind() string {
+	test := Command{Package: c.Package, Func: c.Func, Summary: c.Summary, Stream: c.Stream, CLI: c.CLI, MCP: c.MCP}
+	if method, path, ok := strings.Cut(c.HTTP, " "); ok {
+		test.HTTP = method + " " + c.Group.Prefix + path
+	}
+	return test.Bind()
 }
 
 func sentence(s string) string {

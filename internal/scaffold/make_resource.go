@@ -32,7 +32,10 @@ type MakeResource struct {
 	// Channels lists the channels the printed registration binds, some of
 	// ResourceChannels. None prints Call-only registrations.
 	Channels []string
-	Now      time.Time
+	// Shared leaves out the owner that a record gets in an app with auth, where each
+	// command sees only the records of the logged-in user.
+	Shared bool
+	Now    time.Time
 }
 
 // field is a column of a model the generators write or read.
@@ -44,7 +47,7 @@ type field struct {
 	Validate string
 	// Blueprint is its column in a create migration, such as String("title").
 	Blueprint string
-	// Fake is its value in a factory, such as f.Sentence(4).
+	// Fake is its value in a factory, such as f.Sentence(4), or empty when the test sets it.
 	Fake string
 }
 
@@ -78,6 +81,9 @@ func (f field) JSON() string { return f.Column }
 
 var titleField = field{Name: "Title", Type: "string", Column: "title", Validate: "required,max=255", Blueprint: `String("title")`, Fake: "f.Sentence(4)"}
 
+// ownerField names the user a record belongs to. No input has it.
+var ownerField = field{Name: "UserID", Type: "int64", Column: "user_id", Blueprint: "ForeignID(\"user_id\").Constrained().CascadeOnDelete()\n\t\tt.Index(\"user_id\")"}
+
 // resource is the data of the resource templates.
 type resource struct {
 	Package, Import                  string
@@ -93,6 +99,10 @@ type resource struct {
 	Check *field
 	// TestTime is set when the test's samples use package time.
 	TestTime bool
+	// Owner is the column of the user a record belongs to, or empty when users share them.
+	Owner string
+	// SQLite is set in an app with the SQLite driver, whose test needs no DATABASE_URL.
+	SQLite bool
 }
 
 // NewResource plans a model, its migration and factory as With asks, and a
@@ -143,13 +153,28 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		return nil, fmt.Errorf("%s/ already holds package %s: the commands of a resource get a package of their own", r.Package, pkg)
 	}
 
+	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil {
+		r.SQLite = requires(mod, origoPath+"/database/sqlite")
+	}
+
+	owned := !mr.Shared && hasAuth(m.Root)
+	if owned {
+		if _, _, _, err := readModel(filepath.Join(m.Root, "models"), "User"); err != nil {
+			return nil, errors.New("a record belongs to a models.User, which this app does not have: --shared writes commands for records that every logged-in user reads and changes")
+		}
+	}
+
 	p := &Plan{}
 	var next strings.Builder
 	if slices.Contains(with, "model") {
 		r.Fields, r.CreatedAt, r.UpdatedAt = []field{titleField}, true, true
+		columns := r.Fields
+		if owned {
+			r.Owner, columns = ownerField.Column, []field{ownerField, titleField}
+		}
 		mp, err := NewModel(m, MakeModel{
 			Name: mr.Name, Migration: slices.Contains(with, "migration"), Factory: slices.Contains(with, "factory"),
-			Now: mr.Now, fields: r.Fields,
+			Now: mr.Now, fields: columns,
 		})
 		if err != nil {
 			return nil, err
@@ -164,6 +189,14 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		}
 		r.ModelPackage, r.ModelAlias = pkg, pkg != "models"
 		r.Fields, r.CreatedAt, r.UpdatedAt = fields, stamps["CreatedAt"], stamps["UpdatedAt"]
+		if owned {
+			i := slices.IndexFunc(r.Fields, func(f field) bool { return f.Name == ownerField.Name && f.Type == ownerField.Type })
+			if i < 0 {
+				return nil, fmt.Errorf("models.%s has no field UserID int64, the user a record belongs to: add it with its column, or pass --shared for records that every logged-in user reads and changes", mr.Name)
+			}
+			r.Owner = r.Fields[i].Column
+			r.Fields = slices.Delete(r.Fields, i, i+1)
+		}
 		for _, part := range with {
 			var err error
 			var sub *Plan
@@ -212,6 +245,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 
 	route, cli, mcp, ws := "/"+Kebab(r.Plural), Kebab(r.Plural), Snake(r.Plural), Camel(r.Plural)
 	var binds []string
+	group, auth, note := findGroup(m.Root), hasAuth(m.Root), ""
 	for _, c := range []struct {
 		fn, summary, method, path, verb string
 	}{
@@ -221,7 +255,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		{"Update", "updates " + r.A + " " + words1(mr.Name), "PATCH", route + "/{id}", "update"},
 		{"Delete", "deletes " + r.A + " " + words1(mr.Name), "DELETE", route + "/{id}", "delete"},
 	} {
-		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary}
+		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary, Group: group, Auth: auth && !owned}
 		for _, ch := range mr.Channels {
 			switch ch {
 			case "http":
@@ -234,7 +268,8 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 				cmd.WS = ws + "." + c.verb
 			}
 		}
-		binds = append(binds, cmd.Bind("a"))
+		binds = append(binds, cmd.Bind())
+		note = cmd.authNote()
 		cmd.Import = r.Import
 		p.Registrations = append(p.Registrations, cmd.registration())
 	}
@@ -243,11 +278,17 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 	if len(mr.Channels) == 0 {
 		fmt.Fprintf(&after, "\nThey are bound to no channel yet: --channels=%s adds the bindings.\n", strings.Join(ResourceChannels, ","))
 	}
-	where, url := "a schema", "postgres://..."
-	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil && requires(mod, "github.com/go-origo/origo/database/sqlite") && !requires(mod, "github.com/go-origo/origo/database/postgres") {
-		where, url = "a file", "sqlite://test.db"
+	if note != "" {
+		after.WriteString("\n" + note)
 	}
-	fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in %s of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=%s go test ./%s\n", where, url, r.Package)
+	if owned {
+		after.WriteString("\nA record belongs to the user who creates it, and nobody else finds it: --shared writes commands for records that every logged-in user reads and changes.\n")
+	}
+	if r.SQLite {
+		fmt.Fprintf(&after, "\nIts test runs on a database in memory or, with DATABASE_URL set, on that one in a schema (a file on SQLite) of its own, once the migration is in migrations.All:\n\n\tgo test ./%s\n", r.Package)
+	} else {
+		fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in a schema of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=postgres://... go test ./%s\n", r.Package)
+	}
 	p.Next = next.String() + after.String()
 	p.After = strings.TrimPrefix(after.String(), "\n")
 	return p, nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -66,7 +67,8 @@ func OnOneRunner() core.CronOption {
 // The lock ends with the run. It lasts for a minute and the run renews it, so when the
 // process is killed the job is free again within a minute. After 24 hours the run no
 // longer renews it, so that one that hangs does not block the job forever:
-// WithoutOverlappingFor sets another limit. Each skipped run logs the key of the lock.
+// WithoutOverlappingFor sets another limit, and schedule:clear-cache releases the lock at
+// once: see ClearLocks. Each skipped run logs the key of the lock.
 func WithoutOverlapping() core.CronOption { return WithoutOverlappingFor(24 * time.Hour) }
 
 // WithoutOverlappingFor is WithoutOverlapping with a lock that ends after d even if the
@@ -78,6 +80,55 @@ func WithoutOverlapping() core.CronOption { return WithoutOverlappingFor(24 * ti
 // lock ends, and the run that outlasted it logs a warning.
 func WithoutOverlappingFor(d time.Duration) core.CronOption {
 	return core.NewCronOption(channel.Key{}, overlapLimitKey{}, d)
+}
+
+// ClearLocks releases the WithoutOverlapping locks of these jobs, or of every job of the
+// app without any, and returns the jobs that had one, also with an error, which stops it.
+// The command schedule:clear-cache calls it:
+//
+//	origo schedule:clear-cache feeds.Import
+//
+// It is for a run that hangs and keeps its lock: that of a killed process ends within a
+// minute by itself. A run still in progress loses its lock too and does not take it again,
+// so another copy may start the job a second time, and the run logs a warning at its end.
+// The locks of OnOneRunner stay.
+func ClearLocks(ctx context.Context, app App, jobs ...*core.Info) ([]*core.Info, error) {
+	return overlapLocks(ctx, app, runlock.Clear, jobs)
+}
+
+// Locked returns the jobs whose WithoutOverlapping lock is held, by a run on any copy
+// of the app or by one that was killed. schedule:list marks them.
+func Locked(ctx context.Context, app App) ([]*core.Info, error) {
+	return overlapLocks(ctx, app, runlock.IsHeld, nil)
+}
+
+// overlapLocks returns the jobs for whose overlap lock f reports true, out of only or, when
+// that is empty, of all.
+func overlapLocks(ctx context.Context, app App, f func(context.Context, string) (bool, error), only []*core.Info) ([]*core.Info, error) {
+	s, err := scheduler(app)
+	if err != nil {
+		return nil, err
+	}
+	var found []*core.Info
+	for _, j := range s.jobs {
+		if j.locks.limit == 0 || len(only) > 0 && !slices.Contains(only, j.cmd) {
+			continue
+		}
+		if f == nil {
+			return nil, errors.New("cron: this version of origo/cache cannot show or clear locks: go get github.com/go-origo/origo/cache@latest")
+		}
+		// One limit per call: the time for all of them grows with the jobs.
+		callCtx, cancel := context.WithTimeout(s.built.AppContext(channel.Key{}, ctx), lockTimeout)
+		ok, err := f(callCtx, j.locks.overlapName())
+		cancel()
+		if err != nil {
+			return found, fmt.Errorf("cron: the cache failed on the lock of %s (%s): %w", cmp.Or(j.cmd.Func, j.cmd.String()), j.sched, err)
+		}
+		if ok {
+			found = append(found, j.cmd)
+		}
+	}
+	return found, nil
 }
 
 // locks are the locks a job takes in origo/cache.
@@ -138,7 +189,7 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 	taken, ok, err := j.lock(lockCtx, slot)
 	if err != nil {
 		err = fmt.Errorf("cron: the job did not run, its lock failed: %w", err)
-		s.reportError(ctx, j.cmd, err)
+		s.reportError(ctx, j.cmd, err, core.Internal)
 		return err
 	}
 	if !ok {
@@ -146,7 +197,7 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 	}
 	if ctx.Err() != nil { // the app began to stop while the cache answered
 		if err := giveBack(lockCtx, taken.overlap, taken.runner); err != nil {
-			s.reportError(ctx, j.cmd, fmt.Errorf("cron: the job did not run, but its lock may stay: %w", err))
+			s.reportError(ctx, j.cmd, fmt.Errorf("cron: the job did not run, but its lock may stay: %w", err), core.Internal)
 		}
 		return ctx.Err()
 	}
@@ -158,7 +209,7 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 		attrs := []any{"command", j.cmd.String(), "schedule", j.sched.String()}
 		switch failed := giveBack(lockCtx, stop()); {
 		case errors.Is(failed, runlock.ErrLost):
-			slog.WarnContext(ctx, "cron job outlasted its WithoutOverlapping lock: another run may have started", append(attrs, "limit", j.locks.limit)...)
+			slog.WarnContext(ctx, "cron job lost its WithoutOverlapping lock, by outlasting the limit or to schedule:clear-cache: another run may have started", append(attrs, "limit", j.locks.limit)...)
 		case failed != nil:
 			slog.WarnContext(ctx, "cron job ran, but its lock was not released: it ends within a minute", append(attrs, "error", failed)...)
 		}
@@ -171,6 +222,7 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 func (j *job) keep(ctx context.Context, held *runlock.Held) (stop func() *runlock.Held) {
 	ctx, cancel := context.WithCancel(ctx)
 	ends := time.Now().Add(j.locks.limit)
+	until := time.Now().Add(min(overlapTTL, j.locks.limit)) // the lock ends then unless it is renewed
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -186,7 +238,16 @@ func (j *job) keep(ctx context.Context, held *runlock.Held) (stop func() *runloc
 			if left <= 0 {
 				return
 			}
-			held = j.renew(ctx, held, min(overlapTTL, left))
+			start, ttl := time.Now(), min(overlapTTL, left)
+			next, err := j.renew(ctx, held, ttl, !start.Before(until))
+			switch {
+			case errors.Is(err, runlock.ErrLost):
+				return // schedule:clear-cache released it, or another copy took it
+			case err == nil:
+				held, until = next, start.Add(ttl)
+			case ctx.Err() == nil:
+				slog.WarnContext(ctx, "cron job could not renew its lock, which it tries again", "command", j.cmd.String(), "schedule", j.sched.String(), "error", err)
+			}
 		}
 	}()
 	return func() *runlock.Held {
@@ -196,22 +257,20 @@ func (j *job) keep(ctx context.Context, held *runlock.Held) (stop func() *runloc
 	}
 }
 
-// renew extends held. A lock that expired while the cache was down is taken again, unless
-// another copy was faster. A call that fails is made again at the next tick.
-func (j *job) renew(ctx context.Context, held *runlock.Held, ttl time.Duration) *runlock.Held {
-	callCtx, cancel := context.WithTimeout(ctx, lockTimeout)
+// renew extends held. One that expired, while the cache was down, is taken again unless
+// another copy was faster.
+func (j *job) renew(ctx context.Context, held *runlock.Held, ttl time.Duration, expired bool) (*runlock.Held, error) {
+	ctx, cancel := context.WithTimeout(ctx, lockTimeout)
 	defer cancel()
-	err := held.Refresh(callCtx, ttl)
-	if errors.Is(err, runlock.ErrLost) {
-		var again *runlock.Held
-		if again, err = runlock.Lock(callCtx, j.locks.overlapName(), ttl); again != nil {
-			return again
-		}
+	err := held.Refresh(ctx, ttl)
+	if !expired || !errors.Is(err, runlock.ErrLost) {
+		return held, err
 	}
-	if err != nil && ctx.Err() == nil {
-		slog.WarnContext(ctx, "cron job could not renew its lock, which it tries again", "command", j.cmd.String(), "schedule", j.sched.String(), "error", err)
+	again, err := runlock.Lock(ctx, j.locks.overlapName(), ttl)
+	if again == nil {
+		return held, err
 	}
-	return held
+	return again, nil
 }
 
 // warnMemory tells that the locks of the jobs do not reach the other copies of the app.

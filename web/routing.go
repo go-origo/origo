@@ -46,19 +46,20 @@ func stripRegisteredAt(s string) string {
 }
 
 // handle registers a route. net/http panics on conflicting patterns: report them instead.
-func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
+func handle(mux *http.ServeMux, at, pattern string, h http.Handler) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("%s: %s: %s", at, pattern, stripRegisteredAt(fmt.Sprint(r)))
 		}
 	}()
-	s.mux.Handle(pattern, h)
+	mux.Handle(pattern, h)
 	return nil
 }
 
 // Attach plans every command. The core calls it once during Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
-	if err := s.cfg.validate(); err != nil {
+	cors, err := newCORS(s.cfg.CORS)
+	if err := errors.Join(s.cfg.validate(), err); err != nil {
 		return err
 	}
 	if !s.attached.CompareAndSwap(false, true) {
@@ -75,6 +76,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	s.paramMountOverlap = [7]bool{}
 	s.mountExact = nil
 	s.mountSubtrees = nil
+	s.moduleMux = nil
 	s.paths = map[string]string{}
 	s.mounts = nil
 	s.openAPIRoute = ""
@@ -88,7 +90,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	var errs []error
 	var endpoints []*endpoint
 	var getParams []*endpoint
-	registered := map[[2]string]bool{}
+	registered := map[[2]string]string{} // the place of each method and path
 	hasHeadWildcard := false
 	for _, cmd := range b.Commands {
 		e, err := newEndpoint(cmd, s.cfg.MaxBodyBytes)
@@ -103,7 +105,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			errs = append(errs, err)
 			continue
 		}
-		registered[[2]string{e.method, e.path}] = true
+		registered[[2]string{e.method, e.path}] = cmd.At
 		hasWildcard := strings.Contains(e.path, "{")
 		hasHeadWildcard = hasHeadWildcard || e.method == http.MethodHead && hasWildcard
 		if !hasWildcard && !strings.Contains(e.path, "%") {
@@ -122,13 +124,21 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	const headIdx = 1
 	if !s.disableParam[headIdx] && !hasHeadWildcard {
 		for _, e := range getParams {
-			if !registered[[2]string{http.MethodHead, e.path}] {
+			if _, ok := registered[[2]string{http.MethodHead, e.path}]; !ok {
 				s.addParamRoute(headIdx, e)
 			}
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
 		return err
+	}
+	if s.cfg.Health != "" {
+		for _, method := range []string{http.MethodGet, http.MethodHead, ""} {
+			if at, taken := registered[[2]string{method, s.cfg.Health}]; taken {
+				return fmt.Errorf("web: Health %q is already used at %s", s.cfg.Health, at)
+			}
+		}
+		s.paths[s.cfg.Health] = "web: Health"
 	}
 	s.routeCount = len(b.Commands)
 	apiPath := s.openAPIPath()
@@ -171,17 +181,31 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if err := s.attachDocs(); err != nil {
 		return err
 	}
+	observed := b.Observed(channel.Key{})
 	var h http.Handler = http.HandlerFunc(s.route)
+	if observed && len(s.cfg.Middleware) > 0 {
+		h = s.renameRequest(h)
+	}
 	for _, mw := range slices.Backward(s.cfg.Middleware) { // [0] ends up outermost
 		if mw != nil {
 			h = mw(h)
 		}
 	}
-	if len(s.cfg.Middleware) > 0 {
+	if len(s.cfg.Middleware) > 0 && !observed {
 		h = s.inApp(h)
 	}
 	if s.cfg.CrossOrigin != nil {
 		h = s.cfg.CrossOrigin.Handler(h)
+	}
+	if !s.cfg.DisableCORS {
+		cors.next = h
+		h = cors
+	}
+	if observed {
+		h = s.inApp(s.observe(h))
+	}
+	if s.cfg.Health != "" {
+		h = health(s.cfg.Health, h)
 	}
 	s.handler = s.track(h)
 	return nil
@@ -327,9 +351,13 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	mux := s.mux
+	if s.moduleMux != nil && s.takenByModule(r) {
+		mux = s.moduleMux
+	}
 	pw := getProbeWriter(w)
 	defer putProbeWriter(pw)
-	s.mux.ServeHTTP(pw, r)
+	mux.ServeHTTP(pw, r)
 	if !pw.handled {
 		writeUnrouted(w, r, pw)
 	}

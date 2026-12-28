@@ -84,11 +84,16 @@ func tooMany(wait time.Duration) TooManyAttempts {
 // It panics if limits are missing, not positive, or two for the same duration,
 // which fails the app at startup. When the store fails, so does the call.
 func Throttle[In any](name string, key func(context.Context, In) string, limits ...Limit) func(context.Context, In, core.Next) core.Err[TooManyAttempts] {
+	return Cache{}.Throttle(name, key, limits...)
+}
+
+// Throttle is the function Throttle with its counts in the store of c.
+func (c Cache) Throttle[In any](name string, key func(context.Context, In) string, limits ...Limit) func(context.Context, In, core.Next) core.Err[TooManyAttempts] {
 	if err := checkLimits(name, limits); err != nil {
 		panic(err.Error())
 	}
 	limits = slices.Clone(limits)
-	return ThrottleFunc(name, func(ctx context.Context, in In) (string, []Limit) {
+	return c.ThrottleFunc(name, func(ctx context.Context, in In) (string, []Limit) {
 		if key == nil {
 			return "", limits
 		}
@@ -107,12 +112,17 @@ func Throttle[In any](name string, key func(context.Context, In) string, limits 
 // reject, none included, fail the call: forgetting a case never lifts the limit.
 // It panics if limit is nil, which fails the app at startup.
 func ThrottleFunc[In any](name string, limit func(context.Context, In) (key string, limits []Limit)) func(context.Context, In, core.Next) core.Err[TooManyAttempts] {
+	return Cache{}.ThrottleFunc(name, limit)
+}
+
+// ThrottleFunc is the function ThrottleFunc with its counts in the store of c.
+func (c Cache) ThrottleFunc[In any](name string, limit func(context.Context, In) (key string, limits []Limit)) func(context.Context, In, core.Next) core.Err[TooManyAttempts] {
 	if limit == nil {
 		panic(fmt.Sprintf("cache: %q has no function that returns its limits", name))
 	}
 	return func(ctx context.Context, in In, next core.Next) core.Err[TooManyAttempts] {
 		key, limits := limit(ctx, in)
-		if err := Hit(ctx, name, key, limits...); err != nil {
+		if err := c.Hit(ctx, name, key, limits...); err != nil {
 			return err
 		}
 		err := next(ctx)
@@ -136,71 +146,95 @@ const hitTries = 100
 // password, then Clear once it is right. Counting first is what stops a burst of
 // parallel guesses.
 func Hit(ctx context.Context, name, key string, limits ...Limit) error {
-	s, err := module.From(ctx)
+	return Cache{}.Hit(ctx, name, key, limits...)
+}
+
+// Hit is the function Hit with its counts in the store of c.
+func (c Cache) Hit(ctx context.Context, name, key string, limits ...Limit) error {
+	s, err := c.state(ctx)
 	if err != nil {
 		return err
 	}
 	if err := checkLimits(name, limits); err != nil {
 		return err
 	}
-	if c, ok := s.store.(limitChecker); ok {
-		if err := c.CheckLimit(ctx); err != nil {
-			return err
-		}
+	if err := s.checkLimit(ctx); err != nil {
+		return err
 	}
-	storeKey := s.limitKey(name, key)
-	if l, ok := s.store.(StatusLimiter); ok {
-		status, err := l.TakeStatus(ctx, storeKey, limits)
-		if err != nil {
-			return err
-		}
+	status, err := s.count(ctx, name, key, limits)
+	if err != nil {
+		return err
+	}
+	if status.Limit.Max > 0 { // a Limiter without TakeStatus reports the wait alone
 		setLimitHeaders(ctx, status)
-		if status.Wait > 0 {
-			return tooMany(status.Wait)
-		}
-		return nil
 	}
-	if l, ok := s.store.(Limiter); ok {
-		wait, err := l.Take(ctx, storeKey, limits)
-		if err != nil || wait <= 0 {
-			return err
+	if status.Wait > 0 {
+		return tooMany(status.Wait)
+	}
+	return nil
+}
+
+// checkLimit fails if a store that may count the limit can't in ctx. The stores of a
+// failover are all asked, or a call would fail only while the first one is down.
+func (s *state) checkLimit(ctx context.Context) error {
+	switch store := s.store.(type) {
+	case *failover:
+		for _, m := range store.members {
+			if err := m.state.checkLimit(ctx); err != nil {
+				return err
+			}
 		}
-		return tooMany(wait)
+	case limitChecker:
+		return store.CheckLimit(ctx)
+	}
+	return nil
+}
+
+// count counts one call in the store of s, or none and returns the wait.
+func (s *state) count(ctx context.Context, name, key string, limits []Limit) (LimitStatus, error) {
+	storeKey := s.limitKey(name, key)
+	switch store := s.store.(type) {
+	case *failover:
+		// Each member counts in its own way, all in one store.
+		return store.attempt(ctx, func(m *state) (LimitStatus, error) { return m.count(ctx, name, key, limits) })
+	case StatusLimiter:
+		return store.TakeStatus(ctx, storeKey, limits)
+	case Limiter:
+		wait, err := store.Take(ctx, storeKey, limits)
+		return LimitStatus{Wait: wait}, err
 	}
 	for lost := range hitTries {
 		old, ok, err := s.store.Get(ctx, storeKey)
 		if err != nil {
-			return err
+			return LimitStatus{}, err
 		}
 		var buckets []bucket
 		if !ok {
 			old = nil
 		} else if err := channel.UnmarshalJSON(old, &buckets); err != nil {
-			return fmt.Errorf("cache: decode the count of %q: %w", name, err)
+			return LimitStatus{}, fmt.Errorf("cache: decode the count of %q: %w", name, err)
 		}
 		now := s.now(ctx).UnixNano()
 		buckets, wait := take(buckets, limits, now)
 		if wait > 0 {
-			setLimitHeaders(ctx, quota(buckets, limits, now, true))
-			return tooMany(wait)
+			return quota(buckets, limits, now, true), nil
 		}
 		value, err := channel.MarshalJSON(buckets)
 		if err != nil {
-			return err
+			return LimitStatus{}, err
 		}
 		done, err := s.store.CompareAndSwap(ctx, storeKey, old, value, lifetime(buckets, now))
 		if err != nil {
-			return err
+			return LimitStatus{}, err
 		}
 		if done {
-			setLimitHeaders(ctx, quota(buckets, limits, now, false))
-			return nil
+			return quota(buckets, limits, now, false), nil
 		}
 		if err := backOff(ctx, lost); err != nil {
-			return err
+			return LimitStatus{}, err
 		}
 	}
-	return errBusy
+	return LimitStatus{}, errBusy
 }
 
 func setLimitHeaders(ctx context.Context, status LimitStatus) {
@@ -288,7 +322,12 @@ func backOff(ctx context.Context, lost int) error {
 
 // Clear forgets the calls counted for key under name, in every limit.
 func Clear(ctx context.Context, name, key string) error {
-	s, err := module.From(ctx)
+	return Cache{}.Clear(ctx, name, key)
+}
+
+// Clear is the function Clear on the store of c.
+func (c Cache) Clear(ctx context.Context, name, key string) error {
+	s, err := c.state(ctx)
 	if err != nil {
 		return err
 	}

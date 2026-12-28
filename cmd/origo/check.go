@@ -100,7 +100,7 @@ func checkCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Column, b.Column))
 	})
 	failed := slices.ContainsFunc(diags, func(d check.Diagnostic) bool {
-		return d.Severity == check.SeverityError || *strict
+		return d.Severity == check.SeverityError || *strict && d.Severity != severityInfo
 	})
 	if *asJSON {
 		if diags == nil {
@@ -161,6 +161,10 @@ func appOutputOK(ctx context.Context, dir, pkg string, e env, ok []int, args ...
 	return out.Bytes(), nil
 }
 
+// severityInfo is a finding of deploy:check that says a fact and never fails a check,
+// even a strict one.
+const severityInfo check.Severity = "info"
+
 // deployDiags runs the app's deploy:check and returns its findings.
 func deployDiags(ctx context.Context, dir, pkg, envFile string, e env) ([]check.Diagnostic, error) {
 	args := []string{"deploy:check", "--json"}
@@ -184,8 +188,9 @@ func deployDiags(ctx context.Context, dir, pkg, envFile string, e env) ([]check.
 	var diags []check.Diagnostic
 	for _, f := range report.Findings {
 		sev := check.SeverityWarning
-		if f.Severity == string(check.SeverityError) {
-			sev = check.SeverityError
+		switch s := check.Severity(f.Severity); s {
+		case check.SeverityError, severityInfo:
+			sev = s
 		}
 		diags = append(diags, check.Diagnostic{Code: f.Code, Severity: sev, Tags: []string{"deploy"}, Message: f.Message})
 	}

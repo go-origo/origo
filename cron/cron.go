@@ -26,7 +26,9 @@ type Config struct {
 	// Overlap allows up to 16 simultaneous runs per job in this process. Ticks at
 	// capacity are skipped. A job with WithoutOverlapping never overlaps.
 	Overlap bool
-	// OnError receives the original execution error (default: logs via slog.ErrorContext).
+	// OnError receives the original execution error, declared failures included. Nil logs
+	// it with log/slog, and reports it as origo.Config.Errors says when the job did not
+	// declare it.
 	OnError func(cmd *core.Info, err error)
 }
 
@@ -311,13 +313,18 @@ func Trigger(ctx context.Context, app App, info *core.Info) error {
 }
 
 func (s *Scheduler) runJob(ctx context.Context, j *job) error {
+	at, cause := ctx, error(nil)
 	_, err := j.cmd.Run(channel.Key{}, ctx, "cron", channel.Request{
-		OnRawError: func(err error) { s.reportError(ctx, j.cmd, err) },
+		OnError: func(ctx context.Context, err error) { at, cause = ctx, err },
 	})
+	if cause != nil {
+		s.reportError(at, j.cmd, cause, err)
+	}
 	return err
 }
 
-func (s *Scheduler) reportError(ctx context.Context, cmd *core.Info, err error) {
+// reportError handles the error of a job. public is what other channels would show for it.
+func (s *Scheduler) reportError(ctx context.Context, cmd *core.Info, err, public error) {
 	if s.cfg.OnError != nil {
 		// A panicking handler must not crash the scheduler goroutine or Trigger's caller.
 		defer func() {
@@ -328,5 +335,10 @@ func (s *Scheduler) reportError(ctx context.Context, cmd *core.Info, err error) 
 		s.cfg.OnError(cmd, err)
 		return
 	}
-	slog.ErrorContext(ctx, "cron job failed", "command", cmd.String(), "schedule", cmd.Address("cron"), "error", err)
+	const msg = "cron job failed"
+	if e, ok := errors.AsType[*core.Error](public); ok && e.Base() != core.CategoryInternal {
+		slog.ErrorContext(ctx, msg, "command", cmd.String(), "schedule", cmd.Address("cron"), "error", err)
+		return
+	}
+	cmd.ReportFailure(channel.Key{}, ctx, "cron", msg, err, "schedule", cmd.Address("cron"))
 }

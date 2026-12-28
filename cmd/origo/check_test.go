@@ -145,4 +145,12 @@ func TestCheckDeploy(t *testing.T) {
 	if r.code != 1 || !strings.Contains(r.stdout, `"tags":["deploy"]`) {
 		t.Fatalf("--strict --json: %+v", r)
 	}
+	r = runFake(t, "", nil, "-C", dir, "check", "--no-vet", "--deploy", "--env-file", "ready.env", "--strict")
+	if r.code != 0 || !strings.Contains(r.stdout, "info deploy-uses: mail: postmark") {
+		t.Fatalf("info with --strict: %+v", r)
+	}
+	r = runFake(t, "", nil, "-C", dir, "check", "--no-vet", "--deploy", "--env-file", "ready.env", "--strict", "--json")
+	if r.code != 0 || !strings.Contains(r.stdout, `"ok":true`) || !strings.Contains(r.stdout, `"severity":"info"`) {
+		t.Fatalf("info with --strict --json: %+v", r)
+	}
 }

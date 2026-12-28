@@ -36,7 +36,7 @@ func Origo() origo.Config {
 	return origo.Config{
 		App: origo.AppConfig{Name: {{printf "%q" .Name}}, Version: Version},
 {{- if .HTTP}}
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
+		HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
 {{- end}}
 {{- if .CLI}}
 		CLI: &cli.Config{},

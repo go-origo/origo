@@ -359,7 +359,7 @@ func loadEdge(ctx context.Context, d *Desc, parents []reflect.Value, n *EagerNod
 			return nil, err
 		}
 		err = RunQuery(ctx, st, func(r *sql.Rows) error {
-			got, own, err := scanOwned(r, target, ownerT)
+			got, own, err := scanOwned(ctx, r, target, ownerT)
 			if err != nil {
 				return err
 			}
@@ -458,7 +458,7 @@ func batchSize(n *EagerNode, sample any, limit int) (int, error) {
 
 // scanOwned scans model rows of d, plus an origo_owner column into values
 // of ownerT when ownerT is not nil.
-func scanOwned(rows *sql.Rows, d *Desc, ownerT reflect.Type) (reflect.Value, []any, error) {
+func scanOwned(ctx context.Context, rows *sql.Rows, d *Desc, ownerT reflect.Type) (reflect.Value, []any, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return reflect.Value{}, nil, err
@@ -480,7 +480,7 @@ func scanOwned(rows *sql.Rows, d *Desc, ownerT reflect.Type) (reflect.Value, []a
 	tmp := reflect.New(d.Type).Elem()
 	for rows.Next() {
 		tmp.SetZero()
-		bind(tmp, ts, dests)
+		bind(ctx, tmp, ts, cols, dests)
 		var owner reflect.Value
 		if ownerT != nil {
 			owner = reflect.New(ownerT)

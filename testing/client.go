@@ -217,6 +217,7 @@ func New[S any, P interface {
 		}
 	}
 	o.Config = cfg
+	o.Configure = recordReports(o.Configure)
 
 	app, err := origo.New[S, P](o)
 	if err != nil {
@@ -308,7 +309,8 @@ func (c *Client) indexErrors() {
 	}
 }
 
-// HTTP invokes an HTTP route ("METHOD /path") through web.Handler without opening a port.
+// HTTP invokes an HTTP route ("METHOD /path") through web.Handler without opening a
+// port. The path may be a whole URL of the app, such as one of drive.TemporaryURL.
 func (c *Client) HTTP(target string, opts ...RequestOption) *Result {
 	c.t.Helper()
 	if c.httpHandler == nil {
@@ -330,8 +332,12 @@ func (c *Client) HTTP(target string, opts ...RequestOption) *Result {
 		c.t.Fatalf("origotest.HTTP: %v", rc.marshalErr)
 	}
 
-	rawURL := "http://localhost" + path
-	if !strings.HasPrefix(path, "/") {
+	rawURL := path
+	switch {
+	case strings.HasPrefix(path, "http://"), strings.HasPrefix(path, "https://"):
+	case strings.HasPrefix(path, "/"):
+		rawURL = "http://localhost" + path
+	default:
 		rawURL = "http://localhost/" + path
 	}
 	u, err := url.Parse(rawURL)
@@ -354,6 +360,8 @@ func (c *Client) HTTP(target string, opts ...RequestOption) *Result {
 	} else {
 		bodyReader = bytes.NewReader(nil)
 	}
+	reports := &reports{}
+	rc.ctx = reports.in(rc.ctx)
 	req := httptest.NewRequestWithContext(rc.ctx, method, u.String(), bodyReader)
 	if rc.contentType != "" {
 		req.Header.Set("Content-Type", rc.contentType)
@@ -378,6 +386,7 @@ func (c *Client) HTTP(target string, opts ...RequestOption) *Result {
 		Body:       body,
 		t:          c.t,
 		client:     c,
+		reports:    reports,
 	}
 	if rec.Code >= 400 {
 		res.Err = c.decodeHTTPProblem(rec.Code, rec.Header().Get("Content-Type"), body)
@@ -454,7 +463,8 @@ func (c *Client) CLIContext(ctx context.Context, args ...string) *Result {
 
 	c.cliOut.Reset()
 	c.cliErr.Reset()
-	err := c.app.Exec(ctx, args...)
+	reports := &reports{}
+	err := c.app.Exec(reports.in(ctx), args...)
 	out := slices.Clone(c.cliOut.Bytes())
 	errOut := slices.Clone(c.cliErr.Bytes())
 
@@ -465,6 +475,7 @@ func (c *Client) CLIContext(ctx context.Context, args ...string) *Result {
 		Stderr:     errOut,
 		t:          c.t,
 		client:     c,
+		reports:    reports,
 	}
 	if err != nil {
 		if ce, ok := errors.AsType[*core.Error](err); ok && ce != nil {
@@ -524,6 +535,8 @@ func (c *Client) MCP(tool string, args any, opts ...RequestOption) *Result {
 		c.t.Fatalf("origotest.MCP: marshal request: %v", err)
 	}
 
+	reports := &reports{}
+	rc.ctx = reports.in(rc.ctx)
 	req := httptest.NewRequestWithContext(rc.ctx, http.MethodPost, "http://localhost/", bytes.NewReader(payload))
 	req.Header.Set("Content-Type", "application/json")
 	if sessionID != "" {
@@ -538,7 +551,9 @@ func (c *Client) MCP(tool string, args any, opts ...RequestOption) *Result {
 	rec := httptest.NewRecorder()
 	c.mcpHandler.ServeHTTP(rec, req)
 
-	return c.decodeMCPResult(tool, rec.Code, rec.Body.Bytes())
+	res := c.decodeMCPResult(tool, rec.Code, rec.Body.Bytes())
+	res.reports = reports
+	return res
 }
 
 func (c *Client) ensureMCPSession(ctx context.Context) string {

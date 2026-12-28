@@ -51,7 +51,7 @@ func (st *state) middleware(next http.Handler) http.Handler {
 	withSession := st.cfg.CrossOrigin.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s, err := st.load(r)
 		if err != nil {
-			slog.ErrorContext(r.Context(), "session: load", "error", err)
+			core.ReportFailure(channel.Key{}, r.Context(), "session: load", err)
 			writeProblem(w, r, http.StatusInternalServerError, internalProblem)
 			return
 		}
@@ -238,6 +238,9 @@ func (st *state) save(ctx context.Context, s *session, r *http.Request) (*http.C
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.locked = ErrCommitted
+	if s.ignored {
+		return nil, nil
+	}
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -349,8 +352,14 @@ func (st *state) destroyOthers(ctx context.Context, s *session) error {
 	if user == "" {
 		return nil
 	}
+	return st.destroyUser(ctx, user, id)
+}
+
+// destroyUser ends the sessions of user except the one with the ID except, and closes the
+// connections of all of them.
+func (st *state) destroyUser(ctx context.Context, user, except string) error {
 	if store, ok := st.store.(UserSessions); ok {
-		if err := store.DestroyOthers(ctx, user, id); err != nil {
+		if err := store.DestroyOthers(ctx, user, except); err != nil {
 			return err
 		}
 	}
@@ -405,7 +414,7 @@ func (w *writer) save() bool {
 	}
 	h := w.Header()
 	if err != nil {
-		slog.ErrorContext(ctx, "session: save", "error", err)
+		core.ReportFailure(channel.Key{}, ctx, "session: save", err)
 		w.failed = true
 		for _, k := range []string{"Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length", "Etag", "Last-Modified", "Location", "Set-Cookie"} {
 			h.Del(k)
