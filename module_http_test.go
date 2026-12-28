@@ -209,21 +209,33 @@ func TestModuleMounts(t *testing.T) {
 		a.HTTP("GET /files/taken").Handler(text("route"))
 		a.HTTP("GET /files/{id}/raw").Handler(text("param"))
 	}
+	route := func(pattern string) func(*core.App) {
+		return func(a *core.App) { a.HTTP(pattern).Handler(text("route")) }
+	}
 	for _, tc := range []struct {
-		name string
-		own  []web.Mount
-		want map[string]string
+		name   string
+		own    []web.Mount
+		routes func(*core.App)
+		want   map[string]string
 	}{
-		{"module", []web.Mount{{Path: "/files/own/a/", Handler: text("own")}}, map[string]string{
-			"/files/a": "mountone", "/files/taken": "route", "/files/7/raw": "param", "/files/own/a/b": "own", "/two/a": "mounttwo",
+		{"module", []web.Mount{{Path: "/files/own/a/", Handler: text("own")}}, routes, map[string]string{
+			"GET /files/a": "mountone", "GET /files/taken": "route", "PUT /files/taken": "mountone", "GET /files/7/raw": "param", "GET /files/own/a/b": "own", "GET /two/a": "mounttwo",
 		}},
-		{"app mount wins", []web.Mount{{Path: "/files/", Handler: text("own")}}, map[string]string{"/files/a": "own", "/two/a": "mounttwo"}},
-		{"app wildcard mount wins", []web.Mount{{Path: "/files/{path...}", Handler: text("own")}}, map[string]string{"/files/a": "own"}},
+		{"app mount wins", []web.Mount{{Path: "/files/", Handler: text("own")}}, nil, map[string]string{"GET /files/a": "own", "GET /two/a": "mounttwo"}},
+		{"app wildcard mount wins", []web.Mount{{Path: "/files/{path...}", Handler: text("own")}}, nil, map[string]string{"GET /files/a": "own"}},
+		{"app route on the path wins", nil, route("GET /files/{name...}"), map[string]string{"GET /files/a": "route", "GET /files/": "route", "PUT /files/a": "mountone"}},
+		{"app route on the root of the path", nil, route("GET /files/"), map[string]string{"GET /files/": "route", "GET /files/a": "mountone"}},
+		{"app catch-all route", nil, route("GET /{path...}"), map[string]string{"GET /files/a": "mountone", "GET /files/a/b": "mountone", "PUT /files/a": "mountone", "GET /": "route", "GET /a/b": "route"}},
+		{"app catch-all mount", []web.Mount{{Path: "/", Handler: text("own")}}, nil, map[string]string{"GET /files/a": "mountone", "POST /": "own"}},
+		{"app catch-all under a parameter", nil, route("GET /{lang}/{path...}"), map[string]string{"GET /files/a": "mountone", "GET /en/a": "route"}},
+		{"app catch-all below", nil, route("GET /{lang}/b/{path...}"), map[string]string{"GET /files/a": "mountone", "GET /files/b/c": "route"}},
+		{"app parameters", nil, route("GET /{a}/{b}"), map[string]string{"GET /files/a": "route", "GET /files/a/b": "mountone", "PUT /files/a": "mountone"}},
+		{"app parameter around the path", nil, route("GET /{a}/files/{b}"), map[string]string{"GET /files/files/a": "route", "GET /files/a": "mountone"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Spare capacity: an append in place would write into the caller's slice.
 			own := append(make([]web.Mount, 0, 8), tc.own...)
-			a, err := build(&web.Config{Mounts: own}, "/files/", "/two/", routes)
+			a, err := build(&web.Config{Mounts: own}, "/files/", "/two/", tc.routes)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -234,11 +246,12 @@ func TestModuleMounts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for path, want := range tc.want {
+			for target, want := range tc.want {
+				method, path, _ := strings.Cut(target, " ")
 				rec := httptest.NewRecorder()
-				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
 				if rec.Code != http.StatusOK || rec.Body.String() != want {
-					t.Errorf("GET %s = %d %q, want %q", path, rec.Code, rec.Body, want)
+					t.Errorf("%s = %d %q, want %q", target, rec.Code, rec.Body, want)
 				}
 			}
 		})
@@ -249,9 +262,5 @@ func TestModuleMounts(t *testing.T) {
 	_, err := build(&web.Config{}, "/files/", "/files/", nil)
 	if err == nil || !strings.Contains(err.Error(), "mountone module") || !strings.Contains(err.Error(), "mounttwo module") {
 		t.Errorf("two modules on one path: %v", err)
-	}
-	_, err = build(&web.Config{}, "/files/", "", func(a *core.App) { a.HTTP("GET /{a}/{b}").Handler(text("route")) })
-	if err == nil || !strings.Contains(err.Error(), "mountone module") {
-		t.Errorf("a route neither more nor less specific: %v", err)
 	}
 }
