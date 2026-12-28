@@ -164,11 +164,8 @@ func (f *fake) CreateCustomer(_ context.Context, c Customer) (string, error) {
 
 // UpdateCustomer implements Provider. No page of the fake shows the email or the name.
 func (f *fake) UpdateCustomer(ctx context.Context, customerID string, _ Customer) error {
-	c, err := f.customer(ctx, customerID)
+	_, err := f.known(ctx, customerID)
 	defer f.mu.Unlock()
-	if err == nil && c == nil {
-		err = errFakeCustomer
-	}
 	return err
 }
 
@@ -213,15 +210,21 @@ func (f *fake) customer(ctx context.Context, id string) (*fakeCustomer, error) {
 
 var errFakeCustomer = errors.New("billing: the fake provider has no such customer")
 
+// known is customer with an error for one the fake does not have.
+func (f *fake) known(ctx context.Context, id string) (*fakeCustomer, error) {
+	c, err := f.customer(ctx, id)
+	if err == nil && c == nil {
+		err = errFakeCustomer
+	}
+	return c, err
+}
+
 // Checkout implements Provider.
 func (f *fake) Checkout(ctx context.Context, r CheckoutRequest) (Checkout, error) {
-	c, err := f.customer(ctx, r.CustomerID)
+	c, err := f.known(ctx, r.CustomerID)
 	defer f.mu.Unlock()
 	if err != nil {
 		return Checkout{}, err
-	}
-	if c == nil {
-		return Checkout{}, errFakeCustomer
 	}
 	k := &fakeCheckout{CheckoutRequest: r, ID: "chk_" + rand.Text()}
 	page, err := channel.MarshalJSON(k)
@@ -277,9 +280,9 @@ func portalPath(customerID string) string { return fakePath + "portal/" + url.Pa
 
 // Subscriptions implements Provider.
 func (f *fake) Subscriptions(ctx context.Context, customerID string) ([]Subscription, error) {
-	c, err := f.customer(ctx, customerID)
+	c, err := f.known(ctx, customerID)
 	defer f.mu.Unlock()
-	if err != nil || c == nil {
+	if err != nil {
 		return nil, err
 	}
 	subs := make([]Subscription, len(c.subs))
@@ -347,10 +350,10 @@ func (f *fake) Swap(_ context.Context, s Subscription, price string) error {
 
 // Invoices implements Provider.
 func (f *fake) Invoices(ctx context.Context, customerID string) ([]Invoice, error) {
-	c, err := f.customer(ctx, customerID)
+	c, err := f.known(ctx, customerID)
 	defer f.mu.Unlock()
-	if err != nil || c == nil {
-		return []Invoice{}, err
+	if err != nil {
+		return nil, err
 	}
 	invoices := slices.Clone(c.invoices)
 	slices.Reverse(invoices)

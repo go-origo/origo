@@ -45,7 +45,7 @@ func TestConfiguration(t *testing.T) {
 			Open: func(string, string) (billing.Provider, error) { return billing.NewFake(channel.Key{}), nil },
 			Validate: func(url, _ string) error {
 				if !strings.HasPrefix(url, "stub://") {
-					return errors.New("must start with stub://")
+					return errors.New("BILLING_URL must start with stub://")
 				}
 				return nil
 			},
@@ -72,7 +72,7 @@ func TestConfiguration(t *testing.T) {
 		{"fake at a bad address", map[string]string{"APP_ENV": "local", "BILLING_URL": "s3cret"}, "BILLING_URL: must be an absolute"},
 		{"unknown", with("BILLING_DRIVER", "s3cret"), "use one of fake, stub"},
 		{"real", real, ""},
-		{"real, bad URL", with("BILLING_URL", "s3cret"), "BILLING_URL: must start with stub://"},
+		{"real, bad URL", with("BILLING_URL", "s3cret"), "BILLING_URL must start with stub://"},
 		{"real, no secret", with("BILLING_WEBHOOK_SECRET", ""), "BILLING_WEBHOOK_SECRET is required"},
 		{"real, no return", with("BILLING_RETURN_URL", ""), "BILLING_RETURN_URL is required"},
 		{"bad return", with("BILLING_RETURN_URL", "javascript:s3cret"), "BILLING_RETURN_URL: must be an absolute"},

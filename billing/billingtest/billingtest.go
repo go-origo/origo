@@ -185,10 +185,14 @@ func (s *subject) only(t *testing.T) billing.Subscription {
 }
 
 func unknown(t *testing.T, s *subject) {
-	for _, id := range []string{s.customer, "cus_unknown"} {
-		if subs, err := s.Provider.Subscriptions(t.Context(), id); err != nil || len(subs) != 0 {
-			t.Errorf("Subscriptions(%s) = %+v, %v, want none", id, subs, err)
-		}
+	if subs, err := s.Provider.Subscriptions(t.Context(), s.customer); err != nil || len(subs) != 0 {
+		t.Errorf("Subscriptions = %+v, %v, want none", subs, err)
+	}
+	if subs, err := s.Provider.Subscriptions(t.Context(), "cus_unknown"); err == nil {
+		t.Errorf("Subscriptions of an unknown customer = %+v, want an error: the app would delete its copy", subs)
+	}
+	if list, err := s.Provider.Invoices(t.Context(), "cus_unknown"); err == nil {
+		t.Errorf("Invoices of an unknown customer = %+v, want an error", list)
 	}
 	details := billing.Customer{ID: "1", Email: "new@example.com", Name: "New name"}
 	if err := s.Provider.UpdateCustomer(t.Context(), s.customer, details); err != nil {

@@ -17,8 +17,8 @@ name: Release
 #   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
 #   6. queue/redis requires queue, and auth/passkeys requires auth: bump, merge and tag them
 #      the same way.
-#      billing requires only the root, and gets its first tag once a real
-#      provider proves its Provider interface (release.sh leaves it out until then).
+#      billing requires only the root, and gets its first tag once TestLive of
+#      billing/stripe passed with a test account (release.sh leaves it out until then).
 #      The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.

@@ -16,6 +16,9 @@ var (
 	// ErrNoSubscription is returned by Swap, Cancel, CancelNow and Resume when the customer
 	// has no subscription they can change: 409, no_subscription.
 	ErrNoSubscription error = &refusal{core.CategoryConflict, "no_subscription", "There is no subscription to change."}
+	// ErrPaymentDeclined is returned by Swap when the new price must be paid at once and the
+	// customer's card is declined, or needs a confirmation: 409, payment_declined.
+	ErrPaymentDeclined error = &refusal{core.CategoryConflict, "payment_declined", "The payment was declined, and nothing was changed."}
 	// ErrInvoiceNotFound is returned by InvoiceURL for an invoice the customer does not
 	// have: 404, invoice_not_found.
 	ErrInvoiceNotFound error = &refusal{core.CategoryNotFound, "invoice_not_found", "The invoice does not exist."}
