@@ -67,7 +67,7 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	c := Command{
 		Package: pkgName, Import: m.Path + "/" + dir, Alias: pkgName != base,
 		Func: name, Input: name + "Input", Output: name + "Output",
-		Summary: mc.Summary, Example: true, NewPackage: t.isNew,
+		Summary: mc.Summary, Example: true, NewPackage: t.isNew, Group: findGroup(m.Root),
 	}
 	if c.Summary == "" {
 		c.Summary = "does " + strings.Join(words(name), " ")
@@ -105,7 +105,7 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	if err := c.commandFiles(p, dir); err != nil {
 		return nil, err
 	}
-	p.Next = fmt.Sprintf("Register it in routes.Register, importing %q:\n\n\t%s\n", c.Import, c.Bind("a"))
+	p.Next = fmt.Sprintf("Register it in routes.Register, importing %q:\n\n\t%s\n", c.Import, c.Bind())
 	p.Registrations = []Registration{c.registration()}
 	return p, nil
 }

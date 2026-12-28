@@ -57,6 +57,20 @@ type Config struct {
 	Middleware []func(http.Handler) http.Handler
 	// CrossOrigin, when set, rejects cross-origin unsafe requests (CSRF) before any Middleware runs.
 	CrossOrigin *http.CrossOriginProtection
+	// CORS says which pages on other origins may call the app from a browser. The zero
+	// value lets every origin call the paths under /api/, without cookies. It runs before
+	// CrossOrigin and Middleware: it answers preflight requests by itself, so they need no
+	// OPTIONS route, and adds its headers to every other response, errors, streams, raw
+	// Handlers and Mounts included, except the ones a handler or Middleware set. It leaves
+	// WebSocket upgrades alone.
+	//
+	// A Middleware, a raw Handler, a Mount or the service behind a proxy that does CORS of
+	// its own under these paths no longer sees preflight requests: move its settings here,
+	// or set DisableCORS.
+	CORS CORSConfig
+	// DisableCORS turns CORS off: no page on another origin can read a response, unless a
+	// handler or Middleware sends the headers.
+	DisableCORS bool
 	// OnReady is called once, with the bound address, when the listener is open.
 	OnReady func(addr string)
 }

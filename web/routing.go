@@ -58,7 +58,8 @@ func (s *Server) handle(at, pattern string, h http.Handler) (err error) {
 
 // Attach plans every command. The core calls it once during Build.
 func (s *Server) Attach(_ channel.Key, b *core.Built) error {
-	if err := s.cfg.validate(); err != nil {
+	cors, err := newCORS(s.cfg.CORS)
+	if err := errors.Join(s.cfg.validate(), err); err != nil {
 		return err
 	}
 	if !s.attached.CompareAndSwap(false, true) {
@@ -182,6 +183,10 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	}
 	if s.cfg.CrossOrigin != nil {
 		h = s.cfg.CrossOrigin.Handler(h)
+	}
+	if !s.cfg.DisableCORS {
+		cors.next = h
+		h = cors
 	}
 	s.handler = s.track(h)
 	return nil

@@ -59,6 +59,11 @@
 //	if err := protection.AddTrustedOrigin("https://app.example.com"); err != nil { ... }
 //	origo.Section[session.Config](cfg).CrossOrigin = protection
 //
+// Its scripts read the responses only if web.Config.CORS also lists that origin in
+// AllowedOrigins, sets AllowCredentials and covers the paths it calls: by default CORS
+// opens /api/ to every origin, but never with cookies. If the frontend is on another
+// site, and not on a subdomain of the same one, the cookie needs SESSION_SAME_SITE=none.
+//
 // Set web.Config.CrossOrigin to check every request, whatever it carries. Then both
 // checks apply: give them the same value to trust an origin.
 //

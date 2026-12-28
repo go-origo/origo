@@ -27,15 +27,24 @@ type Command struct {
 	// Stream marks a stream command, bound with Stream instead of Command.
 	Stream bool
 
-	// Bindings, empty when the command is not bound to the channel.
+	// Group is what its HTTP registration goes on.
+	Group Group
+
+	// Bindings, empty when the command is not bound to the channel. HTTP leaves out the
+	// prefix of Group.
 	HTTP, CLI, MCP, WS, GRPC string
 }
 
-// Bind is the registration of the command on recv, such as
-// a.HTTP("POST /todos/complete").CLI("todos complete").Doc(...).Command(todos.Complete).
-func (c Command) Bind(recv string) string {
+// Bind is the registration of the command in routes.Register, such as
+// api.HTTP("POST /todos/complete").CLI("todos complete").Doc(...).Command(todos.Complete).
+// Without a group, or an HTTP binding, it goes on a, the app.
+func (c Command) Bind() string {
 	var b strings.Builder
-	b.WriteString(recv)
+	if c.HTTP != "" && c.Group.Name != "" {
+		b.WriteString(c.Group.Name)
+	} else {
+		b.WriteString("a")
+	}
 	for _, x := range []struct{ method, address string }{
 		{"HTTP", c.HTTP}, {"CLI", c.CLI}, {"MCP", c.MCP}, {"WS", c.WS}, {"GRPC", c.GRPC},
 	} {
@@ -57,16 +66,20 @@ func (c Command) registration() Registration {
 	if c.Alias {
 		im.Name = c.Package
 	}
-	return Registration{Dir: "routes", Anchor: RoutesRegister, Entry: c.Bind("a"), Imports: []Import{
+	return Registration{Dir: "routes", Anchor: RoutesRegister, Entry: c.Bind(), Imports: []Import{
 		{Path: "github.com/go-origo/origo/core"}, im,
 	}}
 }
 
-// TestBind is the registration in the generated test, which serves only the
-// channels origotest drives: Call, HTTP, CLI and MCP.
-func (c Command) TestBind(recv string) string {
-	test := Command{Package: c.Package, Func: c.Func, Summary: c.Summary, Stream: c.Stream, HTTP: c.HTTP, CLI: c.CLI, MCP: c.MCP}
-	return test.Bind(recv)
+// TestBind is the registration in the generated test, which has no group, so the
+// path is the whole one, and serves only the channels origotest drives: Call, HTTP,
+// CLI and MCP.
+func (c Command) TestBind() string {
+	test := Command{Package: c.Package, Func: c.Func, Summary: c.Summary, Stream: c.Stream, CLI: c.CLI, MCP: c.MCP}
+	if method, path, ok := strings.Cut(c.HTTP, " "); ok {
+		test.HTTP = method + " " + c.Group.Prefix + path
+	}
+	return test.Bind()
 }
 
 func sentence(s string) string {

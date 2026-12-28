@@ -27,7 +27,7 @@ type channelEntry struct {
 
 var channelEntries = map[string]channelEntry{
 	"http": {"HTTP", `HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}`, []string{"github.com/go-origo/origo/web"},
-		"Bind commands to HTTP in routes.Register with a.HTTP(\"POST /path\"), and add HTTP_ADDR=127.0.0.1:8080 to .env.example."},
+		"Add api := a.HTTP(\"/api\").Branch() to routes.Register and bind commands to HTTP with api.HTTP(\"POST /path\"): pages on other origins may call the paths under /api. Add HTTP_ADDR=127.0.0.1:8080 to .env.example."},
 	"cli": {"CLI", `CLI: &cli.Config{}`, []string{"github.com/go-origo/origo/cli"},
 		"Bind commands to the CLI in routes.Register with a.CLI(\"name\")."},
 	"mcp": {"MCP", `MCP: &mcp.Config{}`, []string{"github.com/go-origo/origo/mcp"},
