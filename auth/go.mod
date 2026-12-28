@@ -6,7 +6,7 @@ require (
 	github.com/go-origo/origo v0.4.1-0.20261226181029-6984bf448d26
 	github.com/go-origo/origo/cache v0.4.0
 	github.com/go-origo/origo/hash v0.4.0
-	github.com/go-origo/origo/session v0.4.1-0.20261226181029-6984bf448d26
+	github.com/go-origo/origo/session v0.4.1-0.20261226184323-1ba83b6f797b
 	golang.org/x/text v0.45.0
 )
 
