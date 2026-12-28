@@ -45,6 +45,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"reflect"
 	"slices"
@@ -237,6 +238,9 @@ type Options[S any] struct {
 	Configure func(cfg *Config, env *Env)
 	// Routes registers the commands. It may be nil.
 	Routes func(*S)
+
+	// setLogger makes the modules' logger the default one. Only Run sets it.
+	setLogger bool
 }
 
 // New creates the application from o, applies environment overrides, registers
@@ -284,13 +288,15 @@ const closeTimeout = 30 * time.Second
 // Run creates the application from o, registers its commands and runs it with the
 // program arguments: one command when there are arguments, otherwise every server
 // until SIGINT or SIGTERM. The inspection commands of Builtin, such as route:list,
-// answer before the app's own. On failure it prints the error to stderr and exits
+// answer before the app's own. A module's Logger, such as origo/log's, becomes
+// slog's default. On failure it prints the error to stderr and exits
 // with core.ExitCode.
 func Run[S any, P interface {
 	*S
 	Build() error
 	Run() error
 }](o Options[S]) {
+	o.setLogger = true
 	if ok, code := Builtin[S, P](o, os.Args[1:], os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
@@ -349,6 +355,9 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 	values, c, err := startModules(&cfg)
 	if err != nil {
 		return nil, nil, err
+	}
+	if o.setLogger && c.logger != nil {
+		slog.SetDefault(c.logger)
 	}
 	// A panic below, from a non-struct S or from Routes, keeps its identity; the
 	// modules are stopped first and a Stop failure is dropped in its favor.

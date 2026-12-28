@@ -101,6 +101,26 @@ func TestRequestID(t *testing.T) {
 		}
 	})
 
+	t.Run("keeps_the_id_of_an_outer_one", func(t *testing.T) {
+		h := middleware.RequestID()(middleware.RequestID(
+			middleware.WithRequestIDHeader("X-Trace"),
+			middleware.WithIncomingRequestIDHeader("X-Trace"),
+		)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, middleware.GetRequestID(r.Context()))
+		})))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if id := rec.Header().Get("X-Request-Id"); id == "" || rec.Header().Get("X-Trace") != id || rec.Body.String() != id {
+			t.Errorf("headers = %v, ctx = %q", rec.Header(), rec.Body)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-Trace", "incoming")
+		rec = httptest.NewRecorder()
+		if h.ServeHTTP(rec, req); rec.Body.String() != "incoming" {
+			t.Errorf("ctx = %q, want the ID of the header", rec.Body)
+		}
+	})
+
 	t.Run("pattern_propagates_to_outer_middleware", func(t *testing.T) {
 		var outerPattern string
 		outer := func(next http.Handler) http.Handler {
