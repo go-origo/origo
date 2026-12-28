@@ -15,23 +15,27 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_REDIS_URL:-}" ]; then
 	echo "ORIGO_TEST_REDIS_URL is required in CI" >&2
 	exit 1
 fi
+if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_MEILISEARCH_URL:-}" ]; then
+	echo "ORIGO_TEST_MEILISEARCH_URL is required in CI" >&2
+	exit 1
+fi
 
 GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/cache/database" "$PWD/mail" "$PWD/mail/ses" "$PWD/drive" "$PWD/drive/s3" "$PWD/session" "$PWD/queue" "$PWD/auth" "$PWD/auth/internal/authe2e" "$PWD/session/database" "$PWD/session/redis" "$PWD/broker/redis" "$PWD/broker/postgres" "$PWD/examples" \
-	"$PWD/database/postgres" "$PWD/database/sqlite" "$PWD/database/migrate" "$PWD/database/internal/pgparse" "$PWD/database/internal/sqlitetest" "$PWD/cmd/origo"
+	"$PWD/database/postgres" "$PWD/database/sqlite" "$PWD/database/migrate" "$PWD/database/search" "$PWD/database/internal/pgparse" "$PWD/database/internal/sqlitetest" "$PWD/cmd/origo"
 # The modules in workspace_modules are vetted and linted only here, against the
 # local modules; the others are also checked on their own. database/internal/pgparse (the cgo
 # differential test of db.Raw against libpg_query), database/internal/sqlitetest
-# (database/migrate, cache/database and session/database on SQLite) and
+# (database/migrate, database/search, cache/database and session/database on SQLite) and
 # auth/internal/authe2e (auth in an app on SQLite, PostgreSQL and Redis) are never
 # released and build only here. The PostgreSQL integration tests need
-# ORIGO_TEST_POSTGRES_DSN and skip without it, outside CI; the SQLite ones need no
-# server and always run.
+# ORIGO_TEST_POSTGRES_DSN, the Meilisearch ones ORIGO_TEST_MEILISEARCH_URL, and skip
+# without it, outside CI; the SQLite ones need no server and always run.
 export GOWORK="$workspace/go.work"
-workspace_modules=(database/postgres database/sqlite database/migrate database/internal/pgparse database/internal/sqlitetest cmd/origo cache/redis cache/database mail/ses drive/s3 session/database session/redis broker/redis broker/postgres auth/internal/authe2e)
-go vet ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/... ./cache/redis/... ./cache/database/... ./mail/ses/... ./drive/s3/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/... ./auth/internal/authe2e/...
+workspace_modules=(database/postgres database/sqlite database/migrate database/search database/internal/pgparse database/internal/sqlitetest cmd/origo cache/redis cache/database mail/ses drive/s3 session/database session/redis broker/redis broker/postgres auth/internal/authe2e)
+go vet ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/search/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/... ./cache/redis/... ./cache/database/... ./mail/ses/... ./drive/s3/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/... ./auth/internal/authe2e/...
 GOOS=windows go vet ./cmd/origo/...
 
-# These modules have third-party dependencies, as grpc and hash do: lint them and check them for vulnerabilities here too. CI
+# Most of these modules have third-party dependencies, as grpc and hash do: lint them and check them for vulnerabilities here too. CI
 # installs every tool; locally a missing linter is reported and skipped.
 run_tool() {
 	local tool=$1
@@ -55,7 +59,7 @@ for module in "${workspace_modules[@]}"; do
 	fi
 done
 
-go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./cache/database/... ./mail/... ./mail/ses/... ./drive/... ./drive/s3/... ./session/... ./queue/... ./auth/... ./auth/internal/authe2e/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/... ./examples/... ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/...
+go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./cache/database/... ./mail/... ./mail/ses/... ./drive/... ./drive/s3/... ./session/... ./queue/... ./auth/... ./auth/internal/authe2e/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/... ./examples/... ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/search/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/...
 
 # examples/blogapp reads DATABASE_URL like any app; give it the test DSN
 # here only, since an empty DATABASE_URL fails startup closed.
