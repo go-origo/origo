@@ -35,6 +35,7 @@ var allowedImports = map[string][]string{
 	"internal/observe":          {},
 	"internal/observetest":      {"internal/observe"},
 	"internal/runlock":          {},
+	"internal/safehttp":         {},
 	"internal/scaffold":         {"internal/dbmeta"},
 	"internal/term":             {},
 	"internal/tsclient":         {"internal/channel", "internal/manifest"},
