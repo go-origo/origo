@@ -100,11 +100,15 @@
 // PASSKEYS_ALLOWED_ORIGINS.
 //
 // A page in a frame of another origin can't use the passkeys, or that origin could trick the
-// user into a login there. To allow it, list the page around in PASSKEYS_ALLOWED_TOP_ORIGINS;
-// its frame needs the permission publickey-credentials-get too.
+// user into a login there. To allow it, list the page around in PASSKEYS_ALLOWED_TOP_ORIGINS.
+// The allow attribute of the frame needs publickey-credentials-get too, and
+// publickey-credentials-create to add a passkey. In a page of another site, browsers send the
+// session only with SESSION_SAME_SITE=none, and those that block third-party cookies only with
+// SESSION_PARTITIONED_COOKIE=true.
 //
-// Guests of one network share a limit of six calls per minute, which is three logins. If many
-// of your users share one, such as an office, raise Config.GuestThrottle.
+// Guests of one network share a limit of six calls per minute, which is three logins, or fewer
+// with autofill, where each login page that opens takes a call. If many of your users share a
+// network, such as an office, raise Config.GuestThrottle.
 //
 // Devices know a user by an ID made with HASH_KEY, or with PASSKEYS_USER_HANDLE_SECRET. The
 // app does not start without either.
