@@ -36,7 +36,7 @@ func deliver(ctx context.Context, tr Transport, timeout time.Duration, msg Messa
 }
 
 func (f *failoverTransport) send(ctx context.Context, msg Message, m Mailable) error {
-	var errs []error
+	var errs failures
 	for i, tr := range f.chain {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -49,11 +49,12 @@ func (f *failoverTransport) send(ctx context.Context, msg Message, m Mailable) e
 			return err
 		}
 		// Never retry message validation errors on another mailer, nor a send
-		// another request with the same idempotency key may still deliver.
-		if errors.Is(err, ErrInvalidMessage) || errors.Is(err, ErrNoRecipients) || errors.Is(err, ErrMissingFrom) || errors.Is(err, ErrAttachmentTooLarge) || errors.Is(err, ErrIdempotencyConflict) {
+		// another request with the same idempotency key may still deliver, nor one
+		// to people who reported the app as spam.
+		if errors.Is(err, ErrInvalidMessage) || errors.Is(err, ErrNoRecipients) || errors.Is(err, ErrMissingFrom) || errors.Is(err, ErrAttachmentTooLarge) || errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrSuppressed) {
 			return err
 		}
-		errs = append(errs, fail(ErrDelivery, f.names[i], "send", "", err))
+		errs = append(errs, &Error{Kind: ErrDelivery, Mailer: f.names[i], Op: "send", Err: err})
 	}
-	return fail(ErrDelivery, Failover, "send", "all failover mailers failed", errors.Join(errs...))
+	return fail(ErrDelivery, Failover, "send", "all failover mailers failed", errs)
 }

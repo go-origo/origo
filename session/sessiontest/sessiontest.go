@@ -202,6 +202,11 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Store) {
 		want(t, s, ids[1], "", false)
 		want(t, s, ids[2], "", false)
 		want(t, s, ids[3], "x", true)
+		if err := users.DestroyOthers(t.Context(), user, ""); err != nil { // spares none
+			t.Fatal(err)
+		}
+		want(t, s, ids[0], "", false)
+		want(t, s, ids[3], "x", true)
 	})
 }
 

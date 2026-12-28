@@ -158,6 +158,41 @@ func BenchmarkHTTP_Error(b *testing.B) {
 	runHTTPBenchmark(b, app, httpBenchmarkCase{http.MethodGet, "/jobs/123?limit=10", "", http.StatusNotFound, "application/problem+json", `"id":123`})
 }
 
+// Requests outside /api/ must not pay for CORS: outside allocates no more than disabled.
+func BenchmarkHTTP_CORS(b *testing.B) {
+	for _, c := range []struct {
+		name, path string
+		cfg        web.Config
+	}{
+		{"disabled", "/jobs/123?limit=10", web.Config{DisableCORS: true}},
+		{"outside", "/jobs/123?limit=10", web.Config{}},
+		{"inside", "/api/jobs/123?limit=10", web.Config{}},
+	} {
+		b.Run(c.name, func(b *testing.B) {
+			app := boot.New(core.App{}, web.New(c.cfg))
+			get := func(_ context.Context, in httpBenchmarkGet) (httpBenchmarkPage, core.NoErrors) {
+				return httpBenchmarkPage(in), nil
+			}
+			app.HTTP("GET /jobs/{id}").Command(get)
+			app.HTTP("GET /api/jobs/{id}").Command(get)
+			handler, err := web.Handler(app)
+			if err != nil {
+				b.Fatal(err)
+			}
+			req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, c.path, nil)
+			req.Header.Set("Origin", "https://app.example.com")
+			w := &discardWriter{header: http.Header{}}
+			b.ReportAllocs()
+			for b.Loop() {
+				w.reset()
+				if handler.ServeHTTP(w, req); w.code != http.StatusOK {
+					b.Fatalf("status = %d", w.code)
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkHTTP_MountedMCP(b *testing.B) {
 	app := boot.New(core.App{}, web.New(web.Config{}), mcp.New(mcp.Config{Path: "/mcp"}))
 	app.MCP("job_create").Command(func(_ context.Context, in httpBenchmarkJob) (httpBenchmarkJob, core.NoErrors) {

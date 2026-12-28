@@ -15,18 +15,74 @@
 //
 // A command that needs a login but not the user goes behind WithAuth, and one that
 // anybody may call behind Public. The app does not start when a command that clients
-// reach has none of these.
+// reach has none of these. RequirePassword is WithAuth for sensitive actions: the user has to
+// confirm the password first, with ConfirmPassword.
 //
 // Attempt and Login log a user in with the session of origo/session, and Logout logs
-// them out. For requests that carry a credential instead, such as a token, set
-// Config.Guard with Via. Policies are plain functions: see Ability.
+// them out. Policies are plain functions: see Ability.
+//
+// Scripts, mobile apps and other servers use personal access tokens instead, which
+// AUTH_TOKENS=true or Config.Tokens turns on, with CreateTokensTable as a migration. A user
+// makes one with CreateToken, behind RequirePassword, and RequireScopes limits what it may
+// call:
+//
+//	secure := a.RequirePassword().Branch()
+//	secure.HTTP("POST /tokens").Command(tokens.Create)
+//	secure.HTTP("GET /tokens").Command(tokens.List)
+//	secure.HTTP("DELETE /tokens/{id}").Command(tokens.Revoke)
+//	a.RequireScopes("orders:read").HTTP("GET /orders").Command(orders.List)
+//
+// As in Laravel for Go, CreateToken without options makes a token that has every scope and
+// never expires, so pass WithScopes and ExpiresIn. And a command without RequireScopes takes
+// every token, whatever its scopes, even one with none: WithAuth and ext:"auth" only ask for a
+// user. So name a scope on whatever a limited token must not reach, above all on what changes
+// the user's email, password or other ways into the account. A branch does it for many
+// commands, which then refuse a token with neither that scope nor "*":
+//
+//	account := a.RequireScopes("account").Branch()
+//	account.HTTP("PUT /email").Command(accounts.ChangeEmail)
+//
+// Keep the commands that make, list and revoke tokens behind RequirePassword, which no caller
+// with a token passes. A token may still end itself: see CurrentToken.
+//
+// The client sends "Authorization: Bearer <token>" on HTTP, MCP and gRPC, and with the
+// handshake of a WebSocket connection. With tokens on, a request with an Authorization
+// header, of any scheme, has no session and does not use the remember cookie: a token that is
+// wrong, revoked or expired makes a guest, so WithAuth answers 401, and never the user of the
+// session, as on the API routes of Laravel for Go. So a client leaves the header out where it
+// uses the session, as in a login or a registration, whose Attempt or Login otherwise fails
+// with 400.
+//
+// A proxy that asks for HTTP Basic credentials, such as one in front of a staging server, makes
+// browsers send that header with every request. Have the proxy remove it, or a middleware in
+// web.Config.Middleware, which runs first; otherwise nobody can log in.
+//
+// On gRPC a Public command has to take the user to see that of a token. The CLI takes no
+// tokens, since other users of the machine see the arguments of a program. For another kind
+// of credential set Config.Guard with Via.
+//
+// SendResetLinkWith and ResetPassword are for a user who forgot the password. The app
+// delivers the token, and a migration creates the table with
+// CreatePasswordResetTokensTable.
+//
+// SendVerificationLinkWith and VerifyEmail verify a user's email address with time-limited
+// tokens encrypted with HASH_KEY, and RequireVerifiedEmail guards commands that require a
+// verified address. The app delivers the token and the user model implements MustVerifyEmail.
+//
+// Two-factor authentication, with an authenticator app and recovery codes, needs a column and
+// two methods on the user model: see TwoFactorAuthenticatable, and EnableTwoFactor for the
+// commands. Attempt then returns ErrTwoFactorRequired for a user who turned it on, and
+// CompleteTwoFactorChallenge finishes the login. A command that hands out tokens has to call
+// VerifyTwoFactor itself.
 //
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
-// UpdatePassword those of all the user's sessions. origo.Config.Broker tells the other
-// instances, which otherwise find out within a minute, except of a logout with the cookie
-// driver. Connections of a Config.Guard credential need keys of their own: see
-// ws.Config.ConnectionKeys.
+// UpdatePassword, LogoutOtherDevices, ResetPassword, ConfirmTwoFactor and DisableTwoFactor
+// those of all the user's sessions, this one's included.
+// origo.Config.Broker tells the other instances, which otherwise find out within a minute,
+// except of a logout with the cookie driver. Revoking a token closes the connections opened
+// with it in the same way. Connections of a Config.Guard credential need keys of their own:
+// see ws.Config.ConnectionKeys.
 package auth
 
 import (
@@ -61,6 +117,19 @@ type Config struct {
 	// Guard authenticates each request from its own credentials: see Via. By default
 	// only the session does.
 	Guard requestGuard
+	// Tokens accepts the personal access tokens of CreateToken: AUTH_TOKENS. They come
+	// before Guard and the session, which serve only requests without an Authorization
+	// header then: a login must not carry one, also not for HTTP Basic. Behind a proxy that
+	// asks for Basic credentials, remove the header before it gets here.
+	Tokens bool
+	// TokenPrefix starts new tokens, such as "acme_", so that secret scanners know them:
+	// AUTH_TOKEN_PREFIX. It may have ASCII letters, digits and -._~+/, and changing it does
+	// not end the tokens issued before.
+	TokenPrefix string
+	// PasswordReset configures SendResetLinkWith and ResetPassword.
+	PasswordReset PasswordResetConfig
+	// EmailVerification configures SendVerificationLinkWith and VerifyEmail.
+	EmailVerification EmailVerificationConfig
 }
 
 const (
@@ -73,13 +142,28 @@ const (
 type state struct {
 	cfg Config
 	// Set by Setup.
-	users    any                                 // Users[U]
-	loggedIn func(context.Context) (bool, error) // whether the session of ctx still logs its user in
+	users    any                                                    // Users[U]
+	loggedIn func(context.Context) (bool, error)                    // whether the session of ctx still logs its user in
+	accepts  func(ctx context.Context, bearer string) (bool, error) // whether bearer is a valid token
+	scopes   []string                                               // all that RequireScopes and RequireAnyScope name
 }
 
 var module = origo.Register(origo.Module[Config, *state]{
 	Name:    "auth",
 	Default: Config{Username: "email"},
+	Env: func(c *Config, env *origo.Env) {
+		c.Tokens = env.Bool("TOKENS", c.Tokens)
+		c.TokenPrefix = env.String("TOKEN_PREFIX", c.TokenPrefix)
+	},
+	Validate: func(c Config) error {
+		var tokens error
+		if c.Tokens && strings.ContainsFunc(c.TokenPrefix, func(r rune) bool {
+			return !strings.ContainsRune(base62, r) && !strings.ContainsRune("-._~+/", r)
+		}) {
+			tokens = errors.New("TokenPrefix may have only ASCII letters, digits and -._~+/")
+		}
+		return errors.Join(tokens, c.PasswordReset.validate(), c.EmailVerification.validate())
+	},
 	Start: func(c Config) (*state, error) {
 		if c.Username == "" {
 			c.Username = "email"
@@ -88,6 +172,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.RememberFor = defaultRememberFor
 		}
 		c.RememberFor = max(c.RememberFor, time.Second)
+		c.PasswordReset = c.PasswordReset.withDefaults()
+		c.EmailVerification = c.EmailVerification.withDefaults()
 		return &state{cfg: c}, nil
 	},
 	Middleware: func(st *state) func(http.Handler) http.Handler { return st.withVisit },
@@ -95,7 +181,8 @@ var module = origo.Register(origo.Module[Config, *state]{
 
 // visit is what a login needs of the HTTP request.
 type visit struct {
-	sent    string // the remember cookie the browser sent
+	sent    string  // the remember cookie the browser sent
+	header  *string // the Authorization header, in an app with tokens
 	mu      sync.Mutex
 	w       http.ResponseWriter
 	session browserSession // or nil
@@ -108,6 +195,7 @@ type browserSession interface {
 	Peek(key string) (user string, raw []byte)
 	Vary()
 	Drop() error
+	Ignore()
 }
 
 type visitKey struct{}
@@ -116,16 +204,34 @@ type visitKey struct{}
 func (st *state) withVisit(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		v := &visit{w: w}
-		if c, err := r.Cookie(rememberCookie); err == nil {
-			v.sent = c.Value
+		ctx := context.WithValue(r.Context(), visitKey{}, v)
+		s, _ := ctx.Value(channel.BrowserSessionKey{}).(browserSession)
+		if values := r.Header["Authorization"]; st.cfg.Tokens && len(values) > 0 {
+			v.header = new(strings.Join(values, ", ")) // two of them are no token
+			if s != nil {
+				s.Ignore()
+			}
+			ctx = st.watchToken(hideSession(ctx), *v.header)
+		} else {
+			v.session = s
+			if c, err := r.Cookie(rememberCookie); err == nil {
+				v.sent = c.Value
+			}
+			ctx = st.watchLogin(ctx)
 		}
-		v.session, _ = r.Context().Value(channel.BrowserSessionKey{}).(browserSession)
-		inner := r.WithContext(st.watchLogin(context.WithValue(r.Context(), visitKey{}, v)))
+		inner := r.WithContext(ctx)
 		// The router sets Pattern, for outer middleware to log; net/http removes the
 		// temporary files of MultipartForm only from the request it made.
 		defer func() { r.Pattern, r.MultipartForm = inner.Pattern, inner.MultipartForm }()
 		next.ServeHTTP(w, inner)
 	})
+}
+
+// hideSession takes the session of the cookie out of ctx, which may be another user's than
+// the token, and stops the calls of a WebSocket connection from checking it.
+func hideSession(ctx context.Context) context.Context {
+	ctx = context.WithValue(ctx, channel.BrowserSessionKey{}, struct{}{})
+	return context.WithValue(ctx, channel.CallContextKey{}, struct{}{})
 }
 
 // watchLogin makes the check that closes a WebSocket connection when its session ends
@@ -137,8 +243,28 @@ func (st *state) watchLogin(ctx context.Context) context.Context {
 	if !ok || conn.User == "" || st.loggedIn == nil {
 		return ctx
 	}
-	holds, first, guest := conn.Check, true, false
-	conn.Check = func(ctx context.Context) (context.Context, bool, error) { // never concurrently
+	conn.Check = checkLogin(conn.Check, st.loggedIn)
+	return context.WithValue(ctx, channel.ConnectionSessionKey{}, conn)
+}
+
+// watchToken is watchLogin for a connection opened with an Authorization header. Revoke
+// closes it by the ID of its token.
+func (st *state) watchToken(ctx context.Context, header string) context.Context {
+	var conn channel.ConnectionSession // hides the one of the cookie
+	bearer := credential(header)
+	if id, _ := parseToken(bearer); id != 0 && st.accepts != nil {
+		conn.ID = tokenSession(id)
+		conn.Check = checkLogin(
+			func(ctx context.Context) (context.Context, bool, error) { return ctx, true, nil },
+			func(ctx context.Context) (bool, error) { return st.accepts(ctx, bearer) })
+	}
+	return context.WithValue(ctx, channel.ConnectionSessionKey{}, conn)
+}
+
+// checkLogin returns the check of a connection that closes when holds or loggedIn say so.
+func checkLogin(holds func(context.Context) (context.Context, bool, error), loggedIn func(context.Context) (bool, error)) func(context.Context) (context.Context, bool, error) {
+	first, guest := true, false
+	return func(ctx context.Context) (context.Context, bool, error) { // never concurrently
 		// Also when it fails: a login that ended until the next check must not look like a
 		// guest's. At worst that closes a guest's connection once.
 		opening := first
@@ -149,13 +275,12 @@ func (st *state) watchLogin(ctx context.Context) context.Context {
 		}
 		lookup, cancel := context.WithTimeout(ctx, checkTimeout)
 		defer cancel()
-		if ok, err = st.loggedIn(lookup); err == nil && opening {
-			// Opened with a session that logged nobody in already: a guest's, as on HTTP.
+		if ok, err = loggedIn(lookup); err == nil && opening {
+			// Opened with a login that had ended already: a guest's, as on HTTP.
 			guest = !ok
 		}
 		return ctx, ok || guest, err
 	}
-	return context.WithValue(ctx, channel.ConnectionSessionKey{}, conn)
 }
 
 // remember sets the remember cookie of the response, or removes it from the browser
@@ -177,6 +302,8 @@ type Auth[S any, U Authenticatable] struct{ core.Ext[S] }
 
 type publicKey struct{}
 
+type verifiedKey struct{}
+
 type signedIn[U any] struct {
 	User U `ext:"auth"`
 }
@@ -189,6 +316,22 @@ type maybeSignedIn[U any] struct {
 // that takes the user with ext:"auth" does not need it.
 func (a *Auth[S, U]) WithAuth() *S {
 	return a.With(func(ctx context.Context, _ signedIn[U], next core.Next) core.NoErrors {
+		err := next(ctx)
+		return err
+	})
+}
+
+// RequireVerifiedEmail lets only logged-in users whose email address is verified through; guests
+// get Unauthenticated and unverified users get EmailUnverified. The app's user model must
+// implement MustVerifyEmail, or Build fails.
+func (a *Auth[S, U]) RequireVerifiedEmail() *S {
+	if !reflect.TypeFor[U]().Implements(reflect.TypeFor[MustVerifyEmail]()) {
+		return a.Set(verifiedKey{}, true)
+	}
+	return a.With(func(ctx context.Context, in signedIn[U], next core.Next) core.Err[EmailUnverified] {
+		if !any(in.User).(MustVerifyEmail).HasVerifiedEmail() {
+			return EmailUnverified{}
+		}
 		err := next(ctx)
 		return err
 	})
@@ -216,8 +359,12 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		if !ours { // the app itself called session.SetUser
 			return true, nil
 		}
-		user, err := users.Find(ctx, session.UserID(ctx))
+		user, err := Found(users.Find(ctx, session.UserID(ctx)))
 		return user != nil && equal(print, fingerprint(*user)), err
+	}
+	st.accepts = func(ctx context.Context, bearer string) (bool, error) {
+		token, _, err := findBearer(ctx, users, bearer)
+		return token != nil, err
 	}
 
 	var via RequestGuard[U]
@@ -226,7 +373,7 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 			return fmt.Errorf("auth.Config.Guard is a %T, but App embeds auth.Auth[App, %v]", st.cfg.Guard, reflect.TypeFor[U]())
 		}
 	}
-	if err := via.install(app); err != nil {
+	if err := via.install(app, st.cfg.Tokens); err != nil {
 		return err
 	}
 	fromSession := st.cfg.Guard == nil || via.session
@@ -240,24 +387,45 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		return ctx, err
 	})
 	app.Resolver("auth", func(ctx context.Context, in requestGuards[U]) (*U, core.NoErrors) {
-		user, err := in.user(ctx)
+		user, err := in.user(ctx, users)
 		return user, err
 	})
-	app.Resolver("auth", func(_ context.Context, in maybeSignedIn[U]) (U, core.Err[Unauthenticated]) {
+	app.Resolver("auth", func(ctx context.Context, in maybeSignedIn[U]) (U, core.Err[Unauthenticated]) {
 		if in.User == nil {
 			var none U
+			challengeGuest(ctx)
 			return none, Unauthenticated{}
 		}
 		return *in.User, nil
 	})
 	app.OnBuild(checkDeclared[U])
-	return nil
+	if st.cfg.Tokens {
+		describe[U](app)
+	}
+	st.registerCommands(app)
+	var errs []error
+	for _, check := range setupChecks {
+		errs = append(errs, check(app))
+	}
+	// Last: without the resolvers every command that takes the user would report an error too.
+	return errors.Join(append(errs, checkTwoFactor(app, users))...)
+}
+
+var setupChecks []func(app *core.App) error
+
+// CheckAtSetup makes every app with Auth run check when it starts, and fail with its error,
+// for a package of origo that adds logins, such as origo/auth/passkeys. Call it from init.
+func CheckAtSetup(_ channel.Key, check func(app *core.App) error) {
+	setupChecks = append(setupChecks, check)
 }
 
 // checkDeclared refuses a command that clients reach and that does not say who may
 // call it.
 func checkDeclared[U any](cmd *core.Info) error {
 	user := reflect.TypeFor[U]()
+	if _, needVerified := cmd.Value(verifiedKey{}); needVerified && !user.Implements(reflect.TypeFor[MustVerifyEmail]()) {
+		return fmt.Errorf("auth: RequireVerifiedEmail needs %v to implement auth.MustVerifyEmail", user)
+	}
 	if _, public := cmd.Value(publicKey{}); public || cmd.UsesExt("auth", user) || takes(cmd.In, reflect.PointerTo(user)) {
 		return nil
 	}
@@ -270,7 +438,7 @@ func checkDeclared[U any](cmd *core.Info) error {
 	if len(open) == 0 {
 		return nil
 	}
-	return fmt.Errorf("auth: clients reach this command on %s: take the user with ext:\"auth\", or add WithAuth or Public", strings.Join(open, ", "))
+	return fmt.Errorf("auth: clients reach this command on %s: take the user with ext:\"auth\", or add WithAuth, RequirePassword, RequireScopes or Public", strings.Join(open, ", "))
 }
 
 // takes reports whether a command takes user in its own input. A *U that only middleware
@@ -336,14 +504,19 @@ func open[U Authenticatable](ctx context.Context, st *state, users Users[U], fro
 	if acting != nil && !acting.acting {
 		acting = nil
 	}
+	v, _ := ctx.Value(visitKey{}).(*visit)
+	if acting == nil && v != nil && v.header != nil {
+		g := tokenGuard(ctx, users)
+		b.g, b.load = g, func(ctx context.Context) error { return g.authenticate(ctx, *v.header) }
+		return ctx, b
+	}
 	if !fromSession || ch != "http" && ch != "ws" {
 		if acting != nil {
 			b.g = acting
 		}
 		return ctx, b
 	}
-	g := &guard[U]{st: st, users: users}
-	g.visit, _ = ctx.Value(visitKey{}).(*visit)
+	g := &guard[U]{st: st, users: users, visit: v}
 	switch {
 	case ch == "ws":
 		g.noSession = session.ErrReadOnly
@@ -367,7 +540,7 @@ func currentOf(ctx context.Context) current {
 	return g
 }
 
-// sessionOf returns the guard for a function that returns an error.
+// sessionOf returns the guard for a function that needs the session.
 func sessionOf(ctx context.Context, operation string) (current, error) {
 	g := find(ctx)
 	if g == nil {
@@ -395,6 +568,12 @@ func usersOf[U Authenticatable](ctx context.Context) (Users[U], error) {
 // Unauthenticated is returned when a guest calls what needs a login.
 type Unauthenticated struct {
 	core.Unauthenticated[Unauthenticated] `message:"Unauthenticated."`
+}
+
+// EmailUnverified is returned by RequireVerifiedEmail when the logged-in user has not verified
+// their email address.
+type EmailUnverified struct {
+	core.Forbidden[EmailUnverified] `message:"Your email address is not verified."`
 }
 
 var errOtherUser = errors.New("auth: this app logs in users of another type")
@@ -429,6 +608,7 @@ func Authenticated(ctx context.Context) error {
 	if Check(ctx) {
 		return nil
 	}
+	challengeGuest(ctx)
 	return Unauthenticated{}
 }
 

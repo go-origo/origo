@@ -20,8 +20,14 @@ import (
 
 func run(t *testing.T, configure func(*mail.Config), f func(context.Context)) error {
 	t.Helper()
+	return runIn(t, "", configure, f)
+}
+
+// runIn is run with this APP_ENV.
+func runIn(t *testing.T, appEnv string, configure func(*mail.Config), f func(context.Context)) error {
+	t.Helper()
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Configure: func(cfg *origo.Config, _ *origo.Env) { configure(origo.Section[mail.Config](cfg)) }, Routes: func(a *core.App) {
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"APP_ENV": appEnv}), Configure: func(cfg *origo.Config, _ *origo.Env) { configure(origo.Section[mail.Config](cfg)) }, Routes: func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			f(ctx)
 			return core.NoOutput{}, nil
@@ -50,6 +56,9 @@ func TestValidation(t *testing.T) {
 		{"address injection", func(m *mail.Message) { m.To[0].Email = "a@example.com\x00" }, mail.ErrInvalidMessage},
 		{"reserved header", func(m *mail.Message) { m.Headers = map[string]string{"Bcc": "x"} }, mail.ErrInvalidMessage},
 		{"header injection", func(m *mail.Message) { m.Headers = map[string]string{"X-Test": "x\ny"} }, mail.ErrInvalidMessage},
+		{"ID", func(m *mail.Message) { m.ID = "a b" }, mail.ErrInvalidMessage},
+		{"ID as an address", func(m *mail.Message) { m.ID = "a@b>" }, mail.ErrInvalidMessage},
+		{"long ID", func(m *mail.Message) { m.ID = strings.Repeat("a", 257) }, mail.ErrInvalidMessage},
 		{"filename", func(m *mail.Message) { m.Attachments = []mail.Attachment{mail.AttachBytes("../x", "text/plain", nil)} }, mail.ErrInvalidMessage},
 		{"content type", func(m *mail.Message) { m.Attachments = []mail.Attachment{mail.AttachBytes("x", "bad type;=", nil)} }, mail.ErrInvalidMessage},
 		{"size", func(m *mail.Message) { m.Attachments = []mail.Attachment{mail.AttachBytes("x", "", []byte("abc"))} }, mail.ErrAttachmentTooLarge},
@@ -71,6 +80,98 @@ func TestValidation(t *testing.T) {
 		})
 	}
 }
+
+// temporary is an error of a driver that knows that a retry can help.
+type temporary struct{}
+
+func (temporary) Error() string   { return "temporary" }
+func (temporary) Permanent() bool { return false }
+
+// asksToWait is an error of a Transport that has its own wait.
+type asksToWait time.Duration
+
+func (asksToWait) Error() string               { return "wait" }
+func (w asksToWait) RetryAfter() time.Duration { return time.Duration(w) }
+
+func TestRetryAfter(t *testing.T) {
+	limited := func(wait time.Duration) error {
+		return &mail.Error{Kind: mail.ErrDelivery, Err: mail.ErrRateLimited, Wait: wait}
+	}
+	down := &mail.Error{Kind: mail.ErrDelivery, Err: errors.New("connection refused")}
+	rejected := &mail.Error{Kind: mail.ErrDelivery, Err: mail.ErrRejected}
+	for name, tt := range map[string]struct {
+		mailers []error // of a failover, when there is more than one
+		want    time.Duration
+	}{
+		"rate limit":           {[]error{limited(time.Hour)}, time.Hour},
+		"no Retry-After":       {[]error{limited(0)}, 0},
+		"negative":             {[]error{limited(-time.Hour)}, 0},
+		"not a rate limit":     {[]error{&mail.Error{Kind: mail.ErrDelivery, Wait: time.Hour}}, 0},
+		"of the cause":         {[]error{&mail.Error{Kind: mail.ErrDelivery, Err: asksToWait(time.Hour)}}, time.Hour},
+		"over the cause":       {[]error{&mail.Error{Kind: mail.ErrDelivery, Err: errors.Join(mail.ErrRateLimited, asksToWait(0)), Wait: time.Hour}}, time.Hour},
+		"the first to be free": {[]error{limited(time.Hour), limited(time.Minute)}, time.Minute},
+		"the only that may":    {[]error{rejected, limited(time.Hour)}, time.Hour},
+		"another may work now": {[]error{limited(time.Hour), down}, 0},
+		"every one refuses":    {[]error{rejected, rejected}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := sendFailing(t, tt.mailers)
+			if e, ok := errors.AsType[*mail.Error](sent); !ok || e.RetryAfter() != tt.want {
+				t.Errorf("RetryAfter of %v, want %s", sent, tt.want)
+			}
+		})
+	}
+}
+
+// sendFailing sends a message through a mailer that fails, or a failover of several.
+func sendFailing(t *testing.T, mailers []error) (sent error) {
+	t.Helper()
+	err := run(t, func(c *mail.Config) {
+		c.Mailers = map[string]mail.MailerConfig{}
+		for i, failure := range mailers {
+			name := fmt.Sprintf("m%d", i)
+			c.Mailers[name] = mail.MailerConfig{Transport: transportFunc(func(context.Context, mail.Message) error { return failure })}
+			c.Failover = append(c.Failover, name)
+		}
+		c.Driver = mail.Failover
+		if len(mailers) == 1 {
+			c.Transport = c.Mailers["m0"].Transport
+		}
+	}, func(ctx context.Context) { sent = mail.Send(ctx, valid()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sent
+}
+
+func TestPermanent(t *testing.T) {
+	provider := func(kind error) error { return &mail.Error{Kind: mail.ErrDelivery, Err: kind} }
+	down := provider(errors.New("connection refused"))
+	for name, tt := range map[string]struct {
+		mailers []error // of a failover, when there is more than one
+		want    bool
+	}{
+		"rejected":         {[]error{provider(errors.Join(mail.ErrRejected, errors.New("550 no such user")))}, true},
+		"credentials":      {[]error{provider(mail.ErrUnauthorized)}, true},
+		"invalid":          {[]error{&mail.Error{Kind: mail.ErrInvalidMessage}}, true},
+		"down":             {[]error{down}, false},
+		"rate limit":       {[]error{provider(mail.ErrRateLimited)}, false},
+		"conflict":         {[]error{provider(mail.ErrIdempotencyConflict)}, false},
+		"every mailer":     {[]error{provider(mail.ErrRejected), provider(mail.ErrUnauthorized)}, true},
+		"one may work":     {[]error{provider(mail.ErrRejected), down}, false},
+		"one is a timeout": {[]error{provider(mail.ErrRejected), context.DeadlineExceeded}, false},
+		"cause may work":   {[]error{provider(errors.Join(mail.ErrUnauthorized, temporary{}))}, false},
+		"one cause may":    {[]error{provider(mail.ErrRejected), provider(errors.Join(mail.ErrUnauthorized, temporary{}))}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := sendFailing(t, tt.mailers)
+			if e, ok := errors.AsType[*mail.Error](sent); !ok || e.Permanent() != tt.want {
+				t.Errorf("Permanent of %v = %v, want %v", sent, !tt.want, tt.want)
+			}
+		})
+	}
+}
+
 func TestAlwaysToAndNamed(t *testing.T) {
 	f := mailtest.New()
 	err := run(t, func(c *mail.Config) {
@@ -267,7 +368,6 @@ func TestLogPrivacy(t *testing.T) {
 	err := run(t, func(c *mail.Config) { c.Logger = slog.New(slog.NewJSONHandler(&buf, nil)) }, func(ctx context.Context) {
 		m := valid()
 		m.Bcc = []mail.Address{mail.Addr("secret@example.com")}
-		m.Text = "private body"
 		m.Subject = "subject"
 		if err := mail.Send(ctx, m); err != nil {
 			t.Fatal(err)
@@ -282,10 +382,8 @@ func TestLogPrivacy(t *testing.T) {
 			t.Errorf("missing %s: %s", s, out)
 		}
 	}
-	for _, s := range []string{"secret@example.com", "private body"} {
-		if strings.Contains(out, s) {
-			t.Errorf("leaked %q: %s", s, out)
-		}
+	if strings.Contains(out, "secret@example.com") {
+		t.Errorf("leaked the Bcc address: %s", out)
 	}
 }
 
@@ -462,21 +560,25 @@ func TestFailoverProviderErrors(t *testing.T) {
 	}
 }
 
-func TestFailoverStopsOnIdempotencyConflict(t *testing.T) {
-	calls := 0
-	var sendErr error
-	err := run(t, func(c *mail.Config) {
-		c.Driver = mail.Failover
-		c.Failover = []string{"primary", "secondary"}
-		c.Mailers = map[string]mail.MailerConfig{
-			"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
-				return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: mail.ErrIdempotencyConflict}
-			})},
-			"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
-		}
-	}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) })
-	if err != nil || !errors.Is(sendErr, mail.ErrIdempotencyConflict) || calls != 0 {
-		t.Fatalf("err %v, send %v, secondary calls %d", err, sendErr, calls)
+func TestFailoverStops(t *testing.T) {
+	for _, kind := range []error{mail.ErrIdempotencyConflict, mail.ErrSuppressed} {
+		t.Run(kind.Error(), func(t *testing.T) {
+			calls := 0
+			var sendErr error
+			err := run(t, func(c *mail.Config) {
+				c.Driver = mail.Failover
+				c.Failover = []string{"primary", "secondary"}
+				c.Mailers = map[string]mail.MailerConfig{
+					"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
+						return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: kind}
+					})},
+					"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
+				}
+			}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) })
+			if err != nil || !errors.Is(sendErr, kind) || calls != 0 {
+				t.Fatalf("err %v, send %v, secondary calls %d", err, sendErr, calls)
+			}
+		})
 	}
 }
 

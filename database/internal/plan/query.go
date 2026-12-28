@@ -241,6 +241,20 @@ func (q Query) column(clause, name string) error {
 	return nil
 }
 
+// whereColumn is column for a predicate with op. It refuses to compare an encrypted
+// column of a model: each encryption differs, so Eq would match no row and Ne all of
+// them, and the plain value would reach the database.
+func (q Query) whereColumn(op Op, name string) error {
+	if err := q.column("where", name); err != nil || q.model == nil || op == OpIsNull || op == OpNotNull {
+		return err
+	}
+	i, ok := q.model.Lookup(name[strings.IndexByte(name, '.')+1:])
+	if ok && q.model.Columns[i].Encrypted {
+		return Fail(ErrInvalidPredicate, "where", name, "an encrypted column takes only IsNull and NotNull; to find a row by a secret, store its SHA-256 in another column")
+	}
+	return nil
+}
+
 // CheckColumn validates a column name for clause, with a suggestion for a
 // model query.
 func (q Query) CheckColumn(clause, name string) error {
@@ -262,7 +276,7 @@ func (q Query) Where(parts ...Predicate) Query {
 		if err := p.Err(); err != nil {
 			return q.fail(err)
 		}
-		if err := p.columns(func(c string) error { return q.column("where", c) }); err != nil {
+		if err := p.columns(q.whereColumn); err != nil {
 			return q.fail(err)
 		}
 	}

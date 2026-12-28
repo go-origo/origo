@@ -1,0 +1,10 @@
+Shop
+
+Hello Ada
+=========
+
+Order 42 has shipped.
+
+Track it: https://shop.example.com/orders/42?a=1&b=2
+
+© Shop. All rights reserved.

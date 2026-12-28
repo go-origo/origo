@@ -17,6 +17,7 @@ import (
 type Output struct {
 	Result     reflect.Type // nil without a result
 	NoDuration bool         // true when Result's static type graph cannot contain time.Duration
+	HeaderOnly bool         // HTTP sends Result in a header and no body: the URL of a Redirect
 	Headers    []Field      // Name is the header
 	Statuses   []int
 	status     []int
@@ -125,6 +126,10 @@ func readOutputType(t reflect.Type) *Output {
 	walk(t, nil)
 	if len(untagged) > 0 {
 		fail("%v.%s has no tag, but other fields do: add result:\"*\" if it is the result, or the tag of a channel", t, untagged[0])
+	}
+	if index, ok := redirectIn(t); ok && o.Result == nil {
+		url, _ := redirectT.FieldByName("URL")
+		o.Result, o.index, o.HeaderOnly = url.Type, slices.Concat(index, url.Index), true
 	}
 	if o.err == nil && o.Result != nil {
 		o.NoDuration = !containsDurationOrInterface(o.Result, nil)
@@ -273,6 +278,43 @@ func checkOutputEmbedding(t reflect.Type, seen map[reflect.Type]bool) error {
 				if err := checkOutputEmbedding(f.Type, seen); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// checkEncrypted fails for a hash.Encrypted that the JSON of t would hold, which
+// always fails to encode, so that a forgotten tag stops Build and not a request.
+func checkEncrypted(t reflect.Type, seen map[reflect.Type]bool) error {
+	if seen[t] {
+		return nil
+	}
+	seen[t] = true
+	if channel.IsEncrypted(t) {
+		return fmt.Errorf("%v stays on the server, so it is no output: return what the client needs", t)
+	}
+	ptr := reflect.PointerTo(t)
+	if slices.ContainsFunc(jsonWriters, func(i reflect.Type) bool { return ptr.Implements(i) }) {
+		return nil // it chooses what it writes
+	}
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Array, reflect.Slice, reflect.Map:
+		return checkEncrypted(t.Elem(), seen)
+	case reflect.Struct:
+		for f := range t.Fields() {
+			if !f.IsExported() && !f.Anonymous || f.Tag.Get("json") == "-" {
+				continue
+			}
+			ft := f.Type
+			for ft.Kind() == reflect.Pointer {
+				ft = ft.Elem()
+			}
+			if channel.IsEncrypted(ft) {
+				return fmt.Errorf(`%v.%s: %v stays on the server: tag the field json:"-"`, t, f.Name, ft)
+			}
+			if err := checkEncrypted(f.Type, seen); err != nil {
+				return err
 			}
 		}
 	}

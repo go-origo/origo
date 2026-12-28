@@ -26,7 +26,8 @@
 // write lock on a file next to the database, named after it with the
 // suffix -migrate.lock, which the operating system releases if the runner
 // dies; for an in-memory database, which no other process can open, it is
-// a lock of the process. FreshSchema must be "main", the database itself.
+// a lock of the process. FreshSchema is "main", the database itself, which is
+// also its default there.
 package migrate
 
 import (
@@ -42,6 +43,7 @@ import (
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 
+	"github.com/go-origo/origo"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/internal/plan"
 )
@@ -69,13 +71,14 @@ type Options struct {
 	Migrations []Migration
 	Seeders    []Seeder
 	// Environment names where the app runs, such as "local" or
-	// "production". Writes ask to confirm, unless --yes, when it is empty
-	// or "production".
+	// "production". Empty is the environment of the app, APP_ENV. Writes ask to
+	// confirm, unless --yes, in "production" and when neither is set.
 	Environment string
 	// Disposable lists the environments where migrate:fresh may drop
 	// FreshSchema. It never runs in an empty or "production" environment.
 	Disposable []string
-	// FreshSchema is the one schema migrate:fresh drops and recreates.
+	// FreshSchema is the one schema migrate:fresh drops and recreates. It is
+	// required on PostgreSQL; on SQLite empty means "main", the only one.
 	FreshSchema string
 	// LockTimeout bounds the wait for the migration lock other runners
 	// hold (default 1 minute).
@@ -331,12 +334,21 @@ func up(ctx context.Context, o Options) ([]Applied, string, error) {
 	if err != nil {
 		if partial != nil && partial.Failed != nil {
 			v := partial.Failed.Source.Version
-			return out, names[v], fmt.Errorf("migration %s failed: %w", names[v], partial.Err)
+			return out, names[v], &migrationError{names[v], partial.Err}
 		}
 		return out, "", err
 	}
 	return out, "", nil
 }
+
+// migrationError is the error of the migration name.
+type migrationError struct {
+	name string
+	err  error
+}
+
+func (e *migrationError) Error() string { return "migration " + e.name + " failed: " + e.err.Error() }
+func (e *migrationError) Unwrap() error { return e.err }
 
 // State is the state of one version.
 type State struct {
@@ -476,11 +488,11 @@ func fresh(ctx context.Context, o Options) ([]Applied, string, error) {
 	if _, err := o.check(); err != nil {
 		return nil, "", err
 	}
-	if err := o.disposable(); err != nil {
+	if err := o.disposable(ctx); err != nil {
 		return nil, "", err
 	}
 	if plan.DialectOf(ctx) == db.SQLite {
-		if o.FreshSchema != "main" {
+		if o.FreshSchema != "" && o.FreshSchema != "main" {
 			return nil, "", fmt.Errorf("%w: on SQLite FreshSchema must be \"main\", the database itself", ErrRefused)
 		}
 		if err := dropSQLite(ctx); err != nil {
@@ -535,13 +547,25 @@ func freshHoldsEverything(ctx context.Context, name, quoted string) error {
 // ErrRefused reports a destructive command the environment forbids.
 var ErrRefused = errors.New("migrate: refused")
 
-func (o Options) disposable() error {
-	switch {
-	case o.Environment == "" || strings.EqualFold(o.Environment, "production"):
+// environment is Environment, or that of the app of ctx.
+func (o Options) environment(ctx context.Context) string {
+	if o.Environment != "" {
+		return o.Environment
+	}
+	app, _ := origo.AppOf(ctx)
+	return app.Env
+}
+
+// production reports whether env is production, as one without a name may be.
+func production(env string) bool { return env == "" || strings.EqualFold(env, "production") }
+
+func (o Options) disposable(ctx context.Context) error {
+	switch env := o.environment(ctx); {
+	case production(env):
 		return fmt.Errorf("%w: migrate:fresh never runs in an empty or production environment", ErrRefused)
-	case !slices.Contains(o.Disposable, o.Environment):
-		return fmt.Errorf("%w: environment %q is not in Options.Disposable", ErrRefused, o.Environment)
-	case o.FreshSchema == "":
+	case !slices.Contains(o.Disposable, env):
+		return fmt.Errorf("%w: environment %q is not in Options.Disposable", ErrRefused, env)
+	case o.FreshSchema == "" && plan.DialectOf(ctx) != db.SQLite:
 		return fmt.Errorf("%w: set Options.FreshSchema", ErrRefused)
 	}
 	return nil

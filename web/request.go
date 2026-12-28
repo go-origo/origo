@@ -252,7 +252,7 @@ func (q *request) loadBody() ([]byte, error) {
 	cl := q.r.ContentLength
 	if cl > q.e.maxBody {
 		var one [1]byte
-		_, _ = http.MaxBytesReader(q.w, q.r.Body, 0).Read(one[:])
+		_, _ = http.MaxBytesReader(channel.ServerWriter(q.w), q.r.Body, 0).Read(one[:])
 		return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
 	}
 	var buf *bytes.Buffer
@@ -271,7 +271,7 @@ func (q *request) loadBody() ([]byte, error) {
 	_, err := buf.ReadFrom(&q.limitReader)
 	if q.limitReader.overflow {
 		var one [1]byte
-		_, _ = http.MaxBytesReader(q.w, q.r.Body, 0).Read(one[:])
+		_, _ = http.MaxBytesReader(channel.ServerWriter(q.w), q.r.Body, 0).Read(one[:])
 		return nil, &httpError{http.StatusRequestEntityTooLarge, "body_too_large", "the body is too large"}
 	}
 	if err != nil {

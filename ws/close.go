@@ -133,8 +133,11 @@ func (ws *watched) close(key string) {
 func (ws *watched) recheckAll() {
 	ws.mu.Lock()
 	defer ws.mu.Unlock()
-	for _, conns := range ws.conns {
+	for key, conns := range ws.conns {
 		for w := range conns {
+			if key != w.keys[0] { // once for each connection, not for each of its keys
+				continue
+			}
 			select {
 			case w.recheck <- struct{}{}:
 			default:

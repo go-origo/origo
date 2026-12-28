@@ -15,10 +15,20 @@ import (
 // first-party origo channels may implement or invoke.
 type Key struct{}
 
+// JobError is the error of a job that ran, and failed, inside the call that dispatched it,
+// as with QUEUE_DRIVER=sync. Any other error of a dispatch means that the job was not taken.
+type JobError struct{ Err error }
+
+func (e JobError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the error of the job.
+func (e JobError) Unwrap() error { return e.Err }
+
 // NewApp is set by core. It configures self, a pointer to the user's App, with the
-// channels, app values and event dispatcher. It reports false for a non-struct app.
+// channels, app values and event dispatcher, then calls setup, unless nil, with a
+// *core.App after the extensions' Setup. It reports false for a non-struct app.
 // This keeps the constructor internal. Package boot supplies the typed wrappers.
-var NewApp func(self any, channels []any, values map[any]any, events any) bool
+var NewApp func(self any, channels []any, values map[any]any, events any, setup func(app any) error) bool
 
 // ResponseHeader records a single response header mutation from core.SetResponseHeader or AddResponseHeader.
 type ResponseHeader struct {
@@ -90,6 +100,13 @@ type HTTPDrainer interface {
 	DrainHTTP(Key)
 }
 
+// ModuleHandler is the handler of a web.Mount that an origo module added, so that
+// a Build error and route:list name the module.
+type ModuleHandler struct {
+	http.Handler
+	Module string
+}
+
 // HTTPReceiver is implemented by the web channel to mount HTTPMounter
 // channels in a second phase after every channel's Attach has completed.
 type HTTPReceiver interface {
@@ -104,6 +121,9 @@ type CloseKey struct{}
 // func() time.Time, when origo.Config.Clock sets one. core.Now reads it,
 // also as a ctx value that a channel sets for callbacks outside an invocation.
 type ClockKey struct{}
+
+// AppEnvKey is the app value with origo.AppConfig.Env, a string.
+type AppEnvKey struct{}
 
 // BrowserSessionKey carries an HTTP session. MCP masks it at its HTTP boundary.
 type BrowserSessionKey struct{}
