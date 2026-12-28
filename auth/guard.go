@@ -195,6 +195,8 @@ type current interface {
 	logoutOtherDevices(ctx context.Context, password string) error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(ctx context.Context, password string) bool
+	confirmPassword(ctx context.Context, password string) error
+	passwordConfirmed(ctx context.Context, within time.Duration) bool
 }
 
 // guard is the authentication of one call. WithUser and the request guards make one
@@ -349,24 +351,33 @@ func limitLogin(ctx context.Context, login string, limit cache.Limit) (key strin
 		return "", err
 	}
 	key = fmt.Sprintf("%d/%s:%s|%s", limit.Max, limit.Per, foldLogin(login), core.ClientNetwork(ctx))
-	err = cache.Hit(ctx, throttle, key, limit)
+	wait, err := hit(ctx, throttle, key, st.cfg.Username, throttled, limit)
+	if wait > 0 {
+		ip := ""
+		if addr := core.ClientAddr(ctx); addr.IsValid() {
+			ip = addr.String()
+		}
+		dispatch(ctx, LoginThrottled{Login: login, IP: ip, RetryAfter: wait})
+	}
+	return key, err
+}
+
+// hit counts an attempt of key within limit. Over it, the error is on field with format,
+// which takes the number and its unit, and wait is how long to wait.
+func hit(ctx context.Context, name, key, field, format string, limit cache.Limit) (wait time.Duration, err error) {
+	err = cache.Hit(ctx, name, key, limit)
 	e, ok := errors.AsType[cache.TooManyAttempts](err)
 	if !ok {
-		return key, err
+		return 0, err
 	}
 	seconds, unit := max(e.RetryAfter, 1), "seconds"
 	if seconds == 1 {
 		unit = "second"
 	}
-	ip := ""
-	if addr := core.ClientAddr(ctx); addr.IsValid() {
-		ip = addr.String()
-	}
-	dispatch(ctx, LoginThrottled{Login: login, IP: ip, RetryAfter: time.Duration(seconds) * time.Second})
 	core.SetResponseHeader(ctx, "Retry-After", strconv.Itoa(seconds))
-	message := fmt.Sprintf(throttled, seconds, unit)
-	return "", core.ChannelError(channel.Key{}, core.CategoryLimited, "too_many_attempts", message,
-		core.FieldError{Field: st.cfg.Username, Message: message})
+	message := fmt.Sprintf(format, seconds, unit)
+	return time.Duration(seconds) * time.Second, core.ChannelError(channel.Key{}, core.CategoryLimited, "too_many_attempts", message,
+		core.FieldError{Field: field, Message: message})
 }
 
 // invalid is a validation error on field. Laravel answers those with 422.
@@ -603,6 +614,7 @@ func startSession(ctx context.Context, user Authenticatable) error {
 		return err
 	}
 	session.Put(ctx, fingerprintKey, fingerprint(user))
+	session.Forget(ctx, confirmationKey) // a login is not a confirmation, as in Laravel
 	return nil
 }
 
