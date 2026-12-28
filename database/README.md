@@ -193,7 +193,7 @@ Set `HASH_KEY` to 32 random bytes in base64 (`openssl rand -base64 32`). A model
 
 An `Encrypted` prints as `Encrypted([redacted])`, and the app does not start when the output of a command has one without `json:"-"`. Every encryption gives another text, so a `Where` on the column matches no row, except `db.IsNull` and `db.NotNull`. To find a row by a secret, store its SHA-256 in another column. The ciphertext is not bound to its row, so whoever can write to the database can move a value to another row.
 
-To change the key, move the old one to `HASH_PREVIOUS_KEYS` and set a new `HASH_KEY`. Reads accept both and writes use the new one, so save the rows that still use the old key, then remove it:
+To change the key, move the old one to `HASH_PREVIOUS_KEYS` and set a new `HASH_KEY`. Reads accept both and writes use the new one, so write the column of the rows that still use the old key again, then remove it. `model.Update` writes only that column, while `model.Save` would write the whole record as it was read and undo a change made since:
 
 ```go
 for a, err := range model.Query[Account]().Where(db.NotNull("github_token")).LazyByID(ctx, 100) {
@@ -201,7 +201,7 @@ for a, err := range model.Query[Account]().Where(db.NotNull("github_token")).Laz
 		return err
 	}
 	if a.GitHubToken.UsesPreviousKey() {
-		if err := model.Save(ctx, &a); err != nil {
+		if err := model.Update(ctx, &a, db.Values{"github_token": a.GitHubToken.Value}); err != nil {
 			return err
 		}
 	}

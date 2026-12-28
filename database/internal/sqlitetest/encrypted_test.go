@@ -316,21 +316,25 @@ func TestEncryptedColumnRotation(t *testing.T) {
 			if err := db.Table(accountsTable).Insert(ctx, db.Values{"name": "ana", "github_token": old}); err != nil {
 				return err
 			}
-			for a, err := range model.Query[Account]().LazyByID(ctx, 100) {
+			for a, err := range model.Query[Account]().Where(db.NotNull("github_token")).LazyByID(ctx, 100) {
 				if err != nil {
+					return err
+				}
+				// The app keeps running: someone changes the row after the read.
+				if _, err := db.Table(accountsTable).Where(db.Eq("id", a.ID)).Update(ctx, db.Values{"team_id": 7}); err != nil {
 					return err
 				}
 				if a.GitHubToken.Value != secret || !a.GitHubToken.UsesPreviousKey() {
 					t.Errorf("read %q, previous key %t", a.GitHubToken.Value, a.GitHubToken.UsesPreviousKey())
 				}
-				if err := model.Save(ctx, &a); err != nil {
+				if err := model.Update(ctx, &a, db.Values{"github_token": a.GitHubToken.Value}); err != nil {
 					return err
 				}
-				if a.GitHubToken.UsesPreviousKey() {
-					t.Error("the record still says it uses the previous key after Save")
+				if a.GitHubToken.UsesPreviousKey() || a.TeamID != 7 {
+					t.Errorf("after Update: previous key %t, team %d, want false and 7", a.GitHubToken.UsesPreviousKey(), a.TeamID)
 				}
 			}
-			checkToken(ctx, t, "Save", "ana", secret)
+			checkToken(ctx, t, "Update", "ana", secret)
 			return nil
 		})
 	})

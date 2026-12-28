@@ -40,9 +40,10 @@ import (
 // The ciphertext is bound to the key and not to its row: who can write to the
 // database can move a value to another row, though not read or change it.
 //
-// An Encrypted prints as Encrypted([redacted]) in fmt and slog, and is refused as
-// JSON: Build fails for a command whose output has one without json:"-". This does
-// not reach an unexported field, which fmt prints without calling its methods.
+// An Encrypted prints as Encrypted([redacted]) in slog and in the verbs of fmt that
+// print a value, and is refused as JSON: Build fails for a command whose output has
+// one without json:"-". This does not reach an unexported field, which fmt prints
+// without calling its methods.
 type Encrypted[T any] struct {
 	// Value is the plain value.
 	Value T
@@ -54,13 +55,15 @@ type Encrypted[T any] struct {
 func NewEncrypted[T any](v T) Encrypted[T] { return Encrypted[T]{Value: v} }
 
 // UsesPreviousKey reports whether the value was read with one of
-// HASH_PREVIOUS_KEYS. Every write uses HASH_KEY, so model.Save of the record
-// renews it; the previous key can go once no row needs it.
+// HASH_PREVIOUS_KEYS. Every write uses HASH_KEY, so model.Update of this column with
+// Value renews it; the previous key can go once no row needs it.
 func (e Encrypted[T]) UsesPreviousKey() bool { return e.previousKey }
 
 const redacted = "Encrypted([redacted])"
 
-// Format prints Encrypted([redacted]) for every verb of fmt.
+// Format prints Encrypted([redacted]) for the verbs that print a value. fmt never
+// calls it for %p, nor for a %w in fmt.Errorf that gets no error: those two print
+// the value.
 func (Encrypted[T]) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, redacted) }
 
 // LogValue logs Encrypted([redacted]).
