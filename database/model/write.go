@@ -164,8 +164,44 @@ func convert(t reflect.Type, v reflect.Value) (reflect.Value, bool) {
 	return out, true
 }
 
+// plainType is the type of the plain value of ft, the type of an encrypted
+// column.
+func plainType(ft reflect.Type) reflect.Type {
+	if ft.Kind() == reflect.Pointer {
+		ft = ft.Elem()
+	}
+	f, _ := ft.FieldByName("Value")
+	return f.Type
+}
+
+// encrypted returns v as the type ft of an encrypted column when v is the plain
+// value, or for a nullable column a pointer to it. Anything else comes back as it
+// is, for assign to accept or refuse.
+func encrypted(ft reflect.Type, v any) any {
+	t, plain, rv := ft, plainType(ft), reflect.ValueOf(v)
+	if ft.Kind() == reflect.Pointer {
+		t = ft.Elem()
+		if rv.Type() == reflect.PointerTo(plain) {
+			if rv.IsNil() {
+				return reflect.Zero(ft).Interface()
+			}
+			rv = rv.Elem()
+		}
+	}
+	if rv.Type() == t || rv.Type() == ft {
+		return v
+	}
+	p, ok := convert(plain, rv)
+	if !ok {
+		return v
+	}
+	out := reflect.New(t).Elem()
+	out.FieldByName("Value").Set(p)
+	return out.Interface()
+}
+
 // assign stores v in field fv of column col, converting without loss. A nil
-// v clears a nullable field.
+// v clears a nullable field, and an encrypted column takes the plain value.
 func assign(d *plan.Desc, col dbmeta.Column, fv reflect.Value, v any) error {
 	if v == nil {
 		if fv.Kind() == reflect.Pointer || fv.Kind() == reflect.Map || fv.Kind() == reflect.Slice || col.Role == dbmeta.RoleDeletedAt {
@@ -173,6 +209,9 @@ func assign(d *plan.Desc, col dbmeta.Column, fv reflect.Value, v any) error {
 			return nil
 		}
 		return invalid(d, "value", col.Name, "nil for a column that is not nullable")
+	}
+	if col.Encrypted {
+		v = encrypted(fv.Type(), v)
 	}
 	rv := reflect.ValueOf(v)
 	if fv.Kind() == reflect.Pointer && rv.Kind() != reflect.Pointer {
@@ -250,7 +289,7 @@ func returning[T any](ctx context.Context, st plan.Stmt, d *plan.Desc, dst *T) e
 			}
 			return &db.Error{Kind: db.ErrNotFound, Model: d.Name}
 		}
-		return plan.ScanInto(rows, d, reflect.ValueOf(dst).Elem())
+		return plan.ScanInto(ctx, rows, d, reflect.ValueOf(dst).Elem())
 	})
 }
 
@@ -281,6 +320,20 @@ func insertRow(d *plan.Desc, rv reflect.Value, t time.Time) (map[string]any, err
 	return values, nil
 }
 
+// written tells plan.Written of the write of records, see there.
+func written[T any](ctx context.Context, d *plan.Desc, columns []string, records ...*T) {
+	if plan.Written == nil {
+		return
+	}
+	keys := make([]any, 0, len(records))
+	for _, m := range records {
+		if k, err := key(d, reflect.ValueOf(m).Elem()); err == nil {
+			keys = append(keys, k)
+		}
+	}
+	plan.Written(ctx, d, keys, columns)
+}
+
 func nilRecord(d *plan.Desc, clause string) error { return invalid(d, clause, "", "nil record") }
 
 // Create inserts *m and refreshes it from the row the database returns, so
@@ -304,6 +357,7 @@ func Create[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -383,6 +437,11 @@ func CreateMany[T any](ctx context.Context, records []T) error {
 		return err
 	}
 	copy(records, tmp)
+	created := make([]*T, len(records))
+	for i := range records {
+		created[i] = &records[i]
+	}
+	written(ctx, d, nil, created...)
 	return nil
 }
 
@@ -483,6 +542,7 @@ func update[T any](ctx context.Context, d *plan.Desc, m *T, set map[string]any) 
 			return err
 		}
 	}
+	var columns []string
 	err = atomic(ctx, d, dbmeta.BeforeUpdate|dbmeta.AfterUpdate, func(ctx context.Context) error {
 		before := tmp
 		if err := hook(ctx, d, dbmeta.BeforeUpdate, &tmp); err != nil {
@@ -511,6 +571,7 @@ func update[T any](ctx context.Context, d *plan.Desc, m *T, set map[string]any) 
 			}
 		}
 		touch(ctx, d, vals)
+		columns = slices.Collect(maps.Keys(vals))
 		st, err := byKey(d, k).UpdateStmt(vals, true)
 		if err != nil {
 			return err
@@ -526,6 +587,7 @@ func update[T any](ctx context.Context, d *plan.Desc, m *T, set map[string]any) 
 	// Only after the commit (or the savepoint's release): a failed COMMIT
 	// leaves *m unchanged.
 	*m = tmp
+	written(ctx, d, columns, m)
 	return nil
 }
 
@@ -585,7 +647,8 @@ var patchPlans sync.Map // reflect.Type → []patchField or error
 
 // patchPlan checks a patch type against d: exported core.Sometimes fields
 // with an explicit db tag naming a writable column of the same type, or of
-// its element type for a pointer column. Untagged fields are not written.
+// its element type for a pointer column. An encrypted column takes its plain
+// type too. Untagged fields are not written.
 func patchPlan(d *plan.Desc, t reflect.Type) ([]patchField, error) {
 	// Anonymous patch types can be made without bound (reflect.StructOf),
 	// so like plan's descriptors only named ones are cached.
@@ -607,6 +670,17 @@ func patchPlan(d *plan.Desc, t reflect.Type) ([]patchField, error) {
 	}
 	patchPlans.Store(ck, fields)
 	return fields, nil
+}
+
+// patches reports whether a core.Sometimes[elem] patches a column of type ft.
+func patches(elem, ft reflect.Type) bool {
+	return elem == ft || ft.Kind() == reflect.Pointer && elem == ft.Elem()
+}
+
+// patchesPlain is patches for the plain value of an encrypted column.
+func patchesPlain(elem, ft reflect.Type) bool {
+	plain := plainType(ft)
+	return elem == plain || ft.Kind() == reflect.Pointer && elem == reflect.PointerTo(plain)
 }
 
 func compilePatch(d *plan.Desc, t reflect.Type) ([]patchField, error) {
@@ -641,7 +715,7 @@ func compilePatch(d *plan.Desc, t reflect.Type) ([]patchField, error) {
 			return nil, err
 		}
 		ft := d.Type.FieldByIndex(d.Columns[ci].Path).Type
-		if elem != ft && (ft.Kind() != reflect.Pointer || elem != ft.Elem()) {
+		if !patches(elem, ft) && (!d.Columns[ci].Encrypted || !patchesPlain(elem, ft)) {
 			return nil, invalid(d, "patch", sf.Name, "the field type does not match column "+tag+" ("+ft.String()+")")
 		}
 		out = append(out, patchField{i, tag})
@@ -717,6 +791,7 @@ func Increment[T any](ctx context.Context, m *T, column string, amount int64) er
 		return err
 	}
 	*m = tmp
+	written(ctx, d, append(slices.Collect(maps.Keys(extra)), column), m)
 	return nil
 }
 
@@ -775,6 +850,7 @@ func Upsert[T any](ctx context.Context, m *T, opts ...db.UpsertOption) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -839,6 +915,7 @@ func FirstOrCreate[T any](ctx context.Context, match, defaults db.Values) (T, bo
 	if err != nil {
 		return zero, false, err
 	}
+	written(ctx, d, nil, tmp)
 	return *tmp, true, nil
 }
 
@@ -905,6 +982,7 @@ func Delete[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -949,6 +1027,7 @@ func forceDelete[T any](ctx context.Context, d *plan.Desc, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, nil, m)
 	return nil
 }
 
@@ -979,5 +1058,6 @@ func Restore[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, nil, m)
 	return nil
 }

@@ -50,6 +50,10 @@ func Register(a *app.App, todo *todos.Service) Queue {
 		Doc(core.Doc{Summary: "Export todos as CSV"}).
 		Public().
 		Command(todo.Export)
+	v1.HTTP("GET /todos/stream").CLI("todo stream").
+		Doc(core.Doc{Summary: "Stream every todo, one at a time"}).
+		Public().
+		Stream(todo.Stream)
 	v1.HTTP("GET /todos/{id}").CLI("todo get").MCP("todo_get").WS("todo.get").
 		Doc(core.Doc{Summary: "Get a todo by ID"}).
 		Public().
@@ -79,7 +83,7 @@ func Register(a *app.App, todo *todos.Service) Queue {
 		Doc(core.Doc{Summary: "Show the current caller"}).
 		Command(auth.Me)
 
-	v1.HTTP("POST /todos/clone").Command(func(ctx context.Context, in todos.NewTodo) (todos.Created, core.Err2[todos.NoCredit, todos.NameTaken]) {
+	v1.HTTP("POST /todos/clone").Doc(core.Doc{OperationID: "cloneTodo"}).Command(func(ctx context.Context, in todos.NewTodo) (todos.Created, core.Err2[todos.NoCredit, todos.NameTaken]) {
 		// Nested Command.Call runs with caller's auth user and ignores outer WithInput.
 		out, err := create.Call(auth.WithUser(ctx, in.User), todos.NewTodo{Title: in.Title + "-copy"})
 		return out, err
@@ -90,7 +94,7 @@ func Register(a *app.App, todo *todos.Service) Queue {
 		Doc(core.Doc{Summary: "Delete all todos"}).
 		Command(todo.DeleteAll)
 	admin.HTTP("POST /sweep").CLI("sweep").MCP("sweep").
-		Doc(core.Doc{Summary: "Trigger the cron housekeeping job now"}).
+		Doc(core.Doc{Summary: "Trigger the cron housekeeping job now", OperationID: "sweepTodos"}).
 		Command(func(ctx context.Context, _ core.NoInput) (todos.SweepResult, core.NoErrors) {
 			err := cron.Trigger(ctx, a, purge.Info())
 			return todos.SweepResult{Sweeps: todo.SweepCount()}, err

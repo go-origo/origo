@@ -1,4 +1,11 @@
-// Package mailtest provides an in-memory mail transport and assertions.
+// Package mailtest records the messages an app sends and queues, in memory:
+//
+//	opts, sent := mailtest.Isolate(bootstrap.Options())
+//	c := origotest.New(t, opts)
+//	c.HTTP("POST /orders/42/ship").OK()
+//	mailtest.AssertQueued[mails.OrderShipped](t, sent)
+//
+// No queued message leaves the test: it needs neither a database nor a worker.
 package mailtest
 
 import (
@@ -7,22 +14,26 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/mail"
 )
 
-// Recorded is a delivered message and its originating mailable and mailer.
+// Recorded is a delivered or queued message and its originating mailable and mailer.
 type Recorded struct {
 	Mailer   string
 	Message  mail.Message
 	Mailable mail.Mailable
+	// Delay is that of mail.Pending.Delay, for a queued message.
+	Delay time.Duration
 }
 
-// Fake records deliveries in memory.
+// Fake records deliveries and queued messages in memory.
 type Fake struct {
 	mu       sync.Mutex
 	messages []Recorded
+	queued   []Recorded
 	next     error
 }
 
@@ -39,6 +50,10 @@ func (n named) Send(ctx context.Context, msg mail.Message) error {
 }
 func (n named) SendMailable(ctx context.Context, msg mail.Message, m mail.Mailable) error {
 	return n.f.record(ctx, n.name, msg, m)
+}
+
+func (n named) RecordQueued(ctx context.Context, q mail.Queued, delay time.Duration, m mail.Mailable) error {
+	return n.f.RecordQueued(ctx, q, delay, m)
 }
 
 // For returns a transport recording deliveries under mailer.
@@ -88,7 +103,7 @@ func (f *Fake) record(ctx context.Context, name string, msg mail.Message, m mail
 		f.next = nil
 		return err
 	}
-	f.messages = append(f.messages, Recorded{name, clone(msg), m})
+	f.messages = append(f.messages, Recorded{Mailer: name, Message: clone(msg), Mailable: m})
 	return nil
 }
 
@@ -100,19 +115,43 @@ func (f *Fake) SendMailable(ctx context.Context, msg mail.Message, m mail.Mailab
 	return f.record(ctx, "", msg, m)
 }
 
-// Messages returns a copy of the recorded messages.
+// RecordQueued records a queued message. The mail module calls it after the commit
+// of a transaction.
+func (f *Fake) RecordQueued(_ context.Context, q mail.Queued, delay time.Duration, m mail.Mailable) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.queued = append(f.queued, Recorded{Mailer: q.Mailer, Message: clone(q.Message), Mailable: m, Delay: delay})
+	return nil
+}
+
+// Messages returns a copy of the sent messages, without the queued ones.
 func (f *Fake) Messages() []Recorded {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := slices.Clone(f.messages)
+	return copied(f.messages)
+}
+
+// Queued returns a copy of the queued messages.
+func (f *Fake) Queued() []Recorded {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return copied(f.queued)
+}
+
+func copied(records []Recorded) []Recorded {
+	out := slices.Clone(records)
 	for i := range out {
 		out[i].Message = clone(out[i].Message)
 	}
 	return out
 }
 
-// Reset clears recorded messages and any pending FailNext error.
-func (f *Fake) Reset() { f.mu.Lock(); defer f.mu.Unlock(); f.messages = nil; f.next = nil }
+// Reset clears the recorded messages, sent and queued, and any pending FailNext error.
+func (f *Fake) Reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.messages, f.queued, f.next = nil, nil, nil
+}
 
 // FailNext makes the next delivery fail without recording it.
 func (f *Fake) FailNext(err error) { f.mu.Lock(); defer f.mu.Unlock(); f.next = err }
@@ -130,24 +169,49 @@ func matches[M mail.Mailable](r Recorded, predicates []func(M, mail.Message) boo
 	return true
 }
 
-// AssertSent fails if no matching mailable was delivered.
+func contains[M mail.Mailable](records []Recorded, predicates []func(M, mail.Message) bool) bool {
+	return slices.ContainsFunc(records, func(r Recorded) bool { return matches(r, predicates) })
+}
+
+// AssertSent fails if no matching mailable was delivered. A queued one does not count: see
+// AssertQueued.
 func AssertSent[M mail.Mailable](t testing.TB, f *Fake, match ...func(M, mail.Message) bool) {
 	t.Helper()
-	for _, r := range f.Messages() {
-		if matches(r, match) {
-			return
-		}
+	if contains(f.Messages(), match) {
+		return
+	}
+	if contains(f.Queued(), match) {
+		t.Fatalf("%T was queued, not sent: use AssertQueued", *new(M))
 	}
 	t.Fatalf("no matching %T was sent", *new(M))
 }
 
-// AssertNotSent fails if a matching mailable was delivered.
+// AssertNotSent fails if a matching mailable was delivered or queued.
 func AssertNotSent[M mail.Mailable](t testing.TB, f *Fake, match ...func(M, mail.Message) bool) {
 	t.Helper()
-	for _, r := range f.Messages() {
-		if matches(r, match) {
-			t.Fatalf("unexpected %T was sent", *new(M))
-		}
+	if contains(f.Messages(), match) {
+		t.Fatalf("unexpected %T was sent", *new(M))
+	}
+	AssertNotQueued(t, f, match...)
+}
+
+// AssertQueued fails if no matching mailable was queued.
+func AssertQueued[M mail.Mailable](t testing.TB, f *Fake, match ...func(M, mail.Message) bool) {
+	t.Helper()
+	if contains(f.Queued(), match) {
+		return
+	}
+	if contains(f.Messages(), match) {
+		t.Fatalf("%T was sent, not queued: use AssertSent", *new(M))
+	}
+	t.Fatalf("no matching %T was queued", *new(M))
+}
+
+// AssertNotQueued fails if a matching mailable was queued.
+func AssertNotQueued[M mail.Mailable](t testing.TB, f *Fake, match ...func(M, mail.Message) bool) {
+	t.Helper()
+	if contains(f.Queued(), match) {
+		t.Fatalf("unexpected %T was queued", *new(M))
 	}
 }
 
@@ -170,8 +234,20 @@ func AssertSentCount(t testing.TB, f *Fake, want int) {
 	}
 }
 
-// AssertNothingSent fails if any message was delivered.
-func AssertNothingSent(t testing.TB, f *Fake) { t.Helper(); AssertSentCount(t, f, 0) }
+// AssertQueuedCount fails if the number of queued messages differs from want.
+func AssertQueuedCount(t testing.TB, f *Fake, want int) {
+	t.Helper()
+	if got := len(f.Queued()); got != want {
+		t.Fatalf("queued %d messages, want %d", got, want)
+	}
+}
+
+// AssertNothingSent fails if any message was delivered or queued.
+func AssertNothingSent(t testing.TB, f *Fake) {
+	t.Helper()
+	AssertSentCount(t, f, 0)
+	AssertQueuedCount(t, f, 0)
+}
 
 // Run checks the transport's basic delivery and cancellation contract.
 func Run(t *testing.T, tr mail.Transport) {

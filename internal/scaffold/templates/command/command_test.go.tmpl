@@ -36,7 +36,7 @@ func Test{{.Func}}(t *testing.T) {
 {{- end}}
 		},
 		Routes: func(a *core.App) {
-			cmd = {{.TestBind "a"}}
+			cmd = {{.TestBind}}
 		},
 	})
 	origotest.Parity(t, c, cmd, {{.Package}}.{{.Input}}{Name: "Ada"})

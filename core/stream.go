@@ -174,7 +174,7 @@ func (c *Info) RunStream(_ channel.Key, ctx context.Context, ch string, req chan
 	rc := withRunContextCapture(context.WithValue(ctx, streamSinkKey{}, send), c, ch, req, v, false)
 	src := source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}
 	if _, err := c.runAny(rc, src, v); err != nil {
-		return c.public(rc, ch, v, err, req.OnRawError)
+		return c.public(rc, v, err, req.OnRawError, req.OnError)
 	}
 	return nil
 }

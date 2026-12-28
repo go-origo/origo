@@ -11,6 +11,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/hash"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // fast is the cheapest configuration New accepts.
@@ -258,5 +259,65 @@ func TestStrongDefaults(t *testing.T) {
 	h, _ := cmd.Call(t.Context(), core.NoInput{})
 	if !strings.HasPrefix(h, "$argon2id$v=19$m=65536,t=3,p=4$") {
 		t.Fatalf("default hash %q isn't argon2id with the RFC 9106 parameters", h)
+	}
+}
+
+type keyed struct {
+	core.Core[keyed]
+	Extension
+}
+
+// Extension is a package of origo that asks for the key when the app starts.
+type Extension struct {
+	core.Ext[keyed]
+	has *bool
+}
+
+func (e Extension) Setup(app *core.App) (err error) {
+	*e.has, err = hash.HasKey(channel.Key{}, app)
+	return err
+}
+
+func TestHasKey(t *testing.T) {
+	for key, want := range map[string]bool{"": false, newKey(t): true} {
+		has := !want
+		if _, err := origo.New(origo.Options[keyed]{
+			App: keyed{Extension: Extension{has: &has}}, Env: origo.NewEnv(map[string]string{"HASH_KEY": key}),
+		}); err != nil || has != want {
+			t.Errorf("HasKey = %v, %v, want %v", has, err, want)
+		}
+	}
+}
+
+func TestMAC(t *testing.T) {
+	first, second := newKey(t), newKey(t)
+	mac := func(env map[string]string, message string) (value string) {
+		t.Helper()
+		if err := run(t, env, func(ctx context.Context) {
+			sum, err := hash.MAC(channel.Key{}, ctx, message)
+			if err != nil || len(sum) != 32 {
+				t.Errorf("MAC = %x, %v", sum, err)
+			}
+			value = string(sum)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	want := mac(map[string]string{"HASH_KEY": first}, "a")
+	if got := mac(map[string]string{"HASH_KEY": first, "HASH_PREVIOUS_KEYS": second}, "a"); got != want {
+		t.Error("the same key and message gave another value")
+	}
+	for _, other := range []string{mac(map[string]string{"HASH_KEY": first}, "b"), mac(map[string]string{"HASH_KEY": second, "HASH_PREVIOUS_KEYS": first}, "a")} {
+		if other == want {
+			t.Error("another key or message gave the same value")
+		}
+	}
+	if err := run(t, nil, func(ctx context.Context) {
+		if _, err := hash.MAC(channel.Key{}, ctx, "a"); !errors.Is(err, hash.ErrNoKey) {
+			t.Errorf("MAC without HASH_KEY error = %v, want ErrNoKey", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

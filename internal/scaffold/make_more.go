@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"path"
@@ -128,14 +129,14 @@ func NewMiddleware(m Module, mm MakeMiddleware) (*Plan, error) {
 	if err := addPair(p, r.dir, Snake(r.name), "middleware", d); err != nil {
 		return nil, err
 	}
-	p.Next = fmt.Sprintf(`Attach it in routes.Register, importing %q, to one command or to a
+	p.Next = fmt.Sprintf(`Attach it in routes.Register, importing %[1]q, to one command or to a
 group, or to one channel with WithHTTP, WithCLI, ...:
 
-	a.With(%s.%s).HTTP("POST /todos").Command(todos.Create)
+	%[4]s.With(%[2]s.%[3]s).HTTP("POST /todos").Command(todos.Create)
 
-	group := a.With(%s.%s)
+	group := %[4]s.With(%[2]s.%[3]s)
 	group.HTTP("GET /todos").Command(todos.List)
-`, d.Import, d.Package, d.Name, d.Package, d.Name)
+`, d.Import, d.Package, d.Name, cmp.Or(findGroup(m.Root).Name, "a"))
 	return p, nil
 }
 

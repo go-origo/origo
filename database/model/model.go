@@ -32,6 +32,11 @@
 //	db:",json"        one JSON column, encoded like every origo channel
 //	db:",embed"       the fields of a struct value, flattened
 //
+// A field of type hash.Encrypted (origo/hash) is a text column that holds
+// ciphertext: the writes of this package encrypt it, from the plain value too, as
+// in db.Values{"github_token": token}, and the reads decrypt it. A nullable
+// column takes a *hash.Encrypted.
+//
 // CreatedAt and UpdatedAt (time.Time or *time.Time) are maintained by the
 // writes. A DeletedAt field of type model.DeletedAt turns deletes into soft
 // deletes: queries skip deleted records unless WithTrashed or OnlyTrashed.
@@ -706,10 +711,20 @@ func writeValues(d *plan.Desc, values db.Values) (map[string]any, error) {
 		if err := writable(d, name); err != nil {
 			return nil, err
 		}
-		if i, ok := d.Lookup(name); ok && d.Columns[i].JSON {
-			var err error
-			if v, err = plan.JSONValue(v); err != nil {
-				return nil, err
+		if i, ok := d.Lookup(name); ok {
+			switch col := d.Columns[i]; {
+			case col.JSON:
+				var err error
+				if v, err = plan.JSONValue(v); err != nil {
+					return nil, err
+				}
+			case col.Encrypted:
+				// Any other value would reach the database as plain text.
+				fv := reflect.New(d.Type).Elem().FieldByIndex(col.Path)
+				if err := assign(d, col, fv, v); err != nil {
+					return nil, err
+				}
+				v = fv.Interface()
 			}
 		}
 		out[name] = v

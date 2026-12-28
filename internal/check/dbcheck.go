@@ -530,6 +530,7 @@ func fieldsOf(st *types.Struct) []dbmeta.Field {
 		f.Type = types.TypeString(t, func(p *types.Package) string { return p.Name() })
 		f.Time = isNamed(t, "time", "Time")
 		f.SoftDelete = isNamed(t, planPkgPath, "DeletedAt")
+		f.Encrypted = isEncrypted(t)
 		if b, ok := t.Underlying().(*types.Basic); ok && f.Kind == dbmeta.Scalar {
 			switch b.Kind() {
 			case types.Int, types.Int8, types.Int16, types.Int32, types.Int64:
@@ -623,6 +624,13 @@ func isScanner(t types.Type) bool {
 	}
 	iface, ok := types.Unalias(sig.Params().At(0).Type()).(*types.Interface)
 	return ok && iface.Empty()
+}
+
+// isEncrypted mirrors channel.IsEncrypted: a hash.Encrypted, known by its
+// methods.
+func isEncrypted(t types.Type) bool {
+	enc, dec := method(t, true, "EncryptColumn"), method(t, true, "DecryptColumn")
+	return enc != nil && dec != nil && enc.Params().Len() == 1 && dec.Params().Len() == 2
 }
 
 func typeKey(t types.Type) string { return types.TypeString(t, nil) }

@@ -13,7 +13,6 @@ type (
 	maxBodyKey      struct{}
 	readTimeoutKey  struct{}
 	writeTimeoutKey struct{}
-	undocumentedKey struct{}
 )
 
 // MaxBody overrides Config.MaxBodyBytes for a command or a branch:
@@ -44,7 +43,7 @@ func WriteTimeout(d time.Duration) core.HTTPOption {
 // Undocumented leaves a command or a branch out of the OpenAPI document:
 // HTTP("/internal", web.Undocumented()). The route still serves requests.
 func Undocumented() core.HTTPOption {
-	return core.NewHTTPOption(channel.Key{}, undocumentedKey{}, true)
+	return core.NewHTTPOption(channel.Key{}, channel.UndocumentedKey{}, true)
 }
 
 type settings struct {
@@ -73,7 +72,7 @@ func readSettings(cmd *core.Info) (settings, error) {
 		}
 		*t.dst = d
 	}
-	s.undocumented, _ = channel.Setting[bool](cmd, undocumentedKey{})
+	s.undocumented, _ = channel.Setting[bool](cmd, channel.UndocumentedKey{})
 	return s, nil
 }
 

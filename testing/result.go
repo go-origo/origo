@@ -23,8 +23,9 @@ type Result struct {
 	Stderr     []byte      // CLI only
 	Err        *core.Error // public error decoded from problem+json, CLI output, or MCP error
 
-	t      testing.TB
-	client *Client
+	t       testing.TB
+	client  *Client
+	reports *reports
 }
 
 // OK asserts that the call succeeded with no error.

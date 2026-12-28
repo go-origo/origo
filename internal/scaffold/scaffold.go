@@ -6,9 +6,10 @@
 // a generator never overwrites a file, and removes what it created if a later
 // file fails. Print is the --dry-run: it lists the files and writes none.
 //
-// Only Register edits existing files, for --register: it plans the
-// registrations a generator prints as its next step, such as the line in
-// routes.Register, as edits of the files that hold them. Write applies them
+// Register edits existing files, for --register: it plans the registrations a
+// generator prints as its next step, such as the line in routes.Register, as
+// edits of the files that hold them. NewAdd plans the edits of a Recipe, for
+// origo add. Write applies them
 // after the creates, each through a temporary file renamed into place, refuses
 // a file that changed since it was planned, and restores every edited file if
 // a later step fails.
@@ -16,6 +17,7 @@ package scaffold
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"go/format"
@@ -32,6 +34,7 @@ import (
 type File struct {
 	Path string
 	Body []byte
+	Mode fs.FileMode // 0o644 when zero
 }
 
 // Plan is the set of files a generator creates.
@@ -47,6 +50,11 @@ type Plan struct {
 	// After is the part of Next that still applies once Register added the
 	// registrations, such as how to run the generated test.
 	After string
+	// Manual holds what the plan could not add to the app's files, each with the reason
+	// and the lines to add by hand.
+	Manual []string
+	// Run lists the arguments of the go commands that complete the plan.
+	Run [][]string
 }
 
 // Add adds a file. A .go body is formatted with go/format, so a template that
@@ -207,7 +215,7 @@ func (p *Plan) Write(root string) error {
 		dirs, err := mkdirs(filepath.Dir(full))
 		created = append(created, dirs...)
 		if err == nil {
-			err = create(full, f.Body)
+			err = create(full, f.Body, cmp.Or(f.Mode, 0o644))
 		}
 		if err != nil {
 			undo()
@@ -293,8 +301,8 @@ var writeFile = func(f *os.File, body []byte) error {
 
 // create makes name with body, failing if it exists: O_EXCL also covers a file
 // that appeared since Check.
-func create(name string, body []byte) error {
-	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // G302/G304: a source file of the user's project, in the directory they named
+func create(name string, body []byte, mode fs.FileMode) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode) //nolint:gosec // G302/G304: a source file of the user's project, in the directory they named
 	if err != nil {
 		return err
 	}

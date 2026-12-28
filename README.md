@@ -35,7 +35,7 @@
 - Struct tags define input validation, OpenAPI schemas and MCP tool arguments.
 - Typed errors map to HTTP and gRPC status codes and CLI exit codes.
 - Commands share middleware and can stream results as they arrive.
-- Optional modules add authentication, sessions, caching and background jobs.
+- Optional modules add authentication, sessions, caching, background jobs and OpenTelemetry tracing.
 - [Database models](database/README.md) support PostgreSQL and SQLite.
 - [The Origo CLI](https://go-origo.github.io/website/docs/how-to/origo-command) generates commands, checks your code and lists routes.
 
@@ -45,34 +45,51 @@ Requires Go 1.27 or later.
 
 ```sh
 go install github.com/go-origo/origo/cmd/origo@latest
-origo new hello
-cd hello
-go mod tidy
-origo hello --name Ada
+origo new shop
+cd shop
+origo dev --migrate
 ```
 
-```json
-{"message":"Hello, Ada!"}
-```
-
-Run `origo dev`, then try the same command from another terminal.
+The new app is a complete API with accounts, a database, sessions, cache, mail and files.
+It needs no server and no account: the database is a SQLite file and mail goes to the log.
+From another terminal:
 
 ```sh
-curl http://127.0.0.1:8080/hello --json '{"name":"Ada"}'
+curl http://127.0.0.1:8080/api/register \
+  --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}'
 ```
+
+Production changes only the environment, such as `DATABASE_URL=postgres://...`.
+`origo add docker` writes the Dockerfile to deploy the app.
+
+`origo new greeter --minimal` writes one example command instead, and
+`origo new api --with=sqlite,auth,mail` only what you list and what that needs. `origo add`
+installs and wires the rest later, such as `origo add mail/resend session/redis`;
+`origo add -h` lists what there is.
 
 ## How it works
 
-The generated app binds one Go function to three channels in `routes/routes.go`.
+A minimal app binds one Go function to three channels in `routes/routes.go`.
 
 ```go
-a.HTTP("POST /hello").CLI("hello").MCP("hello").
+api := a.HTTP("/api").Branch()
+
+api.HTTP("POST /hello").CLI("hello").MCP("hello").
     Doc(core.Doc{Summary: "Greets someone by name"}).
     Command(hello.Greet)
 ```
 
 The `json:"name"` tag gives the HTTP field, CLI flag and MCP argument the same name.
 Origo validates the input before calling `hello.Greet` on any of them.
+
+```sh
+origo hello --name Ada
+curl http://127.0.0.1:8080/api/hello --json '{"name":"Ada"}'
+```
+
+```json
+{"message":"Hello, Ada!"}
+```
 
 ## Channels
 

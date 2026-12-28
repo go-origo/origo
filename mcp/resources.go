@@ -7,10 +7,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
 )
 
@@ -164,16 +164,14 @@ func (s *Server) readResource(ctx context.Context, params jsontext.Value) (jsont
 	if !ok {
 		return nil, &rpcError{-32002, "unknown resource"}
 	}
-	items, failure := runCallback(ctx, "resources/read", res.URI, func() ([]ResourceContent, error) {
-		return res.Read(s.withClock(ctx))
-	})
+	items, failure := runCallback(ctx, s, "resources/read", res.URI, res.Read)
 	if failure != nil {
 		return nil, failure
 	}
 	contents := make([]resourceContentWire, 0, len(items))
 	for _, item := range items {
 		if item.Text != "" && item.Blob != "" {
-			return nil, &rpcError{-32603, "internal error"}
+			return nil, s.fail(ctx, "resources/read", res.URI, errors.New("a resource content has both Text and Blob"))
 		}
 		uri := item.URI
 		if uri == "" {
@@ -193,11 +191,7 @@ func (s *Server) readResource(ctx context.Context, params jsontext.Value) (jsont
 		}
 		contents = append(contents, wire)
 	}
-	encoded := marshalResult(resourceReadResult{Contents: contents})
-	if encoded == nil {
-		return nil, &rpcError{-32603, "internal error"}
-	}
-	return encoded, nil
+	return s.encodeResult(ctx, "resources/read", res.URI, resourceReadResult{Contents: contents})
 }
 
 func (s *Server) getPrompt(ctx context.Context, params jsontext.Value) (jsontext.Value, *rpcError) {
@@ -221,48 +215,54 @@ func (s *Server) getPrompt(ctx context.Context, params jsontext.Value) (jsontext
 	if args == nil {
 		args = map[string]string{}
 	}
-	res, failure := runCallback(ctx, "prompts/get", pr.Name, func() (*PromptResult, error) {
-		return pr.Get(s.withClock(ctx), args)
+	res, failure := runCallback(ctx, s, "prompts/get", pr.Name, func(ctx context.Context) (*PromptResult, error) {
+		return pr.Get(ctx, args)
 	})
 	if failure != nil {
 		return nil, failure
 	}
 	if res == nil {
-		slog.ErrorContext(ctx, "MCP prompt callback returned no result", "name", pr.Name)
-		return nil, &rpcError{-32603, "internal error"}
+		return nil, s.fail(ctx, "prompts/get", pr.Name, errors.New("the prompt returned no result"))
 	}
 	if res.Messages == nil {
 		cp := *res
 		cp.Messages = []PromptMessage{}
 		res = &cp
 	}
-	encoded := marshalResult(res)
-	if encoded == nil {
-		return nil, &rpcError{-32603, "internal error"}
-	}
-	return encoded, nil
+	return s.encodeResult(ctx, "prompts/get", pr.Name, res)
 }
 
-// withClock lets core.Now read the app's clock in a callback, whose ctx is not that
-// of an invocation.
-func (s *Server) withClock(ctx context.Context) context.Context {
-	if s.clock == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, channel.ClockKey{}, s.clock)
+// callbackContext returns ctx carrying the app, for a callback that is not an
+// invocation: modules, core.Now and origo.Report read it there.
+func (s *Server) callbackContext(ctx context.Context) context.Context {
+	return s.built.AppContext(channel.Key{}, ctx)
 }
 
-func runCallback[T any](ctx context.Context, method, name string, run func() (T, error)) (out T, failure *rpcError) {
+// fail reports err, which the client sees as an internal error.
+func (s *Server) fail(ctx context.Context, method, name string, err error) *rpcError {
+	core.ReportFailure(channel.Key{}, s.callbackContext(ctx), "MCP callback failed", err, "channel", "mcp", "method", method, "name", name)
+	return &rpcError{-32603, "internal error"}
+}
+
+// encodeResult encodes what a callback returned.
+func (s *Server) encodeResult(ctx context.Context, method, name string, v any) (jsontext.Value, *rpcError) {
+	b, err := channel.MarshalJSON(v, json.Deterministic(true))
+	if err != nil {
+		return nil, s.fail(ctx, method, name, err)
+	}
+	return b, nil
+}
+
+func runCallback[T any](ctx context.Context, s *Server, method, name string, run func(context.Context) (T, error)) (out T, failure *rpcError) {
+	ctx = s.callbackContext(ctx)
 	defer func() {
 		if p := recover(); p != nil {
-			slog.ErrorContext(ctx, "MCP callback panicked", "method", method, "name", name, "panic", p)
-			failure = &rpcError{-32603, "internal error"}
+			failure = s.fail(ctx, method, name, core.Recovered(channel.Key{}, p))
 		}
 	}()
-	out, err := run()
+	out, err := run(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "MCP callback failed", "method", method, "name", name, "error", err)
-		return out, &rpcError{-32603, "internal error"}
+		return out, s.fail(ctx, method, name, err)
 	}
 	return out, nil
 }
