@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -98,7 +99,7 @@ type (
 	}
 	// NothingToWork is the failure of queue:work without jobs or workers.
 	NothingToWork struct {
-		core.Invalid[NothingToWork] `message:"nothing to work: bind a command with Queue, name queues of QUEUE_QUEUES, and give them at least one worker"`
+		core.Invalid[NothingToWork] `message:"nothing to work: bind a command with Queue, name queues of QUEUE_QUEUES, and give them at least one worker; QUEUE_DRIVER=sync and discard keep no jobs"`
 	}
 )
 
@@ -149,19 +150,27 @@ func Register(app *core.App) {
 	app.CLI("queue:failed").
 		Doc(core.Doc{Summary: "List the jobs that were given up"}).
 		Command(func(ctx context.Context, in FailedInput) (FailedOutput, core.NoErrors) {
-			out, err := failed(ctx, in.Limit)
-			return out, err
+			st, err := attached(ctx)
+			if err != nil {
+				return FailedOutput{}, err
+			}
+			jobs, err := st.engine.failed(ctx, cmp.Or(in.Limit, 50))
+			return FailedOutput{jobs}, err
 		})
 	app.CLI("queue:retry").
 		Doc(core.Doc{Summary: "Queue a failed job, or all of them, again"}).
 		Command(func(ctx context.Context, in RetryInput) (RetryOutput, core.Err[NotFailed]) {
-			out, err := retryCmd(ctx, in)
+			st, err := attached(ctx)
+			if err != nil {
+				return RetryOutput{}, err
+			}
+			out, err := st.engine.retry(ctx, in)
 			return out, err
 		})
 	app.CLI("queue:forget").
 		Doc(core.Doc{Summary: "Delete a failed job"}).
 		Command(func(ctx context.Context, in ForgetInput) (core.NoOutput, core.Err[NotFailed]) {
-			n, err := discard(ctx, "id = $1 AND state IN ('discarded', 'cancelled')", in.ID)
+			n, err := remove(ctx, selection{id: in.ID})
 			if err == nil && n == 0 {
 				err = NotFailed{}
 			}
@@ -170,7 +179,7 @@ func Register(app *core.App) {
 	app.CLI("queue:flush", cli.Confirm("Delete the failed jobs and the batches that ended?")).
 		Doc(core.Doc{Summary: "Delete failed jobs and ended batches"}).
 		Command(func(ctx context.Context, in FlushInput) (DeletedOutput, core.NoErrors) {
-			n, err := discard(ctx, "state IN ('discarded', 'cancelled') AND finalized_at <= now() - $1 * interval '1 second'", in.Older.Seconds())
+			n, err := remove(ctx, selection{older: in.Older})
 			if err == nil {
 				_, err = PruneBatches(ctx, in.Older)
 			}
@@ -179,7 +188,7 @@ func Register(app *core.App) {
 	app.CLI("queue:clear", cli.Confirm("Delete the jobs waiting in the queue?")).
 		Doc(core.Doc{Summary: "Delete the jobs waiting in a queue"}).
 		Command(func(ctx context.Context, in QueueInput) (DeletedOutput, core.NoErrors) {
-			n, err := discard(ctx, "queue = $1 AND state IN ('available', 'pending', 'retryable', 'scheduled')", in.Queue)
+			n, err := remove(ctx, selection{queue: in.Queue})
 			return DeletedOutput{n}, err
 		})
 	app.CLI("queue:pause").
@@ -203,6 +212,22 @@ func attached(ctx context.Context) (*state, error) {
 		err = errors.New("queue: the app has no queue channel: add queue.New() to origo.Config.Channels")
 	}
 	return st, err
+}
+
+func remove(ctx context.Context, which selection) (int64, error) {
+	st, err := attached(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return st.engine.delete(ctx, which)
+}
+
+func pause(ctx context.Context, queue string, on bool) error {
+	st, err := attached(ctx)
+	if err != nil {
+		return err
+	}
+	return st.engine.pause(ctx, queue, on)
 }
 
 func workCmd(ctx context.Context, in WorkInput) error {
@@ -229,20 +254,16 @@ func workCmd(ctx context.Context, in WorkInput) error {
 	if !st.busy(queues) {
 		return NothingToWork{}
 	}
-	return st.work(ctx, workOptions{queues: queues, stopWhenEmpty: in.StopWhenEmpty, maxJobs: in.MaxJobs, maxTime: in.MaxTime})
+	return st.engine.work(ctx, workOptions{queues: queues, stopWhenEmpty: in.StopWhenEmpty, maxJobs: in.MaxJobs, maxTime: in.MaxTime})
 }
 
-// client returns the database with the River client on it. Release it.
-func client(ctx context.Context) (commit.SQL, *river.Client[*sql.Tx], error) {
-	st, err := attached(ctx)
-	if err != nil {
-		return commit.SQL{}, nil, err
-	}
+// open returns the database with the River client on it. Release it.
+func (e *stored) open(ctx context.Context) (commit.SQL, *river.Client[*sql.Tx], error) {
 	c, err := database(ctx)
 	if err != nil {
 		return commit.SQL{}, nil, err
 	}
-	r, err := st.river(c.Pool)
+	r, err := e.river(c)
 	if err != nil {
 		c.Release()
 		return commit.SQL{}, nil, err
@@ -252,40 +273,47 @@ func client(ctx context.Context) (commit.SQL, *river.Client[*sql.Tx], error) {
 
 // Sizes counts the jobs of each queue that has any or was ever worked, by name.
 func Sizes(ctx context.Context) ([]Size, error) {
+	st, err := module.From(ctx)
+	if err != nil {
+		return []Size{}, err
+	}
+	return st.engine.sizes(ctx)
+}
+
+func (*stored) sizes(ctx context.Context) ([]Size, error) {
 	out := []Size{}
 	c, err := database(ctx)
 	if err != nil {
 		return out, err
 	}
 	defer c.Release()
-	rows, err := c.Query(ctx, `SELECT n.name,
-		count(*) FILTER (WHERE state = 'available' OR state IN ('scheduled', 'retryable') AND scheduled_at <= now()),
-		count(*) FILTER (WHERE state IN ('scheduled', 'retryable') AND scheduled_at > now()),
+	rows, err := c.Query(ctx, `SELECT COALESCE(q.name, j.queue),
+		count(*) FILTER (WHERE state = 'available' OR state IN ('scheduled', 'retryable') AND scheduled_at <= `+now.of(c)+`),
+		count(*) FILTER (WHERE state IN ('scheduled', 'retryable') AND scheduled_at > `+now.of(c)+`),
 		count(*) FILTER (WHERE state = 'running'),
 		count(*) FILTER (WHERE state IN ('discarded', 'cancelled')),
-		COALESCE(bool_or(q.paused_at IS NOT NULL), false)
+		max(CASE WHEN q.paused_at IS NULL THEN 0 ELSE 1 END) = 1
 		FROM river_queue q FULL JOIN river_job j ON j.queue = q.name
-		CROSS JOIN LATERAL (SELECT COALESCE(q.name, j.queue)) n(name)
 		GROUP BY 1 ORDER BY 1`)
 	if err != nil {
-		return out, hint(c.Fail(ctx, err))
+		return out, fail(ctx, c, err)
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var s Size
 		if err := rows.Scan(&s.Queue, &s.Waiting, &s.Delayed, &s.Running, &s.Failed, &s.Paused); err != nil {
-			return out, hint(c.Fail(ctx, err))
+			return out, fail(ctx, c, err)
 		}
 		out = append(out, s)
 	}
 	if err := rows.Err(); err != nil {
-		return out, hint(c.Fail(ctx, err))
+		return out, fail(ctx, c, err)
 	}
 	return out, nil
 }
 
-func pause(ctx context.Context, queue string, on bool) error {
-	c, client, err := client(ctx)
+func (e *stored) pause(ctx context.Context, queue string, on bool) error {
+	c, client, err := e.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -299,26 +327,23 @@ func pause(ctx context.Context, queue string, on bool) error {
 		return UnknownQueue{}
 	}
 	if err != nil {
-		return hint(c.Fail(ctx, err))
+		return fail(ctx, c, err)
 	}
 	return nil
 }
 
-func failed(ctx context.Context, limit int) (FailedOutput, error) {
-	out := FailedOutput{Jobs: []FailedJob{}}
-	c, client, err := client(ctx)
+func (e *stored) failed(ctx context.Context, limit int) ([]FailedJob, error) {
+	out := []FailedJob{}
+	c, client, err := e.open(ctx)
 	if err != nil {
 		return out, err
 	}
 	defer c.Release()
-	if limit == 0 {
-		limit = 50
-	}
 	res, err := client.JobList(ctx, river.NewJobListParams().First(limit).
 		States(rivertype.JobStateDiscarded, rivertype.JobStateCancelled).
 		OrderBy(river.JobListOrderByID, river.SortOrderDesc))
 	if err != nil {
-		return out, hint(c.Fail(ctx, err))
+		return out, fail(ctx, c, err)
 	}
 	for _, row := range res.Jobs {
 		f := FailedJob{ID: row.ID, Job: row.Kind, Queue: row.Queue, Attempts: row.Attempt}
@@ -328,15 +353,15 @@ func failed(ctx context.Context, limit int) (FailedOutput, error) {
 		if n := len(row.Errors); n > 0 {
 			f.Error = strings.TrimPrefix(row.Errors[n-1].Error, "JobCancelError: ")
 		}
-		out.Jobs = append(out.Jobs, f)
+		out = append(out, f)
 	}
 	return out, nil
 }
 
-func retryCmd(ctx context.Context, in RetryInput) (RetryOutput, error) {
+func (e *stored) retry(ctx context.Context, in RetryInput) (RetryOutput, error) {
 	var out RetryOutput
 	if !in.All {
-		err := retry(ctx, in.ID)
+		err := e.retryJob(ctx, in.ID)
 		if err == nil {
 			out.Retried = 1
 		}
@@ -351,7 +376,7 @@ func retryCmd(ctx context.Context, in RetryInput) (RetryOutput, error) {
 	// again meanwhile is not retried forever.
 	var last, end int64
 	if err := c.QueryRow(ctx, "SELECT COALESCE(max(id), 0) FROM river_job").Scan(&end); err != nil {
-		return out, hint(c.Fail(ctx, err))
+		return out, fail(ctx, c, err)
 	}
 	for {
 		err := c.QueryRow(ctx, "SELECT id FROM river_job WHERE id > $1 AND id <= $2 AND state IN ('discarded', 'cancelled') ORDER BY id LIMIT 1", last, end).Scan(&last)
@@ -359,9 +384,9 @@ func retryCmd(ctx context.Context, in RetryInput) (RetryOutput, error) {
 			return out, nil
 		}
 		if err != nil {
-			return out, hint(c.Fail(ctx, err))
+			return out, fail(ctx, c, err)
 		}
-		err = retry(ctx, last)
+		err = e.retryJob(ctx, last)
 		switch {
 		case err == nil:
 			out.Retried++
@@ -373,8 +398,8 @@ func retryCmd(ctx context.Context, in RetryInput) (RetryOutput, error) {
 	}
 }
 
-func retry(ctx context.Context, id int64) error {
-	c, client, err := client(ctx)
+func (e *stored) retryJob(ctx context.Context, id int64) error {
+	c, client, err := e.open(ctx)
 	if err != nil {
 		return err
 	}
@@ -388,11 +413,11 @@ func retry(ctx context.Context, id int64) error {
 		// River would also run a completed job again: lock the row, so that no other
 		// retry completes it between the check and the update.
 		var found int64
-		err = c.Tx.QueryRowContext(ctx, "SELECT id FROM river_job WHERE id = $1 AND state IN ('discarded', 'cancelled') FOR UPDATE", id).Scan(&found)
+		err = c.Tx.QueryRowContext(ctx, "SELECT id FROM river_job WHERE id = $1 AND state IN ('discarded', 'cancelled')"+forUpdate.of(c), id).Scan(&found)
 		if errors.Is(err, sql.ErrNoRows) {
 			return NotFailed{}
 		}
-		if err == nil {
+		if err == nil && c.Postgres {
 			// Against PruneBatches, which would forget a canceled batch.
 			_, err = c.Tx.ExecContext(ctx, "SELECT FROM queue_batches WHERE id = (SELECT metadata->'origo'->>'batch' FROM river_job WHERE id = $1) FOR UPDATE", id)
 		}
@@ -400,7 +425,7 @@ func retry(ctx context.Context, id int64) error {
 			_, err = client.JobRetryTx(ctx, c.Tx, id)
 		}
 		if err != nil {
-			return hint(c.Fail(ctx, err))
+			return fail(ctx, c, err)
 		}
 		return nil
 	})

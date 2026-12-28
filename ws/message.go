@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
-	"log/slog"
 	"net"
 	"net/http"
 
@@ -65,7 +64,7 @@ func (s *Server) call(ctx context.Context, r *http.Request, m *method, req reque
 	if info := m.cmd.Output(); info.Result != nil {
 		b, err := channel.MarshalJSON(info.Of(out))
 		if err != nil {
-			slog.ErrorContext(ctx, "the output can't be JSON", "command", m.cmd.String(), "error", err)
+			m.cmd.ReportFailure(channel.Key{}, ctx, "ws", "the output can't be JSON", err)
 			return encodeError(req.ID, core.Internal)
 		}
 		result = b
@@ -94,7 +93,7 @@ func (s *Server) stream(ctx context.Context, r *http.Request, m *method, req req
 	err := m.cmd.RunStream(channel.Key{}, ctx, "ws", s.request(r, m, req), func(item any) error {
 		frame.Truncate(prefix)
 		if err := channel.WriteResultJSON(frame, item, info.NoDuration); err != nil {
-			slog.ErrorContext(ctx, "a stream item can't be JSON", "command", m.cmd.String(), "error", err)
+			m.cmd.ReportFailure(channel.Key{}, ctx, "ws", "a stream item can't be JSON", err)
 			badItem = true
 			return core.Internal
 		}

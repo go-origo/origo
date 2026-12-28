@@ -1,5 +1,5 @@
 // Package {{.Package}} holds the commands that create, read, list, change and
-// delete {{.ModelPackage}}.{{.Model}} records. make:resource wrote them as a
+// delete {{.ModelPackage}}.{{.Model}} records{{if .Owner}}, each only for the user it belongs to{{end}}. make:resource wrote them as a
 // starting point: change their inputs, outputs and rules as the app needs.
 package {{.Package}}
 
@@ -46,14 +46,26 @@ func view(m {{.ModelPackage}}.{{.Model}}) {{.Model}} {
 	}
 }
 
-// NotFound is the failure of {{.A}} {{.Singular}} id that names no record.
+// NotFound is the failure of {{.A}} {{.Singular}} id that names no record{{if .Owner}} of the user{{end}}.
 type NotFound struct {
 	core.NotFound[NotFound] `message:"{{.Singular}} not found"`
 }
 
+{{if .Owner -}}
+// owned selects the {{.Plural}} of user.
+func owned(user {{.ModelPackage}}.User) model.Builder[{{.ModelPackage}}.{{.Model}}] {
+	return model.Query[{{.ModelPackage}}.{{.Model}}]().Where(db.Eq("{{.Owner}}", user.ID))
+}
+
+// find returns the record of id, or NotFound, which is also the answer for one of another
+// user.
+func find(ctx context.Context, user {{.ModelPackage}}.User, id int64) ({{.ModelPackage}}.{{.Model}}, error) {
+	m, err := owned(user).Where(db.Eq("id", id)).First(ctx)
+{{- else -}}
 // find returns the record of id, or NotFound.
 func find(ctx context.Context, id int64) ({{.ModelPackage}}.{{.Model}}, error) {
 	m, err := model.Find[{{.ModelPackage}}.{{.Model}}](ctx, id)
+{{- end}}
 	if errors.Is(err, db.ErrNotFound) {
 		return m, NotFound{}
 	}
@@ -62,6 +74,9 @@ func find(ctx context.Context, id int64) ({{.ModelPackage}}.{{.Model}}, error) {
 
 // CreateInput is the input of Create.
 type CreateInput struct {
+{{- if .Owner}}
+	User {{.ModelPackage}}.User `ext:"auth"`
+{{- end}}
 {{- range .Fields}}
 	{{.Name}} {{.Type}} `json:"{{.JSON}}"{{if .Validate}} validate:"{{.Validate}}"{{end}}`
 {{- end}}
@@ -70,6 +85,9 @@ type CreateInput struct {
 // Create creates {{.A}} {{.Singular}}.
 func Create(ctx context.Context, in CreateInput) ({{.Model}}, core.NoErrors) {
 	m := {{.ModelPackage}}.{{.Model}}{
+{{- if .Owner}}
+		UserID: in.User.ID,
+{{- end}}
 {{- range .Fields}}
 		{{.Name}}: in.{{.Name}},
 {{- end}}
@@ -82,12 +100,15 @@ func Create(ctx context.Context, in CreateInput) ({{.Model}}, core.NoErrors) {
 
 // GetInput is the input of Get.
 type GetInput struct {
+{{- if .Owner}}
+	User {{.ModelPackage}}.User `ext:"auth"`
+{{- end}}
 	ID int64 `json:"id" validate:"min=1"`
 }
 
 // Get returns {{.A}} {{.Singular}}.
 func Get(ctx context.Context, in GetInput) ({{.Model}}, core.Err[NotFound]) {
-	m, err := find(ctx, in.ID)
+	m, err := find(ctx, {{if .Owner}}in.User, {{end}}in.ID)
 	if err != nil {
 		return {{.Model}}{}, err
 	}
@@ -96,6 +117,9 @@ func Get(ctx context.Context, in GetInput) ({{.Model}}, core.Err[NotFound]) {
 
 // ListInput is the input of List.
 type ListInput struct {
+{{- if .Owner}}
+	User {{.ModelPackage}}.User `ext:"auth"`
+{{- end}}
 	Page    int `json:"page" validate:"min=0"`
 	PerPage int `json:"per_page" validate:"min=0,max=100"`
 }
@@ -109,13 +133,13 @@ type Page struct {
 	LastPage int64        `json:"last_page"`
 }
 
-// List lists the {{.Plural}} by id, a page at a time: page 1 of 20 by default.
+// List lists the {{.Plural}}{{if .Owner}} of the user{{end}} by id, a page at a time: page 1 of 20 by default.
 func List(ctx context.Context, in ListInput) (Page, core.NoErrors) {
 	page, size := max(in.Page, 1), in.PerPage
 	if size == 0 {
 		size = 20
 	}
-	p, err := model.Query[{{.ModelPackage}}.{{.Model}}]().OrderBy("id").Paginate(ctx, db.Page(page, size))
+	p, err := {{if .Owner}}owned(in.User){{else}}model.Query[{{.ModelPackage}}.{{.Model}}](){{end}}.OrderBy("id").Paginate(ctx, db.Page(page, size))
 	if err != nil {
 		return Page{}, err
 	}
@@ -128,6 +152,9 @@ func List(ctx context.Context, in ListInput) (Page, core.NoErrors) {
 
 // UpdateInput is the input of Update: a field it omits keeps its value.
 type UpdateInput struct {
+{{- if .Owner}}
+	User {{.ModelPackage}}.User `ext:"auth"`
+{{- end}}
 	ID int64 `json:"id" validate:"min=1"`
 {{- range .Fields}}
 	{{.Name}} core.Sometimes[{{.Type}}] `json:"{{.JSON}}"`
@@ -143,7 +170,7 @@ type patch struct {
 
 // Update changes the fields of {{.A}} {{.Singular}} that the input gives.
 func Update(ctx context.Context, in UpdateInput) ({{.Model}}, core.Err[NotFound]) {
-	m, err := find(ctx, in.ID)
+	m, err := find(ctx, {{if .Owner}}in.User, {{end}}in.ID)
 	if err != nil {
 		return {{.Model}}{}, err
 	}
@@ -155,12 +182,15 @@ func Update(ctx context.Context, in UpdateInput) ({{.Model}}, core.Err[NotFound]
 
 // DeleteInput is the input of Delete.
 type DeleteInput struct {
+{{- if .Owner}}
+	User {{.ModelPackage}}.User `ext:"auth"`
+{{- end}}
 	ID int64 `json:"id" validate:"min=1"`
 }
 
 // Delete deletes {{.A}} {{.Singular}}.
 func Delete(ctx context.Context, in DeleteInput) (core.NoOutput, core.Err[NotFound]) {
-	m, err := find(ctx, in.ID)
+	m, err := find(ctx, {{if .Owner}}in.User, {{end}}in.ID)
 	if err != nil {
 		return core.NoOutput{}, err
 	}

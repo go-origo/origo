@@ -82,7 +82,9 @@ func TestAppManifestIsSavedForCompletion(t *testing.T) {
 	if m := loadManifest(".", ".", e); m == nil {
 		t.Fatal("a broken write replaced the manifest")
 	}
-	refreshManifest(t.Context(), ".", ".", os.Args[0], e)
+	if m, err := refreshManifest(t.Context(), ".", ".", os.Args[0], e); err != nil || len(m.Commands) != 1 {
+		t.Fatalf("refreshed manifest: %+v, %v", m, err)
+	}
 	entries, _ := os.ReadDir(cache)
 	if len(entries) != 1 || entries[0].Name() != manifestFile {
 		t.Fatalf("cache holds %v", entries)

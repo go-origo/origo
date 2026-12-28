@@ -59,6 +59,11 @@
 //	if err := protection.AddTrustedOrigin("https://app.example.com"); err != nil { ... }
 //	origo.Section[session.Config](cfg).CrossOrigin = protection
 //
+// Its scripts read the responses only if web.Config.CORS also lists that origin in
+// AllowedOrigins, sets AllowCredentials and covers the paths it calls: by default CORS
+// opens /api/ to every origin, but never with cookies. If the frontend is on another
+// site, and not on a subdomain of the same one, the cookie needs SESSION_SAME_SITE=none.
+//
 // Set web.Config.CrossOrigin to check every request, whatever it carries. Then both
 // checks apply: give them the same value to trust an origin.
 //
@@ -466,6 +471,14 @@ func (s *session) Drop() error {
 	s.clear()
 	s.created, s.loaded = time.Time{}, false
 	return nil
+}
+
+// Ignore leaves the session and its cookie as they are at the end of the request, which
+// does not even count as activity: another credential authenticates it.
+func (s *session) Ignore() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ignored = true
 }
 
 // tokenLen is the length of a token: 32 random bytes in base64.

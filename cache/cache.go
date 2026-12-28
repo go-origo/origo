@@ -14,8 +14,56 @@
 //
 // The memory driver keeps everything in the process, up to Config.MaxEntries
 // entries: each app, and so each test, starts empty, and several instances of an app do not share values, locks
-// or limits. origo/cache/redis and origo/cache/database are drivers that share
-// them.
+// or limits. origo/cache/redis and origo/cache/database (PostgreSQL or SQLite) are
+// drivers that share them and keep them over a restart. The discard driver keeps
+// nothing, which turns caching off.
+//
+// cron.OnOneRunner and cron.WithoutOverlapping keep their locks here too.
+//
+// # Several stores
+//
+// CACHE_STORES names more stores, which Use selects. A store has the driver of its own
+// name unless CACHE_<NAME>_DRIVER says otherwise:
+//
+//	CACHE_DRIVER=redis
+//	CACHE_URL=redis://cache:6379
+//	CACHE_STORES=reports
+//	CACHE_REPORTS_DRIVER=database
+//
+//	err := cache.Use("reports").Put(ctx, "2026-12", report, 24*time.Hour)
+//
+// CACHE_<NAME>_URL and CACHE_<NAME>_PREFIX are the other settings. Two stores on one
+// server share their keys unless one has a prefix of its own.
+//
+// # Failover
+//
+// The failover driver keeps the app running while a store is down. It tries the stores
+// of CACHE_FAILOVER in order, each a name of CACHE_STORES or a driver, which uses
+// CACHE_URL:
+//
+//	CACHE_DRIVER=failover
+//	CACHE_FAILOVER=redis,memory
+//	CACHE_URL=redis://cache:6379?dial_timeout=1s&dialer_retries=1&read_timeout=1s
+//
+// Memory is not shared between the instances of an app; the database is. It needs
+// settings of its own, since CACHE_URL is the address of Redis:
+//
+//	CACHE_FAILOVER=redis,database
+//	CACHE_STORES=database
+//
+// A store that fails is skipped for 10 seconds, except the last one. A missing key is no
+// failure, nor is a call whose own deadline passed, so keep the timeouts of the driver
+// shorter than those of your commands. Above, dial_timeout is for a server that can't
+// be reached, and read_timeout for one that stopped answering. What to know:
+//
+//   - Stores do not copy values to each other. A value replaced or forgotten during the
+//     outage comes back when the first store does: a short ttl limits that.
+//   - Limits fail over too, and count from zero in the next store: a looser limit is
+//     better than an outage. That includes login limits.
+//   - Locks do not, since two callers could hold the same one: they use the first store
+//     only, and Lock returns its error while it is down. So do the locks of cron.
+//
+// Tests replace every store with cachetest.Isolate, and make one fail by name.
 package cache
 
 import (
@@ -26,16 +74,22 @@ import (
 	"io"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/commit"
 )
 
-// Memory is the name of the built-in driver, which stores values in the process.
-const Memory = "memory"
+// Names of the built-in drivers.
+const (
+	Memory   = "memory"   // values stay in the process
+	Discard  = "discard"  // nothing is stored: every read misses and every lock is free
+	Failover = "failover" // the first store of Config.Failover that works
+)
 
 // Driver opens the store of an app. Driver packages, such as origo/cache/redis,
 // export one; applications list it in Config.Drivers.
@@ -46,6 +100,9 @@ type Driver struct {
 	// as route:list open it too. Its error must not quote url. A Store that is also
 	// an io.Closer is closed with the app.
 	Open func(url string) (Store, error)
+	// Validate checks url, which may be empty, without side effects, for env:check. Its
+	// error must not quote url. Nil only requires a url.
+	Validate func(url string) error
 }
 
 // Forever is the ttl of a value that does not expire.
@@ -54,16 +111,23 @@ const Forever time.Duration = math.MaxInt64
 // Config is the cache module configuration. Override it in bootstrap with
 // origo.Section[cache.Config](cfg).
 type Config struct {
-	// Driver is where values are stored (CACHE_DRIVER): Memory, the default, or the
-	// name of one of Drivers.
+	// Driver is where values are stored (CACHE_DRIVER): Memory, the default, Discard,
+	// Failover, or the name of one of Drivers.
 	Driver string
-	// Drivers are the drivers Driver may name besides Memory.
+	// Drivers are the drivers Driver may name besides the built-in ones.
 	Drivers []Driver
 	// URL is the address Drivers connect to (CACHE_URL), such as
 	// redis://localhost:6379/1. Memory ignores it.
 	URL string
 	// Prefix starts every key (CACHE_PREFIX), to keep apps that share a store apart.
 	Prefix string
+	// Failover lists what the Failover driver tries, in order (CACHE_FAILOVER): names of
+	// Stores, or drivers, which use URL and Prefix.
+	Failover []string
+	// Stores defines more stores, selected with Use(name). Environment variables:
+	// CACHE_STORES=a,b with CACHE_<NAME>_DRIVER, CACHE_<NAME>_URL, CACHE_<NAME>_PREFIX
+	// and CACHE_<NAME>_MAX_ENTRIES.
+	Stores map[string]StoreConfig
 	// MaxEntries bounds the memory driver (CACHE_MAX_ENTRIES): values, locks and
 	// limit counts together. 0 selects DefaultMaxEntries. When it is full, a new
 	// key drops the value stored by Put or Remember that expires first. Locks,
@@ -81,7 +145,7 @@ type Config struct {
 	Now func() time.Time
 }
 
-var module = origo.Register(origo.Module[Config, *state]{
+var module = origo.Register(origo.Module[Config, *stores]{
 	Name:    "cache",
 	Default: Config{Driver: Memory},
 	Env: func(c *Config, env *origo.Env) {
@@ -89,18 +153,37 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.URL = env.String("URL", c.URL)
 		c.Prefix = env.String("PREFIX", c.Prefix)
 		c.MaxEntries = env.Int("MAX_ENTRIES", c.MaxEntries)
+		if f := env.List("FAILOVER"); f != nil {
+			c.Failover = f
+		}
+		for _, name := range env.List("STORES") {
+			if c.Stores == nil {
+				c.Stores = map[string]StoreConfig{}
+			}
+			prefix := strings.ToUpper(name) + "_"
+			c.Stores[name] = StoreConfig{
+				Driver:     env.String(prefix+"DRIVER", ""),
+				URL:        env.String(prefix+"URL", ""),
+				Prefix:     env.String(prefix+"PREFIX", ""),
+				MaxEntries: env.Int(prefix+"MAX_ENTRIES", 0),
+			}
+		}
 	},
 	Validate: validate,
 	Start:    start,
 	Stop:     stop,
 	Deploy:   deploy,
+	Describe: describe,
 })
 
+// state is one store of an app and the loads in progress for it.
 type state struct {
 	store  Store
 	closer io.Closer // a store that a driver opened
 	prefix string
+	desc   string
 	now    func(context.Context) time.Time
+	locks  *state // whose store keeps the locks: this one, or the first of a failover
 
 	mu           sync.Mutex
 	flights      map[string]*flight
@@ -118,77 +201,6 @@ func clockOf(now func() time.Time) func(context.Context) time.Time {
 	return func(context.Context) time.Time { return now() }
 }
 
-// validate checks the driver without opening it, so env:check and deploy:check
-// report a bad CACHE_* value too.
-func validate(cfg Config) error {
-	_, err := pick(cfg)
-	return err
-}
-
-// pick returns the driver cfg selects: nil for the memory driver or Config.Store.
-func pick(cfg Config) (*Driver, error) {
-	if cfg.Store != nil {
-		return nil, nil
-	}
-	if cfg.Driver == Memory {
-		if cfg.MaxEntries < 0 {
-			return nil, fmt.Errorf("CACHE_MAX_ENTRIES is %d: use a positive number, or 0 for the default", cfg.MaxEntries)
-		}
-		return nil, nil
-	}
-	names := Memory
-	for i, d := range cfg.Drivers {
-		if d.Name != cfg.Driver {
-			names += ", " + d.Name
-			continue
-		}
-		if cfg.URL == "" {
-			return nil, fmt.Errorf("CACHE_DRIVER is %s but CACHE_URL is not set", d.Name)
-		}
-		return &cfg.Drivers[i], nil
-	}
-	return nil, fmt.Errorf("CACHE_DRIVER is %q: use one of %s, or add its driver to Config.Drivers", cfg.Driver, names)
-}
-
-func start(cfg Config) (*state, error) {
-	s := &state{store: cfg.Store, prefix: cfg.Prefix, now: clockOf(cfg.Now), flights: map[string]*flight{}}
-	s.staleFlights = make(map[string]*flight)
-	s.refreshing = make(map[string]context.CancelFunc)
-	d, err := pick(cfg)
-	switch {
-	case err != nil:
-		return nil, err
-	case s.store != nil:
-	case d == nil:
-		if cfg.MaxEntries == 0 {
-			cfg.MaxEntries = DefaultMaxEntries
-		}
-		s.store = newMemory(s.now, cfg.MaxEntries)
-	default:
-		store, err := d.Open(cfg.URL)
-		if err != nil {
-			return nil, fmt.Errorf("CACHE_URL: %w", err)
-		}
-		s.store = store
-		s.closer, _ = store.(io.Closer)
-	}
-	return s, nil
-}
-
-func stop(_ context.Context, s *state) error {
-	s.mu.Lock()
-	s.stopping = true
-	for _, cancel := range s.refreshing {
-		cancel()
-	}
-	s.mu.Unlock()
-	s.wg.Wait()
-	if s.closer == nil {
-		return nil
-	}
-	return s.closer.Close()
-}
-
 type staleEntry[T any] struct {
 	Value      T     `json:"value"`
 	FreshUntil int64 `json:"freshUntil"`
@@ -196,11 +208,17 @@ type staleEntry[T any] struct {
 
 // RememberStale returns a cached value while refreshing it after fresh has
 // elapsed. A stale value remains available for stale more time. Concurrent misses
-// and background refreshes are coalesced per key in each app. The loader must
+// and background refreshes are coalesced per key in each app; a miss in a
+// db.Transaction loads by itself, and a refresh runs outside it. The loader must
 // honor cancellation so app shutdown can wait for background work to finish.
 func RememberStale[T any](ctx context.Context, key string, fresh, stale time.Duration, load func(context.Context) (T, error)) (T, error) {
+	return Cache{}.RememberStale(ctx, key, fresh, stale, load)
+}
+
+// RememberStale is the function RememberStale on the store of c.
+func (c Cache) RememberStale[T any](ctx context.Context, key string, fresh, stale time.Duration, load func(context.Context) (T, error)) (T, error) {
 	var zero T
-	s, err := module.From(ctx)
+	s, err := c.state(ctx)
 	if err != nil {
 		return zero, err
 	}
@@ -227,6 +245,14 @@ func RememberStale[T any](ctx context.Context, key string, fresh, stale time.Dur
 				}
 				return entry.Value, nil
 			}
+		}
+		if commit.From(ctx) != nil {
+			// As in Remember.
+			if raw, err = storeStale(ctx, s, key, fresh, ttl, load); err != nil {
+				return zero, err
+			}
+			entry, err := decode[staleEntry[T]](key, raw)
+			return entry.Value, err
 		}
 		s.mu.Lock()
 		f, exists := s.staleFlights[key]
@@ -290,7 +316,8 @@ func staleLoad[T any](ctx context.Context, s *state, f *flight, key string, fres
 }
 
 func refreshStale[T any](ctx context.Context, s *state, key string, raw []byte, fresh, ttl time.Duration, load func(context.Context) (T, error)) {
-	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// Outside the caller's transaction, which it could disturb or outlive.
+	bg, cancel := context.WithCancel(commit.With(context.WithoutCancel(ctx), nil))
 	s.mu.Lock()
 	if _, ok := s.refreshing[key]; ok || s.stopping {
 		s.mu.Unlock()
@@ -312,18 +339,10 @@ func refreshStale[T any](ctx context.Context, s *state, key string, raw []byte, 
 	}()
 }
 
-// deploy reports a store that was configured but is not the one in use.
-func deploy(cfg Config) []string {
-	if cfg.Store == nil && cfg.Driver == Memory && (cfg.URL != "" || len(cfg.Drivers) > 0) {
-		return []string{"CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits"}
-	}
-	return nil
-}
-
 // Values, locks and limits have key spaces of their own, so that no key of the
 // app can reach a lock or a limit.
 func (s *state) valueKey(key string) string { return s.prefix + "value:" + key }
-func (s *state) lockKey(key string) string  { return s.prefix + "lock:" + key }
+func (s *state) lockKey(key string) string  { return s.locks.prefix + "lock:" + key }
 
 func checkTTL(ttl time.Duration) error {
 	if ttl <= 0 {
@@ -335,8 +354,13 @@ func checkTTL(ttl time.Duration) error {
 // Get returns the value stored under key and whether there is one. It fails when
 // the value does not decode into T.
 func Get[T any](ctx context.Context, key string) (T, bool, error) {
+	return Cache{}.Get[T](ctx, key)
+}
+
+// Get is the function Get on the store of c.
+func (c Cache) Get[T any](ctx context.Context, key string) (T, bool, error) {
 	var zero T
-	s, err := module.From(ctx)
+	s, err := c.state(ctx)
 	if err != nil {
 		return zero, false, err
 	}
@@ -350,7 +374,12 @@ func Get[T any](ctx context.Context, key string) (T, bool, error) {
 
 // Put stores value under key for ttl, replacing what was there.
 func Put[T any](ctx context.Context, key string, value T, ttl time.Duration) error {
-	s, raw, err := prepare(ctx, key, value, ttl)
+	return Cache{}.Put(ctx, key, value, ttl)
+}
+
+// Put is the function Put on the store of c.
+func (c Cache) Put[T any](ctx context.Context, key string, value T, ttl time.Duration) error {
+	s, raw, err := c.prepare(ctx, key, value, ttl)
 	if err != nil {
 		return err
 	}
@@ -360,7 +389,12 @@ func Put[T any](ctx context.Context, key string, value T, ttl time.Duration) err
 // Add stores value under key for ttl only if key holds no value, and reports
 // whether it did. Of several concurrent calls, one succeeds.
 func Add[T any](ctx context.Context, key string, value T, ttl time.Duration) (bool, error) {
-	s, raw, err := prepare(ctx, key, value, ttl)
+	return Cache{}.Add(ctx, key, value, ttl)
+}
+
+// Add is the function Add on the store of c.
+func (c Cache) Add[T any](ctx context.Context, key string, value T, ttl time.Duration) (bool, error) {
+	s, raw, err := c.prepare(ctx, key, value, ttl)
 	if err != nil {
 		return false, err
 	}
@@ -369,7 +403,12 @@ func Add[T any](ctx context.Context, key string, value T, ttl time.Duration) (bo
 
 // Forget removes the value stored under key, if any.
 func Forget(ctx context.Context, key string) error {
-	s, err := module.From(ctx)
+	return Cache{}.Forget(ctx, key)
+}
+
+// Forget is the function Forget on the store of c.
+func (c Cache) Forget(ctx context.Context, key string) error {
+	s, err := c.state(ctx)
 	if err != nil {
 		return err
 	}
@@ -380,7 +419,12 @@ func Forget(ctx context.Context, key string) error {
 // returns the result. A missing key counts as 0 and gets ttl; an existing one
 // keeps its expiry. Get[int64] reads the counter.
 func Increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error) {
-	s, err := module.From(ctx)
+	return Cache{}.Increment(ctx, key, by, ttl)
+}
+
+// Increment is the function Increment on the store of c.
+func (c Cache) Increment(ctx context.Context, key string, by int64, ttl time.Duration) (int64, error) {
+	s, err := c.state(ctx)
 	if err != nil {
 		return 0, err
 	}
@@ -397,11 +441,16 @@ func Increment(ctx context.Context, key string, by int64, ttl time.Duration) (in
 //
 // Concurrent calls for the same key in one process share one load, which runs
 // with the ctx of the first; if that ctx is canceled, a waiting call loads
-// instead. load must not call Remember with the same key: it would wait for
-// itself.
+// instead. A call in a db.Transaction loads by itself. load must not call Remember
+// with the same key: it would wait for itself.
 func Remember[T any](ctx context.Context, key string, ttl time.Duration, load func(context.Context) (T, error)) (T, error) {
+	return Cache{}.Remember(ctx, key, ttl, load)
+}
+
+// Remember is the function Remember on the store of c.
+func (c Cache) Remember[T any](ctx context.Context, key string, ttl time.Duration, load func(context.Context) (T, error)) (T, error) {
 	var zero T
-	s, err := module.From(ctx)
+	s, err := c.state(ctx)
 	if err != nil {
 		return zero, err
 	}
@@ -417,6 +466,13 @@ func Remember[T any](ctx context.Context, key string, ttl time.Duration, load fu
 			if v, err := decode[T](key, raw); err == nil {
 				return v, nil
 			}
+		}
+		if commit.From(ctx) != nil {
+			// The call that loads could be waiting for this transaction to end.
+			if raw, err = loadOnce(ctx, s, key, ttl, load); err != nil {
+				return zero, err
+			}
+			return decode[T](key, raw)
 		}
 		f, leader := s.join(key)
 		if leader {
@@ -449,8 +505,11 @@ type flight struct {
 }
 
 // join returns the flight of key, and whether the caller started it and so must
-// lead it.
+// lead it. A store that keeps nothing has no load to share.
 func (s *state) join(key string) (f *flight, leader bool) {
+	if _, ok := s.store.(discard); ok {
+		return &flight{done: make(chan struct{}), retry: true}, true
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if f, ok := s.flights[key]; ok {
@@ -495,8 +554,8 @@ func loadOnce[T any](ctx context.Context, s *state, key string, ttl time.Duratio
 	return raw, s.store.Put(ctx, s.valueKey(key), raw, ttl)
 }
 
-func prepare[T any](ctx context.Context, key string, value T, ttl time.Duration) (*state, []byte, error) {
-	s, err := module.From(ctx)
+func (c Cache) prepare[T any](ctx context.Context, key string, value T, ttl time.Duration) (*state, []byte, error) {
+	s, err := c.state(ctx)
 	if err != nil {
 		return nil, nil, err
 	}

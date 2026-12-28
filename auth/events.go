@@ -2,14 +2,14 @@ package auth
 
 import (
 	"context"
-	"log/slog"
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // The events. This package dispatches all but Registered to the listeners of the app;
-// an error of a listener is logged and does not stop the login. Name one with Event:
+// an error of a listener is reported and does not stop the login. Name one with Event:
 //
 //	a.On(auth.Event[auth.LoggedIn[models.User]]()).Command(listeners.RecordLogin)
 //
@@ -21,7 +21,8 @@ type (
 	Registered[U any] struct {
 		User U `json:"-"`
 	}
-	// LoginThrottled is dispatched when AttemptThrottled refuses an attempt.
+	// LoginThrottled is dispatched when the limit of Attempt, AttemptThrottled or Validate
+	// refuses an attempt, not for the one of CurrentPassword and LogoutOtherDevices.
 	LoginThrottled struct {
 		Login      string        `json:"login"`
 		IP         string        `json:"ip"`
@@ -49,9 +50,9 @@ type (
 		User     U    `json:"-"`
 		Remember bool `json:"remember"`
 	}
-	// UserAuthenticated is dispatched when a call finds its user in the session, and
-	// after Attempt, AttemptThrottled or Login. A login by the remember cookie dispatches
-	// only LoggedIn.
+	// UserAuthenticated is dispatched when a call finds its user in the session or by a
+	// personal access token, and after Attempt, AttemptThrottled or Login. A login by the
+	// remember cookie dispatches only LoggedIn.
 	UserAuthenticated[U any] struct {
 		User U `json:"-"`
 	}
@@ -65,7 +66,7 @@ type (
 	CurrentDeviceLoggedOut[U any] struct {
 		User U `json:"-"`
 	}
-	// OtherDevicesLoggedOut is dispatched by UpdatePassword.
+	// OtherDevicesLoggedOut is dispatched by LogoutOtherDevices and UpdatePassword.
 	OtherDevicesLoggedOut[U any] struct {
 		User U `json:"-"`
 	}
@@ -121,6 +122,6 @@ func Event[E event]() core.Event[E] {
 
 func dispatch[E event](ctx context.Context, e E) {
 	if err := Event[E]().Dispatch(ctx, e); err != nil {
-		slog.ErrorContext(ctx, "auth: a listener failed", "event", e.eventName(), "error", err)
+		core.ReportFailure(channel.Key{}, ctx, "auth: a listener failed", err, "event", e.eventName())
 	}
 }

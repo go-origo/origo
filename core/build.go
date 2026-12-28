@@ -8,7 +8,6 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/openapi"
@@ -61,6 +60,10 @@ func (e *Ext[S]) Rule[T any](name string, check func(v T, arg string) error) {
 // OnBuild checks each command during Build. Returning an error stops Build.
 // Calling Build, Commands, or web.Spec on the same app from the hook deadlocks
 // on the in-progress Build. Use the supplied Info to inspect the command.
+//
+// The hook also sees the commands that modules bind, such as the job "mail.deliver" of
+// origo/mail, which the app cannot change: a check of who may call a command looks only at
+// those that Info.For finds on a channel of clients, such as "http".
 func (e *Ext[S]) OnBuild(f func(*Info) error) {
 	n := e.change()
 	if f == nil {
@@ -115,13 +118,6 @@ func (b *Built) QueueListeners(_ channel.Key, enqueue func(ctx context.Context, 
 // Broker returns the application broker for client transports.
 func (b *Built) Broker(_ channel.Key) Broker {
 	return b.s.events.broker
-}
-
-// Clock returns the app's clock, nil for the wall clock. A channel puts it, under
-// channel.ClockKey, in the ctx of callbacks that are not invocations.
-func (b *Built) Clock(_ channel.Key) func() time.Time {
-	clock, _ := b.s.values[channel.ClockKey{}].(func() time.Time)
-	return clock
 }
 
 // Build validates the app and attaches its channels once. Build hooks and
@@ -325,6 +321,10 @@ func (s *shared) build() error {
 	for _, cmd := range s.cmds {
 		for _, hook := range s.onBuild {
 			if err := hook(cmd); err != nil {
+				if job := cmd.Address("queue"); job != "" {
+					// At alone does not say which module bound a job.
+					err = fmt.Errorf("job %q: %w", job, err)
+				}
 				errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
 			}
 		}

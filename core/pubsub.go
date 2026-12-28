@@ -87,7 +87,8 @@ type eventDefinition struct {
 // A listener that also has a Queue address runs as a job of origo/queue instead.
 // Dispatch queues it first, in the database transaction of ctx if there is one, and
 // fails without running anything else when it can't: return that error, so that the
-// transaction rolls back.
+// transaction rolls back. With QUEUE_DRIVER=sync the job runs at once, and its failure
+// is one of a listener.
 type Events struct {
 	s           *shared
 	definitions map[string]eventDefinition
@@ -188,14 +189,26 @@ func dispatch(ctx context.Context, name, key string, payloadType reflect.Type, p
 	if def.payload != payloadType || def.keyed != (key != "") {
 		return fmt.Errorf("origo: event %q conflicts with declaration at %s", name, def.at)
 	}
+	var failed []error // of queued listeners that ran at once
 	for _, l := range e.queued[name] {
 		if e.enqueue == nil {
 			return fmt.Errorf("origo: a listener of event %q is queued, but the app has no queue channel", name)
 		}
-		if err := e.enqueue(ctx, l.info, l.input(payload)); err != nil {
-			return fmt.Errorf("origo: queue a listener of event %q: %w", name, err)
+		err := e.enqueue(ctx, l.info, l.input(payload))
+		if _, ran := errors.AsType[channel.JobError](err); ran {
+			failed = append(failed, err)
+		} else if err != nil {
+			return errors.Join(append(failed, fmt.Errorf("origo: queue a listener of event %q: %w", name, err))...)
 		}
 	}
+	err := e.deliverOrDefer(ctx, def, name, key, payload)
+	if len(failed) > 0 {
+		err = errors.Join(append(failed, err)...)
+	}
+	return err
+}
+
+func (e *Events) deliverOrDefer(ctx context.Context, def eventDefinition, name, key string, payload any) error {
 	// Inside a database transaction delivery waits for the commit, so a rollback
 	// never reaches listeners or the broker. The payload is kept as is: the
 	// caller must not change what it points to until then.

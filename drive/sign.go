@@ -10,13 +10,10 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/go-origo/origo/internal/channel"
 )
 
 // SignedUpload describes a temporary direct-upload URL returned by TemporaryUploadURL.
@@ -37,16 +34,24 @@ type Signer interface {
 // URLOptions configures URL / TemporaryURL generation.
 type URLOptions struct {
 	DownloadFilename string
+	InlineFilename   string
 	ContentType      string
 }
 
 // URLOption configures URL / TemporaryURL calls.
 type URLOption func(*URLOptions)
 
-// WithDownloadFilename sets the Content-Disposition attachment filename for a
-// temporary download URL.
+// WithDownloadFilename makes the browser download the file of a temporary URL,
+// as name.
 func WithDownloadFilename(name string) URLOption {
-	return func(o *URLOptions) { o.DownloadFilename = name }
+	return func(o *URLOptions) { o.DownloadFilename, o.InlineFilename = name, "" }
+}
+
+// WithInlineFilename makes the browser show the file of a temporary URL, and
+// suggest name when the user saves it. The app still sends HTML, SVG and XML from
+// its own disks as downloads, called name.
+func WithInlineFilename(name string) URLOption {
+	return func(o *URLOptions) { o.InlineFilename, o.DownloadFilename = name, "" }
 }
 
 // WithResponseContentType overrides the Content-Type header served for a
@@ -96,30 +101,76 @@ func splitAllowedTypes(raw string) []string {
 	return out
 }
 
-func computeSignature(key []byte, method, disk, filePath string, expires int64, contentType string, maxBytes int64, download string, vis Visibility, allowedTypes string) string {
-	mac := hmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("origo-drive-v1\n"))
-	_, _ = mac.Write([]byte(method))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(disk))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(filePath))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(strconv.FormatInt(expires, 10)))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(contentType))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(strconv.FormatInt(maxBytes, 10)))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(download))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(vis))
-	_, _ = mac.Write([]byte("\n"))
-	_, _ = mac.Write([]byte(allowedTypes))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+// grant is what a local signed URL allows: one method on one file of one disk
+// until it expires, with the headers and limits that go with it.
+type grant struct {
+	method, disk, path string
+	expires            int64
+	contentType        string
+	maxBytes           int64
+	download, inline   string
+	vis                Visibility
+	types              string
 }
 
-func (st *state) verifySignature(method, disk, filePath string, expires int64, contentType string, maxBytes int64, download string, vis Visibility, allowedTypes, sig string) error {
+// parseGrant reads the grant the query q of a signed URL claims. It reports false
+// when q holds a value no signed URL has.
+func parseGrant(method, disk, p string, q url.Values) (grant, bool) {
+	g := grant{
+		method: method, disk: disk, path: p,
+		contentType: q.Get("ct"), download: q.Get("download"), inline: q.Get("inline"),
+		vis: Visibility(q.Get("vis")), types: q.Get("types"),
+	}
+	var err error
+	if g.expires, err = strconv.ParseInt(q.Get("expires"), 10, 64); err != nil {
+		return grant{}, false
+	}
+	if raw := q.Get("max"); raw != "" {
+		if g.maxBytes, err = strconv.ParseInt(raw, 10, 64); err != nil || g.maxBytes < 0 {
+			return grant{}, false
+		}
+	}
+	return g, g.clean()
+}
+
+// clean reports whether no value holds a control character: a line break would
+// let one value pass for another in the signed text.
+func (g grant) clean() bool {
+	return !strings.ContainsFunc(g.contentType+g.download+g.inline+string(g.vis)+g.types, func(r rune) bool {
+		return r < 0x20 || r == 0x7f
+	})
+}
+
+func (g grant) query() url.Values {
+	q := url.Values{"expires": {strconv.FormatInt(g.expires, 10)}}
+	if g.maxBytes > 0 {
+		q.Set("max", strconv.FormatInt(g.maxBytes, 10))
+	}
+	for k, v := range map[string]string{
+		"disk": g.disk, "ct": g.contentType, "download": g.download, "inline": g.inline, "vis": string(g.vis), "types": g.types,
+	} {
+		if v != "" {
+			q.Set(k, v)
+		}
+	}
+	return q
+}
+
+func (g grant) sign(key []byte) []byte {
+	lines := []string{
+		"origo-drive-v1", g.method, g.disk, g.path, strconv.FormatInt(g.expires, 10), g.contentType,
+		strconv.FormatInt(g.maxBytes, 10), g.download, string(g.vis), g.types,
+	}
+	if g.inline != "" {
+		lines = append(lines, g.inline)
+	}
+	mac := hmac.New(sha256.New, key)
+	_, _ = io.WriteString(mac, strings.Join(lines, "\n"))
+	return mac.Sum(nil)
+}
+
+// verify checks sig, the signature of a URL that claims g, and then its expiry.
+func (st *state) verify(g grant, sig string, now time.Time) error {
 	if len(st.signingKeys) == 0 {
 		return ErrNoSigningKey
 	}
@@ -127,19 +178,18 @@ func (st *state) verifySignature(method, disk, filePath string, expires int64, c
 	if err != nil {
 		return ErrInvalidSignature
 	}
-	for _, key := range st.signingKeys {
-		wantStr := computeSignature(key, method, disk, filePath, expires, contentType, maxBytes, download, vis, allowedTypes)
-		want, _ := base64.RawURLEncoding.DecodeString(wantStr)
-		if hmac.Equal(got, want) {
-			return nil
-		}
+	if !slices.ContainsFunc(st.signingKeys, func(key []byte) bool { return hmac.Equal(got, g.sign(key)) }) {
+		return ErrInvalidSignature
 	}
-	return ErrInvalidSignature
+	if now.UTC().Unix() > g.expires {
+		return ErrExpiredURL
+	}
+	return nil
 }
 
 func joinBaseURL(baseURL, p string) (string, error) {
 	u, err := url.Parse(baseURL)
-	if err != nil || u.Scheme == "" || u.Host == "" {
+	if err != nil || (u.Scheme == "" || u.Host == "") && baseURL != defaultBaseURL {
 		return "", errors.New("invalid BaseURL")
 	}
 	u.Path = strings.TrimRight(u.Path, "/") + "/" + p
@@ -147,45 +197,29 @@ func joinBaseURL(baseURL, p string) (string, error) {
 	return u.String(), nil
 }
 
-func (st *state) signLocalURL(diskName string, entry diskEntry, method, p string, ttl time.Duration, contentType string, maxBytes int64, download string, vis Visibility, allowed []string, now time.Time) (string, time.Time, error) {
+// signLocalURL signs g, whose expiry it sets to ttl from now.
+func (st *state) signLocalURL(entry diskEntry, g grant, ttl time.Duration, now time.Time) (string, time.Time, error) {
 	if len(st.signingKeys) == 0 {
-		return "", time.Time{}, fail(ErrNoSigningKey, diskName, "sign", p, "", nil)
+		return "", time.Time{}, fail(ErrNoSigningKey, g.disk, "sign", g.path, "", nil)
 	}
 	if entry.baseURL == "" {
-		return "", time.Time{}, fail(ErrUnsupported, diskName, "sign", p, "BaseURL is required for local signed URLs", nil)
+		return "", time.Time{}, fail(ErrUnsupported, g.disk, "sign", g.path, "BaseURL is required for local signed URLs", nil)
 	}
-	if ttl <= 0 {
-		return "", time.Time{}, fail(ErrInvalidPath, diskName, "sign", p, "ttl must be positive", nil)
+	if err := st.servable(entry, g.disk, "sign", g.path); err != nil {
+		return "", time.Time{}, err
+	}
+	if !g.clean() {
+		return "", time.Time{}, fail(ErrInvalidPath, g.disk, "sign", g.path, "content types and filenames must not contain control characters", nil)
+	}
+	raw, err := joinBaseURL(entry.baseURL, g.path)
+	if err != nil {
+		return "", time.Time{}, fail(ErrUnsupported, g.disk, "sign", g.path, "invalid BaseURL", nil)
 	}
 	exp := now.UTC().Add(ttl)
-	expUnix := exp.Unix()
-	raw, err := joinBaseURL(entry.baseURL, p)
-	if err != nil {
-		return "", time.Time{}, fail(ErrUnsupported, diskName, "sign", p, "invalid BaseURL", nil)
-	}
-	allowedStr := normalizeAllowedTypes(allowed)
+	g.expires = exp.Unix()
 	u, _ := url.Parse(raw)
-	q := u.Query()
-	if diskName != "" {
-		q.Set("disk", diskName)
-	}
-	q.Set("expires", strconv.FormatInt(expUnix, 10))
-	if contentType != "" {
-		q.Set("ct", contentType)
-	}
-	if maxBytes > 0 {
-		q.Set("max", strconv.FormatInt(maxBytes, 10))
-	}
-	if download != "" {
-		q.Set("download", download)
-	}
-	if vis != "" {
-		q.Set("vis", string(vis))
-	}
-	if allowedStr != "" {
-		q.Set("types", allowedStr)
-	}
-	q.Set("sig", computeSignature(st.signingKeys[0], method, diskName, p, expUnix, contentType, maxBytes, download, vis, allowedStr))
+	q := g.query()
+	q.Set("sig", base64.RawURLEncoding.EncodeToString(g.sign(st.signingKeys[0])))
 	u.RawQuery = q.Encode()
 	return u.String(), exp, nil
 }
@@ -213,7 +247,7 @@ func VerifyURL(ctx context.Context, method, rawURL string) error {
 		return fail(ErrUnknownDisk, diskName, "verify", "", "", nil)
 	}
 	base, err := url.Parse(entry.baseURL)
-	if err != nil || base.Scheme == "" || base.Host == "" {
+	if err != nil || entry.baseURL == "" {
 		return fail(ErrUnsupported, diskName, "verify", "", "disk has no BaseURL", nil)
 	}
 	if !strings.EqualFold(u.Scheme, base.Scheme) || !strings.EqualFold(u.Host, base.Host) {
@@ -232,237 +266,18 @@ func VerifyURL(ctx context.Context, method, rawURL string) error {
 	if sig == "" {
 		return fail(ErrInvalidSignature, diskName, "verify", p, "missing signature", nil)
 	}
-	exp, err := strconv.ParseInt(q.Get("expires"), 10, 64)
-	if err != nil {
-		return fail(ErrInvalidSignature, diskName, "verify", p, "invalid expires", nil)
-	}
-	ct := q.Get("ct")
-	download := q.Get("download")
-	vis := Visibility(q.Get("vis"))
-	allowedStr := q.Get("types")
-	var maxBytes int64
-	if rawMax := q.Get("max"); rawMax != "" {
-		maxBytes, err = strconv.ParseInt(rawMax, 10, 64)
-		if err != nil || maxBytes < 0 {
-			return fail(ErrInvalidSignature, diskName, "verify", p, "invalid max bytes", nil)
-		}
-	}
 	m := strings.ToUpper(strings.TrimSpace(method))
 	if m == http.MethodHead {
 		m = http.MethodGet
 	}
-	if err := st.verifySignature(m, diskName, p, exp, ct, maxBytes, download, vis, allowedStr, sig); err != nil {
+	g, ok := parseGrant(m, diskName, p, q)
+	if !ok {
+		return fail(ErrInvalidSignature, diskName, "verify", p, "invalid query", nil)
+	}
+	if err := st.verify(g, sig, st.now(ctx)); err != nil {
 		return fail(err, diskName, "verify", p, "", nil)
 	}
-	if st.now(ctx).UTC().Unix() > exp {
-		return fail(ErrExpiredURL, diskName, "verify", p, "", nil)
-	}
 	return nil
-}
-
-// ServeOptions configures ServeHandler.
-type ServeOptions struct {
-	// Prefix is the mount path prefix stripped before resolving storage paths
-	// (for example "/files/"). Default "/files/".
-	Prefix string
-	// Disk selects the disk served when a request has no "disk" query parameter.
-	// Empty uses the app's default disk.
-	Disk string
-	// AllowUpload enables signed PUT uploads generated by TemporaryUploadURL.
-	AllowUpload bool
-	// AllowPublic serves public files on public disks without a signature.
-	AllowPublic bool
-	// Now overrides the clock used to verify URL expiration. Nil uses Config.Now
-	// or the app's clock (origo.Config.Clock / origotest.FreezeTime).
-	Now func() time.Time
-}
-
-// ServeHandler returns an http.Handler mountable on web.Config.Mounts that
-// serves signed GET/HEAD downloads (and optionally public files and signed PUT
-// uploads) for app's configured disks.
-func ServeHandler(app interface{ AppValue(key any) (any, bool) }, opts ServeOptions) (http.Handler, error) {
-	st, err := module.Of(app)
-	if err != nil {
-		return nil, err
-	}
-	prefix := opts.Prefix
-	if prefix == "" {
-		prefix = "/files/"
-	}
-	if !strings.HasSuffix(prefix, "/") {
-		prefix += "/"
-	}
-	nowFn := opts.Now
-	if nowFn == nil && st.rawNow != nil {
-		nowFn = st.rawNow
-	}
-	if nowFn == nil {
-		if clk, ok := app.AppValue(channel.ClockKey{}); ok {
-			if fn, ok := clk.(func() time.Time); ok && fn != nil {
-				nowFn = fn
-			}
-		}
-	}
-	if nowFn == nil {
-		nowFn = time.Now
-	}
-
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rel := strings.TrimPrefix(r.URL.Path, prefix)
-		if rel == r.URL.Path {
-			http.NotFound(w, r)
-			return
-		}
-		p, err := cleanPath(rel)
-		if err != nil {
-			http.Error(w, "invalid path", http.StatusBadRequest)
-			return
-		}
-		q := r.URL.Query()
-		diskName := q.Get("disk")
-		if diskName == "" {
-			diskName = opts.Disk
-		}
-		entry, ok := st.lookupDisk(diskName)
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		sig := q.Get("sig")
-
-		switch r.Method {
-		case http.MethodGet, http.MethodHead:
-			var downloadName, ctOverride string
-			signed := sig != ""
-			if signed {
-				exp, err := strconv.ParseInt(q.Get("expires"), 10, 64)
-				if err != nil {
-					http.Error(w, "invalid signature", http.StatusForbidden)
-					return
-				}
-				ctOverride = q.Get("ct")
-				downloadName = q.Get("download")
-				if err := st.verifySignature(http.MethodGet, diskName, p, exp, ctOverride, 0, downloadName, Visibility(q.Get("vis")), q.Get("types"), sig); err != nil {
-					http.Error(w, "invalid signature", http.StatusForbidden)
-					return
-				}
-				if nowFn().UTC().Unix() > exp {
-					http.Error(w, "url expired", http.StatusForbidden)
-					return
-				}
-			} else if !opts.AllowPublic || entry.visibility != Public {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-
-			rc, info, err := entry.store.Open(r.Context(), p)
-			if err != nil {
-				if errors.Is(err, ErrNotFound) {
-					http.NotFound(w, r)
-					return
-				}
-				http.Error(w, "internal error", http.StatusInternalServerError)
-				return
-			}
-			defer func() { _ = rc.Close() }()
-
-			if !signed && info.Visibility != Public {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-
-			ct := info.ContentType
-			if ctOverride != "" {
-				ct = ctOverride
-			}
-			if ct == "" {
-				ct = "application/octet-stream"
-			}
-			w.Header().Set("Content-Type", ct)
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			if signed {
-				w.Header().Set("Cache-Control", "private, no-store")
-			}
-			if downloadName != "" {
-				safe := path.Base(strings.ReplaceAll(downloadName, `\`, "/"))
-				if safe != "" && safe != "." && safe != ".." && !strings.ContainsAny(safe, "\"\r\n") {
-					w.Header().Set("Content-Disposition", `attachment; filename="`+safe+`"`)
-				}
-			}
-			if info.Size >= 0 {
-				w.Header().Set("Content-Length", strconv.FormatInt(info.Size, 10))
-			}
-			w.WriteHeader(http.StatusOK)
-			if r.Method == http.MethodGet {
-				_, _ = io.Copy(w, rc)
-			}
-
-		case http.MethodPut:
-			if !opts.AllowUpload || sig == "" {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			exp, err := strconv.ParseInt(q.Get("expires"), 10, 64)
-			if err != nil {
-				http.Error(w, "invalid signature", http.StatusForbidden)
-				return
-			}
-			ct := q.Get("ct")
-			vis := Visibility(q.Get("vis"))
-			allowedStr := q.Get("types")
-			var maxBytes int64
-			if rawMax := q.Get("max"); rawMax != "" {
-				maxBytes, err = strconv.ParseInt(rawMax, 10, 64)
-				if err != nil || maxBytes < 0 {
-					http.Error(w, "invalid signature", http.StatusForbidden)
-					return
-				}
-			}
-			if err := st.verifySignature(http.MethodPut, diskName, p, exp, ct, maxBytes, "", vis, allowedStr, sig); err != nil {
-				http.Error(w, "invalid signature", http.StatusForbidden)
-				return
-			}
-			if nowFn().UTC().Unix() > exp {
-				http.Error(w, "url expired", http.StatusForbidden)
-				return
-			}
-			if ct != "" {
-				reqCT := r.Header.Get("Content-Type")
-				if !mimeAllowed(reqCT, []string{ct}) {
-					http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
-					return
-				}
-			}
-			effectiveMax := maxBytes
-			if effectiveMax == 0 || (st.maxFileBytes > 0 && effectiveMax > st.maxFileBytes) {
-				effectiveMax = st.maxFileBytes
-			}
-			if vis == "" {
-				vis = entry.visibility
-			}
-			err = st.putEntry(r.Context(), diskName, entry, p, r.Body, PutOptions{
-				ContentType:  ct,
-				Visibility:   vis,
-				MaxBytes:     effectiveMax,
-				AllowedTypes: splitAllowedTypes(allowedStr),
-			})
-			if err != nil {
-				switch {
-				case errors.Is(err, ErrFileTooLarge):
-					http.Error(w, "file too large", http.StatusRequestEntityTooLarge)
-				case errors.Is(err, ErrDisallowedType):
-					http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
-				default:
-					http.Error(w, "upload failed", http.StatusInternalServerError)
-				}
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-
-		default:
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		}
-	}), nil
 }
 
 // PutUpload stores a multipart uploaded file on the default disk under dir with

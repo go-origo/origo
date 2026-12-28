@@ -20,11 +20,5 @@ func Now(ctx context.Context) time.Time {
 	if v, ok := AppValue(ctx, channel.ClockKey{}); ok {
 		return v.(func() time.Time)()
 	}
-	if ctx != nil {
-		// Channel callbacks that are not invocations, such as MCP resources.
-		if now, ok := ctx.Value(channel.ClockKey{}).(func() time.Time); ok {
-			return now()
-		}
-	}
 	return time.Now()
 }

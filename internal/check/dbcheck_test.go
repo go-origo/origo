@@ -144,6 +144,44 @@ func TestDBFindings(t *testing.T) {
 	}
 }
 
+// TestDBEncryptedJSONColumn uses a type with the methods of hash.Encrypted, which
+// is in a module of its own.
+func TestDBEncryptedJSONColumn(t *testing.T) {
+	t.Parallel()
+	dir := setupTempModule(t, map[string]string{"app/app.go": `package app
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/database/model"
+)
+
+type Sealed[T any] struct{ Value T }
+
+func (Sealed[T]) EncryptColumn(context.Context) (string, error)  { return "", nil }
+func (*Sealed[T]) DecryptColumn(context.Context, string) error   { return nil }
+func (*Sealed[T]) Scan(any) error                                { return nil }
+
+type Account struct {
+	ID    int64
+	Token Sealed[string]
+	Codes *Sealed[[]string] ` + "`db:\",json\"`" + `
+}
+
+func use(ctx context.Context) {
+	_, _ = model.Query[Account]().Get(ctx)
+}
+`})
+	diags, err := Analyze(context.Background(), dir, "./...")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "app/app.go:22: Account.Codes: an encrypted column is never a json column: remove the json option"
+	if len(diags) != 1 || diags[0].String() != want {
+		t.Fatalf("diagnostics = %v, want %s", diags, want)
+	}
+}
+
 type parityPost struct {
 	ID        int64
 	UserID    int64

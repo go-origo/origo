@@ -228,12 +228,20 @@ var retryWait = func(ctx context.Context, attempt int) error {
 
 // attempt runs one outer attempt and reports whether a new one may succeed.
 func (st *state) attempt(ctx context.Context, fn func(context.Context) error, o txOptions) (bool, error) {
+	// The transaction lives as long as its context: an observer's may end sooner.
+	_, beginning := st.reporter.Start(ctx, "begin")
 	tx, err := st.poolFor(ctx).BeginTx(ctx, &sql.TxOptions{Isolation: o.iso})
 	if err != nil {
 		// Nothing ran: a retryable failure here, such as SQLite's BEGIN
 		// IMMEDIATE timing out on the write lock, may succeed later.
-		return retryable(st.sqlState(err)) && ctx.Err() == nil, st.fail(ctx, err)
+		retry := retryable(st.sqlState(err)) && ctx.Err() == nil
+		err = st.fail(ctx, err)
+		beginning.End(ctx, err)
+		return retry, err
 	}
+	// Does nothing once the transaction ended. The query listener may panic.
+	defer func() { _ = tx.Rollback() }()
+	beginning.End(ctx, nil)
 	r := &root{tx: tx}
 	f := &frame{st: st, root: r}
 	panicked, p, err := call(commit.With(ctx, f), fn)
@@ -242,7 +250,7 @@ func (st *state) attempt(ctx context.Context, fn func(context.Context) error, o 
 	rollbackOnly, retry := r.rollbackOnly, r.retry
 	r.mu.Unlock()
 	if panicked {
-		_ = tx.Rollback()
+		_ = st.rollback(ctx, tx)
 		panic(p)
 	}
 	if err == nil && rollbackOnly {
@@ -252,18 +260,42 @@ func (st *state) attempt(ctx context.Context, fn func(context.Context) error, o 
 		err = plan.Wrap(nil, "operation canceled", "", ctx.Err())
 	}
 	if err != nil {
-		if rerr := tx.Rollback(); rerr != nil && !errors.Is(rerr, sql.ErrTxDone) {
-			err = errors.Join(err, st.fail(ctx, rerr))
+		if rerr := st.rollback(ctx, tx); rerr != nil {
+			err = errors.Join(err, rerr)
 		}
 		return retry && ctx.Err() == nil, err
 	}
+	_, committing := st.reporter.Start(ctx, "commit")
 	if err := tx.Commit(); err != nil {
 		// Only a serialization failure reported by COMMIT is a confirmed
 		// rollback; any other failure leaves the outcome unknown.
-		return retryable(st.sqlState(err)) && ctx.Err() == nil, st.fail(ctx, err)
+		retry := retryable(st.sqlState(err)) && ctx.Err() == nil
+		err = st.fail(ctx, err)
+		committing.End(ctx, err)
+		return retry, err
 	}
-	st.afterCommit(f.callbacks) //nolint:contextcheck // each callback derives its context from the one it was registered with
+	// Deferred, so that it also runs when the query listener panics.
+	defer st.afterCommit(f.callbacks) //nolint:contextcheck // each callback derives its context from the one it was registered with
+	committing.End(ctx, nil)
 	return false, nil
+}
+
+// rollback rolls tx back. When ctx ended, database/sql already did or is about to,
+// and there is no statement to report.
+func (st *state) rollback(ctx context.Context, tx *sql.Tx) error {
+	var running plan.Statement
+	if ctx.Err() == nil {
+		_, running = st.reporter.Start(ctx, "rollback")
+	}
+	err := tx.Rollback()
+	switch {
+	case errors.Is(err, sql.ErrTxDone):
+		err = nil
+	case err != nil:
+		err = st.fail(ctx, err)
+	}
+	running.End(ctx, err)
+	return err
 }
 
 // afterCommitTimeout bounds the after-commit work of one transaction.
@@ -295,19 +327,30 @@ func (st *state) afterCommit(cbs []deferred) {
 	}
 }
 
+// exec runs a savepoint statement on the connection of f. fail maps its error.
+func (f *frame) exec(ctx context.Context, query string, fail func(context.Context, error) error) error {
+	opctx, running := f.st.reporter.Start(ctx, query)
+	_, err := f.root.tx.ExecContext(opctx, query)
+	if err != nil {
+		err = fail(ctx, err)
+	}
+	running.End(ctx, err)
+	return err
+}
+
 // savepoint runs fn in a savepoint of f.
 func (f *frame) savepoint(ctx context.Context, fn func(context.Context) error) error {
 	if err := f.enter(); err != nil {
 		return err
 	}
+	defer f.leave()
 	r := f.root
 	r.mu.Lock()
 	r.seq++
 	name := "origo_sp_" + strconv.Itoa(r.seq)
 	r.mu.Unlock()
-	if _, err := r.tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
-		f.leave()
-		return f.fail(ctx, err)
+	if err := f.exec(ctx, "SAVEPOINT "+name, f.fail); err != nil {
+		return err
 	}
 	child := &frame{st: f.st, root: r}
 	r.mu.Lock()
@@ -319,11 +362,10 @@ func (f *frame) savepoint(ctx context.Context, fn func(context.Context) error) e
 	r.mu.Lock()
 	child.ended, f.child, f.busy = true, false, true
 	r.mu.Unlock()
-	defer f.leave()
 	if panicked || err != nil {
-		_, rerr := r.tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT "+name)
+		rerr := f.exec(ctx, "ROLLBACK TO SAVEPOINT "+name, f.st.fail)
 		if rerr == nil {
-			_, rerr = r.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name)
+			rerr = f.exec(ctx, "RELEASE SAVEPOINT "+name, f.st.fail)
 		}
 		if rerr != nil {
 			r.mu.Lock()
@@ -335,11 +377,11 @@ func (f *frame) savepoint(ctx context.Context, fn func(context.Context) error) e
 		}
 		return err
 	}
-	if _, err := r.tx.ExecContext(ctx, "RELEASE SAVEPOINT "+name); err != nil {
+	if err := f.exec(ctx, "RELEASE SAVEPOINT "+name, f.fail); err != nil {
 		r.mu.Lock()
 		r.rollbackOnly = true
 		r.mu.Unlock()
-		return f.fail(ctx, err)
+		return err
 	}
 	r.mu.Lock()
 	f.callbacks = append(f.callbacks, child.callbacks...)

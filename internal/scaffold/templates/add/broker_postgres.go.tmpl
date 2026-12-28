@@ -1,0 +1,22 @@
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/broker/postgres"
+)
+
+// broker shares the events of the app with its other instances through the PostgreSQL of
+// BROKER_URL, which may be the one of DATABASE_URL. Without it, they stay in this process.
+func broker(cfg *origo.Config, env *origo.Env) {
+	url := env.String("BROKER_URL", "")
+	if url == "" {
+		return
+	}
+	// The channel keeps apps and environments that share a database apart.
+	b, err := postgres.Open(url, "{{.Snake}}_events")
+	if err != nil {
+		env.Invalid("BROKER_URL", err)
+		return
+	}
+	cfg.Broker = b
+}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/boot"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func writeDotEnv(t *testing.T, body string) *Env {
@@ -99,6 +101,9 @@ func (*CounterCheck[S]) Setup(app *core.App) error {
 	if err != nil {
 		return err
 	}
+	if from, err := counterModule.From(app.AppContext(channel.Key{}, context.Background())); err != nil || from != c {
+		return fmt.Errorf("From(AppContext) = %v, %v", from, err)
+	}
 	setupStart = c.cfg.Start
 	return nil
 }
@@ -126,7 +131,7 @@ type derivedConfig struct{ Name, Env string }
 var derivedModule = Register(Module[derivedConfig, derivedConfig]{
 	Name: "derived",
 	Env:  func(c *derivedConfig, env *Env) { c.Name = env.String("NAME", c.Name) },
-	Derive: func(c *derivedConfig, app AppConfig) {
+	Defaults: func(c *derivedConfig, app AppConfig) {
 		c.Name = cmp.Or(c.Name, app.Name)
 		c.Env = app.Env
 	},
@@ -139,7 +144,7 @@ var derivedModule = Register(Module[derivedConfig, derivedConfig]{
 	Start: func(c derivedConfig) (derivedConfig, error) { return c, nil },
 })
 
-func TestModuleDerive(t *testing.T) {
+func TestModuleDefaultsBeforeValidate(t *testing.T) {
 	configure := func(cfg *Config, _ *Env) { cfg.App.Env = strings.ToLower(cfg.App.Env) }
 	for _, tc := range []struct {
 		name string
@@ -163,6 +168,6 @@ func TestModuleDerive(t *testing.T) {
 	}
 	_, err := New(Options[core.App]{Env: NewEnv(map[string]string{"APP_ENV": "broken"})})
 	if err == nil || !strings.Contains(err.Error(), "origo: derived: not in this environment") {
-		t.Fatalf("New = %v, want Validate to see what Derive set", err)
+		t.Fatalf("New = %v, want Validate to see what Defaults set", err)
 	}
 }

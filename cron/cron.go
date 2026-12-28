@@ -15,16 +15,20 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// ErrJobRunning is returned by Trigger when the job has reached its concurrent run limit.
+// ErrJobRunning is returned by Trigger when the job has reached its concurrent run
+// limit, or when a WithoutOverlapping job runs on another copy of the app.
 var ErrJobRunning = errors.New("cron: job is already running")
 
 // Config configures the cron channel.
 type Config struct {
 	// Location sets the timezone used for 5-field cron expressions (default: time.UTC).
 	Location *time.Location
-	// Overlap allows up to 16 simultaneous runs per job. Ticks at capacity are skipped.
+	// Overlap allows up to 16 simultaneous runs per job in this process. Ticks at
+	// capacity are skipped. A job with WithoutOverlapping never overlaps.
 	Overlap bool
-	// OnError receives the original execution error (default: logs via slog.ErrorContext).
+	// OnError receives the original execution error, declared failures included. Nil logs
+	// it with log/slog, and reports it as origo.Config.Errors says when the job did not
+	// declare it.
 	OnError func(cmd *core.Info, err error)
 }
 
@@ -56,6 +60,7 @@ type Scheduler struct {
 	cfg      Config
 	jobs     []*job
 	byInfo   map[*core.Info]*job
+	built    *core.Built
 	attached bool
 }
 
@@ -63,6 +68,7 @@ type job struct {
 	cmd     *core.Info
 	sched   *Schedule
 	overlap bool
+	locks   locks
 	running atomic.Int32
 }
 
@@ -90,6 +96,7 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		errs   []error
 		jobs   []*job
 		byInfo = make(map[*core.Info]*job, len(b.Commands))
+		locked = map[string]string{}
 	)
 	for _, cmd := range b.Commands {
 		spec := cmd.Address("cron")
@@ -106,6 +113,11 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
 			continue
+		}
+		locks, err := jobLocks(cmd, jobLoc)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", cmd.At, err))
+			failed = true
 		}
 		sched, err := ParseSchedule(spec)
 		if err != nil {
@@ -128,7 +140,14 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 		if failed {
 			continue
 		}
-		j := &job{cmd: cmd, sched: sched, overlap: overlap}
+		if locks.used() {
+			if prev, exists := locked[locks.key]; exists {
+				errs = append(errs, fmt.Errorf("%s: the same command and schedule are at %s: OnOneRunner and WithoutOverlapping cannot tell them apart; use two named functions", cmd.At, prev))
+				continue
+			}
+			locked[locks.key] = cmd.At
+		}
+		j := &job{cmd: cmd, sched: sched, overlap: overlap && locks.limit == 0, locks: locks}
 		jobs = append(jobs, j)
 		byInfo[cmd] = j
 	}
@@ -137,6 +156,7 @@ func (s *Scheduler) Attach(_ channel.Key, b *core.Built) error {
 	}
 	s.jobs = jobs
 	s.byInfo = byInfo
+	s.built = b
 	s.attached = true
 	return nil
 }
@@ -163,6 +183,7 @@ func (s *Scheduler) Serve(_ channel.Key, ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
+	s.warnMemory(ctx)
 	var wg sync.WaitGroup
 	for _, j := range s.jobs {
 		wg.Go(func() {
@@ -207,9 +228,10 @@ func (s *Scheduler) runLoop(ctx context.Context, wg *sync.WaitGroup, j *job) {
 			return
 		}
 		if j.acquire() {
+			slot := j.slot(next, firedAt)
 			wg.Go(func() {
 				defer j.running.Add(-1)
-				_ = s.runJob(ctx, j)
+				_ = s.runLocked(ctx, j, slot)
 			})
 		}
 		base := firedAt
@@ -231,6 +253,8 @@ type Job struct {
 	// Schedule is in the job's location: Config.Location, or Location on the job.
 	Schedule *Schedule
 	Overlap  bool
+	// OnOneRunner and WithoutOverlapping report the options of those names.
+	OnOneRunner, WithoutOverlapping bool
 }
 
 // Jobs returns the jobs of the app's cron channel, in registration order.
@@ -241,7 +265,10 @@ func Jobs(app App) ([]Job, error) {
 	}
 	out := make([]Job, len(s.jobs))
 	for i, j := range s.jobs {
-		out[i] = Job{Command: j.cmd, Schedule: j.sched, Overlap: j.overlap}
+		out[i] = Job{
+			Command: j.cmd, Schedule: j.sched, Overlap: j.overlap,
+			OnOneRunner: j.locks.oneRunner, WithoutOverlapping: j.locks.limit > 0,
+		}
 	}
 	return out, nil
 }
@@ -262,6 +289,7 @@ func scheduler(app App) (*Scheduler, error) {
 }
 
 // Trigger executes a single cron command immediately through the cron channel pipeline.
+// It respects WithoutOverlapping, with ErrJobRunning, and ignores OnOneRunner.
 func Trigger(ctx context.Context, app App, info *core.Info) error {
 	if ctx == nil {
 		return errors.New("cron: context is nil")
@@ -281,17 +309,22 @@ func Trigger(ctx context.Context, app App, info *core.Info) error {
 		return ErrJobRunning
 	}
 	defer j.running.Add(-1)
-	return s.runJob(ctx, j)
+	return s.runLocked(ctx, j, time.Time{})
 }
 
 func (s *Scheduler) runJob(ctx context.Context, j *job) error {
+	at, cause := ctx, error(nil)
 	_, err := j.cmd.Run(channel.Key{}, ctx, "cron", channel.Request{
-		OnRawError: func(err error) { s.reportError(ctx, j.cmd, err) },
+		OnError: func(ctx context.Context, err error) { at, cause = ctx, err },
 	})
+	if cause != nil {
+		s.reportError(at, j.cmd, cause, err)
+	}
 	return err
 }
 
-func (s *Scheduler) reportError(ctx context.Context, cmd *core.Info, err error) {
+// reportError handles the error of a job. public is what other channels would show for it.
+func (s *Scheduler) reportError(ctx context.Context, cmd *core.Info, err, public error) {
 	if s.cfg.OnError != nil {
 		// A panicking handler must not crash the scheduler goroutine or Trigger's caller.
 		defer func() {
@@ -302,5 +335,10 @@ func (s *Scheduler) reportError(ctx context.Context, cmd *core.Info, err error) 
 		s.cfg.OnError(cmd, err)
 		return
 	}
-	slog.ErrorContext(ctx, "cron job failed", "command", cmd.String(), "schedule", cmd.Address("cron"), "error", err)
+	const msg = "cron job failed"
+	if e, ok := errors.AsType[*core.Error](public); ok && e.Base() != core.CategoryInternal {
+		slog.ErrorContext(ctx, msg, "command", cmd.String(), "schedule", cmd.Address("cron"), "error", err)
+		return
+	}
+	cmd.ReportFailure(channel.Key{}, ctx, "cron", msg, err, "schedule", cmd.Address("cron"))
 }

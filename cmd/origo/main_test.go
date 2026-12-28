@@ -39,8 +39,8 @@ func fakeApp(args []string) {
 	case "cat":
 		_, _ = io.Copy(os.Stdout, os.Stdin)
 	case "manifest:dump":
-		fmt.Println(`{"schemaVersion": 1, "origo": "(devel)", "app": {}, "channels": ["http", "mcp"], "modules": [], "events": [],
-			"commands": [{"id": "x", "at": "routes.go:7", "bindings": {"mcp": {"address": "todo_create"}, "http": {"method": "POST", "address": "/todos"}}}]}`)
+		fmt.Println(`{"schemaVersion": 1, "revision": 1, "origo": "(devel)", "app": {}, "channels": ["http", "mcp"], "modules": [], "events": [],
+			"commands": [{"id": "x", "at": "routes.go:7", "operationId": "createTodo", "bindings": {"mcp": {"address": "todo_create"}, "http": {"method": "POST", "address": "/todos"}}}]}`)
 	case "openapi:dump":
 		for i, a := range args {
 			if a == "-o" {
@@ -48,6 +48,10 @@ func fakeApp(args []string) {
 			}
 		}
 	case "deploy:check":
+		if slices.Contains(args, "ready.env") {
+			fmt.Println(`{"ok": true, "env": "production", "findings": [{"code": "deploy-uses", "severity": "info", "message": "mail: postmark"}]}`)
+			os.Exit(0)
+		}
 		if slices.Contains(args, "--env-file") {
 			fmt.Println(`{"ok": true, "env": "production", "findings": [{"code": "deploy-docs", "severity": "warning", "message": "the docs UI is enabled"}]}`)
 			os.Exit(0)
