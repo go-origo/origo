@@ -30,6 +30,10 @@ type Command struct {
 	// Group is what its HTTP registration goes on.
 	Group Group
 
+	// Auth is set in an app with auth, which starts only when each command that clients
+	// reach says who may call it: such a command goes behind WithAuth.
+	Auth bool
+
 	// Bindings, empty when the command is not bound to the channel. HTTP leaves out the
 	// prefix of Group.
 	HTTP, CLI, MCP, WS, GRPC string
@@ -40,10 +44,14 @@ type Command struct {
 // Without a group, or an HTTP binding, it goes on a, the app.
 func (c Command) Bind() string {
 	var b strings.Builder
-	if c.HTTP != "" && c.Group.Name != "" {
+	grouped := c.HTTP != "" && c.Group.Name != ""
+	if grouped {
 		b.WriteString(c.Group.Name)
 	} else {
 		b.WriteString("a")
+	}
+	if c.Auth && c.clients() && (!grouped || !c.Group.Declared) {
+		b.WriteString(".WithAuth()")
 	}
 	for _, x := range []struct{ method, address string }{
 		{"HTTP", c.HTTP}, {"CLI", c.CLI}, {"MCP", c.MCP}, {"WS", c.WS}, {"GRPC", c.GRPC},
@@ -58,6 +66,20 @@ func (c Command) Bind() string {
 	}
 	fmt.Fprintf(&b, ".\n\t\tDoc(core.Doc{Summary: %s}).\n\t\t%s(%s.%s)", strconv.Quote(sentence(c.Summary)), method, c.Package, c.Func)
 	return b.String()
+}
+
+// clients reports whether clients reach the command, for which auth wants to know who.
+func (c Command) clients() bool { return c.HTTP != "" || c.MCP != "" || c.WS != "" || c.GRPC != "" }
+
+// authNote says whom WithAuth lets through, or is empty when Bind does not write it.
+func (c Command) authNote() string {
+	if !strings.Contains(c.Bind(), ".WithAuth()") {
+		return ""
+	}
+	if c.CLI != "" {
+		return "WithAuth() lets only logged-in users through, so the command line, which has none, is refused.\nPublic() in its place lets anybody through.\n"
+	}
+	return "WithAuth() lets only logged-in users through. Public() in its place lets anybody through.\n"
 }
 
 // registration is the Bind line in routes.Register, with the imports it needs.

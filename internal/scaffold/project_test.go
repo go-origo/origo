@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -162,6 +163,25 @@ func TestNewAccountsBuilds(t *testing.T) {
 				t.Setenv("DATABASE_URL", dsn)
 				goCmd(t, dir, "test", "-count=1", "./accounts")
 			}
+			// The app still starts with what the generators register: each command says who
+			// may call it.
+			m := Module{Root: dir, Path: "example.com/demo"}
+			for _, plan := range []func() (*Plan, error){
+				func() (*Plan, error) { return NewCommand(m, MakeCommand{Ref: "reports.Send"}) },
+				func() (*Plan, error) {
+					return NewResource(m, MakeResource{Name: "Order", Channels: []string{"http", "cli"}, Now: addNow})
+				},
+			} {
+				p, err := plan()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := errors.Join(p.Register(dir), p.Write(dir)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("DATABASE_URL", "")
+			builds(t, dir)
 		})
 	}
 }

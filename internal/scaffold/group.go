@@ -12,6 +12,9 @@ import (
 type Group struct {
 	Name   string // the variable in routes.Register
 	Prefix string // the prefix of its HTTP paths
+	// Declared is set when the branch itself says who may call its commands, with
+	// Public or WithAuth.
+	Declared bool
 }
 
 // apiGroup is the one origo new writes, for the paths web.CORSConfig opens to other
@@ -48,11 +51,23 @@ func findGroup(root string) Group {
 				continue
 			}
 			if prefix, ok := branchPrefix(as.Rhs[0]); ok {
-				return Group{Name: apiGroup.Name, Prefix: prefix}
+				return Group{Name: apiGroup.Name, Prefix: prefix, Declared: chainOf(as.Rhs[0], nil).has("Public", "WithAuth")}
 			}
 		}
 	}
 	return Group{}
+}
+
+// hasAuth reports whether the App of the app under root embeds auth.Auth.
+func hasAuth(root string) bool {
+	name, src, err := newTree(root).find("app", AppFields)
+	if err != nil {
+		return false
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+	return err == nil && slices.ContainsFunc(f.Imports, func(im *ast.ImportSpec) bool {
+		return unquote(im.Path.Value) == origoPath+"/auth"
+	})
 }
 
 // branchPrefix returns the HTTP prefix of a chain that ends with Branch.

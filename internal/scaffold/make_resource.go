@@ -212,7 +212,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 
 	route, cli, mcp, ws := "/"+Kebab(r.Plural), Kebab(r.Plural), Snake(r.Plural), Camel(r.Plural)
 	var binds []string
-	group := findGroup(m.Root)
+	group, auth, note := findGroup(m.Root), hasAuth(m.Root), ""
 	for _, c := range []struct {
 		fn, summary, method, path, verb string
 	}{
@@ -222,7 +222,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		{"Update", "updates " + r.A + " " + words1(mr.Name), "PATCH", route + "/{id}", "update"},
 		{"Delete", "deletes " + r.A + " " + words1(mr.Name), "DELETE", route + "/{id}", "delete"},
 	} {
-		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary, Group: group}
+		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary, Group: group, Auth: auth}
 		for _, ch := range mr.Channels {
 			switch ch {
 			case "http":
@@ -236,6 +236,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 			}
 		}
 		binds = append(binds, cmd.Bind())
+		note = cmd.authNote()
 		cmd.Import = r.Import
 		p.Registrations = append(p.Registrations, cmd.registration())
 	}
@@ -243,6 +244,9 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 	var after strings.Builder
 	if len(mr.Channels) == 0 {
 		fmt.Fprintf(&after, "\nThey are bound to no channel yet: --channels=%s adds the bindings.\n", strings.Join(ResourceChannels, ","))
+	}
+	if note != "" {
+		after.WriteString("\n" + note)
 	}
 	where, url := "a schema", "postgres://..."
 	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil && requires(mod, "github.com/go-origo/origo/database/sqlite") {

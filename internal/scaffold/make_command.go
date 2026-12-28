@@ -70,7 +70,7 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	c := Command{
 		Package: pkgName, Import: m.Path + "/" + dir, Alias: pkgName != base,
 		Func: name, Input: name + "Input", Output: name + "Output",
-		Summary: mc.Summary, Example: true, NewPackage: t.isNew, Group: findGroup(m.Root),
+		Summary: mc.Summary, Example: true, NewPackage: t.isNew, Group: findGroup(m.Root), Auth: hasAuth(m.Root),
 	}
 	if c.Summary == "" {
 		c.Summary = "does " + strings.Join(words(name), " ")
@@ -109,12 +109,16 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 		return nil, err
 	}
 	p.Next = fmt.Sprintf("Register it in routes.Register, importing %q:\n\n\t%s\n", c.Import, c.Bind())
+	if p.After = c.authNote(); p.After != "" {
+		p.Next += "\n" + p.After
+	}
 	p.Registrations = []Registration{c.registration()}
 	return p, nil
 }
 
 // defaultChannels are those of DefaultChannels that the app of m configures, or all of them
-// when origo.Config is not where origo new puts it.
+// when origo.Config is not where origo new puts it. With auth, a command that clients reach
+// goes behind WithAuth, which refuses the command line, so CLI is left to --with.
 func defaultChannels(m Module) []string {
 	_, src, err := newTree(m.Root).find("config", ConfigOrigo)
 	if err != nil {
@@ -124,7 +128,11 @@ func defaultChannels(m Module) []string {
 	if err != nil {
 		return DefaultChannels
 	}
-	return slices.DeleteFunc(slices.Clone(DefaultChannels), func(ch string) bool { return !keys[strings.ToUpper(ch)] })
+	with := slices.DeleteFunc(slices.Clone(DefaultChannels), func(ch string) bool { return !keys[strings.ToUpper(ch)] })
+	if len(with) > 1 && hasAuth(m.Root) {
+		with = slices.DeleteFunc(with, func(ch string) bool { return ch == "cli" })
+	}
+	return with
 }
 
 func cutLast(s, sep string) (string, string, bool) {

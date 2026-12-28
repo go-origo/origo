@@ -71,7 +71,8 @@ origo add mail/resend   # a feature or a driver: files, wiring, variables and mo
 {{- if .Auth}}
 - A command that clients reach says who may call it, or the app does not start: it takes the
   user in a field `User models.User` with the tag `ext:"auth"`, or goes behind `WithAuth()` or
-  `Public()`.
+  `Public()`. The generators write `WithAuth()`, which refuses the command line too: it has no
+  logged-in user.
 {{- end}}
 - Only `bootstrap/`, `config/` and the environment configure things. Commands call the
   packages with their ctx{{if .DB}}, such as `model.Create(ctx, &order)`{{end}}{{if .Auth}} or `hash.Make(ctx, password)`{{end}}.

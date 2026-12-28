@@ -70,3 +70,40 @@ func TestGroup(t *testing.T) {
 		t.Errorf("make:middleware: %v\n%s", err, p.Next)
 	}
 }
+
+// In an app with auth, which refuses a command that does not say who may call it, the
+// generators write WithAuth.
+func TestGeneratedAuth(t *testing.T) {
+	const written = "api := a.HTTP(\"/api\").Branch()\n"
+	for name, c := range map[string]struct {
+		group, bind, note string
+		channels          []string
+	}{
+		// The command line has no logged-in user, so it is bound only on request.
+		"default":        {bind: `	api.WithAuth().HTTP("POST /todos/archive").` + "\n", note: "WithAuth() lets only logged-in users through."},
+		"with cli":       {channels: []string{"http", "cli"}, bind: `	api.WithAuth().HTTP("POST /todos/archive").CLI("todos archive").`, note: "so the command line, which has none, is refused"},
+		"only cli":       {channels: []string{"cli"}, bind: `	a.CLI("todos archive").`},
+		"without HTTP":   {channels: []string{"mcp"}, bind: `	a.WithAuth().MCP("todos_archive").`, note: "WithAuth() lets"},
+		"declared group": {group: "api := a.Public().HTTP(\"/api\").Branch()\n", bind: `	api.HTTP("POST /todos/archive").`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, m := newAppFrom(t, Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), Now: addNow})
+			if c.group != "" {
+				rewrite(t, dir, "routes/routes.go", written, c.group)
+			}
+			p, err := NewCommand(m, MakeCommand{Ref: "todos.Archive", With: c.channels})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(p.Next, c.bind) {
+				t.Errorf("no %s in\n%s", c.bind, p.Next)
+			}
+			if !strings.Contains(p.After, c.note) || c.note == "" && p.After != "" {
+				t.Errorf("After = %q, want %q", p.After, c.note)
+			}
+			if body := string(p.Files[1].Body); strings.Contains(body, "WithAuth") {
+				t.Errorf("the test, which has no auth, uses WithAuth:\n%s", body)
+			}
+		})
+	}
+}
