@@ -17,11 +17,19 @@ type Schemas struct {
 	s     *shared
 	ref   string
 	names map[string]reflect.Type
+	nulls bool
 }
 
 // Schemas starts a set. ref is where the document keeps the named types.
 func (b *Built) Schemas(ref string) *Schemas {
-	return &Schemas{b.s, ref, map[string]reflect.Type{}}
+	return &Schemas{s: b.s, ref: ref, names: map[string]reflect.Type{}}
+}
+
+// WithNulls makes s describe a pointer that a struct always encodes, one without
+// omitempty or omitzero, as its type or null. It returns s.
+func (s *Schemas) WithNulls() *Schemas {
+	s.nulls = true
+	return s
 }
 
 // Named returns the named types used so far.
@@ -36,6 +44,14 @@ func (s *Schemas) Named() map[string]*Schema {
 		}
 	}
 	return out
+}
+
+// Package returns the name of the Go package that declares the named type name.
+func (s *Schemas) Package(name string) string {
+	if t := s.names[name]; t != nil {
+		return path.Base(t.PkgPath())
+	}
+	return ""
 }
 
 // Object is an object with these fields of an input.
@@ -323,8 +339,11 @@ func (s *Schemas) object(t reflect.Type, pathTypes []reflect.Type) *Schema {
 			field := Field{Name: name, Type: f.Type, rules: rules}
 			o.Properties[name] = s.field(field, pathTypes)
 			opts := strings.Split(options, ",")
-			required[name] = !field.Sometimes() && (slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) ||
-				!slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero"))
+			always := !slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero")
+			if s.nulls && always && f.Type.Kind() == reflect.Pointer {
+				o.Properties[name] = &Schema{OneOf: []*Schema{o.Properties[name], {Type: "null"}}}
+			}
+			required[name] = !field.Sometimes() && (slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) || always)
 		}
 	}
 	walk(t)
