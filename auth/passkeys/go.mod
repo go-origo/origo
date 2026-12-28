@@ -3,11 +3,11 @@ module github.com/go-origo/origo/auth/passkeys
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228125819-8c5d7b49bb15
-	github.com/go-origo/origo/auth v0.0.0-20261228125819-8c5d7b49bb15
+	github.com/go-origo/origo v0.4.1-0.20261228140306-026d5adab591
+	github.com/go-origo/origo/auth v0.0.0-20261228140306-026d5adab591
 	github.com/go-origo/origo/cache v0.4.0
 	github.com/go-origo/origo/hash v0.4.1-0.20261228125819-8c5d7b49bb15
-	github.com/go-origo/origo/session v0.4.1-0.20261228125819-8c5d7b49bb15
+	github.com/go-origo/origo/session v0.4.1-0.20261228140306-026d5adab591
 	github.com/go-webauthn/webauthn v0.18.2
 )
 
