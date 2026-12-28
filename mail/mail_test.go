@@ -75,6 +75,69 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+// temporary is an error of a driver that knows that a retry can help.
+type temporary struct{}
+
+func (temporary) Error() string   { return "temporary" }
+func (temporary) Permanent() bool { return false }
+
+// asksToWait is an error of a Transport that has its own wait.
+type asksToWait time.Duration
+
+func (asksToWait) Error() string               { return "wait" }
+func (w asksToWait) RetryAfter() time.Duration { return time.Duration(w) }
+
+func TestRetryAfter(t *testing.T) {
+	limited := func(wait time.Duration) error {
+		return &mail.Error{Kind: mail.ErrDelivery, Err: mail.ErrRateLimited, Wait: wait}
+	}
+	down := &mail.Error{Kind: mail.ErrDelivery, Err: errors.New("connection refused")}
+	rejected := &mail.Error{Kind: mail.ErrDelivery, Err: mail.ErrRejected}
+	for name, tt := range map[string]struct {
+		mailers []error // of a failover, when there is more than one
+		want    time.Duration
+	}{
+		"rate limit":           {[]error{limited(time.Hour)}, time.Hour},
+		"no Retry-After":       {[]error{limited(0)}, 0},
+		"negative":             {[]error{limited(-time.Hour)}, 0},
+		"not a rate limit":     {[]error{&mail.Error{Kind: mail.ErrDelivery, Wait: time.Hour}}, 0},
+		"of the cause":         {[]error{&mail.Error{Kind: mail.ErrDelivery, Err: asksToWait(time.Hour)}}, time.Hour},
+		"over the cause":       {[]error{&mail.Error{Kind: mail.ErrDelivery, Err: errors.Join(mail.ErrRateLimited, asksToWait(0)), Wait: time.Hour}}, time.Hour},
+		"the first to be free": {[]error{limited(time.Hour), limited(time.Minute)}, time.Minute},
+		"the only that may":    {[]error{rejected, limited(time.Hour)}, time.Hour},
+		"another may work now": {[]error{limited(time.Hour), down}, 0},
+		"every one refuses":    {[]error{rejected, rejected}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := sendFailing(t, tt.mailers)
+			if e, ok := errors.AsType[*mail.Error](sent); !ok || e.RetryAfter() != tt.want {
+				t.Errorf("RetryAfter of %v, want %s", sent, tt.want)
+			}
+		})
+	}
+}
+
+// sendFailing sends a message through a mailer that fails, or a failover of several.
+func sendFailing(t *testing.T, mailers []error) (sent error) {
+	t.Helper()
+	err := run(t, func(c *mail.Config) {
+		c.Mailers = map[string]mail.MailerConfig{}
+		for i, failure := range mailers {
+			name := fmt.Sprintf("m%d", i)
+			c.Mailers[name] = mail.MailerConfig{Transport: transportFunc(func(context.Context, mail.Message) error { return failure })}
+			c.Failover = append(c.Failover, name)
+		}
+		c.Driver = mail.Failover
+		if len(mailers) == 1 {
+			c.Transport = c.Mailers["m0"].Transport
+		}
+	}, func(ctx context.Context) { sent = mail.Send(ctx, valid()) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sent
+}
+
 func TestPermanent(t *testing.T) {
 	provider := func(kind error) error { return &mail.Error{Kind: mail.ErrDelivery, Err: kind} }
 	down := provider(errors.New("connection refused"))
@@ -91,24 +154,11 @@ func TestPermanent(t *testing.T) {
 		"every mailer":     {[]error{provider(mail.ErrRejected), provider(mail.ErrUnauthorized)}, true},
 		"one may work":     {[]error{provider(mail.ErrRejected), down}, false},
 		"one is a timeout": {[]error{provider(mail.ErrRejected), context.DeadlineExceeded}, false},
+		"cause may work":   {[]error{provider(errors.Join(mail.ErrUnauthorized, temporary{}))}, false},
+		"one cause may":    {[]error{provider(mail.ErrRejected), provider(errors.Join(mail.ErrUnauthorized, temporary{}))}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var sent error
-			err := run(t, func(c *mail.Config) {
-				c.Mailers = map[string]mail.MailerConfig{}
-				for i, failure := range tt.mailers {
-					name := fmt.Sprintf("m%d", i)
-					c.Mailers[name] = mail.MailerConfig{Transport: transportFunc(func(context.Context, mail.Message) error { return failure })}
-					c.Failover = append(c.Failover, name)
-				}
-				c.Driver = mail.Failover
-				if len(tt.mailers) == 1 {
-					c.Transport = c.Mailers["m0"].Transport
-				}
-			}, func(ctx context.Context) { sent = mail.Send(ctx, valid()) })
-			if err != nil {
-				t.Fatal(err)
-			}
+			sent := sendFailing(t, tt.mailers)
 			if e, ok := errors.AsType[*mail.Error](sent); !ok || e.Permanent() != tt.want {
 				t.Errorf("Permanent of %v = %v, want %v", sent, !tt.want, tt.want)
 			}
