@@ -21,7 +21,8 @@ type (
 	Registered[U any] struct {
 		User U `json:"-"`
 	}
-	// LoginThrottled is dispatched when AttemptThrottled refuses an attempt.
+	// LoginThrottled is dispatched when the limit of Attempt, AttemptThrottled or Validate
+	// refuses an attempt, not for the one of CurrentPassword and LogoutOtherDevices.
 	LoginThrottled struct {
 		Login      string        `json:"login"`
 		IP         string        `json:"ip"`
@@ -65,7 +66,7 @@ type (
 	CurrentDeviceLoggedOut[U any] struct {
 		User U `json:"-"`
 	}
-	// OtherDevicesLoggedOut is dispatched by UpdatePassword.
+	// OtherDevicesLoggedOut is dispatched by LogoutOtherDevices and UpdatePassword.
 	OtherDevicesLoggedOut[U any] struct {
 		User U `json:"-"`
 	}

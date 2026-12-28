@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -34,16 +35,31 @@ const (
 	sealedAs = rememberCookie + "|"
 	// fingerprintKey is the session key of the fingerprint of the user's password.
 	fingerprintKey = "_auth.web.fingerprint"
-	// throttle is the name of the login limit in the cache.
-	throttle = "login"
+	// The names of the limits in the cache: loginThrottle counts what a client sends as a
+	// login, accountThrottle the account it finds, and passwordThrottle the password checks
+	// of a logged-in user.
+	loginThrottle    = "login"
+	accountThrottle  = "login_account"
+	passwordThrottle = "password"
 
-	failed    = "These credentials do not match our records."
-	throttled = "Too many login attempts. Please try again in %d seconds."
+	failed         = "These credentials do not match our records."
+	throttled      = "Too many login attempts. Please try again in %d %s."
+	wrongPassword  = "The provided password is incorrect."
+	tooManyGuesses = "Too many attempts. Please try again in %d %s."
 )
+
+// defaultLimit is the limit of Attempt and Validate, and of the password checks of a
+// logged-in user.
+var defaultLimit = cache.Limit{Max: 5, Per: time.Minute}
 
 // Attempt checks login and password and logs the user in with the session. With
 // remember, a cookie logs them in again after the session ends; it is encrypted, which
 // needs HASH_KEY.
+//
+// It allows five attempts per minute for each login and core.ClientNetwork: see
+// AttemptThrottled, which changes the limit. Behind a reverse proxy, put middleware.RealIP
+// with the proxy's addresses in web.Config.Middleware: without it every client has the
+// network of the proxy, and anyone can keep a login blocked with five attempts per minute.
 //
 // For wrong credentials it returns a validation error on Config.Username: "These
 // credentials do not match our records." An unknown login takes as long as a wrong
@@ -51,22 +67,28 @@ const (
 // when the hash configuration changed, which ends the user's other sessions and remember
 // cookies as a new password does. Attempt returns an error where there is no session,
 // such as on MCP, or on WebSocket, where it is read-only.
-func Attempt(ctx context.Context, login, password string, remember bool) error {
-	return attempt(ctx, "Attempt", login, password, remember, nil)
-}
-
-// AttemptThrottled is Attempt within limit, counted for each login and IP address. The
-// count ignores case, accents and the spaces around the login. Over the limit it
-// returns a validation error on Config.Username without checking the password; a
-// successful login clears the count.
 //
-//	err := auth.AttemptThrottled(ctx, in.Email, in.Password, in.Remember, cache.Limit{Max: 5, Per: time.Minute})
-func AttemptThrottled(ctx context.Context, login, password string, remember bool, limit cache.Limit) error {
-	return attempt(ctx, "AttemptThrottled", login, password, remember, &limit)
+// A command returns these errors without declaring them, but only declared ones are in the
+// OpenAPI document: declare cache.TooManyAttempts for the 429, and add the 422, whose code
+// is one of origo's own, with OnOpenAPI.
+func Attempt(ctx context.Context, login, password string, remember bool) error {
+	return AttemptThrottled(ctx, login, password, remember, defaultLimit)
 }
 
-func attempt(ctx context.Context, operation, login, password string, remember bool, limit *cache.Limit) error {
-	g, err := sessionOf(ctx, operation)
+// AttemptThrottled is Attempt with another limit, counted for each login and
+// core.ClientNetwork. The count ignores case, accents and the spaces around the login,
+// and different limits count apart. The account it finds has a count of its own, so that a
+// login to a similar one does not clear it. Over the limit it returns an error of
+// core.CategoryLimited on Config.Username without checking the password, which HTTP
+// answers with 429 and Retry-After; the right password clears the count. Retry-After is
+// set on the response of the command that calls it, not on the error: a Command.Call of
+// that command loses it, and a command that handles the error keeps it. The count is in
+// origo/cache: several instances need a driver that they share, and when it fails, so
+// does the login.
+//
+//	err := auth.AttemptThrottled(ctx, in.Email, in.Password, in.Remember, cache.Limit{Max: 3, Per: time.Minute})
+func AttemptThrottled(ctx context.Context, login, password string, remember bool, limit cache.Limit) error {
+	g, err := sessionOf(ctx, "Attempt")
 	if err != nil {
 		return err
 	}
@@ -75,14 +97,19 @@ func attempt(ctx context.Context, operation, login, password string, remember bo
 
 // Validate returns the user with this login and password without logging them in, or
 // nil. Follow it with Login to decide yourself what a failed login does. It needs no
-// session and never changes the stored hash.
+// session and never changes the stored hash. It counts within the limit of Attempt, and
+// returns the same error over it.
 func Validate[U Authenticatable](ctx context.Context, login, password string) (*U, error) {
 	users, err := usersOf[U](ctx)
 	if err != nil {
 		return nil, err
 	}
-	user, valid, err := validate(ctx, users, login, password, false)
-	if !valid {
+	count, err := limitLogin(ctx, login, defaultLimit)
+	if err != nil {
+		return nil, err
+	}
+	user, valid, err := validate(ctx, users, count, password, false)
+	if err != nil || !valid {
 		return nil, err
 	}
 	return user, nil
@@ -123,6 +150,19 @@ func LogoutCurrentDevice(ctx context.Context) error {
 	return g.logoutCurrentDevice(ctx)
 }
 
+// LogoutOtherDevices checks that password is the logged-in user's and stores its hash
+// again, which ends their other sessions and remember cookies as UpdatePassword does. For
+// a wrong password it returns a validation error on "password": "The provided password is
+// incorrect." It counts within the limit of CurrentPassword, and returns the same error
+// over it. It returns Unauthenticated where UpdatePassword does.
+func LogoutOtherDevices(ctx context.Context, password string) error {
+	g, err := sessionOf(ctx, "LogoutOtherDevices")
+	if err != nil {
+		return err
+	}
+	return g.logoutOtherDevices(ctx, password)
+}
+
 // UpdatePassword stores a new password for the logged-in user. This session stays
 // logged in; every other session and remember cookie stops working, also when the
 // password is the same as before, and the WebSocket connections of all the user's
@@ -137,7 +177,8 @@ func UpdatePassword(ctx context.Context, password string) error {
 }
 
 // CheckPassword reports whether password is the logged-in user's. It is false for a
-// guest, and panics where User does.
+// guest, and panics where User does. It has no limit: a command that shows the result lets
+// whoever has a stolen session guess the password, which CurrentPassword limits.
 func CheckPassword(ctx context.Context, password string) bool {
 	return currentOf(ctx).checkPassword(ctx, password)
 }
@@ -148,9 +189,14 @@ func CheckPassword(ctx context.Context, password string) bool {
 //	func (in UpdatePasswordInput) Validate(ctx context.Context) error {
 //		return auth.CurrentPassword(ctx, "current_password", in.CurrentPassword)
 //	}
+//
+// It allows five attempts per minute for each user and core.ClientNetwork, counted together
+// with LogoutOtherDevices and apart from logins. Over the limit it returns an error as
+// AttemptThrottled does, on field; the right password clears the count.
 func CurrentPassword(ctx context.Context, field, password string) error {
-	if CheckPassword(ctx, password) {
-		return nil
+	valid, err := currentOf(ctx).verifyPassword(ctx, field, password)
+	if err != nil || valid {
+		return err
 	}
 	return core.FieldError{Field: field, Message: "The password is incorrect."}
 }
@@ -160,11 +206,13 @@ type current interface {
 	userID() string
 	viaRemember() bool
 	requireSession(operation string) error
-	attempt(ctx context.Context, login, password string, remember bool, limit *cache.Limit) error
+	attempt(ctx context.Context, login, password string, remember bool, limit cache.Limit) error
 	logout(ctx context.Context) error
 	logoutCurrentDevice(ctx context.Context) error
+	logoutOtherDevices(ctx context.Context, password string) error
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(ctx context.Context, password string) bool
+	verifyPassword(ctx context.Context, field, password string) (bool, error)
 }
 
 // guard is the authentication of one call. WithUser and the request guards make one
@@ -245,7 +293,7 @@ func (g *guard[U]) load(ctx context.Context) error {
 	}
 	id, raw := s.Peek(fingerprintKey)
 	if id != "" {
-		user, err := g.users.Find(ctx, id)
+		user, err := Found(g.users.Find(ctx, id))
 		if err != nil {
 			return err
 		}
@@ -284,7 +332,7 @@ func (g *guard[U]) load(ctx context.Context) error {
 		forget()
 		return nil
 	}
-	user, err := g.users.Find(ctx, sent.ID)
+	user, err := Found(g.users.Find(ctx, sent.ID))
 	if err != nil {
 		return err
 	}
@@ -300,43 +348,100 @@ func (g *guard[U]) load(ctx context.Context) error {
 	return nil
 }
 
-func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool, limit *cache.Limit) error {
-	key := foldLogin(login) + "|" + core.ClientNetwork(ctx).String()
-	if limit != nil {
-		err := cache.Hit(ctx, throttle, key, *limit)
-		if e, ok := errors.AsType[cache.TooManyAttempts](err); ok {
-			seconds := max(e.RetryAfter, 1)
-			dispatch(ctx, LoginThrottled{Login: login, IP: clientIP(ctx), RetryAfter: time.Duration(seconds) * time.Second})
-			return g.st.invalid(fmt.Sprintf(throttled, seconds))
-		}
-		if err != nil {
-			return err
-		}
+func (g *guard[U]) attempt(ctx context.Context, login, password string, remember bool, limit cache.Limit) error {
+	count, err := limitLogin(ctx, login, limit)
+	if err != nil {
+		return err
 	}
 	dispatch(ctx, AttemptingLogin{Login: login, Remember: remember})
-	user, valid, err := validate(ctx, g.users, login, password, true)
+	user, valid, err := validate(ctx, g.users, count, password, true)
 	if err != nil {
 		return err
 	}
 	if !valid {
 		dispatch(ctx, LoginFailed[U]{User: user, Login: login})
-		return g.st.invalid(failed)
+		return invalid(g.st.cfg.Username, failed)
 	}
-	if err := g.login(ctx, user, remember); err != nil {
+	return g.login(ctx, user, remember)
+}
+
+// loginCount counts an attempt twice within limit: by the folded login, before any query,
+// and by the account, which the owner of another account that folds to the same login can't
+// clear.
+type loginCount struct {
+	login, field string
+	limit        cache.Limit
+	key, account string // in the cache
+}
+
+// limitLogin counts an attempt for login.
+func limitLogin(ctx context.Context, login string, limit cache.Limit) (*loginCount, error) {
+	st, err := module.From(ctx)
+	if err != nil {
+		return nil, err
+	}
+	c := &loginCount{login: login, field: st.cfg.Username, limit: limit}
+	c.key = c.keyOf(ctx, foldLogin(login))
+	if err := c.hit(ctx, ctx, loginThrottle, c.key); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *loginCount) keyOf(ctx context.Context, who string) string {
+	return fmt.Sprintf("%d/%s:%s|%s", c.limit.Max, c.limit.Per, who, core.ClientNetwork(ctx))
+}
+
+// hitAccount counts the attempt for user, or for the login as it was sent when user is nil:
+// without that, the time and the refusals would tell which accounts exist. So would the
+// X-RateLimit headers, for two spellings of the login of one account.
+func (c *loginCount) hitAccount(ctx context.Context, user Authenticatable) error {
+	who := "login:" + c.login
+	if user != nil {
+		who = "id:" + user.AuthIdentifier()
+	}
+	c.account = c.keyOf(ctx, who)
+	return c.hit(ctx, core.WithoutResponseHeaders(channel.Key{}, ctx), accountThrottle, c.account)
+}
+
+// hit counts with the ctx counting, which decides whether the X-RateLimit headers are set.
+func (c *loginCount) hit(ctx, counting context.Context, name, key string) error {
+	wait, err := hit(counting, name, key, c.field, throttled, c.limit)
+	if wait > 0 {
+		core.SetResponseHeader(ctx, "Retry-After", strconv.Itoa(int(wait/time.Second)))
+		dispatch(ctx, LoginThrottled{Login: c.login, IP: clientIP(ctx), RetryAfter: wait})
+	}
+	return err
+}
+
+// clear forgets the attempts for the login and the account once the password is right.
+func (c *loginCount) clear(ctx context.Context) error {
+	if err := cache.Clear(ctx, accountThrottle, c.account); err != nil {
 		return err
 	}
-	if limit != nil {
-		return cache.Clear(ctx, throttle, key)
+	return cache.Clear(ctx, loginThrottle, c.key)
+}
+
+// hit counts an attempt of key within limit. Over it, the error is on field with format,
+// which takes the number and its unit, and wait is how long to wait.
+func hit(ctx context.Context, name, key, field, format string, limit cache.Limit) (wait time.Duration, err error) {
+	err = cache.Hit(ctx, name, key, limit)
+	e, ok := errors.AsType[cache.TooManyAttempts](err)
+	if !ok {
+		return 0, err
 	}
-	return nil
+	seconds, unit := max(e.RetryAfter, 1), "seconds"
+	if seconds == 1 {
+		unit = "second"
+	}
+	core.SetResponseHeader(ctx, "Retry-After", strconv.Itoa(seconds))
+	message := fmt.Sprintf(format, seconds, unit)
+	return time.Duration(seconds) * time.Second, core.ChannelError(channel.Key{}, core.CategoryLimited, "too_many_attempts", message,
+		core.FieldError{Field: field, Message: message})
 }
 
-// invalid is a validation error on the login field. Laravel answers those with 422.
-func (st *state) invalid(message string) error {
-	return invalidField(st.cfg.Username, message)
-}
-
-func invalidField(field, message string) error {
+// invalid is a validation error on field. Laravel answers those with 422.
+func invalid(field, message string) error {
 	err := core.ValidationErrors(core.FieldError{Field: field, Message: message})
 	if e, ok := errors.AsType[*core.Error](err); ok {
 		e.Tag = `http:"status=422"`
@@ -361,9 +466,16 @@ var latin = strings.NewReplacer("ł", "l", "ø", "o", "đ", "d", "ð", "d", "ħ"
 
 // validate also returns the account of a wrong password, for LoginFailed. rehash renews an
 // old hash, which ends the user's sessions.
-func validate[U Authenticatable](ctx context.Context, users Users[U], login, password string, rehash bool) (*U, bool, error) {
-	user, err := users.FindForLogin(ctx, login)
+func validate[U Authenticatable](ctx context.Context, users Users[U], count *loginCount, password string, rehash bool) (*U, bool, error) {
+	user, err := Found(users.FindForLogin(ctx, count.login))
 	if err != nil {
+		return nil, false, err
+	}
+	var account Authenticatable
+	if user != nil {
+		account = *user
+	}
+	if err := count.hitAccount(ctx, account); err != nil {
 		return nil, false, err
 	}
 	valid, read := false, false
@@ -387,7 +499,7 @@ func validate[U Authenticatable](ctx context.Context, users Users[U], login, pas
 			if _, err := users.UpdatePassword(ctx, user, hashed); err != nil {
 				return nil, false, err
 			}
-			fresh, err := users.Find(ctx, (*user).AuthIdentifier())
+			fresh, err := Found(users.Find(ctx, (*user).AuthIdentifier()))
 			if err != nil || fresh == nil {
 				return nil, false, err
 			}
@@ -396,6 +508,9 @@ func validate[U Authenticatable](ctx context.Context, users Users[U], login, pas
 			}
 			user = fresh
 		}
+	}
+	if err := count.clear(ctx); err != nil {
+		return nil, false, err
 	}
 	dispatch(ctx, CredentialsValidated[U]{User: *user})
 	return user, true, nil
@@ -474,6 +589,20 @@ func (g *guard[U]) logoutCurrentDevice(ctx context.Context) error {
 	return nil
 }
 
+func (g *guard[U]) logoutOtherDevices(ctx context.Context, password string) error {
+	if g.currentUser() == nil {
+		return Unauthenticated{}
+	}
+	valid, err := g.verifyPassword(ctx, "password", password)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		return invalid("password", wrongPassword)
+	}
+	return g.updatePassword(ctx, password)
+}
+
 func (g *guard[U]) clearSession(ctx context.Context) error {
 	if err := session.Invalidate(ctx); err != nil {
 		return err
@@ -490,6 +619,24 @@ func (g *guard[U]) checkPassword(ctx context.Context, password string) bool {
 	}
 	valid, _ := matches(ctx, *user, password)
 	return valid
+}
+
+// verifyPassword is checkPassword within the limit that every check of the logged-in user's
+// password shares, or whoever has a stolen session could guess it. Over the limit it returns
+// an error on field.
+func (g *guard[U]) verifyPassword(ctx context.Context, field, password string) (bool, error) {
+	user := g.currentUser()
+	if user == nil {
+		return false, nil
+	}
+	key := fmt.Sprintf("%s|%s", (*user).AuthIdentifier(), core.ClientNetwork(ctx))
+	if _, err := hit(ctx, passwordThrottle, key, field, tooManyGuesses, defaultLimit); err != nil {
+		return false, err
+	}
+	if valid, _ := matches(ctx, *user, password); !valid {
+		return false, nil
+	}
+	return true, cache.Clear(ctx, passwordThrottle, key)
 }
 
 // matches reports whether password is the user's, and whether there was a hash it could
@@ -521,7 +668,7 @@ func (g *guard[U]) updatePassword(ctx context.Context, password string) error {
 	if !updated {
 		return Unauthenticated{}
 	}
-	fresh, err := g.users.Find(ctx, (*user).AuthIdentifier())
+	fresh, err := Found(g.users.Find(ctx, (*user).AuthIdentifier()))
 	if err != nil {
 		return err
 	}

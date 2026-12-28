@@ -31,10 +31,10 @@
 //
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
-// UpdatePassword and ResetPassword those of all the user's sessions. origo.Config.Broker tells the other
-// instances, which otherwise find out within a minute, except of a logout with the cookie
-// driver. Connections of a Config.Guard credential need keys of their own: see
-// ws.Config.ConnectionKeys.
+// UpdatePassword, LogoutOtherDevices and ResetPassword those of all the user's sessions.
+// origo.Config.Broker tells the other instances, which otherwise find out within a minute,
+// except of a logout with the cookie driver. Connections of a Config.Guard credential need
+// keys of their own: see ws.Config.ConnectionKeys.
 package auth
 
 import (
@@ -251,7 +251,7 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		if !ours { // the app itself called session.SetUser
 			return true, nil
 		}
-		user, err := users.Find(ctx, session.UserID(ctx))
+		user, err := Found(users.Find(ctx, session.UserID(ctx)))
 		return user != nil && equal(print, fingerprint(*user)), err
 	}
 

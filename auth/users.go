@@ -12,6 +12,10 @@ import (
 	"github.com/go-origo/origo/internal/dbmeta"
 )
 
+// ErrUserNotFound reports that nobody matches. Return it from a finder of Users or from a
+// function of Via, such as to turn away a user the query did find.
+var ErrUserNotFound = errors.New("auth: no user matches")
+
 // Authenticatable is what the user model implements, on value receivers.
 type Authenticatable interface {
 	// AuthIdentifier returns the user's ID as text. Users.Find receives it back.
@@ -43,7 +47,8 @@ type EmailVerifier[U Authenticatable] interface {
 	MarkEmailAsVerified(ctx context.Context, user *U, at time.Time) (bool, error)
 }
 
-// Users finds and updates users. The finders return nil, nil when nobody matches: Find
+// Users finds and updates users. When nobody matches the finders return ErrUserNotFound,
+// the db.ErrNotFound of a query as it is, or nil, nil; any other error fails the call. Find
 // runs on every request of a logged-in user, so leaving a user out logs them out, and
 // leaving them out of FindForLogin keeps them from logging in. Leave a suspended user out of
 // FindByEmail too, or they still get password reset links and can change the password.
@@ -67,7 +72,7 @@ type Users[U Authenticatable] interface {
 //
 //	func (Users) Find(ctx context.Context, id string) (*models.User, error) {
 //		user, err := model.Query[models.User]().Where(db.Eq("id", id), db.IsNull("suspended_at")).First(ctx)
-//		return auth.Found(&user, err)
+//		return &user, err
 //	}
 type ModelUsers[U Authenticatable] struct {
 	// Username is the column FindForLogin compares: "email" when empty.
@@ -150,11 +155,12 @@ func (ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U, at time.T
 	return updated && err == nil, err
 }
 
-// Found turns the result of a query for one user into what a finder returns: nil, nil
-// for db.ErrNotFound.
+// Found turns the result of a finder of Users or a function of Via into one form: nil, nil
+// for ErrUserNotFound and db.ErrNotFound. The package applies it to every lookup, so call
+// it only when you call a finder yourself.
 func Found[U any](user *U, err error) (*U, error) {
 	switch {
-	case errors.Is(err, db.ErrNotFound):
+	case errors.Is(err, ErrUserNotFound), errors.Is(err, db.ErrNotFound):
 		return nil, nil
 	case err != nil:
 		return nil, err
