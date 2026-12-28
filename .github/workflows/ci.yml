@@ -63,6 +63,20 @@ jobs:
           MINIO_ROOT_PASSWORD: origotest
         ports:
           - 9000:9000
+      # Disposable server for the database/search tests, which read only
+      # ORIGO_TEST_MEILISEARCH_URL.
+      meilisearch:
+        image: getmeili/meilisearch:v1.60.2
+        env:
+          MEILI_MASTER_KEY: origo-test-key
+          MEILI_NO_ANALYTICS: "true"
+        ports:
+          - 7700:7700
+        options: >-
+          --health-cmd "curl -fs http://localhost:7700/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -103,6 +117,7 @@ jobs:
             database/postgres/go.sum
             database/sqlite/go.sum
             database/migrate/go.sum
+            database/search/go.sum
             database/internal/pgparse/go.sum
 
       - name: Check formatting
@@ -408,11 +423,12 @@ jobs:
 
       # database/sqlite and database/internal/sqlitetest run here too: SQLite
       # needs no service.
-      - name: Test gRPC, examples, database, Redis and S3 modules against local modules
+      - name: Test gRPC, examples, database, search and Redis and S3 modules against local modules
         env:
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
           ORIGO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
           ORIGO_TEST_S3_URL: s3://origotest:origotest@origo-test?endpoint=http://127.0.0.1:9000
+          ORIGO_TEST_MEILISEARCH_URL: http://:origo-test-key@127.0.0.1:7700
         run: bash .github/scripts/test-workspace.sh
 
       - name: Verify golangci-lint config

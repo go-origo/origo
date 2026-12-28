@@ -8,9 +8,9 @@
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making the modules that also require one of those (cache/redis,
 #      cache/database, mail/ses, drive/s3, session/database, session/redis,
-#      queue, auth and webhook) and examples require the new versions, merged once its
-#      checks and their Release runs pass;
-#   5. tag <module>/vX.Y.Z for each of the nine on that merge commit;
+#      database/search, queue, auth and webhook) and examples require the new versions,
+#      merged once its checks and their Release runs pass;
+#   5. tag <module>/vX.Y.Z for each of the ten on that merge commit;
 #   6. steps 4 and 5 again for queue/redis and auth/passkeys, which also require queue
 #      and auth.
 #
@@ -41,7 +41,7 @@ root=github.com/go-origo/origo
 # billing joins this list once TestLive of billing/stripe passed with a test account.
 nested=(grpc hash cache mail sms drive httpclient image session log sentry feature broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
-drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth webhook)
+drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis database/search queue auth webhook)
 # These also require a module of drivers.
 last=(queue/redis auth/passkeys)
 
@@ -53,6 +53,7 @@ siblings() {
 	mail/ses) echo mail ;;
 	drive/s3) echo drive ;;
 	session/database | session/redis) echo session ;;
+	database/search) echo cache ;;
 	queue) echo mail database/postgres database/sqlite database/migrate ;;
 	queue/redis) echo queue ;;
 	auth) echo hash cache session ;;
