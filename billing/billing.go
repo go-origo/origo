@@ -41,13 +41,14 @@
 // run at BILLING_URL. The fake keeps its state in memory and goes on from the app's tables
 // after a restart or a change by another process; only its invoices are gone then.
 //
-// A real provider needs its driver in the bootstrap, and the environment selects it:
+// A real provider, such as that of the package billing/stripe, needs its driver in the
+// bootstrap, and the environment selects it:
 //
 //	origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
 //
 //	BILLING_DRIVER=stripe
-//	BILLING_URL=...
-//	BILLING_WEBHOOK_SECRET=...
+//	BILLING_URL=stripe://sk_live_...
+//	BILLING_WEBHOOK_SECRET=whsec_...
 //	BILLING_RETURN_URL=https://app.example.com/billing
 //	BILLING_PRICES=pro=price_1,team=price_2
 //
@@ -139,7 +140,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 	},
 	Deploy: func(c Config) []string {
 		if d, err := c.driver(); err == nil && d.Deploy != nil {
-			return d.Deploy(c.URL)
+			return d.Deploy(c.URL, c.env)
 		}
 		return nil
 	},
@@ -163,9 +164,14 @@ func (c *Config) driver() (Driver, error) {
 		return Driver{}, errors.New("BILLING_DRIVER is fake, where nobody pays: it needs APP_ENV=local or APP_ENV=testing; elsewhere select a real driver")
 	}
 	return Driver{
-		Name:     Fake,
-		Open:     func(url, _ string) (Provider, error) { return newFake(url), nil },
-		Validate: func(url, _ string) error { return checkURL(url) },
+		Name: Fake,
+		Open: func(url, _ string) (Provider, error) { return newFake(url), nil },
+		Validate: func(url, _ string) error {
+			if err := checkURL(url); err != nil {
+				return fmt.Errorf("BILLING_URL: %w", err)
+			}
+			return nil
+		},
 	}, nil
 }
 
@@ -177,7 +183,7 @@ func validate(c Config) error {
 	var errs []error
 	if d.Validate != nil && (d.Name != Fake || c.URL != "") {
 		if err := d.Validate(c.URL, c.WebhookSecret); err != nil {
-			errs = append(errs, fmt.Errorf("BILLING_URL: %w", err))
+			errs = append(errs, err)
 		}
 	}
 	if d.Name != Fake && c.WebhookSecret == "" {
@@ -204,7 +210,7 @@ func start(c Config) (*state, error) {
 		return nil, err
 	}
 	if st.provider, err = d.Open(c.URL, c.WebhookSecret); err != nil {
-		return nil, fmt.Errorf("BILLING_URL: %w", err)
+		return nil, err
 	}
 	return st, nil
 }

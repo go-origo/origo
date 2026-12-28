@@ -11,15 +11,16 @@ import (
 type Driver struct {
 	// Name is the BILLING_DRIVER value that selects the driver.
 	Name string
-	// Open returns the provider at url without connecting. Its error must not quote url or
-	// webhookSecret.
+	// Open returns the provider at url without connecting. Its error names the variable that is
+	// wrong, BILLING_URL or BILLING_WEBHOOK_SECRET, and must not quote its value.
 	Open func(url, webhookSecret string) (Provider, error)
-	// Validate checks url and webhookSecret without side effects, for env:check. Its error
-	// must not quote them. It may be nil.
+	// Validate checks url and webhookSecret, which may be empty, without side effects, for
+	// env:check. Its error is as that of Open. It may be nil.
 	Validate func(url, webhookSecret string) error
-	// Deploy reports what url lacks for production, such as a live key, for deploy:check.
-	// Its messages must not quote url. It may be nil.
-	Deploy func(url string) []string
+	// Deploy reports what is wrong with url in the environment env, the APP_ENV of the app,
+	// for deploy:check: such as a test key in production. Its messages must not quote url. It
+	// may be nil.
+	Deploy func(url, env string) []string
 }
 
 // Provider is a payment provider. Every ID and price is the provider's own: the names of
@@ -27,8 +28,7 @@ type Driver struct {
 // response, and wrap ErrUnavailable when the provider does not answer.
 type Provider interface {
 	// CreateCustomer returns the ID of a new customer. Concurrent calls for the same
-	// Customer.ID should return the same one, such as with an idempotency key; the app uses
-	// only one of them anyway.
+	// Customer.ID may return different ones: the app uses only one of them.
 	CreateCustomer(ctx context.Context, c Customer) (id string, err error)
 	// Checkout opens a page where the customer pays.
 	Checkout(ctx context.Context, r CheckoutRequest) (Checkout, error)
@@ -41,7 +41,9 @@ type Provider interface {
 	Cancel(ctx context.Context, s Subscription, now bool) error
 	// Resume undoes a Cancel at the end of the period.
 	Resume(ctx context.Context, s Subscription) error
-	// Swap moves the subscription to price, and undoes a Cancel at the end of the period.
+	// Swap moves the subscription to price, and undoes a Cancel at the end of the period. When
+	// the customer has to pay for it at once and can't, it returns ErrPaymentDeclined and
+	// changes nothing.
 	Swap(ctx context.Context, s Subscription, price string) error
 	// Invoices returns the customer's invoices, newest first.
 	Invoices(ctx context.Context, customerID string) ([]Invoice, error)

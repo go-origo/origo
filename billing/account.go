@@ -238,7 +238,8 @@ func (a Account) Subscribed(ctx context.Context, prices ...string) (bool, error)
 }
 
 // Swap moves the subscription to price, a name of BILLING_PRICES. It also undoes a Cancel. A
-// customer with several subscriptions needs from, the prices of the one to move.
+// customer with several subscriptions needs from, the prices of the one to move. It returns
+// ErrPaymentDeclined when the provider asks for a payment at once and does not get it.
 func (a Account) Swap(ctx context.Context, price string, from ...string) error {
 	return a.change(ctx, from, Subscription.open, func(st *state, s Subscription) error {
 		id, err := st.priceID(price)
