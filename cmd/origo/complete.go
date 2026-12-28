@@ -32,7 +32,7 @@ file:
 Each completion runs "origo __complete" with the words typed so far: it never
 builds nor runs the app. The app's own commands and their flags complete from
 the last manifest origo saw, which origo dev refreshes after every build (as do
-check --app, diff and event:list --dispatches); before that they complete files.
+check --app, client:ts, diff and event:list --dispatches); before that they complete files.
 `
 
 //go:embed completions
@@ -224,7 +224,7 @@ func flagValues(cmd string, f *flag.Flag, prefix, value string) completion {
 		return completion{directive: directiveDirs}
 	case f.Name == "against":
 		return completion{directive: directiveFiles + " json"}
-	case f.Name == "env-file" || f.Name == "ts" || f.Name == "o":
+	case f.Name == "env-file" || f.Name == "ts" || f.Name == "o" || f.Name == "client":
 		return completion{directive: directiveFiles}
 	default:
 		return completion{directive: directiveSpace}

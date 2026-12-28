@@ -30,7 +30,9 @@ Hidden directories, those starting with _, node_modules, testdata, vendor and
 those --exclude names are not watched. A build that fails
 leaves the running app as it was. A restart interrupts the app, as Ctrl-C
 does, and waits up to --grace for it to stop before killing it. After each
-build the origo analyzer runs in the background and prints what it finds.
+build the origo analyzer runs in the background and prints what it finds, and
+with --client the TypeScript client is written again if it changed (see "origo
+client:ts -h").
 
 The app runs without arguments, so it serves; give others after --.
 
@@ -83,6 +85,7 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	noCheck := set.Bool("no-check", false, "do not run the analyzer after each build")
 	var exts, exclude listFlag
 	set.Var(&exts, "watch-ext", "also watch files with these comma-separated extensions, such as svg,png (repeatable)")
+	client := set.String("client", "", "after each build, write the TypeScript client of client:ts to this `file`, such as web/src/api.ts")
 	poll := set.Bool("poll", false, "look for changes every 300ms instead of being notified, for file systems that send no notifications such as some Docker volumes and NFS")
 	set.Var(&exclude, "exclude", "do not watch these comma-separated directories: a name such as tmp anywhere, a path such as web/dist from the module root (repeatable)")
 	set.Usage = func() {
@@ -122,6 +125,9 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	d := &devLoop{dir: dir, pkg: pkg, root: m.Root, args: set.Args(), e: e, h: h, grace: *grace, check: !*noCheck}
+	if *client != "" {
+		d.client = joinDir(dir, *client)
+	}
 	return d.run(ctx)
 }
 
@@ -132,10 +138,13 @@ type devLoop struct {
 	h              devHooks
 	grace          time.Duration
 	check          bool
+	client         string // the file of the TypeScript client, or ""
 
 	app         process
 	cleanup     func() // removes the running app's binary, when set
 	stopCheck   context.CancelFunc
+	stopRefresh context.CancelFunc
+	clientMu    sync.Mutex // one write of the client at a time
 	checks      sync.WaitGroup
 	printMu     sync.Mutex
 	lastPrinted string
@@ -220,11 +229,42 @@ func (d *devLoop) rebuild(ctx context.Context) {
 		return
 	}
 	d.app, d.cleanup = app, cleanup
-	// The manifest completion reads follows the code the app runs.
-	d.checks.Go(func() { refreshManifest(ctx, d.dir, d.pkg, bin, d.e) })
+	d.refresh(ctx, bin)
 	if d.check {
 		d.runCheck(ctx)
 	}
+}
+
+// refresh reads the app's manifest in the background, for completion and the
+// TypeScript client, so both follow the code the app runs. It cancels the previous
+// run, which would write the client of older code.
+func (d *devLoop) refresh(parent context.Context, bin string) {
+	if d.e.cacheDir == nil && d.client == "" {
+		return
+	}
+	if d.stopRefresh != nil {
+		d.stopRefresh()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	d.stopRefresh = cancel
+	d.checks.Go(func() {
+		m, err := refreshManifest(ctx, d.dir, d.pkg, bin, d.e)
+		d.clientMu.Lock()
+		defer d.clientMu.Unlock()
+		if d.client == "" || ctx.Err() != nil {
+			return
+		}
+		changed := false
+		if err == nil {
+			changed, err = writeClient(d.client, m)
+		}
+		switch {
+		case err != nil:
+			d.logf("%s is not up to date: %v", d.client, err)
+		case changed:
+			d.logf("wrote %s", d.client)
+		}
+	})
 }
 
 // runCheck runs the analyzer in the background, canceling the previous run.
@@ -292,6 +332,9 @@ func (d *devLoop) dropBinary() {
 func (d *devLoop) stop() {
 	if d.stopCheck != nil {
 		d.stopCheck()
+	}
+	if d.stopRefresh != nil {
+		d.stopRefresh()
 	}
 	d.stopApp()
 	d.checks.Wait()
