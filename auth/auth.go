@@ -22,6 +22,12 @@
 // them out. For requests that carry a credential instead, such as a token, set
 // Config.Guard with Via. Policies are plain functions: see Ability.
 //
+// Two-factor authentication, with an authenticator app and recovery codes, needs a column and
+// two methods on the user model: see TwoFactorAuthenticatable, and EnableTwoFactor for the
+// commands. Attempt then returns ErrTwoFactorRequired for a user who turned it on, and
+// CompleteTwoFactorChallenge finishes the login. A command that hands out tokens has to call
+// VerifyTwoFactor itself.
+//
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
 // UpdatePassword and LogoutOtherDevices those of all the user's sessions.
@@ -210,6 +216,9 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		users = ModelUsers[U]{Username: st.cfg.Username}
 	case !ok:
 		return fmt.Errorf("auth.Config.Users is a %T, which is not an auth.Users[%v]", st.cfg.Users, reflect.TypeFor[U]())
+	}
+	if err := checkTwoFactor(app, users); err != nil {
+		return err
 	}
 	st.users = users
 	st.loggedIn = func(ctx context.Context) (bool, error) {

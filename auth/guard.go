@@ -48,7 +48,8 @@ var defaultLimit = cache.Limit{Max: 5, Per: time.Minute}
 
 // Attempt checks login and password and logs the user in with the session. With
 // remember, a cookie logs them in again after the session ends; it is encrypted, which
-// needs HASH_KEY.
+// needs HASH_KEY. A user with two-factor authentication is not logged in yet: Attempt then
+// returns ErrTwoFactorRequired, and CompleteTwoFactorChallenge finishes the login.
 //
 // It allows five attempts per minute for each login and core.ClientNetwork: see
 // AttemptThrottled, which changes the limit.
@@ -84,7 +85,8 @@ func AttemptThrottled(ctx context.Context, login, password string, remember bool
 
 // Validate returns the user with this login and password without logging them in, or
 // nil. Follow it with Login to decide yourself what a failed login does. It needs no
-// session and never changes the stored hash. It counts within the limit of Attempt, and
+// session and never changes the stored hash. It does not ask for a two-factor code: follow it
+// with LoginWithTwoFactor or VerifyTwoFactor. It counts within the limit of Attempt, and
 // returns the same error over it.
 func Validate[U Authenticatable](ctx context.Context, login, password string) (*U, error) {
 	users, err := usersOf[U](ctx)
@@ -105,9 +107,10 @@ func Validate[U Authenticatable](ctx context.Context, login, password string) (*
 	return user, nil
 }
 
-// Login logs user in with the session without checking a password, such as after a
-// registration. remember is as in Attempt; without it, a remember cookie of the browser is
-// removed, so that the user it is for does not come back when this session ends.
+// Login logs user in with the session without checking a password or asking for a two-factor
+// code, such as after a registration: see LoginWithTwoFactor. remember is as in Attempt;
+// without it, a remember cookie of the browser is removed, so that the user it is for does
+// not come back when this session ends.
 func Login[U Authenticatable](ctx context.Context, user *U, remember bool) error {
 	c, err := sessionOf(ctx, "Login")
 	if err != nil {
@@ -197,6 +200,7 @@ type current interface {
 	checkPassword(ctx context.Context, password string) bool
 	confirmPassword(ctx context.Context, password string) error
 	passwordConfirmed(ctx context.Context, within time.Duration) bool
+	twoFactor
 }
 
 // guard is the authentication of one call. WithUser and the request guards make one
@@ -340,7 +344,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	if err := cache.Clear(ctx, throttle, key); err != nil {
 		return err
 	}
-	return g.login(ctx, user, remember)
+	return g.loginWithTwoFactor(ctx, user, remember)
 }
 
 // limitLogin counts an attempt within limit and returns the key to clear once the password
@@ -481,6 +485,7 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 	if err := startSession(ctx, c); err != nil {
 		return err
 	}
+	session.Forget(ctx, setupKey, challengeKey)
 	if remember {
 		g.sendRememberCookie(cookie)
 	} else {
@@ -495,7 +500,7 @@ func (g *guard[U]) login(ctx context.Context, user *U, remember bool) error {
 func (g *guard[U]) logout(ctx context.Context) error {
 	user := g.currentUser()
 	if user != nil {
-		if err := g.users.UpdateRememberToken(ctx, user, newToken()); err != nil {
+		if err := g.users.UpdateRememberToken(ctx, user, rotateToken(*user)); err != nil {
 			return err
 		}
 	}
@@ -685,10 +690,11 @@ func (g *guard[U]) rememberToken(ctx context.Context, user U) string {
 	return ""
 }
 
-// fingerprint ties a session or a remember cookie to the password it was opened with.
-// The stored hash has a random salt, so its SHA-256 says nothing about the password.
+// fingerprint ties a session or a remember cookie to the password and the authenticator it
+// was opened with. The stored hash has a random salt, so its SHA-256 says nothing about the
+// password.
 func fingerprint(user Authenticatable) string {
-	sum := sha256.Sum256([]byte(user.AuthPassword()))
+	sum := sha256.Sum256([]byte(user.AuthPassword() + twoFactorIdentity(user)))
 	return hex.EncodeToString(sum[:])
 }
 
