@@ -138,15 +138,15 @@ type Config struct {
 	// app's clock, core.Now, which is time.Now unless origo.Config.Clock or
 	// origotest.FreezeTime sets one.
 	Now func() time.Time
-	// QueryListener runs after each successful statement of every connection,
+	// QueryListener runs after each statement of every connection, a failed one too,
 	// for example to report slow ones; see Listener. Nil listens to nothing.
 	//
 	// While log/slog's default logger has the debug level, each statement is also
 	// logged with its SQL and duration, without the bound values:
 	// slog.SetLogLoggerLevel(slog.LevelDebug) turns that on, or LOG_LEVEL=debug
-	// with origo/log. The statements that origo/queue, cache/database and
-	// session/database run for themselves reach neither, nor do the begin, the
-	// commit and the version table of database/migrate.
+	// with origo/log. The statements of cache/database and session/database are among
+	// them. Those that origo/queue runs for itself reach neither, nor do the begin,
+	// the commit and the version table of database/migrate.
 	QueryListener Listener
 
 	emptyURL bool
@@ -406,7 +406,7 @@ func start(cfg Config) (*state, error) {
 }
 
 func newReporter(connection string, cfg Config) plan.Reporter {
-	return plan.Reporter{Connection: connection, Listener: cfg.QueryListener, Log: logQuery}
+	return plan.Reporter{Connection: connection, Listener: cfg.QueryListener, Class: errorClass, Log: logQuery}
 }
 
 // open opens the pool of rawURL, which connects lazily, and leaves st
