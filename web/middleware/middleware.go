@@ -102,7 +102,7 @@ func GetRequestID(ctx context.Context) string {
 // By default it generates a fresh ID using crypto/rand.Text for every request.
 // Use WithIncomingRequestIDHeader to opt into reusing a validated incoming header.
 // A request that already has an ID, from origo/log or another RequestID outside
-// this one, keeps it.
+// this one, keeps it unless that incoming header has a valid one.
 func RequestID(opts ...RequestIDOption) func(http.Handler) http.Handler {
 	cfg := requestIDConfig{
 		header:    defaultRequestIDHeader,
