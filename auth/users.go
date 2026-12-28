@@ -29,7 +29,8 @@ type Verifiable interface {
 	Authenticatable
 	// EmailForVerification returns the email address to verify.
 	EmailForVerification() string
-	// EmailVerified reports whether the user's email address is verified.
+	// EmailVerified reports whether the user's email address is verified. The app clears
+	// what it reads, such as email_verified_at, when the email changes.
 	EmailVerified() bool
 }
 
@@ -37,8 +38,8 @@ type Verifiable interface {
 // verified their email address. ModelUsers implements it on the email_verified_at column.
 type EmailVerifier[U Authenticatable] interface {
 	// MarkEmailVerified sets the user's verification time to at when they are not yet
-	// verified and still have the same trimmed, lowercased email address as user,
-	// returning true if it changed the user. Compare and write in one step.
+	// verified and still have exactly the email address of user, returning true if it
+	// changed the user. Compare and write in one step.
 	MarkEmailVerified(ctx context.Context, user *U, at time.Time) (bool, error)
 }
 
@@ -130,7 +131,6 @@ func (ModelUsers[U]) MarkEmailVerified(ctx context.Context, user *U, at time.Tim
 	if !ok {
 		return false, fmt.Errorf("auth: %v does not implement auth.Verifiable", reflect.TypeFor[U]())
 	}
-	wantEmail := normalizeVerificationEmail(want.EmailForVerification())
 	err = db.Transaction(ctx, func(ctx context.Context) error {
 		stored, err := model.Query[U]().Where(db.Eq("id", (*user).AuthIdentifier())).ForUpdate().First(ctx)
 		if errors.Is(err, db.ErrNotFound) {
@@ -140,7 +140,7 @@ func (ModelUsers[U]) MarkEmailVerified(ctx context.Context, user *U, at time.Tim
 			return err
 		}
 		current := any(stored).(Verifiable)
-		if current.EmailVerified() || normalizeVerificationEmail(current.EmailForVerification()) != wantEmail {
+		if current.EmailVerified() || current.EmailForVerification() != want.EmailForVerification() {
 			return nil
 		}
 		updated = true

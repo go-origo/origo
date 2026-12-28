@@ -73,7 +73,7 @@ func (m *memoryVerifiableUsers) MarkEmailVerified(_ context.Context, u *verifiab
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	stored, ok := m.users[u.Name]
-	if !ok || stored.VerifiedAt != nil || !strings.EqualFold(stored.Email, u.Email) {
+	if !ok || stored.VerifiedAt != nil || stored.Email != u.Email {
 		return false, nil
 	}
 	t := at.UTC()
@@ -125,8 +125,7 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 		"ana": {Name: "ana", Email: "ana@example.com", Password: "none"},
 	}}
 	var token string
-	var sentCount, verifiedCount, throttledCount int
-	var throttledEv auth.EmailVerificationThrottled
+	var sentCount, verifiedCount int
 	var deliverErr error
 	var verifiedCmd *core.Command[core.NoInput, string]
 
@@ -144,11 +143,6 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 		Routes: func(a *verifiableApp) {
 			a.On(auth.Event[auth.EmailVerificationSent[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[verifiableUser]) (core.NoOutput, core.NoErrors) {
 				sentCount++
-				return core.NoOutput{}, nil
-			})
-			a.On(auth.Event[auth.EmailVerificationThrottled]()).Command(func(_ context.Context, ev auth.EmailVerificationThrottled) (core.NoOutput, core.NoErrors) {
-				throttledCount++
-				throttledEv = ev
 				return core.NoOutput{}, nil
 			})
 			a.On(auth.Event[auth.EmailVerified[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerified[verifiableUser]) (core.NoOutput, core.NoErrors) {
@@ -209,7 +203,7 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 	c := origotest.New(t, o, origotest.WithClock(clock))
 	c.CLI("guards").OK()
 
-	// Delivery failure clears throttle so the user can ask again at once.
+	// Nothing is sent when delivery fails.
 	deliverErr = errors.New("smtp down")
 	c.CLI("send", "--name", "ana").Category(core.CategoryInternal)
 	deliverErr = nil
@@ -218,12 +212,6 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 	if token == "" || sentCount != 1 {
 		t.Fatalf("token=%q sentCount=%d", token, sentCount)
 	}
-	// Second immediate request is throttled.
-	c.CLI("send", "--name", "ana").Category(core.CategoryLimited)
-	if throttledCount != 1 || throttledEv.UserID != "ana" || throttledEv.Email != "ana@example.com" || throttledEv.IP != "" || throttledEv.RetryAfter <= 0 {
-		t.Errorf("throttled = %d, %+v", throttledCount, throttledEv)
-	}
-
 	// WithVerified rejects guests with Unauthenticated and unverified users with EmailUnverified.
 	if _, err := verifiedCmd.Call(t.Context(), core.NoInput{}); !errors.Is(err, auth.Unauthenticated{}) {
 		t.Errorf("guest = %v, want Unauthenticated", err)
@@ -248,10 +236,10 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 	if verifiedCount != 1 {
 		t.Fatalf("verifiedCount after repeat = %d, want 1", verifiedCount)
 	}
-	// SendEmailVerification on already-verified user is a no-op (even while throttled).
+	// SendEmailVerification on already-verified user is a no-op.
 	c.CLI("send", "--name", "ana").OK()
-	if sentCount != 1 || throttledCount != 1 {
-		t.Errorf("already-verified send changed counts: sent=%d throttled=%d", sentCount, throttledCount)
+	if sentCount != 1 {
+		t.Errorf("already-verified send sent again: %d", sentCount)
 	}
 	// WithVerified now succeeds.
 	u, _ = store.Find(t.Context(), "ana")
@@ -307,51 +295,14 @@ func TestSendEmailVerificationRejectsWrongUserModel(t *testing.T) {
 	}
 }
 
-func TestEmailVerificationDisableThrottle(t *testing.T) {
-	store := &memoryVerifiableUsers{users: map[string]verifiableUser{
-		"ana": {Name: "ana", Email: "ana@example.com", Password: "none"},
-	}}
-	var sent int
-	o := origo.Options[verifiableApp]{
-		Config: origo.Config{CLI: &cli.Config{}},
-		Env: origo.NewEnv(map[string]string{
-			"HASH_DRIVER":      "bcrypt",
-			"HASH_BCRYPT_COST": "4",
-			"HASH_KEY":         testKey(),
-		}),
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			c := origo.Section[auth.Config](cfg)
-			c.Users = store
-			c.EmailVerification.DisableThrottle = true
-		},
-		Routes: func(a *verifiableApp) {
-			a.CLI("send").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
-				u, _ := store.Find(ctx, "ana")
-				err := auth.SendEmailVerification(ctx, u, func(context.Context, *verifiableUser, string) error {
-					sent++
-					return nil
-				})
-				return core.NoOutput{}, err
-			})
-		},
-	}
-	c := origotest.New(t, o)
-	c.CLI("send").OK()
-	c.CLI("send").OK()
-	if sent != 2 {
-		t.Errorf("sent = %d, want 2 with DisableThrottle", sent)
-	}
-}
-
 func TestEmailVerificationConfigAndMissingDependencies(t *testing.T) {
 	for name, tc := range map[string]struct {
 		want string
 		cfg  auth.EmailVerificationConfig
 	}{
-		"defaults":          {"", auth.EmailVerificationConfig{}},
-		"custom":            {"", auth.EmailVerificationConfig{TTL: 2 * time.Hour, Throttle: 30 * time.Second}},
-		"negative ttl":      {"EmailVerification.TTL", auth.EmailVerificationConfig{TTL: -1}},
-		"negative throttle": {"EmailVerification.Throttle", auth.EmailVerificationConfig{Throttle: -1}},
+		"defaults":     {"", auth.EmailVerificationConfig{}},
+		"custom":       {"", auth.EmailVerificationConfig{TTL: 2 * time.Hour}},
+		"negative ttl": {"EmailVerification.TTL", auth.EmailVerificationConfig{TTL: -1}},
 	} {
 		o := options(app{}, nil, func(*app) {})
 		configure := o.Configure

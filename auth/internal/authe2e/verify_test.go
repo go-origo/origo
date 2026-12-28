@@ -14,6 +14,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/auth/authtest"
+	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/dbtest"
@@ -221,40 +222,20 @@ func TestEmailVerificationPublicCrossDevice(t *testing.T) {
 		OK().JSON("verified", true)
 }
 
-func TestEmailVerificationExpiresAndThrottles(t *testing.T) {
+func TestEmailVerificationExpires(t *testing.T) {
 	clock, opts := frozen()
-	var throttled atomic.Int64
-	v := startVerify(t, setup{
-		options: opts,
-		routes: func(a *app.App) {
-			a.On(auth.Event[auth.EmailVerificationThrottled]()).Command(func(_ context.Context, _ auth.EmailVerificationThrottled) (core.NoOutput, core.NoErrors) {
-				throttled.Add(1)
-				return core.NoOutput{}, nil
-			})
-		},
-	})
-
-	// Delivery failure clears the throttle slot.
+	v := startVerify(t, setup{options: opts})
 	v.failing = errors.New("mailer down")
 	v.sendAs(v.ana).Status(500)
 	v.failing = nil
-
 	token := v.tokenFor(v.ana)
-	// Immediate resend is throttled with 429 and Retry-After.
-	res := v.sendAs(v.ana).Status(429).Code("email_verification_throttled")
-	if res.Headers.Get("Retry-After") == "" {
-		t.Error("expected Retry-After header on 429")
-	}
-	if throttled.Load() != 1 {
-		t.Errorf("throttled events = %d, want 1", throttled.Load())
-	}
 
 	// Token expires at exactly TTL (1h).
 	clock.Travel(time.Hour)
 	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).
 		Status(422).Field("token", invalidVerificationToken)
 
-	// After throttle window, Ana can request a fresh token and verify just before TTL.
+	// A fresh token works until just before its TTL.
 	token = v.tokenFor(v.ana)
 	clock.Travel(time.Hour - time.Second)
 	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).OK()
@@ -287,6 +268,61 @@ func TestEmailVerificationInvalidatedByEmailChangeAndDomainSeparation(t *testing
 	})
 	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).
 		Status(422).Field("token", invalidVerificationToken)
+}
+
+func (v *verifyEnv) setEmail(email string) {
+	v.t.Helper()
+	v.db(func(ctx context.Context) error { return model.Update(ctx, &v.ana, db.Values{"email": email}) })
+}
+
+// A user who corrects a wrong address gets a link for the new one at once.
+func TestEmailVerificationAfterCorrectingTheAddress(t *testing.T) {
+	v := startVerify(t, setup{})
+	old := v.tokenFor(v.ana)
+	v.setEmail("ana.right@example.com")
+	token := v.tokenFor(v.ana)
+	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{old})).Status(422).Field("token", invalidVerificationToken)
+	v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).OK()
+}
+
+// A token proves only the mailbox it was sent to. strings.ToLower makes
+// mike@github.com of each of these.
+func TestEmailVerificationBindsTheExactAddress(t *testing.T) {
+	for _, sent := range []string{"mike@g\u0130thub.com", "mi\u212Ae@github.com", "Mike@github.com"} {
+		v := startVerify(t, setup{})
+		v.setEmail(sent)
+		token := v.tokenFor(v.ana)
+		v.setEmail("mike@github.com")
+		v.HTTP("POST /email/verify-public", origotest.JSON(verifyInput{token})).Status(422).Field("token", invalidVerificationToken)
+		if v.reload(v.ana).EmailVerified() {
+			t.Errorf("a token sent to %q verified mike@github.com", sent)
+		}
+	}
+}
+
+// The limit that the documentation of SendEmailVerification puts on the command.
+func TestEmailVerificationWithARouteLimit(t *testing.T) {
+	type caller struct {
+		User models.User `ext:"auth"`
+	}
+	v := startVerify(t, setup{routes: func(a *app.App) {
+		a.With(cache.Throttle("resend-verification",
+			func(_ context.Context, in caller) string { return in.User.AuthIdentifier() },
+			cache.Limit{Max: 2, Per: time.Minute})).
+			HTTP("POST /email/resend").Command(func(ctx context.Context, in caller) (core.NoOutput, core.NoErrors) {
+			err := auth.SendEmailVerification(ctx, &in.User, func(context.Context, *models.User, string) error { return nil })
+			return core.NoOutput{}, err
+		})
+	}})
+	resend := func(u models.User) *origotest.Result {
+		return v.HTTP("POST /email/resend", authtest.ActingAs(t.Context(), &u))
+	}
+	resend(v.ana).OK()
+	resend(v.ana).OK()
+	if res := resend(v.ana).Status(429); res.Headers.Get("Retry-After") == "" {
+		t.Error("no Retry-After")
+	}
+	resend(v.bob).OK()
 }
 
 func TestEmailVerificationTransactionAndConcurrency(t *testing.T) {
