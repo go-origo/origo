@@ -46,9 +46,17 @@
 //		return Repo{}, RepoNotFound{}
 //	}
 //
-// Error messages and the debug log line of each attempt hold the method, scheme, host, path
-// and status, never the query string, credentials or a body. Use [Client.RedactURL] for a URL
-// whose path holds a secret.
+// The log has a warning with the cause of each request that ends as unavailable, and a debug
+// line for each attempt. They and the error messages hold the method, scheme, host, path and
+// status, never the query string, credentials or a body. Use [Client.RedactURL] for a URL whose
+// path holds a secret.
+//
+// # Redirects
+//
+// A redirect to another domain drops only the Authorization and Cookie headers. Any other
+// header, such as X-Api-Key, still reaches the new host, and so does the query string of the
+// first URL, in the Referer header. For an API that takes its key in one of those, return
+// [http.ErrUseLastResponse] from a [Client.CheckRedirect] policy, which follows no redirect.
 //
 // # URLs from users
 //

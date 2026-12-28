@@ -27,6 +27,7 @@ type Response struct {
 	// URL is the URL that answered, after redirects.
 	URL *url.URL
 
+	ctx       context.Context // of the request, for the log
 	method    string
 	redactURL bool
 }
@@ -66,7 +67,11 @@ func (r *Response) EnsureSuccessful() error {
 	if r.Successful() {
 		return nil
 	}
-	return &StatusError{Response: r}
+	err := &StatusError{Response: r}
+	if r.ctx != nil {
+		warnUnavailable(r.ctx, err)
+	}
+	return err
 }
 
 // RetryAfter returns how long the Retry-After header of a 429 or 503 response asks to wait, and

@@ -747,7 +747,98 @@ func TestHooks(t *testing.T) {
 		if err != nil || fmt.Sprint(got) != "[401 200]" {
 			t.Errorf("got %v, %v", got, err)
 		}
+
+		// A hook of a shared client also gets requests without a body.
+		signed := httpclient.BeforeSending(func(req *http.Request) error {
+			body, err := req.GetBody()
+			if err != nil {
+				return err
+			}
+			defer body.Close()
+			contents, err := io.ReadAll(body)
+			req.Header.Set("X-Signature", "signed:"+string(contents))
+			return err
+		}).EnsureSuccessful()
+		for _, method := range []string{"GET", "HEAD", "POST", "DELETE"} {
+			if _, err := signed.Send(ctx, method, srv.URL); err != nil {
+				t.Error(err)
+			}
+		}
 	})
+}
+
+// core answers unavailable without a log line, so the client has to write one.
+func TestUnavailableIsLogged(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	const target = "https://api.example.com/x?key=secret"
+	send := func(ctx context.Context, c *httpclient.Client, answer func() (*http.Response, error)) (*httpclient.Response, error) {
+		return c.Transport(roundTripper(func(*http.Request) (*http.Response, error) { return answer() })).Get(ctx, target)
+	}
+	for name, tt := range map[string]struct {
+		request func(ctx context.Context) error
+		want    string // "" is no line
+	}{
+		"connection error": {func(ctx context.Context) error {
+			_, err := send(ctx, httpclient.Retry(3), unreachable)
+			return err
+		}, "failed: refused"},
+		"503": {func(ctx context.Context) error {
+			_, err := send(ctx, httpclient.Retry(3), status(503))
+			return err
+		}, "returned 503 Service Unavailable"},
+		"429 of a response": {func(ctx context.Context) error {
+			res, err := send(ctx, httpclient.AcceptJSON(), status(429))
+			if err != nil {
+				return err
+			}
+			return res.EnsureSuccessful()
+		}, "returned 429 Too Many Requests"},
+		"deadline of the command": {func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			_, err := send(ctx, httpclient.Retry(3, time.Minute), status(500))
+			return err
+		}, "failed: context deadline exceeded"},
+		"stream that stops": {func(ctx context.Context) error {
+			res, err := httpclient.Timeout(time.Second).Transport(roundTripper(func(req *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: 200, Body: &slowBody{req.Context(), []time.Duration{time.Minute}}}, nil
+			})).Stream(ctx, "GET", target)
+			if err != nil {
+				return err
+			}
+			defer res.Body.Close()
+			_, err = io.ReadAll(res.Body)
+			return err
+		}, "failed: it timed out"},
+		"404, which core logs": {func(ctx context.Context) error {
+			_, err := send(ctx, httpclient.EnsureSuccessful(), status(404))
+			return err
+		}, ""},
+		"canceled": {func(ctx context.Context) error {
+			ctx, cancel := context.WithCancel(ctx)
+			cancel()
+			_, err := send(ctx, httpclient.AcceptJSON(), unreachable)
+			return err
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged.Reset()
+			synctest.Test(t, func(t *testing.T) {
+				inApp(t, nil, func(ctx context.Context) {
+					if err := tt.request(ctx); err == nil {
+						t.Error("no error")
+					}
+				})
+			})
+			got := logged.String()
+			if tt.want == "" && got != "" || tt.want != "" && (strings.Count(got, "\n") != 1 || !strings.Contains(got, "level=WARN") || !strings.Contains(got, tt.want)) || strings.Contains(got, "secret") {
+				t.Errorf("log %q, want one line with %q", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestLogsAndErrorsAreRedacted(t *testing.T) {

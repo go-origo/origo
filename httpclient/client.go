@@ -129,8 +129,8 @@ func (c *Client) Accept(contentType string) *Client { return c.Header("Accept", 
 func (c *Client) AcceptJSON() *Client { return c.Accept("application/json") }
 
 // Token returns a client that sends token as a bearer token in the Authorization header. A
-// redirect to another domain drops the header, as net/http does; a redirect to a subdomain
-// keeps it.
+// redirect to another domain drops the header, as net/http does; a redirect to a subdomain or
+// another port keeps it.
 func (c *Client) Token(token string) *Client { return c.Header("Authorization", "Bearer "+token) }
 
 // BasicAuth returns a client that sends username and password in the Authorization header.
@@ -304,7 +304,8 @@ func (c *Client) RedactURL() *Client {
 
 // BeforeSending returns a client that calls hook with each attempt before it is sent, such as to
 // sign it. An error of hook fails the request, without a retry. To read the body, use
-// req.GetBody. Redirects do not run it again.
+// req.GetBody, which is never nil. A hook that replaces the body also sets req.GetBody and
+// req.ContentLength. Redirects do not run it again.
 func (c *Client) BeforeSending(hook func(req *http.Request) error) *Client {
 	return c.with(func(s *settings) { s.beforeSending = append(s.beforeSending, hook) })
 }
@@ -392,8 +393,9 @@ func (c *Client) Send(ctx context.Context, method, rawURL string) (*Response, er
 
 // Stream sends a request and returns its response as soon as the headers arrive, for a body
 // that is large or comes in pieces. Close its Body. The options, retries among them, work as
-// with [Client.Send] until then; a read that waits longer than [Client.Timeout] fails with a
-// [*ConnectionError].
+// with [Client.Send] until then. After that, [Client.Timeout] limits the time from the end of
+// one read to the end of the next, the work of the app between them too, and a read that is
+// later fails with a [*ConnectionError]. For slow work on each piece, set a longer Timeout or 0.
 func (c *Client) Stream(ctx context.Context, method, rawURL string) (*http.Response, error) {
 	res, err := c.send(ctx, method, rawURL, true)
 	return res.stream, err

@@ -58,6 +58,7 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		result, err := s.attempt(ctx, client, method, u, body, streaming, deadline)
 		wait, again := s.retry(ctx, err, attempt, deadline)
 		if !again {
+			warnUnavailable(ctx, err)
 			return result, err
 		}
 		if st.Fake != nil {
@@ -70,7 +71,9 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return outcome{}, &ConnectionError{Method: method, URL: s.display(u), Err: ended(ctx)}
+			err := &ConnectionError{Method: method, URL: s.display(u), Err: ended(ctx)}
+			warnUnavailable(ctx, err)
+			return outcome{}, err
 		case <-timer.C:
 		}
 	}
@@ -141,7 +144,7 @@ func (s *settings) attempt(ctx context.Context, client *http.Client, method stri
 	if hres.Request != nil {
 		req = hres.Request
 	}
-	res := &Response{Status: hres.StatusCode, Header: hres.Header, URL: req.URL, method: req.Method, redactURL: s.redactURL}
+	res := &Response{Status: hres.StatusCode, Header: hres.Header, URL: req.URL, ctx: ctx, method: req.Method, redactURL: s.redactURL}
 	failed := s.ensureSuccessful && !res.Successful()
 	tooLarge := false
 	switch {
@@ -186,6 +189,7 @@ func (s *settings) request(ctx context.Context, method string, u *url.URL, body 
 		return nil, fmt.Errorf("httpclient: the request to %s is not valid: %s", s.display(u), reason(err))
 	}
 	req.Header = s.header.Clone()
+	req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
 	if body != nil {
 		contents, err := body.open()
 		if err != nil {
@@ -234,6 +238,15 @@ func (s *settings) connectionError(ctx, attemptCtx context.Context, req *http.Re
 func (s *settings) log(ctx context.Context, method string, u *url.URL, started time.Time, key string, value any) {
 	slog.DebugContext(ctx, "http client request", "method", method, "url", s.display(u), key, value,
 		"duration_ms", float64(time.Since(started).Microseconds())/1000)
+}
+
+// warnUnavailable logs err when the channels show it to a client as unavailable: core logs only
+// internal errors, so nothing else tells an outage from a wrong host or certificate. A caller
+// that has left is not a failure of the other API.
+func warnUnavailable(ctx context.Context, err error) {
+	if errors.Is(err, publicUnavailable) && !errors.Is(ctx.Err(), context.Canceled) {
+		slog.WarnContext(ctx, "http client request failed", "error", err)
+	}
 }
 
 // ended returns why ctx ended, an error that matches both ctx.Err() and context.Cause(ctx).
@@ -292,6 +305,7 @@ func (b *streamBody) Read(p []byte) (int, error) {
 		b.watch.reset()
 	case err != io.EOF && context.Cause(b.ctx) == errTimedOut: //nolint:errorlint // identity: the sentinel is the cause itself
 		err = &ConnectionError{Method: b.method, URL: b.url, Err: context.DeadlineExceeded, timeout: true}
+		warnUnavailable(context.WithoutCancel(b.ctx), err)
 	}
 	return n, err
 }

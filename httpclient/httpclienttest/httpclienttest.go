@@ -321,30 +321,20 @@ func snapshot(req *http.Request) (*Request, error) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return sent, nil
 	}
-	body := req.Body
-	if req.GetBody != nil {
-		var err error
-		if body, err = req.GetBody(); err != nil {
-			return nil, err
-		}
-		defer func() { _ = body.Close() }()
-	} else {
-		// A BeforeSending hook replaced the body with one that reads only once.
-		contents, err := io.ReadAll(body)
-		if err != nil {
-			return nil, err
-		}
-		_ = body.Close()
-		body, req.Body = io.NopCloser(bytes.NewReader(contents)), io.NopCloser(bytes.NewReader(contents))
+	// Not from GetBody: a BeforeSending hook may have replaced only the body.
+	contents, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
 	}
+	_ = req.Body.Close()
+	req.Body = io.NopCloser(bytes.NewReader(contents))
 	mediaType, params, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
 	if mediaType != "multipart/form-data" {
-		var err error
-		sent.Body, err = io.ReadAll(body)
-		return sent, err
+		sent.Body = contents
+		return sent, nil
 	}
 	sent.fields = url.Values{}
-	form := multipart.NewReader(body, params["boundary"])
+	form := multipart.NewReader(bytes.NewReader(contents), params["boundary"])
 	for {
 		part, err := form.NextPart()
 		if errors.Is(err, io.EOF) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -144,6 +145,22 @@ func TestRequestsShowWhatWasSent(t *testing.T) {
 		return req.HasFile("doc", "a.txt") && string(req.Files[0].Contents) == "x" && req.Data()["q"] == "2"
 	})
 	httpclienttest.AssertNotSent(t, f, func(req *httpclienttest.Request) bool { return req.Method == "DELETE" })
+}
+
+func TestBodyReplacedByAHookIsRecorded(t *testing.T) {
+	f := inApp(t, func(f *httpclienttest.Fake) { f.Respond("*", httpclienttest.Status(200)) }, func(ctx context.Context) {
+		c := httpclient.BeforeSending(func(req *http.Request) error {
+			req.Body = io.NopCloser(strings.NewReader("replaced"))
+			return nil
+		})
+		for _, c := range []*httpclient.Client{c, c.JSON("first")} {
+			if _, err := c.Post(ctx, "https://h/x"); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	httpclienttest.AssertSentCount(t, f, 2)
+	httpclienttest.AssertNotSent(t, f, func(req *httpclienttest.Request) bool { return string(req.Body) != "replaced" })
 }
 
 type failures struct {
