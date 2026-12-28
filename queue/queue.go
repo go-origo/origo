@@ -44,8 +44,8 @@
 //
 // In production set QUEUE_DRIVER=database, so that an app without its DATABASE_URL fails to
 // start instead of running each job in the request that dispatches it. deploy:check warns
-// about sync and discard only when the variable or Config.Driver says so; when nothing
-// does, the app logs a warning as it starts to serve.
+// about sync and discard, and about an empty driver, since it can't tell whether there is a
+// database. An app that falls back to sync also logs a warning as it starts to serve.
 //
 // SQLite is for one machine: a second process, such as one with queue:work, must open the
 // same file, on a local disk. One process writes at a time, so a job that stays long in a
@@ -234,6 +234,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 			if c.URL != "" {
 				return []string{"QUEUE_URL is set but QUEUE_DRIVER is not, so jobs do not go there"}
 			}
+			return []string{"QUEUE_DRIVER is not set: without a database, jobs run inside the request that dispatches them, once: set it to database"}
 		case driverSync:
 			return []string{"QUEUE_DRIVER is sync: jobs run inside the request that dispatches them, once: use database"}
 		case driverDiscard:
