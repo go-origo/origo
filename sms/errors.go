@@ -36,8 +36,8 @@ var (
 	// message, such as one to a number that opted out.
 	ErrRejected = errors.New("sms: provider rejected the message")
 	// ErrUnconfirmed is returned, along with ErrDelivery, when the answer of a provider
-	// without idempotency keys, such as Twilio, was lost: the message may have been sent,
-	// and sending it again could deliver it twice.
+	// without idempotency keys, such as Twilio, was lost or is a server error: the message may
+	// have been sent, and sending it again could deliver it twice.
 	ErrUnconfirmed = errors.New("sms: the message may have been sent")
 )
 

@@ -113,6 +113,7 @@ func TestErrors(t *testing.T) {
 		"code not one":   {400, `{"errors":[{"code":"+15555550123"}]}`, sms.ErrRejected, "", true, "sms: Telnyx refused the message: HTTP 400"},
 		"timeout":        {408, ``, nil, "", false, "HTTP 408"},
 		"down":           {503, `{"errors":[{"code":"10037"}]}`, nil, "10037", false, "sms: Telnyx failed: HTTP 503, error 10037"},
+		"server error":   {500, `{"errors":[{"code":"10007"}]}`, nil, "10007", false, "sms: Telnyx failed: HTTP 500, error 10007"},
 		"gateway":        {502, ``, nil, "", false, "sms: Telnyx failed: HTTP 502"},
 		"slow gateway":   {504, ``, nil, "", false, "sms: Telnyx failed: HTTP 504"},
 		"redirect":       {302, ``, nil, "", false, "HTTP 302"},

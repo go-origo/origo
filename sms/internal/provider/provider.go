@@ -76,7 +76,7 @@ func (a API) Post(ctx context.Context, endpoint string, header http.Header, body
 		}
 		detail := a.Name + " did not answer: " + err.Error()
 		if maybeSent.Load() {
-			return a.lost(detail, err)
+			return a.lost(detail, "", err)
 		}
 		return &sms.Error{Kind: sms.ErrDelivery, Detail: detail, Err: err}
 	}
@@ -89,12 +89,12 @@ func (a API) Post(ctx context.Context, endpoint string, header http.Header, body
 }
 
 // lost is the failure of a request that the provider may have carried out.
-func (a API) lost(detail string, err error) error {
+func (a API) lost(detail, code string, err error) error {
 	if !a.Idempotent {
 		detail += "; the message may have been sent"
 		err = errors.Join(sms.ErrUnconfirmed, err)
 	}
-	return &sms.Error{Kind: sms.ErrDelivery, Detail: detail, Err: err}
+	return &sms.Error{Kind: sms.ErrDelivery, Detail: detail, Code: code, Err: err}
 }
 
 // failure is the error of an answer other than 2xx. It leaves out what the provider wrote,
@@ -116,9 +116,9 @@ func (a API) failure(status int, body []byte) error {
 		e.Detail, e.Err = a.Name+" limits the rate: "+answer, sms.ErrRateLimited
 	case slices.Contains(a.RecipientCodes, code):
 		e.Detail, e.Err = a.Name+" refused the recipient: "+answer, errors.Join(sms.ErrRejected, sms.ErrInvalidNumber)
-	case status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
-		// The gateway of the provider lost the answer of the server behind it.
-		return a.lost(a.Name+" failed: "+answer, nil)
+	case status >= 500 && status != http.StatusServiceUnavailable:
+		// A server that failed halfway, or a gateway that lost its answer.
+		return a.lost(a.Name+" failed: "+answer, code, nil)
 	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && !slices.Contains(a.RetryCodes, code):
 		e.Detail, e.Err = a.Name+" refused the message: "+answer, sms.ErrRejected
 	default:
