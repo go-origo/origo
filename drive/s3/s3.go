@@ -637,12 +637,16 @@ func (s *Store) TemporaryURL(ctx context.Context, p string, ttl time.Duration, o
 	if opts.ContentType != "" {
 		in.ResponseContentType = aws.String(opts.ContentType)
 	}
-	if opts.DownloadFilename != "" {
-		safe := safeDownloadName(opts.DownloadFilename)
+	kind, name := "attachment", opts.DownloadFilename
+	if name == "" {
+		kind, name = "inline", opts.InlineFilename
+	}
+	if name != "" {
+		safe := safeDownloadName(name)
 		if safe == "" {
 			return "", wrapErr(drive.ErrInvalidPath, "temporary_url", p, "invalid download filename", nil)
 		}
-		in.ResponseContentDisposition = aws.String(`attachment; filename="` + safe + `"`)
+		in.ResponseContentDisposition = aws.String(kind + `; filename="` + safe + `"`)
 	}
 	req, err := s.presign.PresignGetObject(ctx, in, awss3.WithPresignExpires(ttl))
 	if err != nil {

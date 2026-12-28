@@ -588,6 +588,12 @@ func TestTemporaryURL(t *testing.T) {
 			t.Errorf("filename %q: %v, %q", name, err, aws.ToString(in.ResponseContentDisposition))
 		}
 	}
+	if _, err := s.TemporaryURL(t.Context(), "f", time.Hour, drive.URLOptions{InlineFilename: "report.pdf"}); err != nil {
+		t.Fatal(err)
+	}
+	if in := last[*awss3.GetObjectInput](f, "PresignGetObject"); aws.ToString(in.ResponseContentDisposition) != `inline; filename="report.pdf"` {
+		t.Errorf("inline: %q", aws.ToString(in.ResponseContentDisposition))
+	}
 }
 
 func TestSignerTTL(t *testing.T) {
