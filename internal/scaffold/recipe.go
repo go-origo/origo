@@ -24,8 +24,6 @@ type Recipe struct {
 	Env        []EnvVar
 	// Ignore are lines of .gitignore.
 	Ignore []string
-	// PostgreSQL is set for what does not work on SQLite.
-	PostgreSQL bool
 	// Next is printed once the recipe is added: how to use it.
 	Next string
 	// check, if set, runs first. It reports what the app has of the recipe, or why it can't
@@ -159,10 +157,9 @@ var Recipes = []Recipe{
 		Next: `call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.`,
 	},
 	{
-		Name:       "queue",
-		Needs:      []string{"db"},
-		Modules:    []string{"queue"},
-		PostgreSQL: true,
+		Name:    "queue",
+		Needs:   []string{"db"},
+		Modules: []string{"queue"},
 		Edits: []Registration{
 			channel(`queue.New()`, "queue"),
 			{

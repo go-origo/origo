@@ -168,7 +168,6 @@ func TestNewProjectRejects(t *testing.T) {
 		{Project{Name: "app", Version: "v1.0.0", With: []string{"cron"}}, "at least one channel"},
 		{Project{Name: "app", Version: "v1.0.0", With: []string{"mail"}}, "at least one channel"},
 		{Project{Name: "app", Version: "v1.0.0", With: []string{"cli"}, Minimal: true}, "give one"},
-		{Project{Name: "app", Version: "v1.0.0", With: []string{"sqlite", "queue"}}, "queue needs PostgreSQL"},
 		{Project{Name: "app", Version: "v0.3.1-0.20261214152838-3487b4775621+dirty"}, "development build"},
 		{Project{Name: "app", Version: "0.3.0"}, "want a module version"},
 		{Project{Name: "app", Version: "v0.3"}, "want a module version"},
