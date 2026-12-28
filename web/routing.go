@@ -177,11 +177,15 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 			h = mw(h)
 		}
 	}
-	if len(s.cfg.Middleware) > 0 {
+	observed := b.Observed(channel.Key{})
+	if len(s.cfg.Middleware) > 0 && !observed {
 		h = s.inApp(h)
 	}
 	if s.cfg.CrossOrigin != nil {
 		h = s.cfg.CrossOrigin.Handler(h)
+	}
+	if observed {
+		h = s.inApp(s.observe(h))
 	}
 	s.handler = s.track(h)
 	return nil

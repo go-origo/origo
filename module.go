@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/observe"
 )
 
 // Module describes a package that origo configures and starts for every app, such
@@ -72,6 +73,11 @@ type Module[C, T any] struct {
 	// the database driver and host. It must never include a secret: no password,
 	// key or token. It may be nil.
 	Describe func(state T) string
+	// Observe returns an observer of the app's HTTP requests, commands and SQL
+	// statements, such as one that traces them. The observers of several modules
+	// nest in module order. Its type is internal, so only origo's own modules can
+	// set it. It may be nil, and so may the observer.
+	Observe func(state T) observe.Observer
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -141,6 +147,13 @@ func (r *Registered[C, T]) describe(state any) string {
 	return r.m.Describe(state.(T))
 }
 
+func (r *Registered[C, T]) observer(state any) observe.Observer {
+	if r.m.Observe == nil {
+		return nil
+	}
+	return r.m.Observe(state.(T))
+}
+
 func (r *Registered[C, T]) deploy(cfg any) []string {
 	if r.m.Deploy == nil {
 		return nil
@@ -167,6 +180,7 @@ type module interface {
 	deploy(cfg any) []string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
+	observer(state any) observe.Observer
 }
 
 var registry struct {
@@ -308,6 +322,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	}()
 	var errs []error
 	var middleware []func(http.Handler) http.Handler
+	var observers []observe.Observer
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
 		if err != nil {
@@ -315,6 +330,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			continue
 		}
 		values[m] = v
+		if o := m.observer(v); o != nil {
+			observers = append(observers, o)
+		}
 		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
@@ -334,6 +352,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		cfg.HTTP.Middleware = slices.Concat(cfg.HTTP.Middleware, middleware)
 	}
 	values[channel.CloseKey{}] = c.close
+	if observers != nil {
+		values[observe.Key{}] = observers
+	}
 	if cfg.Clock != nil {
 		values[channel.ClockKey{}] = cfg.Clock
 	}

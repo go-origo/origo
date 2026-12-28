@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/observe"
 	"github.com/go-origo/origo/openapi"
 )
 
@@ -80,6 +81,7 @@ func (*Core[S]) Setup(*App) error { return nil }
 type shared struct {
 	// values is set once by newApp and only read afterwards, so it needs no lock.
 	values       map[any]any
+	observers    []observe.Observer // from values, nil in most apps
 	channels     []Channel
 	channelNames map[string]Channel
 	nodes        []*node
@@ -151,6 +153,7 @@ func newApp(self any, channels []Channel, values map[any]any, events *Events) bo
 		rules:        map[string]map[reflect.Type]customRule{},
 		types:        map[reflect.Type]registeredType{},
 	}
+	s.observers, _ = values[observe.Key{}].([]observe.Observer)
 	if events == nil {
 		events = &Events{}
 	}
