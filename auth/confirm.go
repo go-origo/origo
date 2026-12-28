@@ -48,7 +48,7 @@ type confirmation struct {
 // The confirmation is in the session, so a caller without one, such as a user that
 // Config.Guard finds by a token or that WithUser sets, never passes. A user without a
 // password can't confirm it either. A WebSocket connection has the confirmation of its
-// handshake; ConfirmPassword closes those of the session, and the client connects again.
+// handshake: connect again after confirming.
 func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 	if len(within) > 1 {
 		panic("auth: RequirePassword takes at most one duration")
@@ -71,8 +71,9 @@ func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 // also that of LogoutOtherDevices, end the confirmation; a login does not count as one.
 //
 // The session gets a new ID, as for a login, so that a copy of its cookie made earlier is
-// not confirmed too: it stops working, and the WebSocket connections opened with it close.
-// A request the browser sends before it has the new cookie is a guest's.
+// not confirmed too. Except with the cookie driver, the old cookie stops working, so a
+// request sent before the browser has the new one is a guest's, and the WebSocket
+// connections opened with it close.
 //
 // For a wrong password it returns a validation error on "password": "The provided password
 // is incorrect." It allows five attempts per minute for each user and core.ClientNetwork,
