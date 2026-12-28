@@ -90,8 +90,8 @@ type Module[C, T any] struct {
 	// runs without Start, and its messages must never quote a value. It may be nil.
 	Deploy func(cfg C) []string
 	// Describe summarizes the started state in a few words for about, such as
-	// the database driver and host. It must never include a secret: no password,
-	// key or token. It may be nil.
+	// the database driver and host. about calls it once the app is built. It must
+	// never include a secret: no password, key or token. It may be nil.
 	Describe func(state T) string
 	// Logger returns the logger that Run passes to slog.SetDefault once every
 	// module started, as origo/log's. New never changes the default. A logger that
@@ -417,7 +417,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		if o := m.observer(v); o != nil {
 			observers = append(observers, o)
 		}
-		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
+		c.modules = append(c.modules, func() moduleAbout { return moduleAbout{Name: m.name(), About: m.describe(v)} })
 		stop, logger := m.stopper(v), m.logger(v)
 		if logger != nil {
 			if c.logger != nil {
@@ -523,8 +523,9 @@ type closer struct {
 	clock func() time.Time
 	// logger is the Logger of a module, nil without one.
 	logger *slog.Logger
-	// modules describes the started modules, in start order, for about.
-	modules []moduleAbout
+	// modules describe the started modules, in start order, for about, which calls
+	// them once the app is built.
+	modules []func() moduleAbout
 	// mounts are the handlers of the HTTP channel that are no command, for route:list.
 	mounts   []*manifest.Mount
 	once     sync.Once
