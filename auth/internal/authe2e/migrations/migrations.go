@@ -16,6 +16,7 @@ var All = []migrate.Migration{
 			t.ID()
 			t.String("name")
 			t.String("email").Unique()
+			t.Timestamp("email_verified_at").Nullable()
 			t.String("password")
 			t.String("remember_token").Nullable()
 			t.String("api_token").Nullable().Unique()
@@ -31,5 +32,6 @@ var All = []migrate.Migration{
 			t.Timestamps()
 		})
 	}},
+	{Name: "2026_12_26_100000_create_password_reset_tokens_table", Run: auth.CreatePasswordResetTokensTable},
 	{Name: "2027_01_05_090100_create_personal_access_tokens_table", Run: auth.CreateTokensTable},
 }

@@ -147,7 +147,7 @@ func CreateToken[U Authenticatable](ctx context.Context, user *U, name string, o
 	for _, option := range options {
 		option(&o)
 	}
-	now, secret := tokenTime(core.Now(ctx)), newSecret()
+	now, secret := tokenTime(core.Now(ctx)), newTokenSecret()
 	row := storedToken{
 		UserID: (*user).AuthIdentifier(), Name: name, Token: tokenDigest(st.cfg.TokenPrefix, secret),
 		Scopes: o.scopes, CreatedAt: now,

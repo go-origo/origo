@@ -19,8 +19,8 @@ const (
 	checksumLength = 8
 )
 
-// newSecret returns 200 random bits.
-func newSecret() string { return (rand.Text() + rand.Text())[:secretLength] }
+// newTokenSecret returns 200 random bits.
+func newTokenSecret() string { return (rand.Text() + rand.Text())[:secretLength] }
 
 func tokenDigest(prefix, secret string) string {
 	digest := sha256.Sum256([]byte(prefix + secret))
@@ -98,9 +98,9 @@ func credential(header string) string {
 	return strings.TrimSpace(token)
 }
 
-// challenge builds the WWW-Authenticate header of RFC 6750, with an optional error code and
+// bearerChallenge builds the WWW-Authenticate header of RFC 6750, with an optional error code and
 // the scopes a command needs. It leaves the scopes out when one can't be written there.
-func challenge(code string, scopes []string) string {
+func bearerChallenge(code string, scopes []string) string {
 	var params []string
 	if code != "" {
 		params = append(params, `error="`+code+`"`)

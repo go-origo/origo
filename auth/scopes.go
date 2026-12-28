@@ -126,7 +126,7 @@ func (st *state) commandScopes(cmd *core.Info) []string {
 // setChallenge tells a client on HTTP how to authenticate, in an app with tokens.
 func setChallenge(ctx context.Context, code string, scopes []string) {
 	if st, err := module.From(ctx); err == nil && st.cfg.Tokens {
-		core.SetResponseHeader(ctx, "WWW-Authenticate", challenge(code, scopes))
+		core.SetResponseHeader(ctx, "WWW-Authenticate", bearerChallenge(code, scopes))
 	}
 }
 

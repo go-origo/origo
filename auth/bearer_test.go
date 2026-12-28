@@ -22,7 +22,7 @@ func TestTokenFormat(t *testing.T) {
 	shape := regexp.MustCompile(`^[0-9A-Za-z]{51}[0-9a-f]{8}$`)
 	for _, id := range []int64{1, 2, 62, 1 << 40, math.MaxInt64} {
 		for _, prefix := range []string{"", "acme_", "acme_live_"} {
-			secret := newSecret()
+			secret := newTokenSecret()
 			token := formatToken(prefix, id, secret)
 			if !shape.MatchString(strings.TrimPrefix(token, prefix)) {
 				t.Errorf("token %d has the wrong shape", id)
@@ -32,19 +32,19 @@ func TestTokenFormat(t *testing.T) {
 			}
 		}
 	}
-	if a, b := newSecret(), newSecret(); a == b {
+	if a, b := newTokenSecret(), newTokenSecret(); a == b {
 		t.Error("two secrets are the same")
 	}
 }
 
 func TestParseTokenRefuses(t *testing.T) {
-	good := formatToken("acme_", 7, newSecret())
+	good := formatToken("acme_", 7, newTokenSecret())
 	body := func(id string) string { b := id + strings.Repeat("a", secretLength); return b + checksum(b) }
 	for name, value := range map[string]string{
 		"empty": "", "short": good[len(good)-58:], "changed secret": good[:30] + "!" + good[31:],
 		"wrong checksum": good[:len(good)-8] + "00000000", "upper case checksum": body("0000000000A")[:51] + "ABCDEFGH",
 		"no base62": body("-----------"), "too large an ID": body("zzzzzzzzzzz"), "ID zero": body("00000000000"),
-		"a negative ID": formatToken("", -1, newSecret()), "spaces": good + " ",
+		"a negative ID": formatToken("", -1, newTokenSecret()), "spaces": good + " ",
 	} {
 		if id, digest := parseToken(value); id != 0 || digest != "" {
 			t.Errorf("%s: parseToken = %d", name, id)
@@ -60,8 +60,8 @@ func TestParseTokenRefuses(t *testing.T) {
 
 func FuzzParseToken(f *testing.F) {
 	f.Add("")
-	f.Add(formatToken("", 1, newSecret()))
-	f.Add(formatToken("acme_", math.MaxInt64, newSecret()))
+	f.Add(formatToken("", 1, newTokenSecret()))
+	f.Add(formatToken("acme_", math.MaxInt64, newTokenSecret()))
 	f.Add(strings.Repeat("z", 59))
 	f.Fuzz(func(t *testing.T, value string) {
 		id, digest := parseToken(value)
@@ -100,14 +100,14 @@ func TestCredentialAndChallenge(t *testing.T) {
 		{"", []string{"two words"}, "Bearer"},
 		{"", []string{""}, "Bearer"},
 	} {
-		if got := challenge(tc.code, tc.scopes); got != tc.want {
-			t.Errorf("challenge(%q, %q) = %q, want %q", tc.code, tc.scopes, got, tc.want)
+		if got := bearerChallenge(tc.code, tc.scopes); got != tc.want {
+			t.Errorf("bearerChallenge(%q, %q) = %q, want %q", tc.code, tc.scopes, got, tc.want)
 		}
 	}
 }
 
 func TestNewAccessTokenHidesTheToken(t *testing.T) {
-	secret := newSecret()
+	secret := newTokenSecret()
 	token := &NewAccessToken{Token: PersonalAccessToken{ID: 1, Name: "CI", Scopes: []string{"a"}}, plainText: formatToken("", 1, secret)}
 	var log strings.Builder
 	slog.New(slog.NewTextHandler(&log, nil)).Info("made", "token", token, "value", *token)
