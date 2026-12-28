@@ -204,14 +204,19 @@ func TestContextAttributes(t *testing.T) {
 		log  func(*slog.Logger)
 		want string
 	}{
-		"plain":           {func(l *slog.Logger) { l.InfoContext(ctx, "m", "a", 1) }, "a=1 tenant=7 request_id=req-1"},
-		"no ctx":          {func(l *slog.Logger) { l.Info("m", "a", 1) }, "a=1"},
-		"group":           {func(l *slog.Logger) { l.WithGroup("g").With("b", 2).InfoContext(ctx, "m", "tenant", 1) }, "tenant=7 request_id=req-1 g.b=2 g.tenant=1"},
-		"before a group":  {func(l *slog.Logger) { l.With("b", 2).WithGroup("g").InfoContext(ctx, "m", "a", 1) }, "b=2 tenant=7 request_id=req-1 g.a=1"},
-		"line wins":       {func(l *slog.Logger) { l.InfoContext(ctx, "m", "tenant", 1) }, "tenant=1 request_id=req-1"},
-		"logger wins":     {func(l *slog.Logger) { l.With("request_id", "x").InfoContext(ctx, "m") }, "request_id=x tenant=7"},
-		"With wins":       {func(l *slog.Logger) { l.InfoContext(With(ctx, "request_id", "y"), "m") }, "tenant=7 request_id=y"},
-		"replaced":        {func(l *slog.Logger) { l.InfoContext(With(ctx, "tenant", 8), "m") }, "tenant=8 request_id=req-1"},
+		"plain":          {func(l *slog.Logger) { l.InfoContext(ctx, "m", "a", 1) }, "a=1 tenant=7 request_id=req-1"},
+		"no ctx":         {func(l *slog.Logger) { l.Info("m", "a", 1) }, "a=1"},
+		"group":          {func(l *slog.Logger) { l.WithGroup("g").With("b", 2).InfoContext(ctx, "m", "tenant", 1) }, "tenant=7 request_id=req-1 g.b=2 g.tenant=1"},
+		"before a group": {func(l *slog.Logger) { l.With("b", 2).WithGroup("g").InfoContext(ctx, "m", "a", 1) }, "b=2 tenant=7 request_id=req-1 g.a=1"},
+		"line wins":      {func(l *slog.Logger) { l.InfoContext(ctx, "m", "tenant", 1) }, "tenant=1 request_id=req-1"},
+		"logger wins":    {func(l *slog.Logger) { l.With("request_id", "x").InfoContext(ctx, "m") }, "request_id=x tenant=7"},
+		"With wins":      {func(l *slog.Logger) { l.InfoContext(With(ctx, "request_id", "y"), "m") }, "tenant=7 request_id=y"},
+		"replaced":       {func(l *slog.Logger) { l.InfoContext(With(ctx, "tenant", 8), "m") }, "tenant=8 request_id=req-1"},
+		"inline, line":   {func(l *slog.Logger) { l.InfoContext(ctx, "m", slog.Group("", "tenant", 1)) }, "tenant=1 request_id=req-1"},
+		"inline, logger": {func(l *slog.Logger) { l.With(slog.Any("", inlined{"tenant", 1})).InfoContext(ctx, "m") }, "tenant=1 request_id=req-1"},
+		"inline, With": {func(l *slog.Logger) {
+			l.InfoContext(With(With(ctx, slog.Group("", "a", 1, "tenant", 8)), slog.Group("", "b", 2)), "m", slog.Group("", "c", 3))
+		}, "c=3 tenant=8 a=1 b=2 request_id=req-1"},
 		"without, hidden": {func(l *slog.Logger) { l.InfoContext(WithHidden(Without(ctx, "tenant"), "admin", 1), "m") }, "request_id=req-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -244,6 +249,9 @@ func TestContextValues(t *testing.T) {
 	ctx := With(t.Context(), slog.Int("a", 1), "b", "two")
 	if v, ok := Value(ctx, "b"); !ok || v.String() != "two" {
 		t.Errorf("Value = %v, %v", v, ok)
+	}
+	if got := Attrs(With(ctx)); len(got) != 2 {
+		t.Errorf("Attrs after With without arguments = %v", got)
 	}
 	if _, ok := Value(ctx, "c"); ok {
 		t.Error("Value found a missing key")

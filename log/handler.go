@@ -20,8 +20,8 @@ type handler struct {
 	next      slog.Handler
 	ungrouped slog.Handler
 	grouped   []func(slog.Handler) slog.Handler
-	// keys are the attributes the logger has at the top level.
-	keys []string
+	// top are the attributes the logger has at the top level.
+	top []slog.Attr
 }
 
 func newHandler(next slog.Handler) handler { return handler{next: next, ungrouped: next} }
@@ -54,10 +54,7 @@ func (h handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 	}
 	h.next = h.next.WithAttrs(attrs)
 	h.ungrouped = h.next
-	h.keys = slices.Clip(h.keys)
-	for _, a := range attrs {
-		h.keys = append(h.keys, a.Key)
-	}
+	h.top = append(slices.Clip(h.top), attrs...)
 	return h
 }
 
@@ -99,18 +96,39 @@ func (h handler) attrs(ctx context.Context, record slog.Record) []slog.Attr {
 		return nil
 	}
 	return slices.DeleteFunc(attrs, func(a slog.Attr) bool {
-		if slices.Contains(lineKeys, a.Key) || slices.Contains(h.keys, a.Key) {
+		if slices.Contains(lineKeys, a.Key) || slices.ContainsFunc(h.top, func(own slog.Attr) bool { return hasKey(own, a.Key) }) {
 			return true
 		}
 		found := false
 		if len(h.grouped) == 0 {
 			record.Attrs(func(own slog.Attr) bool {
-				found = own.Key == a.Key
+				found = hasKey(own, a.Key)
 				return !found
 			})
 		}
 		return found
 	})
+}
+
+// hasKey reports whether a writes key next to it: a group without a key puts its
+// members there.
+func hasKey(a slog.Attr, key string) bool {
+	if group, ok := inline(a); ok {
+		return slices.ContainsFunc(group, func(m slog.Attr) bool { return hasKey(m, key) })
+	}
+	return a.Key == key
+}
+
+// inline returns the members of a when it is a group without a key.
+func inline(a slog.Attr) ([]slog.Attr, bool) {
+	if a.Key != "" {
+		return nil, false
+	}
+	v := a.Value.Resolve()
+	if v.Kind() != slog.KindGroup {
+		return nil, false
+	}
+	return v.Group(), true
 }
 
 // sameCommand gives a line of origo about the running command, such as "command
@@ -253,14 +271,10 @@ func (h ownKeys) WithGroup(name string) slog.Handler {
 func needsRename(a slog.Attr) bool { return a.Key == "" || slices.Contains(lineKeys, a.Key) }
 
 func rename(a slog.Attr) slog.Attr {
-	if a.Key != "" {
-		if needsRename(a) {
-			a.Key = "attr." + a.Key
-		}
-		return a
-	}
-	if a.Value = a.Value.Resolve(); a.Value.Kind() == slog.KindGroup {
-		a.Value = slog.GroupValue(renameAll(a.Value.Group())...)
+	if group, ok := inline(a); ok {
+		a.Value = slog.GroupValue(renameAll(group)...)
+	} else if slices.Contains(lineKeys, a.Key) {
+		a.Key = "attr." + a.Key
 	}
 	return a
 }

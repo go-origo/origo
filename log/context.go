@@ -41,15 +41,23 @@ func from(ctx context.Context) values {
 // request_id leads to those that do.
 func With(ctx context.Context, args ...any) context.Context {
 	v := from(ctx)
-	v.attrs = slices.Clone(v.attrs)
-	for _, a := range slog.Group("", args...).Value.Group() {
-		if i := indexAttr(v.attrs, a.Key); i >= 0 {
-			v.attrs[i] = a
-		} else {
-			v.attrs = append(v.attrs, a)
-		}
-	}
+	v.attrs = set(slices.Clone(v.attrs), slog.Group("", args...))
 	return context.WithValue(ctx, contextKey{}, v)
+}
+
+// set adds a to attrs, or what is in it when it is a group without a key.
+func set(attrs []slog.Attr, a slog.Attr) []slog.Attr {
+	if group, ok := inline(a); ok {
+		for _, m := range group {
+			attrs = set(attrs, m)
+		}
+		return attrs
+	}
+	if i := indexAttr(attrs, a.Key); i >= 0 {
+		attrs[i] = a
+		return attrs
+	}
+	return append(attrs, a)
 }
 
 // Without returns a copy of ctx whose log lines no longer carry the attributes
