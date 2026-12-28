@@ -44,6 +44,19 @@
 // deliveries of another owner with NotFound. Show the customer the secret then, since no
 // function returns it again.
 //
+// An owner may have 10 endpoints, or WEBHOOK_MAX_ENDPOINTS: each of them gets the message, so
+// without a maximum a customer could make the app flood the server of someone else.
+//
+// This package doesn't know which events the app sends: an endpoint for a misspelled one,
+// such as "order.payd", is saved and never gets anything. Check the names in the commands
+// that create and update endpoints:
+//
+//	for _, name := range in.Events {
+//		if !slices.Contains(eventNames, name) {
+//			return AddOutput{}, webhook.Refused{Reason: "there is no event " + name}
+//		}
+//	}
+//
 // # Setup
 //
 // The app needs origo/database, origo/queue, a migration and HASH_KEY, 32 random bytes in
@@ -56,7 +69,8 @@
 //
 // This package binds its job, "webhook.deliver", and the command webhook:prune. Locally,
 // WEBHOOK_ALLOW_PRIVATE=true sends to http://localhost too. In production, give the job a
-// queue of its own, so that customers whose servers hang don't hold up your other jobs:
+// queue of its own, so that customers whose servers hang don't hold up your other jobs
+// (deploy:check warns without one):
 //
 //	QUEUE_QUEUES=default=5,webhooks=20
 //	WEBHOOK_QUEUE=webhooks
@@ -115,27 +129,39 @@ type Config struct {
 	// 30 (WEBHOOK_TIMEOUT).
 	Timeout time.Duration
 	// Queue names the queue of origo/queue where deliveries wait (WEBHOOK_QUEUE), which
-	// QUEUE_QUEUES must name too. Empty is its default queue.
+	// QUEUE_QUEUES must name too. Empty is its default queue or, when QUEUE_QUEUES does not
+	// name that one, the first of its queues by name. Set it in every process of the app.
 	Queue string
+	// MaxEndpoints is how many endpoints an owner may have, 10 by default and at least 1
+	// (WEBHOOK_MAX_ENDPOINTS). Each of them may get every message.
+	MaxEndpoints int
 
 	fake *seam.Fake
 }
 
-const maxTimeout = 30 * time.Second
+const (
+	maxTimeout = 30 * time.Second
+	// defaultQueue is queue.DefaultQueue, which this package does not import.
+	defaultQueue = "default"
+)
 
 func init() { seam.Set = func(cfg any, f *seam.Fake) { cfg.(*Config).fake = f } }
 
 var module = origo.Register(origo.Module[Config, *state]{
 	Name:    "webhook",
-	Default: Config{Timeout: 15 * time.Second},
+	Default: Config{Timeout: 15 * time.Second, MaxEndpoints: 10},
 	Env: func(c *Config, env *origo.Env) {
 		c.AllowPrivate = env.Bool("ALLOW_PRIVATE", c.AllowPrivate)
 		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
 		c.Queue = env.String("QUEUE", c.Queue)
+		c.MaxEndpoints = env.Int("MAX_ENDPOINTS", c.MaxEndpoints)
 	},
 	Validate: func(c Config) error {
 		if c.Timeout <= 0 || c.Timeout > maxTimeout {
 			return fmt.Errorf("WEBHOOK_TIMEOUT must be positive and at most %v", maxTimeout)
+		}
+		if c.MaxEndpoints < 1 {
+			return errors.New("WEBHOOK_MAX_ENDPOINTS must be at least 1")
 		}
 		return nil
 	},
@@ -143,10 +169,14 @@ var module = origo.Register(origo.Module[Config, *state]{
 	Setup: setup,
 	Stop:  func(_ context.Context, st *state) error { st.client.Close(); return nil },
 	Deploy: func(c Config) []string {
+		var warnings []string
 		if c.AllowPrivate {
-			return []string{"WEBHOOK_ALLOW_PRIVATE is true: customers can make the app send requests inside its own network"}
+			warnings = append(warnings, "WEBHOOK_ALLOW_PRIVATE is true: customers can make the app send requests inside its own network")
 		}
-		return nil
+		if c.Queue == "" || c.Queue == defaultQueue {
+			warnings = append(warnings, "WEBHOOK_QUEUE names no queue of its own: customers whose servers are slow hold up the other jobs of the app; name one, such as webhooks, and add it to QUEUE_QUEUES")
+		}
+		return warnings
 	},
 	Describe: func(st *state) string {
 		if st.cfg.AllowPrivate {
@@ -200,8 +230,8 @@ type (
 	NotFound struct {
 		core.NotFound[NotFound] `code:"webhook_not_found" message:"no such webhook endpoint or delivery"`
 	}
-	// Refused is the failure for an endpoint that can't be saved, or a delivery that can't
-	// be sent again. Reason is text for the customer.
+	// Refused is the failure for an endpoint that can't be saved, such as one more than
+	// Config.MaxEndpoints, or a delivery that can't be sent again. Reason is text for the customer.
 	Refused struct {
 		core.Invalid[Refused] `code:"webhook_refused" message:"the webhook endpoint was refused"`
 		Reason                string `json:"reason"`

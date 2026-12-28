@@ -26,6 +26,9 @@ const (
 	maxEvents = 100
 	// rotation is how long the replaced secret of an endpoint still signs.
 	rotation = 24 * time.Hour
+	// slotTries ends the search for a free slot in a transaction that can't see who took it,
+	// one with an isolation above READ COMMITTED.
+	slotTries = 100
 )
 
 // CreateTables creates the tables of the package in a migration: webhook_endpoints,
@@ -35,6 +38,9 @@ func CreateTables(ctx context.Context) error {
 		schema.Create(ctx, endpoints, func(t *schema.Blueprint) {
 			t.Text("id").Unique()
 			t.String("owner", maxOwner)
+			// The first free number from 0, so that requests at the same time can't create more
+			// endpoints than Config.MaxEndpoints.
+			t.Integer("slot")
 			t.Text("url")
 			t.JSON("events")
 			t.Binary("secret")
@@ -43,7 +49,7 @@ func CreateTables(ctx context.Context) error {
 			t.Timestamp("failing_since").Nullable()
 			t.Timestamp("disabled_at").Nullable()
 			t.Timestamp("created_at")
-			t.Index("owner")
+			t.UniqueIndex("owner", "slot")
 		}),
 		schema.Create(ctx, messages, func(t *schema.Blueprint) {
 			t.Text("id").Unique()
@@ -79,7 +85,8 @@ func CreateTables(ctx context.Context) error {
 type NewEndpoint struct {
 	// URL gets a POST request for each event.
 	URL string `json:"url" validate:"required"`
-	// Events are the names of the events to send there, at least one.
+	// Events are the names of the events to send there, at least one. A name that the app
+	// never sends is accepted: check them in the command.
 	Events []string `json:"events" validate:"required"`
 }
 
@@ -175,7 +182,8 @@ func validEvent(name string) bool {
 
 // CreateEndpoint adds an endpoint of owner and returns it with its secret, which the
 // customer needs to verify the messages and which no function returns again. It fails with
-// Refused for a URL that is not https on a public address, or without a valid event.
+// Refused for a URL that is not https on a public address, without a valid event, or when
+// the owner already has Config.MaxEndpoints, the disabled ones included.
 func CreateEndpoint(ctx context.Context, owner string, n NewEndpoint) (Endpoint, string, error) {
 	st, ctx, err := from(ctx, owner)
 	if err != nil {
@@ -191,13 +199,38 @@ func CreateEndpoint(ctx context.Context, owner string, n NewEndpoint) (Endpoint,
 		return Endpoint{}, "", err
 	}
 	e := Endpoint{ID: newID("ep_"), URL: n.URL, Events: slices.Clone(n.Events), CreatedAt: now(ctx)}
-	err = db.Table(endpoints).Insert(ctx, db.Values{
+	err = st.insert(ctx, owner, db.Values{
 		"id": e.ID, "owner": owner, "url": e.URL, "events": events, "secret": sealed, "created_at": e.CreatedAt,
 	})
 	if err != nil {
 		return Endpoint{}, "", err
 	}
 	return e, secret, nil
+}
+
+// insert stores an endpoint in the first free slot of owner. When another request takes that
+// slot at the same moment, it tries the next one.
+func (st *state) insert(ctx context.Context, owner string, values db.Values) error {
+	for try := 1; ; try++ {
+		var used []struct{ Slot int }
+		err := db.Table(endpoints).Where(db.Eq("owner", owner)).Select("slot").OrderBy("slot").Get(ctx, &used)
+		if err != nil {
+			return err
+		}
+		if len(used) >= st.cfg.MaxEndpoints {
+			return Refused{Reason: fmt.Sprintf("the maximum number of endpoints is %d: delete one first", st.cfg.MaxEndpoints)}
+		}
+		slot := 0
+		for slot < len(used) && used[slot].Slot == slot {
+			slot++
+		}
+		values["slot"] = slot
+		// A savepoint, so that a conflict doesn't end the transaction of the caller.
+		err = db.Transaction(ctx, func(ctx context.Context) error { return db.Table(endpoints).Insert(ctx, values) })
+		if !errors.Is(err, db.ErrConflict) || try >= slotTries {
+			return err
+		}
+	}
 }
 
 // Endpoints returns the endpoints of owner, the oldest first.
@@ -212,8 +245,9 @@ func Endpoints(ctx context.Context, owner string) ([]Endpoint, error) {
 }
 
 // UpdateEndpoint replaces the URL and the events of an endpoint and, if it was disabled,
-// enables it again. It keeps the secret. It fails with NotFound, or as CreateEndpoint does.
-// The deliveries that still wait go to the new URL.
+// enables it again. It keeps the secret, and the deliveries that still wait go to the new
+// URL. It fails with NotFound, or with Refused for a URL or events that CreateEndpoint
+// refuses.
 func UpdateEndpoint(ctx context.Context, owner, id string, n NewEndpoint) (Endpoint, error) {
 	st, ctx, err := from(ctx, owner)
 	if err != nil {

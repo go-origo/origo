@@ -3,6 +3,7 @@ package webhooke2e
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -604,6 +605,96 @@ func TestRedeliver(t *testing.T) {
 	}
 }
 
+// A customer who clicks again and again gets the message once.
+func TestRedeliverWhatIsQueued(t *testing.T) {
+	e := start(t, nil)
+	r, ep := e.receiver(200, 500)
+	redeliver := func(jobs int) {
+		t.Helper()
+		id := e.log(ep.ID)[0].ID
+		e.must(func(ctx context.Context) error { return webhook.Redeliver(ctx, owner, id) })
+		if n := len(e.jobs.Jobs()); n != jobs {
+			t.Fatalf("%d jobs, want %d", n, jobs)
+		}
+	}
+	e.send(1)
+	for range 4 {
+		redeliver(1)
+	}
+	e.run()
+	redeliver(1) // delivered: again
+	redeliver(1)
+	e.run()
+	redeliver(2) // waits for its second attempt: now
+	redeliver(2)
+	if n := len(r.Received()); n != 2 {
+		t.Errorf("received %d", n)
+	}
+	// As after queue:clear, or with a queue that is an hour behind.
+	late := e.jobs.Jobs()
+	e.jobs.Reset()
+	e.clock.Travel(59 * time.Minute)
+	redeliver(0)
+	e.clock.Travel(2 * time.Minute)
+	redeliver(1)
+	redeliver(1)
+	for _, j := range append(late, e.jobs.Jobs()...) {
+		if got := queuetest.Attempt(t, e.jobs, queue.Job[any](j.Job), j.Input); got.Outcome != queue.Succeeded {
+			t.Errorf("%+v", got)
+		}
+	}
+	if n := len(r.Received()); n != 3 {
+		t.Errorf("received %d, want one more", n)
+	}
+}
+
+func TestRedeliverAtOnce(t *testing.T) {
+	e, do := onPostgres(t, nil)
+	_, ep := e.receiver()
+	e.send(1)
+	e.run()
+	id := e.log(ep.ID)[0].ID
+	errs := make(chan error, 8)
+	for range cap(errs) {
+		go func() {
+			errs <- do(func(ctx context.Context) error { return webhook.Redeliver(ctx, owner, id) })
+		}()
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if n := len(e.jobs.Jobs()); n != 1 {
+		t.Errorf("%d jobs, want 1", n)
+	}
+}
+
+// The attempt that waited when Redeliver was called doesn't come on top of the new ones.
+func TestRedeliverReplacesTheRetry(t *testing.T) {
+	e := start(t, nil)
+	r, ep := e.receiver(500)
+	e.send(1)
+	e.run()
+	old := e.jobs.Jobs()
+	e.jobs.Reset()
+	id := e.log(ep.ID)[0].ID
+	e.must(func(ctx context.Context) error { return webhook.Redeliver(ctx, owner, id) })
+	e.run()
+	for _, j := range old {
+		if got := queuetest.Attempt(t, e.jobs, queue.Job[any](j.Job), j.Input); got.Outcome != queue.Succeeded {
+			t.Errorf("the replaced attempt = %+v", got)
+		}
+	}
+	if d := e.log(ep.ID)[0]; len(r.Received()) != 2 || d.Attempts != 1 || len(e.jobs.Jobs()) != 1 {
+		t.Errorf("received %d, %d jobs, delivery %+v", len(r.Received()), len(e.jobs.Jobs()), d)
+	}
+	e.run()
+	if d := e.log(ep.ID)[0]; len(r.Received()) != 3 || d.Attempts != 2 {
+		t.Errorf("received %d, delivery %+v", len(r.Received()), d)
+	}
+}
+
 func TestJobRunsTwice(t *testing.T) {
 	e := start(t, nil)
 	r, ep := e.receiver(500)
@@ -739,6 +830,136 @@ func TestRefusedEndpoints(t *testing.T) {
 	}
 }
 
+func create(ctx context.Context, owner string) error {
+	_, _, err := webhook.CreateEndpoint(ctx, owner, webhook.NewEndpoint{URL: "https://hooks.example.com/", Events: []string{"order.paid"}})
+	return err
+}
+
+// Every endpoint gets every message, so without a maximum an owner floods another server.
+func TestMaxEndpoints(t *testing.T) {
+	for _, tt := range []struct {
+		vars map[string]string
+		max  int
+	}{{nil, 10}, {map[string]string{"WEBHOOK_MAX_ENDPOINTS": "2"}, 2}} {
+		e := start(t, tt.vars)
+		for range tt.max {
+			e.must(func(ctx context.Context) error { return create(ctx, owner) })
+		}
+		full := func() {
+			t.Helper()
+			if err := e.do(func(ctx context.Context) error { return create(ctx, owner) }); !isRefused(err, fmt.Sprintf("endpoints is %d:", tt.max)) {
+				t.Errorf("one more than %d = %v", tt.max, err)
+			}
+		}
+		full()
+		e.must(func(ctx context.Context) error { return create(ctx, "team:2") })
+		// A disabled one counts, since UpdateEndpoint enables it again. A deleted one doesn't.
+		var eps []webhook.Endpoint
+		e.must(func(ctx context.Context) error {
+			if _, err := db.Table("webhook_endpoints").Where(db.Eq("owner", owner)).Update(ctx, db.Values{"disabled_at": e.clock.Now()}); err != nil {
+				return err
+			}
+			var err error
+			eps, err = webhook.Endpoints(ctx, owner)
+			return err
+		})
+		full()
+		e.must(func(ctx context.Context) error {
+			if err := webhook.DeleteEndpoint(ctx, owner, eps[0].ID); err != nil {
+				return err
+			}
+			return create(ctx, owner)
+		})
+		full()
+	}
+}
+
+// Requests at the same time don't get past the maximum, nor fail below it.
+func TestMaxEndpointsAtOnce(t *testing.T) {
+	_, do := onPostgres(t, nil)
+	const calls = 30
+	errs := make(chan error, calls)
+	for i := range calls {
+		go func() {
+			errs <- do(func(ctx context.Context) error {
+				if i%2 == 0 {
+					return create(ctx, owner)
+				}
+				return db.Transaction(ctx, func(ctx context.Context) error { return create(ctx, owner) })
+			})
+		}()
+	}
+	created := 0
+	for range calls {
+		if err := <-errs; err == nil {
+			created++
+		} else if !isRefused(err, "endpoints is 10:") {
+			t.Errorf("CreateEndpoint = %v", err)
+		}
+	}
+	if created != 10 {
+		t.Errorf("created %d endpoints, want 10", created)
+	}
+}
+
+// Requests that also delete endpoints take the same slot from each other again and again.
+func TestCreateAndDeleteAtOnce(t *testing.T) {
+	_, do := onPostgres(t, map[string]string{"WEBHOOK_MAX_ENDPOINTS": "1"})
+	replace := func(ctx context.Context) error {
+		err := create(ctx, owner)
+		if !isRefused(err, "") {
+			return err
+		}
+		eps, err := webhook.Endpoints(ctx, owner)
+		if err != nil || len(eps) == 0 {
+			return err
+		}
+		if len(eps) > 1 {
+			return fmt.Errorf("%d endpoints", len(eps))
+		}
+		if err := webhook.DeleteEndpoint(ctx, owner, eps[0].ID); !errors.Is(err, webhook.NotFound{}) {
+			return err
+		}
+		return nil
+	}
+	errs := make(chan error, 20)
+	for range cap(errs) {
+		go func() {
+			var err error
+			for range 40 {
+				err = errors.Join(err, do(replace))
+			}
+			errs <- err
+		}()
+	}
+	for range cap(errs) {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// A transaction that can't see the endpoint in its slot fails soon, whatever the maximum is.
+func TestCreateInASnapshot(t *testing.T) {
+	_, do := onPostgres(t, map[string]string{"WEBHOOK_MAX_ENDPOINTS": "1000000"})
+	err := do(func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		return db.Transaction(ctx, func(tx context.Context) error {
+			if _, err := webhook.Endpoints(tx, owner); err != nil {
+				return err
+			}
+			if err := create(ctx, owner); err != nil {
+				return err
+			}
+			return create(tx, owner)
+		}, db.Isolation(sql.LevelRepeatableRead))
+	})
+	if !errors.Is(err, db.ErrConflict) {
+		t.Errorf("CreateEndpoint = %v, want a conflict", err)
+	}
+}
+
 // Without the key, or in a transaction whose rollback it would survive, a message waits or
 // fails: it is never sent wrongly, and the customer's endpoint is not blamed.
 func TestProblemsOfTheApp(t *testing.T) {
@@ -773,12 +994,12 @@ func TestProblemsOfTheApp(t *testing.T) {
 }
 
 // onPostgres starts an app whose commands run at the same time, unlike those of dbtest.
-func onPostgres(t *testing.T) (e *env, app func(func(context.Context) error) error) {
+func onPostgres(t *testing.T, vars map[string]string) (e *env, app func(func(context.Context) error) error) {
 	t.Helper()
 	if !strings.HasPrefix(databaseURL, "postgres") {
 		t.Skip("SQLite has one writer at a time")
 	}
-	e = start(t, nil)
+	e = start(t, vars)
 	var ctx context.Context
 	e.must(func(c context.Context) error { ctx = context.WithoutCancel(c); return nil })
 	return e, func(f func(context.Context) error) error { return f(ctx) }
@@ -786,7 +1007,7 @@ func onPostgres(t *testing.T) (e *env, app func(func(context.Context) error) err
 
 // Deleting an endpoint while an order is paid doesn't make the payment fail.
 func TestDeleteDuringSend(t *testing.T) {
-	e, do := onPostgres(t)
+	e, do := onPostgres(t, nil)
 	_, ep := e.receiver()
 	sent := make(chan error, 1)
 	if err := do(func(ctx context.Context) error {
@@ -817,7 +1038,7 @@ func TestDeleteDuringSend(t *testing.T) {
 
 // An open transaction that sent an event doesn't stop the results of other deliveries.
 func TestOpenTransactionDoesNotBlockResults(t *testing.T) {
-	e, do := onPostgres(t)
+	e, do := onPostgres(t, nil)
 	r, ep := e.receiver()
 	e.send(1)
 	jobs := e.jobs.Jobs()

@@ -2,6 +2,7 @@ package webhooke2e
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/go-origo/origo"
@@ -29,6 +30,9 @@ type orderPaid struct {
 }
 
 var orderPaidHook = webhook.Event[orderPaid]("order.paid")
+
+// eventNames are those that a customer may choose.
+var eventNames = []string{orderPaidHook.Name()}
 
 type payInput struct {
 	ID int64 `json:"id" http:"path"`
@@ -65,6 +69,11 @@ type added struct {
 }
 
 func add(ctx context.Context, in addEndpoint) (added, core.Err[webhook.Refused]) {
+	for _, name := range in.Events {
+		if !slices.Contains(eventNames, name) {
+			return added{}, webhook.Refused{Reason: "there is no event " + name}
+		}
+	}
 	ep, secret, err := webhook.CreateEndpoint(ctx, in.ID, in.NewEndpoint)
 	return added{ep, secret}, err
 }
@@ -126,6 +135,10 @@ func TestOrders(t *testing.T) {
 	refused := origotest.ErrorIs[webhook.Refused](t, save("https://169.254.169.254/").Status(400))
 	if refused.Reason == "" {
 		t.Error("the customer is not told why")
+	}
+	misspelled := origotest.JSON(webhook.NewEndpoint{URL: ep.URL, Events: []string{"order.payd"}})
+	if r := origotest.ErrorIs[webhook.Refused](t, c.HTTP("POST /webhooks", acme, misspelled).Status(400)); r.Reason != "there is no event order.payd" {
+		t.Errorf("a misspelled event = %+v", r)
 	}
 	c.HTTP("POST /webhooks", acme, origotest.JSON(map[string]any{})).Status(400).Field("url", "").Field("events", "")
 	c.HTTP("GET /webhooks/"+ep.ID+"/deliveries", acme).OK().JSON("total", 0)

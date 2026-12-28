@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -53,6 +54,7 @@ func TestSetup(t *testing.T) {
 		{map[string]string{"HASH_KEY": key}, false, []string{"queue.New()"}},
 		{map[string]string{"HASH_KEY": key, "WEBHOOK_TIMEOUT": "31s"}, true, []string{"WEBHOOK_TIMEOUT"}},
 		{map[string]string{"HASH_KEY": key, "WEBHOOK_TIMEOUT": "0s"}, true, []string{"WEBHOOK_TIMEOUT"}},
+		{map[string]string{"HASH_KEY": key, "WEBHOOK_MAX_ENDPOINTS": "0"}, true, []string{"WEBHOOK_MAX_ENDPOINTS"}},
 		{map[string]string{"HASH_KEY": key, "WEBHOOK_QUEUE": "hooks"}, true, nil},
 	} {
 		q := &fakeQueue{}
@@ -84,17 +86,31 @@ func TestSetupNeedsANewQueue(t *testing.T) {
 	}
 }
 
-func TestDeployWarnsAboutPrivateAddresses(t *testing.T) {
+func TestDeployWarnings(t *testing.T) {
 	bind := job.Bind
 	defer func() { job.Bind = bind }()
 	job.Bind = func(app *core.App, name string, _ job.Options) (*core.App, error) { return app.Queue(name), nil }
-	for _, allow := range []string{"true", "false"} {
-		o := options(map[string]string{
-			"WEBHOOK_ALLOW_PRIVATE": allow, "HASH_KEY": base64.StdEncoding.EncodeToString(make([]byte, 32)),
-		}, &fakeQueue{})
+	for _, tt := range []struct {
+		allow, queue string
+		want         []string
+	}{
+		{"true", "hooks", []string{"WEBHOOK_ALLOW_PRIVATE"}},
+		{"false", "hooks", nil},
+		{"false", "", []string{"WEBHOOK_QUEUE"}},
+		{"true", "default", []string{"WEBHOOK_ALLOW_PRIVATE", "WEBHOOK_QUEUE"}},
+	} {
+		vars := map[string]string{"WEBHOOK_ALLOW_PRIVATE": tt.allow, "HASH_KEY": base64.StdEncoding.EncodeToString(make([]byte, 32))}
+		if tt.queue != "" {
+			vars["WEBHOOK_QUEUE"] = tt.queue
+		}
 		var out bytes.Buffer
-		if ok, _ := origo.Builtin(o, []string{"deploy:check"}, &out, &out); !ok || strings.Contains(out.String(), "WEBHOOK_ALLOW_PRIVATE") != (allow == "true") {
-			t.Errorf("deploy:check with %s = %s", allow, &out)
+		if ok, _ := origo.Builtin(options(vars, &fakeQueue{}), []string{"deploy:check"}, &out, &out); !ok {
+			t.Errorf("deploy:check with %+v fails: %s", tt, &out)
+		}
+		for _, name := range []string{"WEBHOOK_ALLOW_PRIVATE", "WEBHOOK_QUEUE"} {
+			if strings.Contains(out.String(), name) != slices.Contains(tt.want, name) {
+				t.Errorf("deploy:check with %+v = %s", tt, &out)
+			}
 		}
 	}
 }

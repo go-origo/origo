@@ -35,6 +35,9 @@ const (
 	recordTimeout = 10 * time.Second
 	// lostAfter is how late an attempt may be before Prune takes its job for lost.
 	lostAfter = 7 * 24 * time.Hour
+	// redeliverAfter is how late a first attempt may be before Redeliver queues another job
+	// for it. It is shorter than lostAfter, since the job it replaces does nothing.
+	redeliverAfter = time.Hour
 )
 
 // waits are those before each retry, the example of the specification.
@@ -153,7 +156,7 @@ func send(ctx context.Context, owner, event string, at time.Time, payload []byte
 				"id": id, "message_id": message, "endpoint_id": e.ID, "status": Pending, "next_attempt_at": at, "created_at": at,
 			})
 			if err == nil {
-				err = job.Dispatch(ctx, deliverJob, attempt{id, 1}, 0)
+				err = job.Dispatch(ctx, deliverJob, attempt{id, 1, at}, 0)
 			}
 		}
 		return err
@@ -166,6 +169,9 @@ type attempt struct {
 	// Number counts from 1. The job does nothing once this attempt was recorded, so a job
 	// that runs twice does not retry twice.
 	Number int `json:"number"`
+	// At is the next_attempt_at it was queued with. Redeliver changes that, so the job of an
+	// attempt that it replaced does nothing.
+	At time.Time `json:"at"`
 }
 
 // due is what an attempt needs.
@@ -182,7 +188,8 @@ type due struct {
 
 func (a attempt) row() db.Builder {
 	return db.Table(deliveries).Where(
-		db.Eq(deliveries+".id", a.Delivery), db.Eq(deliveries+".status", Pending), db.Eq(deliveries+".attempts", a.Number-1))
+		db.Eq(deliveries+".id", a.Delivery), db.Eq(deliveries+".status", Pending), db.Eq(deliveries+".attempts", a.Number-1),
+		db.Eq(deliveries+".next_attempt_at", a.At))
 }
 
 func (st *state) deliver(ctx context.Context, in attempt) (core.NoOutput, core.NoErrors) {
@@ -316,6 +323,7 @@ func record(ctx context.Context, a attempt, d due, r result) error {
 		gone := r.status == http.StatusGone && !replaced
 		last := a.Number >= maxAttempts || gone || e.DisabledAt != nil
 		var wait time.Duration
+		var next time.Time
 		switch {
 		case r.ok():
 			values["status"] = Succeeded
@@ -323,14 +331,15 @@ func record(ctx context.Context, a attempt, d due, r result) error {
 			values["status"] = Failed
 		default:
 			wait = delay(a.Number, r.retryAfter)
-			values["next_attempt_at"] = at.Add(wait)
+			next = at.Add(wait).Truncate(time.Microsecond)
+			values["next_attempt_at"] = next
 		}
 		n, err := a.row().Update(ctx, values)
 		if err != nil || n == 0 {
 			return err
 		}
 		if wait > 0 {
-			if err := job.Dispatch(ctx, deliverJob, attempt{a.Delivery, a.Number + 1}, wait); err != nil {
+			if err := job.Dispatch(ctx, deliverJob, attempt{a.Delivery, a.Number + 1, next}, wait); err != nil {
 				return err
 			}
 		}
@@ -426,8 +435,11 @@ func Deliveries(ctx context.Context, owner, endpoint string, page db.PageRequest
 }
 
 // Redeliver sends a delivery again, whatever became of it, with the same webhook-id and 10
-// new attempts. It fails with NotFound, or with Refused when the endpoint is disabled:
-// UpdateEndpoint enables it. Inside db.Transaction it joins the transaction.
+// new attempts, which replace those that were left. While the first of them is still queued
+// it does nothing, so that a customer who asks twice gets the message once, unless that
+// attempt is an hour late: its job may be lost, as after queue:clear. It fails with
+// NotFound, or with Refused when the endpoint is disabled: UpdateEndpoint enables it. Inside
+// db.Transaction it joins the transaction.
 func Redeliver(ctx context.Context, owner, id string) error {
 	_, ctx, err := from(ctx, owner)
 	if err != nil {
@@ -450,15 +462,27 @@ func Redeliver(ctx context.Context, owner, id string) error {
 		if e.DisabledAt != nil {
 			return Refused{Reason: "the endpoint is disabled: save it again to enable it"}
 		}
-		n, err := db.Table(deliveries).Where(db.Eq("id", id)).
-			Update(ctx, db.Values{"status": Pending, "attempts": 0, "next_attempt_at": now(ctx)})
+		var d struct {
+			Status        Status
+			Attempts      int
+			NextAttemptAt *time.Time
+		}
+		row, at := db.Table(deliveries).Where(db.Eq("id", id)), now(ctx)
+		// Locked, so that two calls at once queue one job.
+		err = row.Select("status", "attempts", "next_attempt_at").ForUpdate().First(ctx, &d)
+		if errors.Is(err, db.ErrNotFound) {
+			return NotFound{}
+		}
 		if err != nil {
 			return err
 		}
-		if n == 0 {
-			return NotFound{}
+		if d.Status == Pending && d.Attempts == 0 && d.NextAttemptAt != nil && d.NextAttemptAt.After(at.Add(-redeliverAfter)) {
+			return nil
 		}
-		return job.Dispatch(ctx, deliverJob, attempt{id, 1}, 0)
+		if _, err := row.Update(ctx, db.Values{"status": Pending, "attempts": 0, "next_attempt_at": at}); err != nil {
+			return err
+		}
+		return job.Dispatch(ctx, deliverJob, attempt{id, 1, at}, 0)
 	})
 }
 
