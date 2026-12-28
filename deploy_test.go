@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -109,5 +110,36 @@ func TestModuleDeploy(t *testing.T) {
 	_, _, out, _ := runBuiltin(t, o, "deploy:check")
 	if !strings.Contains(out, "warning deploy-module: lifea: pool without TLS") || len(log.get()) != 0 {
 		t.Fatalf("module deploy (calls %v):\n%s", log.get(), out)
+	}
+}
+
+// Every origin is the default of CORS, and only a risk once requests carry cookies.
+func TestDeployCheckCORS(t *testing.T) {
+	trusted := []string{"https://app.example.com"}
+	for name, tc := range map[string]struct {
+		cors    web.CORSConfig
+		disable bool
+		warns   bool
+	}{
+		"default":                      {},
+		"every origin":                 {cors: web.CORSConfig{AllowedOrigins: []string{"*"}}},
+		"credentials, no origins":      {cors: web.CORSConfig{AllowCredentials: true}, warns: true},
+		"credentials, every origin":    {cors: web.CORSConfig{AllowCredentials: true, AllowedOrigins: []string{"https://app.example.com", "*"}}, warns: true},
+		"credentials, trusted origins": {cors: web.CORSConfig{AllowCredentials: true, AllowedOrigins: trusted}},
+		"credentials, a pattern": {cors: web.CORSConfig{AllowCredentials: true, AllowedOriginPatterns: []*regexp.Regexp{
+			regexp.MustCompile(`^https://pr-\d+\.example\.com$`),
+		}}},
+		"disabled": {cors: web.CORSConfig{AllowCredentials: true}, disable: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := Config{HTTP: &web.Config{
+				Addr: ":8080", CrossOrigin: http.NewCrossOriginProtection(), CORS: tc.cors, DisableCORS: tc.disable,
+			}}
+			vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1.2.3", "API_SECRET": "x"}
+			_, code, out, errOut := runBuiltin(t, deployOptions(vars, cfg), "deploy:check")
+			if code != 0 || strings.Contains(out, "warning deploy-cors") != tc.warns {
+				t.Errorf("deploy:check = %d %q %s", code, out, errOut)
+			}
+		})
 	}
 }

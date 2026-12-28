@@ -118,6 +118,10 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 		if h.CrossOrigin == nil {
 			add("warning", "deploy-csrf", "HTTP has no CrossOrigin protection: browsers can send unsafe requests from other sites; set web.Config.CrossOrigin")
 		}
+		if c := h.CORS; !h.DisableCORS && c.AllowCredentials &&
+			(len(c.AllowedOrigins)+len(c.AllowedOriginPatterns) == 0 || slices.Contains(c.AllowedOrigins, "*")) {
+			add("warning", "deploy-cors", "CORS allows credentials from every origin: any site can call the app as the visitor who is logged in; list the origins you trust in web.CORSConfig.AllowedOrigins")
+		}
 		if h.ReadTimeout == web.NoTimeout {
 			add("warning", "deploy-timeouts", "HTTP_READ_TIMEOUT is disabled: slow clients can hold connections open")
 		}
