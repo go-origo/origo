@@ -93,6 +93,14 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 	if cfg.App.Version == "" {
 		add("warning", "deploy-version", "APP_VERSION is not set: logs, OpenAPI and MCP cannot tell releases apart")
 	}
+	if msg := deployURL(cfg.App.URL); msg != "" {
+		add("warning", "deploy-url", "APP_URL %s", msg)
+	}
+	if cfg.App.FrontendURL != cfg.App.URL {
+		if msg := deployURL(cfg.App.FrontendURL); msg != "" {
+			add("warning", "deploy-url", "APP_FRONTEND_URL %s", msg)
+		}
+	}
 	if dotEnv {
 		var fromFile []string
 		for _, v := range vars {

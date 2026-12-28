@@ -108,7 +108,7 @@ func SendResetLinkWith[U Authenticatable](ctx context.Context, email string, del
 	if err != nil {
 		return err
 	}
-	user, err := users.FindByEmail(ctx, email)
+	user, err := Found(users.FindByEmail(ctx, email))
 	if err != nil || user == nil {
 		return err
 	}
@@ -198,14 +198,14 @@ func ValidateResetToken[U Authenticatable](ctx context.Context, email, token str
 // validation error.
 func resetUser[U Authenticatable](ctx context.Context, st *state, users Users[U], email, token string) (*U, error) {
 	if strings.TrimSpace(email) == "" || token == "" {
-		return nil, invalidField("email", resetInvalid)
+		return nil, invalid("email", resetInvalid)
 	}
-	user, err := users.FindByEmail(ctx, email)
+	user, err := Found(users.FindByEmail(ctx, email))
 	if err != nil {
 		return nil, err
 	}
 	if user == nil {
-		return nil, invalidField("email", resetInvalid)
+		return nil, invalid("email", resetInvalid)
 	}
 	id := (*user).AuthIdentifier()
 	rec, err := st.cfg.PasswordReset.Tokens.Find(ctx, id)
@@ -213,17 +213,17 @@ func resetUser[U Authenticatable](ctx context.Context, st *state, users Users[U]
 		return nil, err
 	}
 	if !rec.opens(hashToken(token), core.Now(ctx)) {
-		return nil, invalidField("email", resetInvalid)
+		return nil, invalid("email", resetInvalid)
 	}
 	if rec.Email != email {
 		// Another spelling, or an address the user left: whoever reads the old mailbox must
 		// not reset the password. Only the database knows which spellings are the same.
-		owner, err := users.FindByEmail(ctx, rec.Email)
+		owner, err := Found(users.FindByEmail(ctx, rec.Email))
 		if err != nil {
 			return nil, err
 		}
 		if owner == nil || (*owner).AuthIdentifier() != id {
-			return nil, invalidField("email", resetInvalid)
+			return nil, invalid("email", resetInvalid)
 		}
 	}
 	return user, nil
@@ -266,22 +266,22 @@ func ResetPassword[U Authenticatable](ctx context.Context, email, token, passwor
 		if ok, err := tokens.Consume(ctx, id, tokenHash, core.Now(ctx)); err != nil {
 			return err
 		} else if !ok {
-			return invalidField("email", resetInvalid)
+			return invalid("email", resetInvalid)
 		}
 		if ok, err := users.UpdatePassword(ctx, user, hashed); err != nil {
 			return err
 		} else if !ok { // another request changed the password meanwhile
-			return invalidField("email", resetInvalid)
+			return invalid("email", resetInvalid)
 		}
 		if err := users.UpdateRememberToken(ctx, user, newToken()); err != nil {
 			return err
 		}
 		var err error
-		if fresh, err = users.Find(ctx, id); err != nil {
+		if fresh, err = Found(users.Find(ctx, id)); err != nil {
 			return err
 		}
 		if fresh == nil || !stores(ctx, *fresh, hashed, password) {
-			return invalidField("email", resetInvalid)
+			return invalid("email", resetInvalid)
 		}
 		changed := *fresh
 		// After the outermost commit: a rollback must not end the sessions, and a session

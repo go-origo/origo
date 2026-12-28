@@ -22,7 +22,7 @@ func TestErrorIdentity(t *testing.T) {
 	wrapped := wrapTestFailure(&identityFailure{Key: "pointer"})
 	sentinel := errors.New("untyped")
 
-	for _, name := range []string{"command", "callJSON", "resolver", "with", "http", "cli", "mcp", "cron", "ws", "grpc", "queue"} {
+	for _, name := range []string{"command", "redirect", "callJSON", "resolver", "with", "http", "cli", "mcp", "cron", "ws", "grpc", "queue"} {
 		for _, tc := range []struct {
 			name string
 			err  error
@@ -43,6 +43,12 @@ func TestErrorIdentity(t *testing.T) {
 				switch name {
 				case "command":
 					cmd := app.Command(func(context.Context, NoInput) (NoOutput, Err[identityFailure]) { return NoOutput{}, tc.err })
+					requireBuild(t, app)
+					_, got = cmd.Call(ctx, NoInput{})
+				case "redirect":
+					cmd := app.Command(func(context.Context, NoInput) (Redirect, Err[identityFailure]) {
+						return Redirect{URL: "https://example.com"}, tc.err
+					})
 					requireBuild(t, app)
 					_, got = cmd.Call(ctx, NoInput{})
 				case "callJSON":
