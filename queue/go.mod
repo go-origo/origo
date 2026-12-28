@@ -3,7 +3,7 @@ module github.com/go-origo/origo/queue
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228033607-8fc3f9c767ec
+	github.com/go-origo/origo v0.4.1-0.20261228111132-fcaa2cee5258
 	github.com/go-origo/origo/database/migrate v0.4.0
 	github.com/go-origo/origo/database/postgres v0.4.0
 	github.com/riverqueue/river v0.51.3
