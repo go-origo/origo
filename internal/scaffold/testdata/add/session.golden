@@ -1,0 +1,54 @@
+create .env
+update .env.example
+    # memory ends the sessions when the app restarts.
+    SESSION_DRIVER=memory
+update bootstrap/bootstrap.go
+    _ "github.com/go-origo/origo/session" // SESSION_* configures it
+run go get github.com/go-origo/origo/session@v0.5.0
+run go mod tidy
+
+session: call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.
+
+-- .env --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+# memory ends the sessions when the app restarts.
+SESSION_DRIVER=memory
+
+-- .env.example --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+# memory ends the sessions when the app restarts.
+SESSION_DRIVER=memory
+
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	_ "github.com/go-origo/origo/session" // SESSION_* configures it
+
+	"example.com/demo/app"
+	"example.com/demo/config"
+	"example.com/demo/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+		},
+		Routes: routes.Register,
+	}
+}

@@ -187,7 +187,8 @@ func NewProject(p Project) (*Plan, error) {
 		{"README.md", "new/README.md.tmpl"},
 	}
 	if d.DB {
-		files = append(files, struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"})
+		files = append(files, struct{ name, tmpl string }{"app/migrations.go", "new/app_migrations.go.tmpl"},
+			struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"})
 	}
 	for _, f := range files {
 		body, err := render(f.tmpl, d)

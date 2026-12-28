@@ -1,0 +1,120 @@
+create .env
+create app/migrations.go
+create database/migrations/migrations.go
+update .env.example
+    DATABASE_URL=postgres://localhost:5432/demo
+update app/app.go
+    Migrations
+update bootstrap/bootstrap.go
+    App: app.App{Migrations: migrate.New[app.App](migrate.Options{
+    Migrations: migrations.All,
+    // Environment is empty, so migrate asks before it writes; set it from
+    // your deployment, such as "local", once you know where the app runs.
+    })},
+    c := origo.Section[db.Config](cfg)
+    // Models lists every model: origo make:model prints the line to add,
+    // or adds it with --register.
+    c.Models = []db.Model{}
+    // DATABASE_URL selects the database. Unset, the app starts and the
+    // database stays off; set but empty, the app fails to start.
+    if c.URL != "" {
+    c.Drivers = []db.Driver{postgres.Driver}
+    }
+run go get github.com/go-origo/origo/database/migrate@v0.5.0 github.com/go-origo/origo/database/postgres@v0.5.0
+run go mod tidy
+
+db: origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.
+
+-- .env --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+DATABASE_URL=postgres://localhost:5432/demo
+
+-- app/migrations.go --
+package app
+
+import "github.com/go-origo/origo/database/migrate"
+
+// Migrations adds migrate, migrate:status, db:seed and migrate:fresh to the CLI. It is an
+// alias so that the field in App is not called Commands, which would hide Core.Commands.
+type Migrations = migrate.Commands[App]
+
+-- database/migrations/migrations.go --
+// Package migrations lists the schema migrations of the app. origo
+// make:migration writes a new one and prints the line to add to All, or adds
+// it with --register.
+package migrations
+
+import "github.com/go-origo/origo/database/migrate"
+
+// All is every migration, in any order: the time in each name orders them.
+// Once a migration has run anywhere, keep its name and body unchanged.
+var All = []migrate.Migration{}
+
+-- .env.example --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+DATABASE_URL=postgres://localhost:5432/demo
+
+-- app/app.go --
+// Package app declares the app type: origo core plus the extensions it uses.
+package app
+
+import (
+	"github.com/go-origo/origo/core"
+)
+
+// App is the type every command is registered on.
+type App struct {
+	core.Core[App]
+	Migrations
+}
+
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/migrate"
+	"github.com/go-origo/origo/database/postgres"
+
+	"example.com/demo/app"
+	"example.com/demo/config"
+	"example.com/demo/database/migrations"
+	"example.com/demo/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		App: app.App{Migrations: migrate.New[app.App](migrate.Options{
+			Migrations: migrations.All,
+			// Environment is empty, so migrate asks before it writes; set it from
+			// your deployment, such as "local", once you know where the app runs.
+		})},
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			c := origo.Section[db.Config](cfg)
+			// Models lists every model: origo make:model prints the line to add,
+			// or adds it with --register.
+			c.Models = []db.Model{}
+			// DATABASE_URL selects the database. Unset, the app starts and the
+			// database stays off; set but empty, the app fails to start.
+			if c.URL != "" {
+				c.Drivers = []db.Driver{postgres.Driver}
+			}
+		},
+		Routes: routes.Register,
+	}
+}

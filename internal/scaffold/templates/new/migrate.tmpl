@@ -1,0 +1,8 @@
+Migrations: migrate.New[app.App](migrate.Options{
+	Migrations: migrations.All,
+	// Environment is empty, so migrate asks before it writes; set it from
+	// your deployment, such as "local", once you know where the app runs.
+{{- if .SQLite}}
+	FreshSchema: "main", // the database itself, for migrate:fresh
+{{- end}}
+})

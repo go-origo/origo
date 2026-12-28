@@ -1,0 +1,68 @@
+create .env
+update .env.example
+    # memory ends the sessions when the app restarts.
+    SESSION_DRIVER=memory
+    # SESSION_DRIVER=redis
+    # SESSION_URL=redis://localhost:6379/0
+    # SESSION_PREFIX=demo:
+update bootstrap/bootstrap.go
+    origo.Section[session.Config](cfg).Drivers = []session.Driver{sessionredis.Driver}
+run go get github.com/go-origo/origo/session@v0.5.0 github.com/go-origo/origo/session/redis@v0.5.0
+run go mod tidy
+
+session: call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.
+session/redis: SESSION_DRIVER=redis selects it: see .env.example.
+
+-- .env --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+# memory ends the sessions when the app restarts.
+SESSION_DRIVER=memory
+
+# SESSION_DRIVER=redis
+# SESSION_URL=redis://localhost:6379/0
+# SESSION_PREFIX=demo:
+
+-- .env.example --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+# memory ends the sessions when the app restarts.
+SESSION_DRIVER=memory
+
+# SESSION_DRIVER=redis
+# SESSION_URL=redis://localhost:6379/0
+# SESSION_PREFIX=demo:
+
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/session"
+	sessionredis "github.com/go-origo/origo/session/redis"
+
+	"example.com/demo/app"
+	"example.com/demo/config"
+	"example.com/demo/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[session.Config](cfg).Drivers = []session.Driver{sessionredis.Driver}
+		},
+		Routes: routes.Register,
+	}
+}

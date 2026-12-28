@@ -1,0 +1,68 @@
+create bootstrap/broker.go
+update .env.example
+    # Shares events between the instances of the app; without it they stay in the process.
+    # BROKER_URL=redis://localhost:6379/0
+update bootstrap/bootstrap.go
+    broker(cfg, env)
+run go get github.com/go-origo/origo/broker/redis@v0.5.0
+run go mod tidy
+
+broker/redis: BROKER_URL turns it on: see .env.example.
+
+-- bootstrap/broker.go --
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/broker/redis"
+)
+
+// broker shares the events of the app with its other instances through the Redis of
+// BROKER_URL. Without it, they stay in this process.
+func broker(cfg *origo.Config, env *origo.Env) {
+	url := env.String("BROKER_URL", "")
+	if url == "" {
+		return
+	}
+	// The prefix keeps apps and environments that share a server apart.
+	b, err := redis.Open(url, "demo:")
+	if err != nil {
+		panic(err) // a wrong BROKER_URL, which the message does not quote
+	}
+	cfg.Broker = b
+}
+
+-- .env.example --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+# Shares events between the instances of the app; without it they stay in the process.
+# BROKER_URL=redis://localhost:6379/0
+
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+
+	"example.com/demo/app"
+	"example.com/demo/config"
+	"example.com/demo/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, env *origo.Env) {
+			broker(cfg, env)
+		},
+		Routes: routes.Register,
+	}
+}

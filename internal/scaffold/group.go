@@ -26,7 +26,7 @@ var apiGroup = Group{Name: "api", Prefix: "/api"}
 // Only this form, with a literal path, is recognised. An app without one, such as one
 // older than the group, has none.
 func findGroup(root string) Group {
-	name, src, err := findAnchor(root, "routes", RoutesRegister)
+	name, src, err := newTree(root).find("routes", RoutesRegister)
 	if err != nil {
 		return Group{} // Register reports it
 	}

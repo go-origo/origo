@@ -1,0 +1,391 @@
+create .env
+create accounts/accounts.go
+create accounts/accounts_test.go
+create app/migrations.go
+create database/migrations/2026_12_28_090000_create_users_table.go
+create database/migrations/migrations.go
+create models/user.go
+update .env.example
+    DATABASE_URL=postgres://localhost:5432/demo
+    # Encrypts values and remember cookies: openssl rand -base64 32 makes one.
+    HASH_KEY=
+    # memory ends the sessions when the app restarts.
+    SESSION_DRIVER=memory
+update app/app.go
+    Migrations
+    auth.Auth[App, models.User]
+update bootstrap/bootstrap.go
+    App: app.App{Migrations: migrate.New[app.App](migrate.Options{
+    Migrations: migrations.All,
+    // Environment is empty, so migrate asks before it writes; set it from
+    // your deployment, such as "local", once you know where the app runs.
+    })},
+    c := origo.Section[db.Config](cfg)
+    // Models lists every model: origo make:model prints the line to add,
+    // or adds it with --register.
+    c.Models = []db.Model{}
+    // DATABASE_URL selects the database. Unset, the app starts and the
+    // database stays off; set but empty, the app fails to start.
+    if c.URL != "" {
+    c.Drivers = []db.Driver{postgres.Driver}
+    }
+    model.Of[models.User](),
+update routes/routes.go
+    api.Public().HTTP("POST /register").
+    Doc(core.Doc{Summary: "Creates an account and logs it in"}).
+    Command(accounts.Register)
+    api.Public().HTTP("POST /login").
+    Doc(core.Doc{Summary: "Logs a user in"}).
+    Command(accounts.Login)
+    api.WithAuth().HTTP("POST /logout").
+    Doc(core.Doc{Summary: "Logs the user out"}).
+    Command(accounts.Logout)
+    api.HTTP("GET /me").
+    Doc(core.Doc{Summary: "Returns the logged-in user"}).
+    Command(accounts.Me)
+    Public() on hello.Greet
+run go get github.com/go-origo/origo/database/migrate@v0.5.0 github.com/go-origo/origo/database/postgres@v0.5.0 github.com/go-origo/origo/hash@v0.5.0 github.com/go-origo/origo/session@v0.5.0 github.com/go-origo/origo/auth@v0.5.0 github.com/go-origo/origo/cache@v0.5.0
+run go mod tidy
+
+db: origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.
+hash: call hash.Make(ctx, password) and hash.Check(ctx, password, hashed) from a command.
+session: call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.
+auth: POST /api/register, POST /api/login, POST /api/logout and GET /api/me are in accounts/. Run origo migrate first. A new command takes the user with `ext:"auth"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:
+
+	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080/api/register
+
+-- .env --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+DATABASE_URL=postgres://localhost:5432/demo
+
+# Encrypts values and remember cookies: openssl rand -base64 32 makes one.
+HASH_KEY=(generated)
+
+# memory ends the sessions when the app restarts.
+SESSION_DRIVER=memory
+
+-- accounts/accounts.go --
+// Package accounts holds the commands that create accounts and log users in and out.
+package accounts
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/go-origo/origo/auth"
+	"github.com/go-origo/origo/cache"
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/model"
+	"github.com/go-origo/origo/hash"
+
+	"example.com/demo/models"
+)
+
+// RegisterInput is the input of Register.
+type RegisterInput struct {
+	Name     string `json:"name" validate:"required,max=255"`
+	Email    string `json:"email" validate:"required,email,max=255"`
+	Password string `json:"password" validate:"required,min=8"`
+}
+
+// EmailTaken is the failure of an email that already has an account.
+type EmailTaken struct {
+	core.Conflict[EmailTaken] `message:"this email already has an account"`
+}
+
+// Register creates an account and logs it in.
+func Register(ctx context.Context, in RegisterInput) (models.User, core.Err[EmailTaken]) {
+	hashed, err := hash.Make(ctx, in.Password)
+	if err != nil {
+		return models.User{}, err
+	}
+	user := models.User{Name: in.Name, Email: in.Email, Password: hashed}
+	if err := model.Create(ctx, &user); errors.Is(err, db.ErrConflict) {
+		return models.User{}, EmailTaken{}
+	} else if err != nil {
+		return models.User{}, err
+	}
+	if err := auth.Event[auth.Registered[models.User]]().Dispatch(ctx, auth.Registered[models.User]{User: user}); err != nil {
+		return models.User{}, err
+	}
+	err = auth.Login(ctx, &user, false)
+	return user, err
+}
+
+// LoginInput is the input of Login.
+type LoginInput struct {
+	Email    string `json:"email" validate:"required"`
+	Password string `json:"password" validate:"required"`
+	Remember bool   `json:"remember"`
+}
+
+// Login logs a user in, with at most five attempts a minute.
+func Login(ctx context.Context, in LoginInput) (models.User, core.NoErrors) {
+	err := auth.AttemptThrottled(ctx, in.Email, in.Password, in.Remember, cache.Limit{Max: 5, Per: time.Minute})
+	if err != nil {
+		return models.User{}, err
+	}
+	return *auth.User[models.User](ctx), nil
+}
+
+// MeInput is the input of Me.
+type MeInput struct {
+	User models.User `ext:"auth"`
+}
+
+// Me returns the logged-in user.
+func Me(_ context.Context, in MeInput) (models.User, core.NoErrors) { return in.User, nil }
+
+// Logout logs the user out, and ends their remember cookies on every device.
+func Logout(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+	err := auth.Logout(ctx)
+	return core.NoOutput{}, err
+}
+
+-- accounts/accounts_test.go --
+package accounts_test
+
+import (
+	"net/http"
+	"testing"
+
+	"github.com/go-origo/origo/database/dbtest"
+	origotest "github.com/go-origo/origo/testing"
+
+	"example.com/demo/accounts"
+	"example.com/demo/bootstrap"
+)
+
+// TestAccounts registers an account, logs it out and logs it in again, over HTTP, in a
+// schema of its own in the database of DATABASE_URL. Without DATABASE_URL it is skipped.
+func TestAccounts(t *testing.T) {
+	opts, _ := dbtest.Isolate(t, bootstrap.Options())
+	c := origotest.New(t, opts)
+	c.CLI("migrate", "--yes").OK()
+
+	c.HTTP("GET /api/me").Status(http.StatusUnauthorized)
+
+	ada := accounts.RegisterInput{Name: "Ada", Email: "ada@example.com", Password: "correct horse"}
+	registered := c.HTTP("POST /api/register", origotest.JSON(ada)).OK()
+	c.HTTP("GET /api/me", session(t, registered)).OK().JSON("email", "ada@example.com")
+	c.HTTP("POST /api/register", origotest.JSON(ada)).Status(http.StatusConflict)
+
+	c.HTTP("POST /api/logout", session(t, registered)).OK()
+	c.HTTP("GET /api/me", session(t, registered)).Status(http.StatusUnauthorized)
+
+	c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
+	loggedIn := c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: ada.Password})).OK()
+	c.HTTP("GET /api/me", session(t, loggedIn)).OK().JSON("name", "Ada")
+}
+
+// session sends the session cookie r set.
+func session(t *testing.T, r *origotest.Result) origotest.RequestOption {
+	t.Helper()
+	for _, line := range r.Headers.Values("Set-Cookie") {
+		if c, err := http.ParseSetCookie(line); err == nil && c.Name == "origo_session" {
+			return origotest.Cookie(c)
+		}
+	}
+	t.Fatal("no session cookie")
+	return nil
+}
+
+-- app/migrations.go --
+package app
+
+import "github.com/go-origo/origo/database/migrate"
+
+// Migrations adds migrate, migrate:status, db:seed and migrate:fresh to the CLI. It is an
+// alias so that the field in App is not called Commands, which would hide Core.Commands.
+type Migrations = migrate.Commands[App]
+
+-- database/migrations/2026_12_28_090000_create_users_table.go --
+package migrations
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/database/schema"
+)
+
+// createUsersTable creates the users table.
+func createUsersTable(ctx context.Context) error {
+	return schema.Create(ctx, "users", func(t *schema.Blueprint) {
+		t.ID()
+		t.String("name")
+		t.String("email").Unique()
+		t.String("password")
+		t.String("remember_token").Nullable()
+		t.Timestamps()
+	})
+}
+
+-- database/migrations/migrations.go --
+// Package migrations lists the schema migrations of the app. origo
+// make:migration writes a new one and prints the line to add to All, or adds
+// it with --register.
+package migrations
+
+import "github.com/go-origo/origo/database/migrate"
+
+// All is every migration, in any order: the time in each name orders them.
+// Once a migration has run anywhere, keep its name and body unchanged.
+var All = []migrate.Migration{
+	{Name: "2026_12_28_090000_create_users_table", Run: createUsersTable},
+}
+
+-- models/user.go --
+// Package models holds the database models of the app, one struct a
+// table.
+package models
+
+import (
+	"strconv"
+	"time"
+)
+
+// User is a row of the users table.
+type User struct {
+	ID            int64     `json:"id"`
+	Name          string    `json:"name"`
+	Email         string    `json:"email"`
+	Password      string    `json:"-"` // hashed
+	RememberToken *string   `json:"-"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+// AuthIdentifier implements auth.Authenticatable.
+func (u User) AuthIdentifier() string { return strconv.FormatInt(u.ID, 10) }
+
+// AuthPassword implements auth.Authenticatable.
+func (u User) AuthPassword() string { return u.Password }
+
+// AuthRememberToken implements auth.Authenticatable.
+func (u User) AuthRememberToken() string {
+	if u.RememberToken == nil {
+		return ""
+	}
+	return *u.RememberToken
+}
+
+-- .env.example --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+HTTP_ADDR=127.0.0.1:8080
+
+DATABASE_URL=postgres://localhost:5432/demo
+
+# Encrypts values and remember cookies: openssl rand -base64 32 makes one.
+HASH_KEY=
+
+# memory ends the sessions when the app restarts.
+SESSION_DRIVER=memory
+
+-- app/app.go --
+// Package app declares the app type: origo core plus the extensions it uses.
+package app
+
+import (
+	"github.com/go-origo/origo/auth"
+	"github.com/go-origo/origo/core"
+
+	"example.com/demo/models"
+)
+
+// App is the type every command is registered on.
+type App struct {
+	core.Core[App]
+	auth.Auth[App, models.User]
+	Migrations
+}
+
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/database/migrate"
+	"github.com/go-origo/origo/database/model"
+	"github.com/go-origo/origo/database/postgres"
+
+	"example.com/demo/app"
+	"example.com/demo/config"
+	"example.com/demo/database/migrations"
+	"example.com/demo/models"
+	"example.com/demo/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		App: app.App{Migrations: migrate.New[app.App](migrate.Options{
+			Migrations: migrations.All,
+			// Environment is empty, so migrate asks before it writes; set it from
+			// your deployment, such as "local", once you know where the app runs.
+		})},
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			c := origo.Section[db.Config](cfg)
+			// Models lists every model: origo make:model prints the line to add,
+			// or adds it with --register.
+			c.Models = []db.Model{
+				model.Of[models.User](),
+			}
+			// DATABASE_URL selects the database. Unset, the app starts and the
+			// database stays off; set but empty, the app fails to start.
+			if c.URL != "" {
+				c.Drivers = []db.Driver{postgres.Driver}
+			}
+		},
+		Routes: routes.Register,
+	}
+}
+
+-- routes/routes.go --
+// Package routes registers the commands of the app on its channels. Add each new
+// command here: origo make:command prints the line, and adds it with --register.
+package routes
+
+import (
+	"github.com/go-origo/origo/core"
+
+	"example.com/demo/accounts"
+	"example.com/demo/app"
+	"example.com/demo/hello"
+)
+
+// Register registers every command of the app.
+func Register(a *app.App) {
+	// The HTTP routes are under /api: the paths pages on other origins may call, unless
+	// web.Config.CORS in config says otherwise.
+	api := a.HTTP("/api").Branch()
+
+	api.Public().HTTP("POST /hello").CLI("hello").
+		Doc(core.Doc{Summary: "Greets someone by name"}).
+		Command(hello.Greet)
+	api.Public().HTTP("POST /register").
+		Doc(core.Doc{Summary: "Creates an account and logs it in"}).
+		Command(accounts.Register)
+	api.Public().HTTP("POST /login").
+		Doc(core.Doc{Summary: "Logs a user in"}).
+		Command(accounts.Login)
+	api.WithAuth().HTTP("POST /logout").
+		Doc(core.Doc{Summary: "Logs the user out"}).
+		Command(accounts.Logout)
+	api.HTTP("GET /me").
+		Doc(core.Doc{Summary: "Returns the logged-in user"}).
+		Command(accounts.Me)
+}

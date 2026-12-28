@@ -17,6 +17,7 @@ origo --                # serve once, without watching
   `CORS` in `web.Config` changes who may{{end}}.
 - `hello/` is an example command with its test; `origo make:command --register <pkg>.<Name>`
   generates the next one and registers it in `routes/`.
+- `origo add auth` adds a feature with its files, wiring and variables; `origo add -h` lists them.
 {{- if .DB}}
 - `database/migrations/` lists the migrations: `origo make:migration --register create_posts_table`
   writes one and adds it to `All`, `origo migrate` runs them against

@@ -1,0 +1,60 @@
+package accounts_test
+
+import (
+	"net/http"
+	"testing"
+{{if .SQLite}}
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/database/dbtest"
+{{- else}}
+	"github.com/go-origo/origo/database/dbtest"
+{{- end}}
+	origotest "github.com/go-origo/origo/testing"
+
+	"{{.Module}}/accounts"
+	"{{.Module}}/bootstrap"
+)
+
+// TestAccounts registers an account, logs it out and logs it in again, over HTTP
+{{- if .SQLite}} and
+// on a database in memory.
+{{- else}}, in a
+// schema of its own in the database of DATABASE_URL. Without DATABASE_URL it is skipped.
+{{- end}}
+func TestAccounts(t *testing.T) {
+{{- if .SQLite}}
+	opts := bootstrap.Options()
+	opts.Env = origo.NewEnv(map[string]string{"DATABASE_URL": "sqlite://:memory:"})
+	opts, _ = dbtest.Isolate(t, opts)
+{{- else}}
+	opts, _ := dbtest.Isolate(t, bootstrap.Options())
+{{- end}}
+	c := origotest.New(t, opts)
+	c.CLI("migrate", "--yes").OK()
+
+	c.HTTP("GET {{.Prefix}}/me").Status(http.StatusUnauthorized)
+
+	ada := accounts.RegisterInput{Name: "Ada", Email: "ada@example.com", Password: "correct horse"}
+	registered := c.HTTP("POST {{.Prefix}}/register", origotest.JSON(ada)).OK()
+	c.HTTP("GET {{.Prefix}}/me", session(t, registered)).OK().JSON("email", "ada@example.com")
+	c.HTTP("POST {{.Prefix}}/register", origotest.JSON(ada)).Status(http.StatusConflict)
+
+	c.HTTP("POST {{.Prefix}}/logout", session(t, registered)).OK()
+	c.HTTP("GET {{.Prefix}}/me", session(t, registered)).Status(http.StatusUnauthorized)
+
+	c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
+	loggedIn := c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: ada.Password})).OK()
+	c.HTTP("GET {{.Prefix}}/me", session(t, loggedIn)).OK().JSON("name", "Ada")
+}
+
+// session sends the session cookie r set.
+func session(t *testing.T, r *origotest.Result) origotest.RequestOption {
+	t.Helper()
+	for _, line := range r.Headers.Values("Set-Cookie") {
+		if c, err := http.ParseSetCookie(line); err == nil && c.Name == "origo_session" {
+			return origotest.Cookie(c)
+		}
+	}
+	t.Fatal("no session cookie")
+	return nil
+}
