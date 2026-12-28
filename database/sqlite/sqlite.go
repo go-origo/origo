@@ -64,8 +64,11 @@ import (
 	"crypto/rand"
 	"database/sql/driver"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -217,7 +220,9 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 		}
 	}
 	if c.path != "" {
-		createPrivate(c.path)
+		if err := createPrivate(c.path); err != nil {
+			return nil, err
+		}
 	}
 	return c.open(ctx)
 }
@@ -225,13 +230,18 @@ func (c *connector) Connect(ctx context.Context) (driver.Conn, error) {
 // createPrivate creates the database file at path, readable by its owner
 // only, if it does not exist: SQLite would create it 0644, and its -wal,
 // -shm and -journal files take the mode of the database file. The database
-// holds password hashes, sessions and tokens. Any error is left to SQLite's
-// own open, which reports it; an existing file keeps its mode.
-func createPrivate(path string) {
+// holds password hashes, sessions and tokens. An existing file keeps its mode.
+// It reports a missing directory; any other error is left to SQLite's own
+// open.
+func createPrivate(path string) error {
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: path is the database file DATABASE_URL names
-	if err == nil {
+	switch {
+	case err == nil:
 		_ = f.Close()
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("sqlite: the directory of the database file does not exist: %s", filepath.Dir(path))
 	}
+	return nil
 }
 
 // open opens a connection, trying again while it fails with SQLITE_BUSY

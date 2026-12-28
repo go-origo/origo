@@ -24,7 +24,7 @@ var shellCases = []shellCase{
 	{"origo dev --gr", []string{"--grace"}},
 	{"origo make:command he", []string{"hello."}},
 	{"origo completion z", []string{"zsh"}},
-	{"origo new --with=cli,m", []string{"--with=cli,mcp"}},
+	{"origo new --with=cli,m", []string{"--with=cli,mail", "--with=cli,mail/resend", "--with=cli,mail/ses", "--with=cli,mcp"}},
 	{"origo -C bo", []string{"bootstrap"}},
 }
 

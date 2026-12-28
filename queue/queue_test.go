@@ -69,6 +69,8 @@ func TestBuildErrors(t *testing.T) {
 
 func TestConfigErrors(t *testing.T) {
 	for want, env := range map[string]map[string]string{
+		"DRIVER must be database, sync or discard":   {"QUEUE_DRIVER": "redis"},
+		"QUEUE_DRIVER=database needs the default":    {"QUEUE_DRIVER": "database"},
 		"QUEUES must list queues with their workers": {"QUEUE_QUEUES": "default"},
 		"QUEUES names a queue twice":                 {"QUEUE_QUEUES": "a=1,a=2"},
 		"a queue name must be":                       {"QUEUE_QUEUES": "a--b=1"},
@@ -230,15 +232,11 @@ func TestConfigureReplacesABadVariable(t *testing.T) {
 	}
 }
 
-func TestDispatchWithoutChannelOrDatabase(t *testing.T) {
+func TestDispatchWithoutChannel(t *testing.T) {
 	dispatch := func(ctx context.Context) error { return welcomeJob.Dispatch(ctx, welcome{UserID: 1}) }
 	o := options(nil, nil)
 	o.Config.Channels = nil
 	if err := call(t, o, dispatch); err == nil || !strings.Contains(err.Error(), "no queue channel") {
 		t.Errorf("without a channel = %v", err)
-	}
-	bind := func(a *core.App) { a.Queue("emails.welcome").Command(nop) }
-	if err := call(t, options(nil, bind), dispatch); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
-		t.Errorf("without a database = %v", err)
 	}
 }

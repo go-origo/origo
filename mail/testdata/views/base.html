@@ -1,0 +1,5 @@
+{{template "mail::layout" .}}
+{{define "head"}}<style>.content h1 { font-size: 20px; }</style>{{end}}
+{{define "subcopy"}}{{template "mail::subcopy" "You get this email because you have an account."}}{{end}}
+{{define "footer"}}{{template "mail::footer" (render "address" .)}}{{end}}
+{{define "address"}}Shop Inc. · <a href="https://shop.example.com/settings">Email preferences</a>{{end}}

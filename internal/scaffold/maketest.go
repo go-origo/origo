@@ -58,7 +58,7 @@ func NewTest(m Module, mt MakeTest) (*Plan, error) {
 	}
 	d := testData{Command: Command{
 		Package: r.pkg, Import: r.importPath(m), Alias: r.alias(), Func: r.name,
-		Summary: strings.Join(words(r.name), " "),
+		Summary: strings.Join(words(r.name), " "), Group: findGroup(m.Root),
 	}}
 	if err := d.readSignature(filepath.Join(m.Root, filepath.FromSlash(r.dir))); err != nil {
 		return nil, err

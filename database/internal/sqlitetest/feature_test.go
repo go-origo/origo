@@ -26,10 +26,10 @@ import (
 	"github.com/go-origo/origo/web"
 )
 
-// shop is an app as the documentation of origo/feature describes it.
-type shop struct {
-	core.Core[shop]
-	auth.Auth[shop, customer]
+// flagShop is an app as the documentation of origo/feature describes it.
+type flagShop struct {
+	core.Core[flagShop]
+	auth.Auth[flagShop, customer]
 }
 
 type customer struct {
@@ -58,14 +58,14 @@ type loggedIn struct {
 
 func user(_ context.Context, in caller) (*customer, error) { return in.User, nil }
 
-func shopOptions(url string, drivers []db.Driver) origo.Options[shop] {
-	return origo.Options[shop]{
+func shopOptions(url string, drivers []db.Driver) origo.Options[flagShop] {
+	return origo.Options[flagShop]{
 		Env:    origo.NewEnv(map[string]string{"DATABASE_URL": url}),
 		Config: origo.Config{HTTP: &web.Config{}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = drivers
 		},
-		Routes: func(a *shop) {
+		Routes: func(a *flagShop) {
 			a.With(feature.Require(newCheckout, user)).HTTP("POST /checkout").Command(func(context.Context, caller) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
 			})

@@ -2,6 +2,7 @@ package mail
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -42,7 +43,7 @@ func encodeMIME(msg Message, now time.Time) ([]byte, error) {
 	}
 
 	writeHeader("Date", now.UTC().Format(time.RFC1123Z))
-	writeHeader("Message-ID", messageID(msg.From.Email))
+	writeHeader("Message-ID", messageID(msg))
 	writeHeader("From", formatAddress("From", msg.From))
 	if len(msg.To) > 0 {
 		writeHeader("To", formatAddresses("To", msg.To))
@@ -289,10 +290,10 @@ func encodeWords(s string) string {
 	return b.String()
 }
 
-func messageID(fromEmail string) string {
+func messageID(msg Message) string {
 	domain := "localhost"
-	if _, d, ok := strings.Cut(fromEmail, "@"); ok && d != "" {
+	if _, d, ok := strings.Cut(msg.From.Email, "@"); ok && d != "" {
 		domain = d
 	}
-	return "<" + rand.Text() + "@" + domain + ">"
+	return "<" + cmp.Or(msg.ID, rand.Text()) + "@" + domain + ">"
 }

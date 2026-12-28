@@ -3,14 +3,16 @@
 # release.yml requires:
 #
 #   1. tag vX.Y.Z on main (CI there must have passed);
-#   2. PR making grpc, hash, cache, session, feature, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
+#   2. PR making grpc, hash, cache, image, httpclient, mail, drive, sms, session, feature, tracing, log, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making the modules that also require one of those (cache/redis,
 #      cache/database, mail/ses, drive/s3, session/database, session/redis,
-#      queue and auth) and examples require the new versions, merged once its
+#      database/search, queue, auth and webhook) and examples require the new versions, merged once its
 #      checks and their Release runs pass;
-#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit.
+#   5. tag <module>/vX.Y.Z for each of the ten on that merge commit;
+#   6. steps 4 and 5 again for queue/redis, which requires queue, and auth/passkeys, which
+#      requires auth.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -36,9 +38,11 @@ fi
 
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
-nested=(grpc hash cache mail drive session feature broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
+nested=(grpc hash cache mail sms drive image httpclient session feature tracing log broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
-drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth)
+drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis database/search queue auth webhook)
+# These also require a module of drivers.
+last=(queue/redis auth/passkeys)
 
 # siblings DIR: the nested modules that DIR requires besides the root.
 siblings() {
@@ -48,8 +52,12 @@ siblings() {
 	mail/ses) echo mail ;;
 	drive/s3) echo drive ;;
 	session/database | session/redis) echo session ;;
-	queue) echo database/postgres database/migrate ;;
+	database/search) echo cache ;;
+	queue/redis) echo queue ;;
+	queue) echo mail database/postgres database/sqlite database/migrate ;;
 	auth) echo hash cache session ;;
+	webhook) echo hash ;;
+	auth/passkeys) echo hash cache session auth ;;
 	examples) echo grpc database/postgres database/migrate ;;
 	esac
 }
@@ -256,28 +264,38 @@ fi
 # 3. Nested tags, all on the main commit that has the bump.
 tag_modules "${nested[@]}"
 
-# 4. Drivers and examples require the released modules; prepared while the nested Release runs go.
-pending=()
-for dir in "${drivers[@]}" examples; do
-	bumped "$dir" || pending+=("$dir")
-done
-if ((${#pending[@]} > 0)); then
+# land_bump NAME DIR...: lands the PR that makes each DIR require the released modules, prepared
+# while their Release runs go.
+land_bump() {
+	local name=$1 dir module url pending=()
+	shift
+	for dir in "$@"; do
+		bumped "$dir" || pending+=("$dir")
+	done
+	if ((${#pending[@]} == 0)); then
+		join
+		echo "$* require the $version modules."
+		return
+	fi
 	# shellcheck disable=SC2046 # one module per word
 	for module in $(for dir in "${pending[@]}"; do siblings "$dir"; done | tr ' ' '\n' | sort -u); do
 		wait_proxy "$root/$module" "$version"
 	done
-	url=$(open_bump "release/$version-drivers" "require the $version modules in ${pending[*]}" "${pending[@]}")
+	url=$(open_bump "release/$version-$name" "require the $version modules in ${pending[*]}" "${pending[@]}")
 	echo "PR: $url"
 	wait_checks "$url"
 	join
 	land "$url"
-else
-	join
-	echo "Drivers and examples require the $version modules."
-fi
+}
 
-# 5. Driver tags, on the main commit that has their bump.
+# 4. and 5. Drivers and examples require the released modules, then the driver tags, on the
+# main commit that has their bump.
+land_bump drivers "${drivers[@]}" examples
 tag_modules "${drivers[@]}"
+
+# 6. The same for what requires a driver.
+land_bump last "${last[@]}"
+tag_modules "${last[@]}"
 join
 
 git switch -q "${start:-main}" 2>/dev/null || git switch -q main

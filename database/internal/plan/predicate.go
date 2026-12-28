@@ -250,16 +250,16 @@ func (p Predicate) Err() error {
 	return p.n.err
 }
 
-// columns calls f for each column p names in its own query, stopping at the
-// first error. Subqueries checked their own columns when built.
-func (p Predicate) columns(f func(string) error) error {
+// columns calls f for each column p names in its own query and the operator it is
+// under, stopping at the first error. Subqueries checked their own columns when built.
+func (p Predicate) columns(f func(op Op, column string) error) error {
 	if p.n.col != "" {
-		if err := f(p.n.col); err != nil {
+		if err := f(p.n.op, p.n.col); err != nil {
 			return err
 		}
 	}
 	if p.n.other != "" {
-		if err := f(p.n.other); err != nil {
+		if err := f(p.n.op, p.n.other); err != nil {
 			return err
 		}
 	}
