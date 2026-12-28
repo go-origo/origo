@@ -317,8 +317,8 @@ func TestSeedRollbackAndSelection(t *testing.T) {
 }
 
 func TestFreshRefusalsAndRun(t *testing.T) {
-	for _, url := range []string{newFile(t), sqlite.Memory} {
-		base := migrate.Options{Migrations: []migrate.Migration{createPosts, seedPost}, FreshSchema: "main", Disposable: []string{"testing"}}
+	for url, schema := range map[string]string{newFile(t): "", sqlite.Memory: "main"} {
+		base := migrate.Options{Migrations: []migrate.Migration{createPosts, seedPost}, FreshSchema: schema, Disposable: []string{"testing"}}
 		for _, env := range []string{"", "production", "staging"} {
 			o := base
 			o.Environment = env
@@ -333,7 +333,7 @@ func TestFreshRefusalsAndRun(t *testing.T) {
 		if err := a.run(t, func(ctx context.Context) error { _, err := migrate.Fresh(ctx, o); return err }); !errors.Is(err, migrate.ErrRefused) {
 			t.Fatalf("FreshSchema public: %v", err)
 		}
-		o.FreshSchema = "main"
+		o.FreshSchema = schema
 		a = newApp(t, url, o)
 		if err := a.run(t, func(ctx context.Context) error {
 			// A table outside the migrations, referenced by another, and a

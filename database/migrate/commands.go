@@ -98,7 +98,7 @@ func Register(app *core.App, opts Options) error {
 	app.CLI("migrate:fresh", cli.Confirm("Drop every table of the "+envName(opts)+" schema and migrate again?")).
 		Doc(core.Doc{Summary: "Drop the disposable schema and apply every migration"}).
 		Command(func(ctx context.Context, in MigrateInput) (MigrateOutput, core.Err[Refused]) {
-			if opts.disposable() != nil {
+			if opts.disposable(ctx) != nil {
 				return MigrateOutput{}, Refused{}
 			}
 			out, err := migrateCmd(ctx, opts, in.Seed, Fresh)

@@ -369,8 +369,13 @@ func TestFreshRefusalsAndRun(t *testing.T) {
 		}
 	}
 	o := base
-	o.Environment = "testing"
+	o.Environment, o.FreshSchema = "testing", ""
 	a := newApp(t, s, o)
+	if err := a.run(t, func(ctx context.Context) error { _, err := migrate.Fresh(ctx, o); return err }); !errors.Is(err, migrate.ErrRefused) || !strings.Contains(err.Error(), "FreshSchema") {
+		t.Fatalf("no FreshSchema: %v", err)
+	}
+	o.FreshSchema = s
+	a = newApp(t, s, o)
 	for range 2 {
 		if err := a.app.Exec(context.Background(), "migrate:fresh", "--yes"); err != nil {
 			t.Fatal(err, a.out.String())

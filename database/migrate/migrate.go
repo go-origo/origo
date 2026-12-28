@@ -26,7 +26,8 @@
 // write lock on a file next to the database, named after it with the
 // suffix -migrate.lock, which the operating system releases if the runner
 // dies; for an in-memory database, which no other process can open, it is
-// a lock of the process. FreshSchema must be "main", the database itself.
+// a lock of the process. FreshSchema is "main", the database itself, which is
+// also its default there.
 package migrate
 
 import (
@@ -75,7 +76,8 @@ type Options struct {
 	// Disposable lists the environments where migrate:fresh may drop
 	// FreshSchema. It never runs in an empty or "production" environment.
 	Disposable []string
-	// FreshSchema is the one schema migrate:fresh drops and recreates.
+	// FreshSchema is the one schema migrate:fresh drops and recreates. It is
+	// required on PostgreSQL; on SQLite empty means "main", the only one.
 	FreshSchema string
 	// LockTimeout bounds the wait for the migration lock other runners
 	// hold (default 1 minute).
@@ -476,11 +478,11 @@ func fresh(ctx context.Context, o Options) ([]Applied, string, error) {
 	if _, err := o.check(); err != nil {
 		return nil, "", err
 	}
-	if err := o.disposable(); err != nil {
+	if err := o.disposable(ctx); err != nil {
 		return nil, "", err
 	}
 	if plan.DialectOf(ctx) == db.SQLite {
-		if o.FreshSchema != "main" {
+		if o.FreshSchema != "" && o.FreshSchema != "main" {
 			return nil, "", fmt.Errorf("%w: on SQLite FreshSchema must be \"main\", the database itself", ErrRefused)
 		}
 		if err := dropSQLite(ctx); err != nil {
@@ -535,13 +537,13 @@ func freshHoldsEverything(ctx context.Context, name, quoted string) error {
 // ErrRefused reports a destructive command the environment forbids.
 var ErrRefused = errors.New("migrate: refused")
 
-func (o Options) disposable() error {
+func (o Options) disposable(ctx context.Context) error {
 	switch {
 	case o.Environment == "" || strings.EqualFold(o.Environment, "production"):
 		return fmt.Errorf("%w: migrate:fresh never runs in an empty or production environment", ErrRefused)
 	case !slices.Contains(o.Disposable, o.Environment):
 		return fmt.Errorf("%w: environment %q is not in Options.Disposable", ErrRefused, o.Environment)
-	case o.FreshSchema == "":
+	case o.FreshSchema == "" && plan.DialectOf(ctx) != db.SQLite:
 		return fmt.Errorf("%w: set Options.FreshSchema", ErrRefused)
 	}
 	return nil
