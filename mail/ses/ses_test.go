@@ -24,6 +24,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	"github.com/aws/aws-sdk-go-v2/credentials/endpointcreds"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2"
 	"github.com/aws/aws-sdk-go-v2/service/sesv2/types"
@@ -434,6 +435,50 @@ func TestCredentialProviderErrors(t *testing.T) {
 			msg := err.Error()
 			if !strings.Contains(msg, "could not obtain AWS credentials (STS "+tc.code+")") || strings.Contains(msg, "arn:aws") || strings.Contains(msg, "verification key") {
 				t.Errorf("message %q", msg)
+			}
+		})
+	}
+}
+
+// The credential endpoint of ECS and of EKS Pod Identity answers with an API error that
+// names no AWS service.
+func TestCredentialEndpointErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentType, body, code string
+		status                        int
+		kind                          error
+	}{
+		{"refused", "application/json", `{"code":"AccessDeniedException","message":"arn:aws:iam::123456789012:role/app"}`, "AccessDeniedException", 400, mail.ErrUnauthorized},
+		{"plain text", "text/plain", "no credentials for arn:aws:iam::123456789012:role/app", "unknown", 404, mail.ErrUnauthorized},
+		{"throttled", "text/plain", "slow down arn:aws:iam::123456789012:role/app", "unknown", 429, mail.ErrRateLimited},
+		{"unavailable", "text/plain", "down arn:aws:iam::123456789012:role/app", "unknown", 503, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer endpoint.Close()
+			f := newFake(t)
+			tr, err := ses.NewTransport(sesv2.New(sesv2.Options{
+				Region: region, BaseEndpoint: aws.String(f.URL), HTTPClient: f.Client(), RetryMaxAttempts: 1,
+				Credentials: aws.NewCredentialsCache(endpointcreds.New(endpoint.URL, func(o *endpointcreds.Options) { o.Retryer = aws.NopRetryer{} })),
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = tr.Send(t.Context(), message())
+			if len(f.requests) != 0 || !strings.Contains(err.Error(), "could not obtain AWS credentials (credential endpoint "+tc.code+")") || strings.Contains(err.Error(), "arn:aws") {
+				t.Errorf("got %v after %d SES requests", err, len(f.requests))
+			}
+			for _, k := range []error{mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrRejected} {
+				if errors.Is(err, k) != (k == tc.kind) {
+					t.Errorf("errors.Is(%v) = %v", k, k != tc.kind)
+				}
+			}
+			if e, ok := errors.AsType[*mail.Error](err); !ok || e.Permanent() {
+				t.Error("a failure to get credentials must be retried")
 			}
 		})
 	}

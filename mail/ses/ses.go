@@ -37,12 +37,12 @@
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
 // mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps the
 // SDK error, so errors.AsType[*types.MessageRejected] works. A credential
-// provider error (STS or SSO, before SES sees the request) matches
-// mail.ErrUnauthorized, is never reported as a rejected message, and is not permanent, so
-// the queue tries a message of mail.Queue again; it gives up one whose credentials SES
-// itself refuses. Only
-// throttled requests are retried, within ctx: after a 5xx or a lost connection
-// SES may already have accepted the email, and a retry would send it twice.
+// provider error (STS, SSO, ECS or EKS, before SES sees the request) matches
+// mail.ErrUnauthorized, is never reported as a rejected message, and is not
+// permanent, so the queue tries a message of mail.Queue again; it gives up one
+// whose credentials SES itself refuses. Only throttled requests are retried
+// here, within ctx: after a 5xx or a lost connection SES may already have
+// accepted the email, and a retry would send it twice.
 //
 // For a custom client (AssumeRole, a custom HTTP client, or tests), pass it to
 // NewTransport and set the result as mail.Config.Transport or
@@ -365,6 +365,14 @@ type notFetched struct{ error }
 func (e notFetched) Unwrap() error { return e.error }
 func (notFetched) Permanent() bool { return false }
 
+// endpointError is the failure of the credential endpoint of ECS or EKS Pod Identity, whose
+// client is internal to the SDK and names no service. No API error of a service has a status
+// itself: that is in the *awshttp.ResponseError around it.
+type endpointError interface {
+	smithy.APIError
+	HTTPStatusCode() int
+}
+
 func deliveryError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES request canceled", Err: err}
@@ -382,20 +390,24 @@ func deliveryError(err error) error {
 	if !validName(code, 128) {
 		code = "unknown"
 	}
-	status := 0
+	status, service := 0, ""
 	if re, ok := errors.AsType[*awshttp.ResponseError](err); ok {
 		status = re.HTTPStatusCode()
 	}
-	var kind error
-	var detail string
 	if op := credentialOperation(err); op != nil {
-		// SES never saw the request: the API error is from the credential
-		// provider (STS, SSO), so it says nothing about the message, and its
-		// text may describe the identity setup.
-		service := op.ServiceID
+		service = op.ServiceID
 		if !validName(service, 64) {
 			service = "unknown"
 		}
+	} else if e, ok := errors.AsType[endpointError](err); ok {
+		service, status = "credential endpoint", e.HTTPStatusCode()
+	}
+	var kind error
+	var detail string
+	if service != "" {
+		// SES never saw the request: the API error is from the credential
+		// provider (STS, SSO, ECS, EKS), so it says nothing about the message, and
+		// its text may describe the identity setup.
 		switch {
 		case slices.Contains(rateLimitedCodes, code) || status == http.StatusTooManyRequests:
 			kind = mail.ErrRateLimited
