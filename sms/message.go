@@ -49,10 +49,20 @@ func Normalize(phone string) (string, error) {
 	return "+" + digits, nil
 }
 
+// maxShortCode is the length of the longest short codes, those of 8 digits.
+const maxShortCode = 8
+
 // normalizeFrom returns a sender in the form providers take: a number in E.164 form, and a
 // short code or an alphanumeric sender ID as it is.
 func normalizeFrom(from string) (string, error) {
-	if strings.HasPrefix(from, "+") {
+	digits := 0
+	for _, r := range from {
+		if r >= '0' && r <= '9' {
+			digits++
+		}
+	}
+	number := digits > maxShortCode && !strings.ContainsFunc(from, unicode.IsLetter)
+	if number || strings.HasPrefix(from, "+") {
 		number, err := Normalize(from)
 		if err != nil {
 			return "", errors.New("must be a number with its country code, a short code or a sender ID")

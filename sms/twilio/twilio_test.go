@@ -129,14 +129,18 @@ func TestErrors(t *testing.T) {
 	}{
 		"bad token":    {401, `{"code":20003,"message":"Authenticate","more_info":"https://www.twilio.com/docs/errors/20003","status":401}`, sms.ErrUnauthorized, true, "sms: Twilio refused the credentials: HTTP 401, error 20003, see https://www.twilio.com/docs/errors/20003"},
 		"no rights":    {403, `{"code":20003}`, sms.ErrUnauthorized, true, "refused the credentials"},
-		"bad number":   {400, `{"code":21211,"message":"The 'To' number +15555550123 is not a valid phone number."}`, sms.ErrRejected, true, "sms: Twilio refused the message: HTTP 400, error 21211, see https://www.twilio.com/docs/errors/21211"},
+		"bad number":   {400, `{"code":21211,"message":"The 'To' number +15555550123 is not a valid phone number."}`, sms.ErrRejected, true, "sms: Twilio refused the recipient: HTTP 400, error 21211, see https://www.twilio.com/docs/errors/21211"},
+		"landline":     {400, `{"code":21614}`, sms.ErrRejected, true, "sms: Twilio refused the recipient: HTTP 400, error 21614"},
+		"opted out":    {400, `{"code":21610}`, sms.ErrRejected, true, "sms: Twilio refused the message: HTTP 400, error 21610"},
+		"queue full":   {400, `{"code":21611}`, sms.ErrRateLimited, false, "sms: Twilio limits the rate: HTTP 400, error 21611"},
 		"no account":   {404, `{"code":20404,"message":"/Accounts/` + account + `/Messages.json was not found"}`, sms.ErrRejected, true, "HTTP 404, error 20404"},
 		"text code":    {400, `{"code":"+15555550123"}`, sms.ErrRejected, true, "sms: Twilio refused the message: HTTP 400"},
 		"not JSON":     {400, `<html>`, sms.ErrRejected, true, "sms: Twilio refused the message: HTTP 400"},
 		"rate limit":   {429, `{"code":20429}`, sms.ErrRateLimited, false, "Twilio limits the rate: HTTP 429, error 20429"},
 		"server error": {500, `{"code":20500}`, nil, false, "sms: Twilio failed: HTTP 500, error 20500"},
 		"down":         {503, ``, nil, false, "sms: Twilio failed: HTTP 503"},
-		"gateway":      {504, ``, sms.ErrUnconfirmed, true, "sms: Twilio did not answer in time: HTTP 504; the message may have been sent"},
+		"gateway":      {502, ``, sms.ErrUnconfirmed, true, "sms: Twilio failed: HTTP 502; the message may have been sent"},
+		"slow gateway": {504, ``, sms.ErrUnconfirmed, true, "sms: Twilio failed: HTTP 504; the message may have been sent"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := serve(t, tokenURL, func(w http.ResponseWriter, _ *http.Request) {
@@ -144,6 +148,9 @@ func TestErrors(t *testing.T) {
 				_, _ = io.WriteString(w, tt.body)
 			}).Send(t.Context(), message())
 			check(t, err, tt.kind, tt.permanent, tt.text)
+			if got, want := errors.Is(err, sms.ErrInvalidNumber), strings.Contains(tt.text, "recipient"); got != want {
+				t.Errorf("errors.Is(ErrInvalidNumber) = %v", got)
+			}
 		})
 	}
 }

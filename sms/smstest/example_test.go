@@ -69,6 +69,9 @@ func TestFailures(t *testing.T) {
 	texts.FailNext(errors.New("connection refused"))
 	c.HTTP("POST /login/code", origotest.JSON(map[string]string{"phone": "+15555550123"})).
 		Status(503).Category(core.CategoryUnavailable).Code("sms_unavailable")
+	texts.FailNext(&sms.Error{Kind: sms.ErrDelivery, Err: errors.Join(sms.ErrRejected, sms.ErrInvalidNumber)})
+	c.HTTP("POST /login/code", origotest.JSON(map[string]string{"phone": "+15555550123"})).
+		Status(400).Category(core.CategoryInvalid).Code("invalid_phone_number")
 	texts.FailNext(&sms.Error{Kind: sms.ErrDelivery, Err: sms.ErrUnauthorized})
 	c.HTTP("POST /login/code", origotest.JSON(map[string]string{"phone": "+15555550123"})).
 		Status(500).Category(core.CategoryInternal)

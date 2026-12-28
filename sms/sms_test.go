@@ -126,6 +126,7 @@ func TestInvalidMessages(t *testing.T) {
 			"no text":         {sms.To(phone), " \n", sms.ErrInvalidMessage},
 			"not UTF-8":       {sms.To(phone), "\xff", sms.ErrInvalidMessage},
 			"bad from number": {sms.To(phone).From("+555"), "Hi", sms.ErrInvalidMessage},
+			"from without +":  {sms.To(phone).From("1 (555) 555-0100"), "Hi", sms.ErrInvalidMessage},
 			"control in from": {sms.To(phone).From("Ac\x00me"), "Hi", sms.ErrInvalidMessage},
 			"unknown sender":  {sms.To(phone).Use("nobody"), "Hi", sms.ErrUnknownSender},
 		} {
@@ -155,6 +156,7 @@ func TestError(t *testing.T) {
 		"from":         {&sms.Error{Kind: sms.ErrMissingFrom, Detail: "set SMS_FROM"}, true, "", "sms: set SMS_FROM"},
 		"credentials":  {provider(sms.ErrUnauthorized), true, "", "sms: delivery failed: sms: provider rejected the credentials"},
 		"rejected":     {provider(sms.ErrRejected), true, "", "sms: delivery failed: sms: provider rejected the message"},
+		"recipient":    {provider(errors.Join(sms.ErrRejected, sms.ErrInvalidNumber)), true, core.CategoryInvalid, "sms: delivery failed: sms: provider rejected the message\nsms: invalid phone number"},
 		"rate limit":   {provider(sms.ErrRateLimited), false, core.CategoryUnavailable, "sms: delivery failed: sms: provider rate limit exceeded"},
 		"unconfirmed":  {provider(errors.Join(sms.ErrUnconfirmed, context.DeadlineExceeded)), true, core.CategoryUnavailable, "sms: delivery failed: sms: the message may have been sent\ncontext deadline exceeded"},
 		"down":         {provider(errors.New("no route to host 192.168.100.200:443")), false, core.CategoryUnavailable, "sms: delivery failed: no route to host 192.168.100.200:443"},
@@ -241,6 +243,9 @@ func TestConfig(t *testing.T) {
 		"URL of another":     {map[string]string{"SMS_DRIVER": "telnyx", "SMS_URL": twilioURL}, "SMS_URL: telnyx: invalid URL"},
 		"unknown driver":     {map[string]string{"SMS_DRIVER": "telnix://hunter2"}, "SMS_DRIVER is an unknown driver (available: log, telnyx, twilio)"},
 		"bad from":           {map[string]string{"SMS_FROM": "+555"}, "SMS_FROM must be a number with its country code"},
+		"from without +":     {map[string]string{"SMS_FROM": "1 (555) 555-0100"}, "SMS_FROM must be a number with its country code"},
+		"short code":         {map[string]string{"SMS_FROM": "12345678"}, ""},
+		"sender ID":          {map[string]string{"SMS_FROM": "Acme 123456789"}, ""},
 		"bad always to":      {map[string]string{"SMS_ALWAYS_TO": "555-0123"}, "SMS_ALWAYS_TO must be a phone number"},
 		"negative timeout":   {map[string]string{"SMS_TIMEOUT": "-1s"}, "SMS_TIMEOUT must not be negative"},
 		"sender":             {map[string]string{"SMS_SENDERS": "alerts", "SMS_ALERTS_DRIVER": "log"}, ""},
@@ -340,7 +345,10 @@ func TestInspection(t *testing.T) {
 		not     string
 	}{
 		{map[string]string{"SMS_ALWAYS_TO": phone}, "deploy:check", []string{"SMS_DRIVER uses the log driver", "SMS_ALWAYS_TO is set"}, "0123"},
-		{telnyxEnv, "deploy:check", nil, "SMS_"},
+		{telnyxEnv, "deploy:check", []string{"SMS_FROM is not set"}, "hunter2"},
+		{map[string]string{"SMS_DRIVER": "telnyx", "SMS_URL": "telnyx://hunter2@default", "SMS_FROM": phone}, "deploy:check", nil, "SMS_"},
+		{map[string]string{"SMS_DRIVER": "telnyx", "SMS_URL": "telnyx://hunter2@default?profile=40017f8e-49bd-4f6a-a7a2-9c1b5d7a2f61"}, "deploy:check", nil, "SMS_"},
+		{map[string]string{"SMS_SENDERS": "alerts", "SMS_ALERTS_DRIVER": "telnyx", "SMS_ALERTS_URL": "telnyx://hunter2@default"}, "deploy:check", []string{"SMS_ALERTS_FROM is not set"}, "hunter2"},
 		{map[string]string{"SMS_SENDERS": "alerts", "SMS_ALERTS_DRIVER": "own", "SMS_ALERTS_URL": "own://hunter2"}, "deploy:check", []string{"SMS_ALERTS_DRIVER: sends in clear text"}, "hunter2"},
 		{map[string]string{"SMS_SENDERS": "alerts", "SMS_ALERTS_DRIVER": "telnyx", "SMS_ALERTS_URL": "telnyx://hunter2@default"}, "about", []string{"log (senders: alerts)"}, "hunter2"},
 		{telnyxEnv, "about", []string{"telnyx"}, "hunter2"},

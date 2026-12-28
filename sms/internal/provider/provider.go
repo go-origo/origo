@@ -28,6 +28,11 @@ type API struct {
 	ErrorPage string
 	// CredentialCodes are the error codes about the credentials, besides HTTP 401.
 	CredentialCodes []string
+	// QueueFullCodes are the error codes of a sender with too many messages waiting, which
+	// count as a rate limit whatever their HTTP status.
+	QueueFullCodes []string
+	// RecipientCodes are the error codes of a number that takes no text messages.
+	RecipientCodes []string
 	// RetryCodes are the error codes of a 4xx that another attempt may fix.
 	RetryCodes []string
 	// Idempotent reports that the provider delivers a request sent twice once.
@@ -107,10 +112,13 @@ func (a API) failure(status int, body []byte) error {
 	switch {
 	case status == http.StatusUnauthorized || slices.Contains(a.CredentialCodes, code):
 		e.Detail, e.Err = a.Name+" refused the credentials: "+answer, sms.ErrUnauthorized
-	case status == http.StatusTooManyRequests:
+	case status == http.StatusTooManyRequests || slices.Contains(a.QueueFullCodes, code):
 		e.Detail, e.Err = a.Name+" limits the rate: "+answer, sms.ErrRateLimited
-	case status == http.StatusGatewayTimeout:
-		return a.lost(a.Name+" did not answer in time: "+answer, nil)
+	case slices.Contains(a.RecipientCodes, code):
+		e.Detail, e.Err = a.Name+" refused the recipient: "+answer, errors.Join(sms.ErrRejected, sms.ErrInvalidNumber)
+	case status == http.StatusBadGateway || status == http.StatusGatewayTimeout:
+		// The gateway of the provider lost the answer of the server behind it.
+		return a.lost(a.Name+" failed: "+answer, nil)
 	case status >= 400 && status < 500 && status != http.StatusRequestTimeout && !slices.Contains(a.RetryCodes, code):
 		e.Detail, e.Err = a.Name+" refused the message: "+answer, sms.ErrRejected
 	default:

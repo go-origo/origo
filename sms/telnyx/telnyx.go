@@ -53,7 +53,9 @@ var api = provider.API{
 	Name:            "Telnyx",
 	ErrorPage:       "https://developers.telnyx.com/docs/overview/errors/",
 	CredentialCodes: []string{"10009", "10010"}, // authentication and authorization failed
-	RetryCodes:      []string{"10036"},          // a request with the same key is in progress
+	QueueFullCodes:  []string{"40318"},
+	RecipientCodes:  []string{"40310"},
+	RetryCodes:      []string{"10036"}, // a request with the same key is in progress
 	Idempotent:      true,
 	ErrorCode: func(body []byte) string {
 		var answer struct {

@@ -350,23 +350,27 @@ func deploy(cfg Config) []string {
 	if cfg.AlwaysTo != "" {
 		warns = append(warns, "SMS_ALWAYS_TO is set: every text message goes to a single number")
 	}
-	check := func(label string, sc SenderConfig) {
+	check := func(prefix string, sc SenderConfig) {
 		if sc.Transport != nil {
 			return
 		}
 		if sc.Driver == Log {
-			warns = append(warns, label+" uses the log driver: text messages are logged instead of delivered")
+			warns = append(warns, prefix+"DRIVER uses the log driver: text messages are logged instead of delivered")
 			return
+		}
+		// A parameter in the URL names what picks the sender, such as a messaging profile.
+		if cmp.Or(sc.From, cfg.From) == "" && !strings.Contains(sc.URL, "?") {
+			warns = append(warns, prefix+"FROM is not set: messages without an explicit From will fail")
 		}
 		if d, ok := cfg.driver(sc.Driver); ok && d.Deploy != nil {
 			for _, w := range d.Deploy(sc.URL) {
-				warns = append(warns, label+": "+w)
+				warns = append(warns, prefix+"DRIVER: "+w)
 			}
 		}
 	}
-	check("SMS_DRIVER", cfg.defaultSender())
+	check("SMS_", cfg.defaultSender())
 	for _, name := range slices.Sorted(maps.Keys(cfg.Senders)) {
-		check("SMS_"+strings.ToUpper(name)+"_DRIVER", cfg.Senders[name])
+		check("SMS_"+strings.ToUpper(name)+"_", cfg.Senders[name])
 	}
 	return warns
 }
@@ -410,9 +414,11 @@ func (p Pending) From(from string) Pending {
 
 // Send delivers text and returns once the provider accepted it.
 //
-// A command returns the error as it is. A number without a country code is invalid input,
-// 400 on HTTP, and a provider that is down is 503; any other failure, such as a wrong key,
-// is an internal error. Clients never see what the provider answered.
+// A command returns the error as it is. A number without a country code, or one that the
+// provider says is not valid, is invalid input, 400 on HTTP, and a provider that is down is
+// 503. Any other failure is an internal error, such as a wrong key or a recipient who opted
+// out: errors.Is(err, ErrRejected) finds the latter. Clients never see what the provider
+// answered.
 //
 // Send does not try again. An error that is not Permanent may go away with another Send,
 // which can deliver the text twice when the first answer was lost.

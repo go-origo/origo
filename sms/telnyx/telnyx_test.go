@@ -104,14 +104,17 @@ func TestErrors(t *testing.T) {
 		"bad key":        {401, `{"errors":[{"code":"10009","title":"Authentication failed","detail":"` + key + `"}]}`, sms.ErrUnauthorized, "10009", true, "sms: Telnyx refused the credentials: HTTP 401, error 10009, see https://developers.telnyx.com/docs/overview/errors/10009"},
 		"restricted key": {403, `{"errors":[{"code":"10010"}]}`, sms.ErrUnauthorized, "10010", true, "refused the credentials"},
 		"opted out":      {400, `{"errors":[{"code":"40300","detail":"Messages cannot be sent to +15555550123"}]}`, sms.ErrRejected, "40300", true, "sms: Telnyx refused the message: HTTP 400, error 40300, see https://developers.telnyx.com/docs/overview/errors/40300"},
+		"bad recipient":  {400, `{"errors":[{"code":"40310"}]}`, sms.ErrRejected, "40310", true, "sms: Telnyx refused the recipient: HTTP 400, error 40310"},
+		"queue full":     {403, `{"errors":[{"code":"40318"}]}`, sms.ErrRateLimited, "40318", false, "sms: Telnyx limits the rate: HTTP 403, error 40318"},
 		"key reused":     {422, `{"errors":[{"code":"10027"}]}`, sms.ErrRejected, "10027", true, "error 10027"},
 		"in progress":    {409, `{"errors":[{"code":"10036"}]}`, nil, "10036", false, "sms: Telnyx failed: HTTP 409, error 10036"},
 		"rate limit":     {429, `{"errors":[{"code":"10011"}]}`, sms.ErrRateLimited, "10011", false, "Telnyx limits the rate"},
 		"not JSON":       {400, `+15555550123`, sms.ErrRejected, "", true, "sms: Telnyx refused the message: HTTP 400"},
 		"code not one":   {400, `{"errors":[{"code":"+15555550123"}]}`, sms.ErrRejected, "", true, "sms: Telnyx refused the message: HTTP 400"},
 		"timeout":        {408, ``, nil, "", false, "HTTP 408"},
-		"down":           {503, `{"errors":[{"code":"10016"}]}`, nil, "10016", false, "sms: Telnyx failed: HTTP 503, error 10016"},
-		"gateway":        {504, ``, nil, "", false, "sms: Telnyx did not answer in time: HTTP 504"},
+		"down":           {503, `{"errors":[{"code":"10037"}]}`, nil, "10037", false, "sms: Telnyx failed: HTTP 503, error 10037"},
+		"gateway":        {502, ``, nil, "", false, "sms: Telnyx failed: HTTP 502"},
+		"slow gateway":   {504, ``, nil, "", false, "sms: Telnyx failed: HTTP 504"},
 		"redirect":       {302, ``, nil, "", false, "HTTP 302"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -123,6 +126,9 @@ func TestErrors(t *testing.T) {
 			e, ok := errors.AsType[*sms.Error](err)
 			if !ok || !errors.Is(err, sms.ErrDelivery) || e.Code != tt.code || e.Permanent() != tt.permanent {
 				t.Fatalf("Send = %#v", err)
+			}
+			if errors.Is(err, sms.ErrInvalidNumber) != (tt.code == "40310") {
+				t.Errorf("errors.Is(ErrInvalidNumber) = %v", tt.code != "40310")
 			}
 			for _, kind := range kinds {
 				if errors.Is(err, kind) != (kind == tt.kind) {

@@ -10,8 +10,10 @@ import (
 )
 
 var (
-	// ErrInvalidNumber is returned for a phone number that Normalize refuses. Clients
-	// see it as invalid input, 400 on HTTP, with the code invalid_phone_number.
+	// ErrInvalidNumber is returned for a phone number that Normalize refuses and, along with
+	// ErrDelivery and ErrRejected, for one that the provider says is not valid or takes no
+	// text messages. Clients see it as invalid input, 400 on HTTP, with the code
+	// invalid_phone_number.
 	ErrInvalidNumber = errors.New("sms: invalid phone number")
 	// ErrInvalidMessage is returned for an empty text or a malformed sender.
 	ErrInvalidMessage = errors.New("sms: invalid message")
@@ -31,7 +33,7 @@ var (
 	// the app. Retry later.
 	ErrRateLimited = errors.New("sms: provider rate limit exceeded")
 	// ErrRejected is returned, along with ErrDelivery, when the provider refuses the
-	// message, such as one to a number that does not exist or that opted out.
+	// message, such as one to a number that opted out.
 	ErrRejected = errors.New("sms: provider rejected the message")
 	// ErrUnconfirmed is returned, along with ErrDelivery, when the answer of a provider
 	// without idempotency keys, such as Twilio, was lost: the message may have been sent,
@@ -75,7 +77,7 @@ func (e *Error) text() string {
 
 var (
 	publicInvalid = core.ChannelError(channel.Key{}, core.CategoryInvalid, "invalid_phone_number",
-		"The phone number must have its country code, such as +15555550123.")
+		"The phone number must be one that receives text messages, with its country code, such as +15555550123.")
 	publicUnavailable = core.ChannelError(channel.Key{}, core.CategoryUnavailable, "sms_unavailable",
 		"Text messages are not available. Try again later.")
 )
@@ -91,7 +93,7 @@ func (e *Error) Unwrap() []error {
 		errs = append(errs, e.Err)
 	}
 	switch {
-	case errors.Is(e.Kind, ErrInvalidNumber):
+	case errors.Is(e.Kind, ErrInvalidNumber) || errors.Is(e.Err, ErrInvalidNumber):
 		errs = append(errs, publicInvalid)
 	case e.unavailable():
 		errs = append(errs, publicUnavailable)

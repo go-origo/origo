@@ -14,8 +14,8 @@
 // SMS_FROM can stay empty: Twilio picks a number of the messaging service. A From set then
 // must be one of its senders.
 //
-// Twilio has no idempotency key. When a request was sent and its answer is lost, the message
-// may be on its way, so the error matches sms.ErrUnconfirmed and is Permanent: origo/queue
+// Twilio has no idempotency key. When a request was sent and its answer is lost, also behind
+// an HTTP 502 or 504, the message may be on its way, so the error matches sms.ErrUnconfirmed and is Permanent: origo/queue
 // does not send the message again, and it is lost if Twilio did not get it.
 package twilio
 
@@ -57,6 +57,8 @@ var api = provider.API{
 	Name:            "Twilio",
 	ErrorPage:       "https://www.twilio.com/docs/errors/",
 	CredentialCodes: []string{"20003"},
+	QueueFullCodes:  []string{"21611"},
+	RecipientCodes:  []string{"21211", "21614"}, // not a valid number, not a mobile number
 	ErrorCode: func(body []byte) string {
 		var answer struct {
 			Code jsontext.Value `json:"code"`
