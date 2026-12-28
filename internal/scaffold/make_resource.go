@@ -212,6 +212,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 
 	route, cli, mcp, ws := "/"+Kebab(r.Plural), Kebab(r.Plural), Snake(r.Plural), Camel(r.Plural)
 	var binds []string
+	group := findGroup(m.Root)
 	for _, c := range []struct {
 		fn, summary, method, path, verb string
 	}{
@@ -221,7 +222,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		{"Update", "updates " + r.A + " " + words1(mr.Name), "PATCH", route + "/{id}", "update"},
 		{"Delete", "deletes " + r.A + " " + words1(mr.Name), "DELETE", route + "/{id}", "delete"},
 	} {
-		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary}
+		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary, Group: group}
 		for _, ch := range mr.Channels {
 			switch ch {
 			case "http":
@@ -234,7 +235,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 				cmd.WS = ws + "." + c.verb
 			}
 		}
-		binds = append(binds, cmd.Bind("a"))
+		binds = append(binds, cmd.Bind())
 		cmd.Import = r.Import
 		p.Registrations = append(p.Registrations, cmd.registration())
 	}

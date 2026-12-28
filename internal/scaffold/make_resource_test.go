@@ -88,7 +88,7 @@ func TestNewResourceRejects(t *testing.T) {
 	if strings.Contains(src, "Meta") || strings.Contains(src, "Author") || strings.Contains(src, "UpdatedAt") {
 		t.Errorf("notes.go has a field it cannot write:\n%s", src)
 	}
-	if !strings.Contains(p.Next, `a.HTTP("PATCH /notes/{id}").CLI("notes update")`) {
+	if !strings.Contains(p.Next, `	api.HTTP("PATCH /notes/{id}").CLI("notes update")`) {
 		t.Errorf("registration:\n%s", p.Next)
 	}
 }

@@ -12,7 +12,9 @@ origo --                # serve once, without watching
 ```
 
 - `main.go` runs `bootstrap.Options()`.
-- `config/` holds the channel settings, `routes/` registers the commands.
+- `config/` holds the channel settings, `routes/` registers the commands{{if .HTTP}}, with the
+  HTTP routes under `/api`. Pages on other origins may call those paths, without cookies:
+  `CORS` in `web.Config` changes who may{{end}}.
 - `hello/` is an example command with its test; `origo make:command --register <pkg>.<Name>`
   generates the next one and registers it in `routes/`.
 {{- if .DB}}

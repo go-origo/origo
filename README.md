@@ -58,7 +58,7 @@ origo hello --name Ada
 Run `origo dev`, then try the same command from another terminal.
 
 ```sh
-curl http://127.0.0.1:8080/hello --json '{"name":"Ada"}'
+curl http://127.0.0.1:8080/api/hello --json '{"name":"Ada"}'
 ```
 
 ## How it works
@@ -66,7 +66,9 @@ curl http://127.0.0.1:8080/hello --json '{"name":"Ada"}'
 The generated app binds one Go function to three channels in `routes/routes.go`.
 
 ```go
-a.HTTP("POST /hello").CLI("hello").MCP("hello").
+api := a.HTTP("/api").Branch()
+
+api.HTTP("POST /hello").CLI("hello").MCP("hello").
     Doc(core.Doc{Summary: "Greets someone by name"}).
     Command(hello.Greet)
 ```

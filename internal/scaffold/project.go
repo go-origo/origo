@@ -158,7 +158,7 @@ func NewProject(p Project) (*Plan, error) {
 		Summary: "greets someone by name",
 	}
 	if d.HTTP {
-		d.Hello.HTTP = "POST /hello"
+		d.Hello.HTTP, d.Hello.Group = "POST /hello", apiGroup
 	}
 	if d.CLI {
 		d.Hello.CLI = "hello"
