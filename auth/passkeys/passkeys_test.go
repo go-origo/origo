@@ -27,7 +27,7 @@ func TestConfiguration(t *testing.T) {
 		want     string // empty for an app that starts
 		warnings int
 	}{
-		{name: "nothing", party: "localhost", origins: "http://localhost:8080", warnings: 2},
+		{name: "nothing", party: "localhost", origins: "http://localhost:8080", warnings: 1},
 		{
 			name:  "the frontend",
 			env:   map[string]string{"APP_URL": "https://api.example.com", "APP_FRONTEND_URL": "https://app.example.com"},
@@ -40,6 +40,27 @@ func TestConfiguration(t *testing.T) {
 				"PASSKEYS_ALLOWED_ORIGINS": "https://app.example.com, https://admin.example.com", "PASSKEYS_TIMEOUT": "2m",
 			},
 			party: "example.com", origins: "https://app.example.com https://admin.example.com",
+		},
+		{
+			name: "capital letters", env: map[string]string{"APP_FRONTEND_URL": "https://App.Example.com"},
+			party: "app.example.com", origins: "https://App.Example.com",
+		},
+		{
+			name:  "capital letters in the domain",
+			env:   map[string]string{"APP_FRONTEND_URL": "https://app.example.com", "PASSKEYS_RELYING_PARTY_ID": "Example.com"},
+			party: "example.com", origins: "https://app.example.com",
+		},
+		{
+			name:  "an origin of another domain",
+			env:   map[string]string{"APP_FRONTEND_URL": "https://app.example.com", "PASSKEYS_RELYING_PARTY_ID": "example.org"},
+			party: "example.org", origins: "https://app.example.com", warnings: 1,
+		},
+		{
+			name: "an origin that only ends like the domain",
+			env: map[string]string{
+				"PASSKEYS_RELYING_PARTY_ID": "example.com", "PASSKEYS_ALLOWED_ORIGINS": "https://example.com,https://notexample.com",
+			},
+			party: "example.com", origins: "https://example.com https://notexample.com", warnings: 1,
 		},
 		{name: "http", env: map[string]string{"APP_FRONTEND_URL": "http://app.example.com"}, party: "app.example.com", origins: "http://app.example.com", warnings: 1},
 		{name: "an IP address", env: map[string]string{"APP_FRONTEND_URL": "http://192.0.2.77"}, want: "PASSKEYS_RELYING_PARTY_ID"},
@@ -77,10 +98,31 @@ func TestConfiguration(t *testing.T) {
 			}
 			var out strings.Builder
 			origo.Builtin(opts, []string{"deploy:check"}, &out, &out)
-			if got := strings.Count(out.String(), "PASSKEYS_"); got != tc.warnings {
+			if got := strings.Count(out.String(), "passkeys: "); got != tc.warnings {
 				t.Errorf("deploy:check has %d warnings, want %d:\n%s", got, tc.warnings, &out)
 			}
 		})
+	}
+}
+
+type protected struct {
+	core.Core[protected]
+	auth.Auth[protected, account]
+}
+
+func TestStartNeedsKey(t *testing.T) {
+	for _, tc := range []struct {
+		env map[string]string
+		ok  bool
+	}{
+		{nil, false},
+		{map[string]string{"HASH_KEY": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="}, true},
+		{map[string]string{"PASSKEYS_USER_HANDLE_SECRET": "secret"}, true},
+	} {
+		_, err := origo.New(origo.Options[protected]{Env: origo.NewEnv(tc.env)})
+		if tc.ok != (err == nil) || err != nil && !strings.Contains(err.Error(), "set HASH_KEY") {
+			t.Errorf("New with %v = %v", tc.env, err)
+		}
 	}
 }
 

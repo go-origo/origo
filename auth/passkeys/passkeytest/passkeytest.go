@@ -1,4 +1,5 @@
-// Package passkeytest helps to test apps that use origo/auth/passkeys, without a browser.
+// Package passkeytest helps to test apps that use origo/auth/passkeys, without a browser. The
+// app needs HASH_KEY in its tests too.
 package passkeytest
 
 import (

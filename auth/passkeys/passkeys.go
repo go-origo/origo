@@ -30,8 +30,35 @@
 //	}
 //
 // RegisterOptions and Register add a passkey to the logged-in user in the same way, and
-// ConfirmOptions and Confirm let one stand in for the password of auth.Auth.RequirePassword.
-// With the routes of Laravel, its npm client @laravel/passkeys works with the API:
+// ConfirmOptions and Confirm let one stand in for the password of auth.Auth.RequirePassword:
+//
+//	type RegisterInput struct {
+//		User       models.User         `ext:"auth"`
+//		Name       string              `json:"name" validate:"required,max=255"`
+//		Credential passkeys.Credential `json:"credential" validate:"required"`
+//	}
+//
+//	func Register(ctx context.Context, in RegisterInput) (passkeys.Passkey, core.NoErrors) {
+//		passkey, err := passkeys.Register(ctx, &in.User, in.Name, in.Credential)
+//		return passkey, err
+//	}
+//
+//	type ConfirmInput struct {
+//		User       models.User         `ext:"auth"`
+//		Credential passkeys.Credential `json:"credential" validate:"required"`
+//		Remember   bool                `json:"remember,omitzero"` // unused, but @laravel/passkeys sends it
+//	}
+//
+//	type Status struct {
+//		Status string `json:"status"`
+//	}
+//
+//	func Confirm(ctx context.Context, in ConfirmInput) (Status, core.NoErrors) {
+//		err := passkeys.Confirm(ctx, &in.User, in.Credential)
+//		return Status{"passkey-confirmed"}, err
+//	}
+//
+// The routes are those of Laravel:
 //
 //	a.Public().HTTP("GET /passkeys/login/options").Command(account.LoginOptions)
 //	a.Public().HTTP("POST /passkeys/login").Command(account.Login)
@@ -42,19 +69,38 @@
 //	secure.HTTP("POST /user/passkeys").Command(account.Register)
 //	secure.HTTP("DELETE /user/passkeys/{id}").Command(account.Delete)
 //
-// The client reads JSON from every answer, so the commands of the second step return an
-// output, not core.NoOutput.
+// # Frontend
+//
+// With these routes, Laravel's npm client @laravel/passkeys works with the API:
+//
+//	await Passkeys.register({ name: "Phone" });
+//	await Passkeys.verify({ remember: true });
+//	await Passkeys.verify({ routes: { options: "/passkeys/confirm/options", submit: "/passkeys/confirm" } });
+//
+// From another origin than the API it needs Passkeys.configure({ fetch: { credentials:
+// "include" } }) and routes that are whole URLs.
+//
+// It sends remember with every verify, also to confirm, and an input without that field
+// refuses it. It reads JSON from every answer, so the commands of the second step return an
+// output, not core.NoOutput. Of an error it knows only the status, not the message, since it
+// expects Laravel's format: choose the text by ServerError.status, such as 422 for a passkey
+// that was refused and 429 for too many attempts.
 //
 // # Configuration
 //
-// APP_FRONTEND_URL is enough: a passkey belongs to its host, the relying party, and works
-// only on pages of its origin. It is a permanent choice: passkeys made for one relying party
-// never work for another. Before the first passkey, set PASSKEYS_RELYING_PARTY_ID to
-// example.com to share them between app.example.com and other subdomains, and list the origin
-// of each in PASSKEYS_ALLOWED_ORIGINS.
+// Two variables are needed:
 //
-// Register derives the ID that the device knows the user by from HASH_KEY, or from
-// PASSKEYS_USER_HANDLE_SECRET, and fails without either.
+//	APP_FRONTEND_URL=https://app.example.com
+//	HASH_KEY=the output of openssl rand -base64 32
+//
+// A passkey belongs to the host of APP_FRONTEND_URL, the relying party, and works only on
+// pages of its origin. It is a permanent choice: passkeys made for one relying party never
+// work for another. Before the first passkey, set PASSKEYS_RELYING_PARTY_ID to example.com to
+// share them between app.example.com and other subdomains, and list the origin of each in
+// PASSKEYS_ALLOWED_ORIGINS.
+//
+// Devices know a user by an ID made with HASH_KEY, or with PASSKEYS_USER_HANDLE_SECRET. The
+// app does not start without either.
 //
 // The challenge between the two steps is in the session, which must reach the frontend's
 // requests: they are sent with credentials, to an API on the same site, such as
@@ -68,7 +114,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/url"
 	"reflect"
 	"strconv"
@@ -127,23 +172,57 @@ var module = origo.Register(origo.Module[Config, Config]{
 		if u, err := url.Parse(app.FrontendURL); err == nil {
 			c.RelyingPartyID = cmp.Or(c.RelyingPartyID, u.Hostname())
 		}
+		// Browsers compare it with the host of the page, which is lowercase, as it is.
+		c.RelyingPartyID = strings.ToLower(c.RelyingPartyID)
 	},
 	Validate: validate,
 	Start:    func(c Config) (Config, error) { return c, nil },
-	Deploy: func(c Config) []string {
-		var warns []string
-		if c.RelyingPartyID == "localhost" {
-			warns = append(warns, "PASSKEYS_RELYING_PARTY_ID is localhost, from APP_FRONTEND_URL: passkeys work only on this machine, and never on another domain later")
-		}
-		for _, origin := range c.AllowedOrigins {
-			if !strings.HasPrefix(origin, "https://") {
-				return append(warns, "PASSKEYS_ALLOWED_ORIGINS, or its default APP_FRONTEND_URL, has an origin that is not https: browsers refuse passkeys there")
-			}
-		}
-		return warns
-	},
+	Deploy:   deploy,
 	Describe: func(c Config) string { return c.RelyingPartyID },
 })
+
+func init() {
+	auth.CheckAtSetup(channel.Key{}, func(app *core.App) error {
+		c, err := module.Of(app)
+		if err != nil || c.UserHandleSecret != "" {
+			return err
+		}
+		ok, err := hash.HasKey(channel.Key{}, app)
+		if err == nil && !ok {
+			err = errors.New("passkeys: set HASH_KEY (openssl rand -base64 32) or PASSKEYS_USER_HANDLE_SECRET: devices know a user by an ID made with it")
+		}
+		return err
+	})
+}
+
+func deploy(c Config) []string {
+	var warns []string
+	if c.RelyingPartyID == "localhost" {
+		warns = append(warns, "PASSKEYS_RELYING_PARTY_ID is localhost, from APP_FRONTEND_URL: passkeys work only on this machine, and never on another domain later")
+	}
+	var foreign, insecure bool
+	for _, origin := range c.AllowedOrigins {
+		u, err := url.Parse(origin)
+		if err != nil {
+			continue // validate reports it
+		}
+		foreign = foreign || !within(u.Hostname(), c.RelyingPartyID)
+		insecure = insecure || !strings.EqualFold(u.Scheme, "https") && !within(u.Hostname(), "localhost")
+	}
+	if foreign {
+		warns = append(warns, "PASSKEYS_ALLOWED_ORIGINS, or its default APP_FRONTEND_URL, has an origin whose host is not PASSKEYS_RELYING_PARTY_ID or a subdomain of it: browsers refuse passkeys there, unless a /.well-known/webauthn of the relying party lists the origin")
+	}
+	if insecure {
+		warns = append(warns, "PASSKEYS_ALLOWED_ORIGINS, or its default APP_FRONTEND_URL, has an origin that is not https: browsers refuse passkeys there")
+	}
+	return warns
+}
+
+// within reports whether host is domain, which is lowercase, or a subdomain of it.
+func within(host, domain string) bool {
+	host = strings.ToLower(host)
+	return host == domain || strings.HasSuffix(host, "."+domain)
+}
 
 func validate(c Config) error {
 	var errs []error
@@ -195,9 +274,6 @@ func userHandle[U auth.Authenticatable](ctx context.Context, c Config, user *U) 
 		return hex.EncodeToString(mac.Sum(nil)), nil
 	}
 	mac, err := hash.MAC(channel.Key{}, ctx, message)
-	if errors.Is(err, hash.ErrNoKey) {
-		return "", fmt.Errorf("passkeys: set HASH_KEY or PASSKEYS_USER_HANDLE_SECRET: %w", err)
-	}
 	return hex.EncodeToString(mac), err
 }
 

@@ -181,8 +181,9 @@ func body(name string, c passkeys.Credential) origotest.RequestOption {
 	return origotest.JSON(map[string]any{"name": name, "credential": c})
 }
 
+// credential is the body that @laravel/passkeys sends to log in and to confirm.
 func credential(c passkeys.Credential) origotest.RequestOption {
-	return origotest.JSON(account.PasskeyLoginInput{Credential: c})
+	return origotest.JSON(map[string]any{"credential": c, "remember": false})
 }
 
 // refused checks a refusal, which names the field as Laravel does.
@@ -208,7 +209,7 @@ func TestPasskeyLogin(t *testing.T) {
 	// A login is not a confirmation.
 	guest.HTTP("GET /user/passkeys/options").Status(423)
 	guest.HTTP("GET /passkeys/confirm/options").OK().Decode(&options)
-	guest.HTTP("POST /passkeys/confirm", origotest.JSON(account.PasskeyLoginInput{Credential: phone.Get(options)})).OK().JSON("status", "passkey-confirmed")
+	guest.HTTP("POST /passkeys/confirm", credential(phone.Get(options))).OK().JSON("status", "passkey-confirmed")
 	guest.HTTP("GET /user/passkeys/options").OK()
 
 	var list []passkeys.Passkey

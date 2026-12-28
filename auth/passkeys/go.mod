@@ -4,9 +4,9 @@ go 1.27
 
 require (
 	github.com/go-origo/origo v0.4.1-0.20261228022915-31d19fcfb5d0
-	github.com/go-origo/origo/auth v0.0.0-20261228024642-813883ee0d84
+	github.com/go-origo/origo/auth v0.0.0-20261228025950-403b258e1cef
 	github.com/go-origo/origo/cache v0.4.0
-	github.com/go-origo/origo/hash v0.4.1-0.20261228024642-8711247fddbf
+	github.com/go-origo/origo/hash v0.4.1-0.20261228025950-cb81fd5b8248
 	github.com/go-origo/origo/session v0.4.1-0.20261226181029-6984bf448d26
 	github.com/go-webauthn/webauthn v0.18.2
 )
