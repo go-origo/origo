@@ -176,6 +176,7 @@ type Error struct {
 	kind         *ErrKind // for a user-defined kind
 	origin       *Info
 	typ          *errorType
+	answer       string
 }
 
 // FieldError describes an invalid input field.
@@ -220,6 +221,17 @@ func ChannelError(_ channel.Key, cat Category, code, message string, fields ...F
 	return &Error{Category: cat, Code: code, Message: message, Fields: fields, builtin: true}
 }
 
+// AnswerError is ChannelError for a step the client expects, such as the second one of a
+// login: HTTP answers it with status 200 and json instead of a problem.
+func AnswerError(k channel.Key, cat Category, code, message, json string) *Error {
+	err := ChannelError(k, cat, code, message)
+	err.answer = json
+	return err
+}
+
+// Answer returns the json of AnswerError, or "".
+func (e *Error) Answer(channel.Key) string { return e.answer }
+
 // Internal is the public representation of an unexpected failure.
 var Internal = ChannelError(channel.Key{}, CategoryInternal, "internal", "internal error")
 
@@ -228,8 +240,19 @@ func ExitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	var category Category
-	var kind ErrKind
+	category, kind := kindOf(err)
+	if kind.Exit != 0 {
+		return kind.Exit
+	}
+	if n, ok := builtinExit[category]; ok {
+		return n
+	}
+	return 1
+}
+
+// kindOf returns the built-in category of the error clients can see in err, and its
+// user-defined kind if it has one. Both are empty for any other error.
+func kindOf(err error) (category Category, kind ErrKind) {
 	if e, ok := errors.AsType[*Error](err); ok && e != nil {
 		category = e.Base()
 		kind, _ = e.Kind()
@@ -241,11 +264,5 @@ func ExitCode(err error) int {
 			category, _ = f.failure()
 		}
 	}
-	if kind.Exit != 0 {
-		return kind.Exit
-	}
-	if n, ok := builtinExit[category]; ok {
-		return n
-	}
-	return 1
+	return category, kind
 }

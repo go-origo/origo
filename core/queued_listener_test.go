@@ -52,6 +52,13 @@ func TestQueuedListeners(t *testing.T) {
 	if err := event.Dispatch(ctx, queuedPayload{3}); err != nil || direct != 1 {
 		t.Errorf("Dispatch = %v after %d direct listeners", err, direct)
 	}
+	// A job that ran in the dispatch and failed was taken.
+	boom := errors.New("boom")
+	fail = channel.JobError{Err: boom}
+	if err := event.Dispatch(ctx, queuedPayload{4}); !errors.Is(err, boom) || direct != 2 {
+		t.Errorf("Dispatch = %v after %d direct listeners", err, direct)
+	}
+	queued = queued[:2]
 	if !slices.Equal(queued, []any{struct{ queuedPayload }{queuedPayload{2}}, struct{ queuedPayload }{queuedPayload{3}}}) {
 		t.Errorf("queued %v", queued)
 	}

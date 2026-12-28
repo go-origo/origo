@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -32,13 +33,16 @@ type oneUser struct{ ana *user }
 
 func (o oneUser) Find(_ context.Context, id string) (*user, error) {
 	if id != o.ana.Name {
-		return nil, nil
+		return nil, auth.ErrUserNotFound
 	}
 	return o.ana, nil
 }
 
 func (o oneUser) FindForLogin(ctx context.Context, login string) (*user, error) {
 	return o.Find(ctx, login)
+}
+func (o oneUser) FindByEmail(ctx context.Context, email string) (*user, error) {
+	return o.Find(ctx, email)
 }
 func (oneUser) UpdatePassword(context.Context, *user, string) (bool, error) { return true, nil }
 func (oneUser) UpdateRememberToken(context.Context, *user, string) error    { return nil }
@@ -101,6 +105,25 @@ func TestLoginAndLogout(t *testing.T) {
 	c.HTTP("GET /me", origotest.Cookie(cookie)).OK().JSON("name", "ana")
 	c.HTTP("POST /logout", origotest.Cookie(cookie)).OK()
 	c.HTTP("GET /me", origotest.Cookie(cookie)).Status(401)
+
+	for range 5 {
+		c.HTTP("POST /login", origotest.JSON(loginInput{Name: "ana", Password: "wrong"})).Status(422)
+	}
+	c.HTTP("POST /login", origotest.JSON(in)).Status(429).Code("too_many_attempts")
+}
+
+func TestFailedListenerIsReported(t *testing.T) {
+	broken := errors.New("the mail server is down")
+	opts := options(app{}, &user{Name: "ana"}, func(a *app) {
+		a.On(auth.Event[auth.LoggedIn[user]]()).Command(func(context.Context, auth.LoggedIn[user]) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, broken
+		})
+		a.Public().HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			err := auth.Login(ctx, &user{Name: "ana"}, false)
+			return core.NoOutput{}, err
+		})
+	})
+	origotest.New(t, opts).HTTP("POST /login").OK().Reported(broken)
 }
 
 // audit adds a hook that takes the user to every command.

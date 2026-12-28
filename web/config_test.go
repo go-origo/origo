@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,17 @@ import (
 
 	"github.com/go-origo/origo/internal/boot"
 )
+
+// What net/http reports, such as a panic in a middleware, reaches slog as a warning.
+func TestServerErrorsAreWarnings(t *testing.T) {
+	defer slog.SetDefault(slog.Default())
+	var out strings.Builder
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	(&Server{}).httpServer(t.Context()).ErrorLog.Print("http: panic serving")
+	if !strings.Contains(out.String(), `level=WARN msg="http: panic serving"`) {
+		t.Errorf("log = %q", out.String())
+	}
+}
 
 func TestConfigValidation(t *testing.T) {
 	type effective struct {

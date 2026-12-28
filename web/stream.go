@@ -2,7 +2,6 @@ package web
 
 import (
 	"bytes"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -52,7 +51,7 @@ func (e *endpoint) serveStream(w http.ResponseWriter, r *http.Request, req chann
 		buf.Reset()
 		buf.WriteString("event: item\ndata: ")
 		if err := channel.WriteResultJSON(&buf, item, e.out.NoDuration); err != nil {
-			slog.ErrorContext(r.Context(), "a stream item can't be JSON", "command", e.cmd.String(), "error", err)
+			e.cmd.ReportFailure(channel.Key{}, r.Context(), "http", "a stream item can't be JSON", err)
 			return core.Internal
 		}
 		if !committed {
@@ -63,7 +62,7 @@ func (e *endpoint) serveStream(w http.ResponseWriter, r *http.Request, req chann
 		return flushEvent()
 	})
 	if err != nil && !committed {
-		e.writeErrorWithHeaders(w, err, sink.snapshot())
+		e.writeErrorWithHeaders(r.Context(), w, err, sink.snapshot())
 		return
 	}
 	if !committed && commit() != nil {
@@ -73,7 +72,7 @@ func (e *endpoint) serveStream(w http.ResponseWriter, r *http.Request, req chann
 	if err != nil {
 		problem := getBuffer()
 		defer putBuffer(problem)
-		_, _ = e.problem(problem, err)
+		_, _ = e.problem(r.Context(), problem, err)
 		buf.WriteString("event: error\ndata: ")
 		buf.Write(bytes.TrimRight(problem.Bytes(), "\n"))
 	} else {

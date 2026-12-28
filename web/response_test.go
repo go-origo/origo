@@ -93,7 +93,7 @@ func TestHeaderSinkAndErrorTypeSwitch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			e.writeError(rec, tc.err)
+			e.writeError(t.Context(), rec, tc.err)
 			wantStatus(t, rec, tc.want)
 		})
 	}

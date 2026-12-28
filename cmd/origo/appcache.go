@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,7 +15,7 @@ import (
 // manifestFile is the name of the app's last manifest in its cache directory.
 // Completion reads it to offer the app's own commands, so a Tab never builds nor
 // runs the app; origo writes it whenever it reads the manifest anyway (check
-// --app, diff, event:list --dispatches) and after each build of origo dev.
+// --app, client:ts, diff, event:list --dispatches) and after each build of origo dev.
 const manifestFile = "manifest.json"
 
 // refreshTimeout bounds the manifest:dump origo dev runs after a build.
@@ -64,20 +65,19 @@ func loadManifest(dir, pkg string, e env) *manifest.Manifest {
 	return m
 }
 
-// refreshManifest runs the app's manifest:dump with bin and saves its output.
-// The app creates itself as it does to serve, its modules started, and prints
-// nothing to the terminal.
-func refreshManifest(ctx context.Context, dir, pkg, bin string, e env) {
-	if e.cacheDir == nil {
-		return
-	}
+// refreshManifest runs the app's manifest:dump with bin, saves its output and
+// returns it. The app creates itself as it does to serve, its modules started, and
+// prints nothing to the terminal.
+func refreshManifest(ctx context.Context, dir, pkg, bin string, e env) (*manifest.Manifest, error) {
 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
 	defer cancel()
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, "manifest:dump") //nolint:gosec // G204: runs the app binary origo just built, as go run does
 	cmd.Dir = dir
-	cmd.Stdout = &out
-	if cmd.Run() == nil {
-		saveManifest(dir, pkg, e, out.Bytes())
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("manifest:dump: %w\n%s", err, bytes.TrimSpace(errOut.Bytes()))
 	}
+	saveManifest(dir, pkg, e, out.Bytes())
+	return manifest.Decode(&out)
 }

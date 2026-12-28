@@ -1,0 +1,22 @@
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app . \
+    && mkdir -p /home/storage
+
+# This image has no shell: run the app's own commands in it, such as
+#   docker run --rm --env-file .env.production {{.Snake}} about
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /app /app
+# The working directory, where the app may write its files. Keep it in a volume.
+COPY --from=build --chown=nonroot:nonroot /home/storage /home/nonroot/storage
+{{- if .HTTP}}
+# Without HTTP_ADDR the app listens on HTTP_HOST:PORT. A platform that sets PORT replaces it.
+# HTTP_DOCS=false turns off the interactive API docs.
+ENV APP_ENV=production HTTP_HOST=0.0.0.0 PORT=8080 HTTP_DOCS=false
+EXPOSE 8080
+{{- else}}
+ENV APP_ENV=production
+{{- end}}
+ENTRYPOINT ["/app"]

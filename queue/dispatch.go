@@ -105,6 +105,7 @@ func (j Job[T]) Dispatch(ctx context.Context, in T, opts ...Option) error {
 }
 
 // DispatchMany queues the job once for each of ins, all of them or, on an error, none.
+// With QUEUE_DRIVER=sync they all run, and it returns the errors of those that failed.
 func (j Job[T]) DispatchMany(ctx context.Context, ins []T, opts ...Option) error {
 	ps := make([]Pending, len(ins))
 	for i, in := range ins {
@@ -266,11 +267,25 @@ const retention = 24 * time.Hour
 
 var errForeign = errors.New("queue: Dispatch inside a transaction of another connection: jobs live in the default one, so a rollback would not drop the job; use db.Outside(ctx) to queue it anyway")
 
+// checkForeign fails inside a transaction of another connection than the default one.
+// Without a database there is none to check.
+func checkForeign(ctx context.Context) error {
+	c, err := commit.AcquireSQL(db.Connection(ctx, ""))
+	if err != nil {
+		return nil //nolint:nilerr // see above
+	}
+	c.Release()
+	if c.Foreign {
+		return errForeign
+	}
+	return nil
+}
+
 // faked reports whether tests record the job instead of storing it.
 func (st *state) faked(name string) bool { return st.cfg.fake != nil && st.cfg.fake.Fakes(name) }
 
-// insert stores rs, all or none.
-func (st *state) insert(ctx context.Context, rs []ready) error {
+// timed sets when the jobs with a delay run, and returns rs.
+func timed(ctx context.Context, rs []ready) []ready {
 	for i := range rs {
 		if d := &rs[i].d; d.delay != 0 {
 			wait := d.delay
@@ -280,8 +295,13 @@ func (st *state) insert(ctx context.Context, rs []ready) error {
 			d.At = core.Now(ctx).Add(wait)
 		}
 	}
+	return rs
+}
+
+// insert gives rs to the engine, or to the fake of a test.
+func (st *state) insert(ctx context.Context, rs []ready) error {
 	var stored, faked []ready
-	for _, r := range rs {
+	for _, r := range timed(ctx, rs) {
 		if st.faked(r.job.name) {
 			faked = append(faked, r)
 		} else {
@@ -296,28 +316,12 @@ func (st *state) insert(ctx context.Context, rs []ready) error {
 	if len(stored) == 0 {
 		return nil
 	}
-	c, err := database(ctx)
-	if err != nil {
-		return err
-	}
-	c.Release() // store takes it again: a transaction has one user at a time
-	if c.Foreign {
-		return errForeign
-	}
-	oneByOne := slices.ContainsFunc(stored, func(r ready) bool { return r.d.debounced || r.d.Unique && len(stored) > 1 })
-	if oneByOne && c.Tx == nil {
-		return db.Transaction(db.Connection(ctx, ""), func(ctx context.Context) error { return st.store(ctx, stored) })
-	}
-	return st.store(ctx, stored)
+	return st.engine.insert(ctx, stored)
 }
 
 func (st *state) insertFake(ctx context.Context, rs []ready) error {
-	// Without a database there is no transaction to check.
-	if c, err := commit.AcquireSQL(db.Connection(ctx, "")); err == nil {
-		c.Release()
-		if c.Foreign {
-			return errForeign
-		}
+	if err := checkForeign(ctx); err != nil {
+		return err
 	}
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
 		for _, r := range rs {
@@ -329,15 +333,31 @@ func (st *state) insertFake(ctx context.Context, rs []ready) error {
 	})
 }
 
+func (e *stored) insert(ctx context.Context, rs []ready) error {
+	c, err := database(ctx)
+	if err != nil {
+		return err
+	}
+	c.Release() // store takes it again: a transaction has one user at a time
+	if c.Foreign {
+		return errForeign
+	}
+	oneByOne := slices.ContainsFunc(rs, func(r ready) bool { return r.d.debounced || r.d.Unique && len(rs) > 1 })
+	if oneByOne && c.Tx == nil {
+		return db.Transaction(db.Connection(ctx, ""), func(ctx context.Context) error { return e.store(ctx, rs) })
+	}
+	return e.store(ctx, rs)
+}
+
 // store writes rs through River. Unique or debounced jobs need the transaction of ctx
 // unless there is only a unique one: River can't store two that are the same at once.
-func (st *state) store(ctx context.Context, rs []ready) error {
+func (e *stored) store(ctx context.Context, rs []ready) error {
 	c, err := database(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.Release()
-	client, err := st.river(c.Pool)
+	client, err := e.river(c)
 	if err != nil {
 		return err
 	}
@@ -354,14 +374,14 @@ func (st *state) store(ctx context.Context, rs []ready) error {
 		}
 		many = nil
 		if err != nil {
-			return hint(c.Fail(ctx, err))
+			return fail(ctx, c, err)
 		}
 		return nil
 	}
 	for _, r := range rs {
 		if r.d.debounced {
 			if err := debounce(ctx, c, &r); err != nil {
-				return hint(c.Fail(ctx, err))
+				return fail(ctx, c, err)
 			}
 		}
 		params, err := r.params()
@@ -378,19 +398,22 @@ func (st *state) store(ctx context.Context, rs []ready) error {
 	return flush()
 }
 
+var takeDebounced = query{
+	postgres: "DELETE FROM river_job WHERE kind = $1 AND state IN ('available', 'scheduled') AND metadata @> jsonb_build_object('origo', jsonb_build_object('debounce', $2::text)) RETURNING metadata",
+	sqlite:   "DELETE FROM river_job WHERE kind = $1 AND state IN ('available', 'scheduled') AND metadata->'origo'->>'debounce' = $2 RETURNING json(metadata)",
+}
+
 // debounce deletes the job that r replaces, and keeps r within the limit of the first.
 func debounce(ctx context.Context, c commit.SQL, r *ready) error {
 	r.meta.Debounce, r.meta.Since = &r.d.Debounce, core.Now(ctx)
-	if _, err := c.Tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "origo/queue:"+r.job.name+":"+r.d.Debounce); err != nil {
-		return err
-	}
-	match, err := channel.MarshalJSON(metadata{meta{Debounce: &r.d.Debounce}})
-	if err != nil {
-		return err
+	if c.Postgres { // on SQLite the transaction is the only writer
+		if _, err := c.Tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "origo/queue:"+r.job.name+":"+r.d.Debounce); err != nil {
+			return err
+		}
 	}
 	var old metadata
 	var data []byte
-	err = c.Tx.QueryRowContext(ctx, "DELETE FROM river_job WHERE kind = $1 AND state IN ('available', 'scheduled') AND metadata @> $2::jsonb RETURNING metadata", r.job.name, string(match)).Scan(&data)
+	err := c.Tx.QueryRowContext(ctx, takeDebounced.of(c), r.job.name, r.d.Debounce).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

@@ -7,11 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
 
@@ -20,7 +23,10 @@ type counterConfig struct {
 	Step  int
 }
 
-type counter struct{ cfg counterConfig }
+type counter struct {
+	cfg      counterConfig
+	reported []error
+}
 
 // counterModule is registered for every app this package's tests build.
 var counterModule = Register(Module[counterConfig, *counter]{
@@ -34,9 +40,12 @@ var counterModule = Register(Module[counterConfig, *counter]{
 		if c.Step <= 0 {
 			return nil, errors.New("Step must be positive")
 		}
-		return &counter{c}, nil
+		return &counter{cfg: c}, nil
 	},
 	Describe: func(c *counter) string { return fmt.Sprintf("step %d", c.cfg.Step) },
+	Report: func(c *counter) func(context.Context, error) {
+		return func(_ context.Context, err error) { c.reported = append(c.reported, err) }
+	},
 })
 
 func readCounter(ctx context.Context, _ core.NoInput) (counterConfig, core.NoErrors) {
@@ -120,6 +129,39 @@ func TestModuleFailsAtStartup(t *testing.T) {
 	}
 }
 
+// readerConfig depends on the configuration of another module.
+type readerConfig struct {
+	step    int
+	unknown bool
+}
+
+func (c *readerConfig) ReadConfig(_ channel.Key, of func(reflect.Type) any) {
+	c.step = of(reflect.TypeFor[counterConfig]()).(*counterConfig).Step
+	c.unknown = of(reflect.TypeFor[string]()) == nil
+}
+
+var _ = Register(Module[readerConfig, readerConfig]{
+	Name: "reader",
+	Validate: func(c readerConfig) error {
+		if c.step == 13 || !c.unknown {
+			return errors.New("it refuses this step of counter")
+		}
+		return nil
+	},
+	Start: func(c readerConfig) (readerConfig, error) { return c, nil },
+})
+
+func TestModuleReadsAnotherConfig(t *testing.T) {
+	for step, want := range map[string]string{"12": "", "13": "origo: reader: it refuses this step"} {
+		o := Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_STEP": "1"}), Configure: func(cfg *Config, _ *Env) {
+			Section[counterConfig](cfg).Step, _ = strconv.Atoi(step) // the final value counts
+		}}
+		if _, _, err := newCounterApp(t, o); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("New with step %s = %v, want %q", step, err, want)
+		}
+	}
+}
+
 func TestModuleStatePerApp(t *testing.T) {
 	_, five, err := newCounterApp(t, Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_START": "5"})})
 	if err != nil {
@@ -139,6 +181,34 @@ func TestModuleStatePerApp(t *testing.T) {
 func TestModuleFromOutsideInvocation(t *testing.T) {
 	if _, err := counterModule.From(context.Background()); err == nil || !strings.Contains(err.Error(), "origo: counter:") {
 		t.Fatalf("From(Background) = %v, want an error", err)
+	}
+}
+
+func TestModuleReceivesReports(t *testing.T) {
+	broken := errors.New("disk is full")
+	var state *counter
+	var order []string
+	a, err := New(Options[core.App]{
+		Env: NewEnv(nil),
+		Config: Config{CLI: &cli.Config{Out: io.Discard}, Errors: Errors{Report: func(context.Context, error) {
+			order = append(order, fmt.Sprint("config before ", len(state.reported), " in the module"))
+			panic("only logged")
+		}}},
+		Routes: func(a *core.App) {
+			a.CLI("fail").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				state, _ = counterModule.From(ctx)
+				return core.NoOutput{}, broken
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Exec(t.Context(), "fail"); err == nil {
+		t.Fatal("the command did not fail")
+	}
+	if len(state.reported) != 1 || !errors.Is(state.reported[0], broken) || len(order) != 1 || order[0] != "config before 0 in the module" {
+		t.Errorf("the module got %v after %q, want the error once, after Config.Errors.Report", state.reported, order)
 	}
 }
 

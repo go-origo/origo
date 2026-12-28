@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,8 +36,8 @@ func TestNew(t *testing.T) {
 		t.Fatal("--dry-run wrote files")
 	}
 
-	code, out, errOut = runOrigo(t, "-C", dir, "new", "--with=cli", "--module=example.com/demo", "--replace", root, "demo")
-	if code != 0 || !strings.Contains(out, "Next:\n  cd demo\n") {
+	code, out, errOut = runOrigo(t, "-C", dir, "new", "--no-install", "--with=cli", "--module=example.com/demo", "--replace", root, "demo")
+	if code != 0 || !strings.Contains(out, "Next:\n  cd demo\n  go mod tidy\n  origo dev\n") || strings.Contains(out, "\nrun ") {
 		t.Fatalf("new: exit %d:\n%s%s", code, out, errOut)
 	}
 	mod, err := os.ReadFile(filepath.Join(dir, "demo", "go.mod"))
@@ -55,6 +59,7 @@ func TestNew(t *testing.T) {
 		{[]string{"new", "x"}, 1, "--origo-version"}, // a test binary is a development build
 		{[]string{"new", "--origo-version=v0.3.0", "--with=smtp", "x"}, 1, `unknown "smtp"`},
 		{[]string{"new", "--replace", dir, "x"}, 1, "not a module"},
+		{[]string{"new", "--origo-version=v0.3.0", "--minimal", "--with=http", "x"}, 1, "--minimal and --with"},
 	} {
 		code, _, errOut := runOrigo(t, append([]string{"-C", dir}, c.args...)...)
 		if code != c.code || !strings.Contains(errOut, c.want) {
@@ -66,7 +71,7 @@ func TestNew(t *testing.T) {
 	if err := os.Mkdir(here, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut = runOrigo(t, "-C", here, "new", "--replace", root, ".")
+	code, out, errOut = runOrigo(t, "-C", here, "new", "--no-install", "--minimal", "--replace", root, ".")
 	if code != 0 || strings.Contains(out, "cd ") {
 		t.Fatalf("new .: exit %d:\n%s%s", code, out, errOut)
 	}
@@ -77,6 +82,82 @@ func TestNew(t *testing.T) {
 	if code, out, _ := runOrigo(t, "new", "-h"); code != 0 || out != "" {
 		t.Errorf("-h: exit %d", code)
 	}
+}
+
+// TestNewInstalls runs the go commands of the app and makes it a repository.
+func TestNewInstalls(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip(err)
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	var ran []string
+	var failure error
+	origo := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		ran = nil
+		code := run(t.Context(), append([]string{"-C", dir, "new", "--replace", root}, args...), env{stdout: &out, stderr: &errOut,
+			goTool: func(_ context.Context, at string, args []string, _ env) error {
+				if at != filepath.Join(dir, "shop") && at != filepath.Join(dir, "shop", "greeter") {
+					t.Errorf("go ran in %s", at)
+				}
+				ran = append(ran, args[0]+" "+args[1])
+				return failure
+			}})
+		return code, out.String(), errOut.String()
+	}
+	code, out, errOut := origo("shop")
+	if code != 0 || !slices.Equal(ran, []string{"mod edit", "mod tidy"}) || !strings.Contains(out, "create accounts/accounts.go\n") ||
+		!strings.Contains(out, "\nrun git init\n") || !strings.Contains(out, "Next:\n  cd shop\n  origo dev --migrate\n  curl --json ") {
+		t.Fatalf("exit %d, ran %q:\n%s%s", code, ran, out, errOut)
+	}
+	if out, err := exec.CommandContext(t.Context(), "git", "-C", filepath.Join(dir, "shop"), "check-ignore", ".env", "storage/app.db").CombinedOutput(); err != nil || string(out) != ".env\nstorage/app.db\n" {
+		t.Errorf("git check-ignore: %v %s", err, out)
+	}
+	_, key, _ := strings.Cut(readTestFile(t, filepath.Join(dir, "shop", ".env")), "HASH_KEY=")
+	key, _, _ = strings.Cut(key, "\n")
+	if len(key) < 32 || strings.Contains(out+errOut, key) {
+		t.Errorf("HASH_KEY has %d characters, or is printed", len(key))
+	}
+
+	// In a repository, and without the modules.
+	failure = errors.New("exit status 1")
+	code, out, errOut = origo("--minimal", "shop/greeter")
+	if code != 1 || !slices.Equal(ran, []string{"mod tidy"}) || strings.Contains(out, "git init") || strings.Contains(out, "accounts") ||
+		!strings.Contains(errOut, "origo new: go mod: exit status 1\nThe files are written") || !strings.Contains(out, "Next:\n  cd shop/greeter\n  go mod tidy\n  origo dev\n") {
+		t.Fatalf("in a repository: exit %d, ran %q:\n%s%s", code, ran, out, errOut)
+	}
+}
+
+// TestNewWithoutTheModules says which commands are left when the version lacks a module.
+func TestNewWithoutTheModules(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the go command is a shell script")
+	}
+	bin, dir := t.TempDir(), t.TempDir()
+	script := "#!/bin/sh\necho 'go: module github.com/go-origo/origo@v0.4.0 found, but does not contain package github.com/go-origo/origo/auth' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	code, out, errOut := runOrigo(t, "-C", dir, "new", "--origo-version=v0.4.0", "shop")
+	_, next, _ := strings.Cut(out, "Next:\n")
+	if code != 1 || !strings.Contains(errOut, "this version of origo lacks a module the app asks for") ||
+		!strings.HasPrefix(next, "  cd shop\n  go get github.com/go-origo/origo/hash@v0.4.0 ") || !strings.Contains(next, "\n  go mod tidy\n  origo dev --migrate\n") {
+		t.Fatalf("exit %d:\n%s%s", code, out, errOut)
+	}
+}
+
+func readTestFile(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func TestMakeCommand(t *testing.T) {
@@ -299,45 +380,81 @@ func TestAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	parent := t.TempDir()
-	if code, _, errOut := runOrigo(t, "-C", parent, "new", "--with=cli", "--module=example.com/demo", "--replace", root, "demo"); code != 0 {
+	if code, _, errOut := runOrigo(t, "-C", parent, "new", "--no-install", "--with=http,cli", "--module=example.com/demo", "--replace", root, "demo"); code != 0 {
 		t.Fatalf("new: exit %d %s", code, errOut)
 	}
 	dir := filepath.Join(parent, "demo")
-	codeMail, outMail, errMail := runOrigo(t, "-C", dir, "add", "--dry-run", "mail")
-	if codeMail != 0 || strings.Contains(outMail, "create ") || strings.Contains(outMail, "update ") {
-		t.Fatalf("mail dry run: %d %s %s", codeMail, outMail, errMail)
+	read := func(name string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	cfg := filepath.Join(dir, "config", "origo.go")
-	before, err := os.ReadFile(cfg)
-	if err != nil {
+
+	bootstrap, example := read("bootstrap/bootstrap.go"), read(".env.example")
+	code, out, errOut := runOrigo(t, "-C", dir, "add", "mail/ses", "--dry-run")
+	for _, want := range []string{
+		"update bootstrap/bootstrap.go\n", "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}\n",
+		"update .env.example\n", "# MAIL_DRIVER=ses\n", "run go mod edit -require=github.com/go-origo/origo/mail@", "run go mod tidy\n",
+	} {
+		if code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("dry run: exit %d, want %q:\n%s%s", code, want, out, errOut)
+		}
+	}
+	if read("bootstrap/bootstrap.go") != bootstrap || read(".env.example") != example {
+		t.Fatal("--dry-run changed the app")
+	}
+
+	code, out, errOut = runOrigo(t, "-C", dir, "add", "--no-install", "hash")
+	if code != 0 || !strings.Contains(out, "Next:") || !strings.Contains(out, "  go mod tidy\n") {
+		t.Fatalf("--no-install: exit %d:\n%s%s", code, out, errOut)
+	}
+	_, key, _ := strings.Cut(read(".env"), "HASH_KEY=")
+	key, _, _ = strings.Cut(key, "\n")
+	if len(key) < 32 || strings.Contains(out+errOut, key) {
+		t.Fatalf("HASH_KEY has %d characters, or is printed", len(key))
+	}
+
+	var ran []string
+	var failure error
+	origo := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		ran = nil
+		code := run(t.Context(), append([]string{"-C", dir}, args...), env{stdout: &out, stderr: &errOut,
+			goTool: func(_ context.Context, at string, args []string, _ env) error {
+				if at != dir {
+					t.Errorf("go ran in %s", at)
+				}
+				ran = append(ran, strings.Join(args, " "))
+				return failure
+			}})
+		return code, out.String(), errOut.String()
+	}
+	code, out, errOut = origo("add", "ws", "mail/resend")
+	if code != 0 || len(ran) != 2 || !strings.HasPrefix(ran[0], "mod edit ") || ran[1] != "mod tidy" || !strings.Contains(out, "run go mod tidy\n") {
+		t.Fatalf("add: exit %d, ran %q:\n%s%s", code, ran, out, errOut)
+	}
+	if !strings.Contains(read("config/origo.go"), "WS:") || !strings.Contains(read("bootstrap/bootstrap.go"), "[]mail.Driver{resend.Driver}") {
+		t.Fatalf("add changed nothing:\n%s", out)
+	}
+
+	failure = errors.New("exit status 1")
+	code, out, errOut = origo("add", "session/redis")
+	if code != 1 || len(ran) != 1 || !strings.Contains(out, "\nNext:\n  go mod edit ") || !strings.Contains(out, "\n  go mod tidy\n") || !strings.Contains(errOut, "origo add: go mod: exit status 1\nThe files are written") {
+		t.Fatalf("failing go command: exit %d, ran %q:\n%s", code, ran, errOut)
+	}
+
+	failure = nil
+	if err := os.WriteFile(filepath.Join(dir, "bootstrap", "bootstrap.go"), []byte("package bootstrap\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	code, out, errOut := runOrigo(t, "-C", dir, "add", "--dry-run", "ws")
-	if code != 0 || !strings.Contains(out, "update config/origo.go\n") || !strings.Contains(out, "WS: &ws.Config{}") || !strings.Contains(out, "HTTP: &web.Config{") {
-		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
+	code, out, errOut = origo("add", "mail/ses", "cron")
+	if code != 1 || !strings.Contains(out, "By hand:") || !strings.Contains(out, "ses.Driver") || !strings.Contains(errOut, "1 left to do by hand") || !strings.Contains(read("config/origo.go"), "Cron:") {
+		t.Fatalf("edited bootstrap: exit %d:\n%s%s", code, out, errOut)
 	}
-	if b, _ := os.ReadFile(cfg); string(b) != string(before) {
-		t.Fatal("--dry-run edited config/origo.go")
-	}
-	code, out, errOut = runOrigo(t, "-C", dir, "add", "--dry-run", "drive")
-	if code != 0 || strings.Contains(out, "create ") || strings.Contains(out, "update ") {
-		t.Fatalf("dry run drive: exit %d:\n%s%s", code, out, errOut)
-	}
-	code, out, errOut = runOrigo(t, "-C", dir, "add", "ws", "db")
-	if code != 0 || !strings.Contains(out, "create database/migrations/migrations.go\n") || !strings.Contains(out, "migrate.Commands[App]") {
-		t.Fatalf("add: exit %d:\n%s%s", code, out, errOut)
-	}
-	if b, _ := os.ReadFile(cfg); !strings.Contains(string(b), `"github.com/go-origo/origo/ws"`) {
-		t.Fatalf("config/origo.go:\n%s", b)
-	}
-	after, _ := os.ReadFile(cfg)
-	code, out, errOut = runOrigo(t, "-C", dir, "add", "ws", "db")
-	if code != 0 || strings.Contains(out, "update ") || !strings.Contains(out, "ws: already in config/origo.go.") {
-		t.Fatalf("again: exit %d:\n%s%s", code, out, errOut)
-	}
-	if b, _ := os.ReadFile(cfg); string(b) != string(after) {
-		t.Fatal("running add again changed config/origo.go")
-	}
+
 	for _, c := range []struct {
 		args []string
 		code int

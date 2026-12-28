@@ -212,7 +212,7 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 	if ts.sub.Keyed {
 		key, _ = out.(string)
 		if key == "" {
-			slog.ErrorContext(authCtx, "keyed topic authorizer returned empty key", "topic", p.Topic)
+			ts.sub.Authorizer.ReportFailure(channel.Key{}, authCtx, "ws", "invalid output", errors.New("the authorizer of a keyed topic returned an empty key"), "topic", p.Topic)
 			return encodeError(req.ID, core.Internal)
 		}
 	}

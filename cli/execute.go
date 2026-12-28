@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"reflect"
 	"strings"
 
@@ -66,13 +65,15 @@ func (c *CommandLine) Main(_ channel.Key, ctx context.Context, args []string) (b
 		}
 	}
 	if cmd.Stream {
-		return true, cmd.RunStream(channel.Key{}, ctx, "cli", req, c.writeItem)
+		return true, cmd.RunStream(channel.Key{}, ctx, "cli", req, func(item any) error {
+			return c.writeItem(ctx, cmd, item)
+		})
 	}
 	out, err := cmd.Run(channel.Key{}, ctx, "cli", req)
 	if err != nil {
 		return true, err
 	}
-	return true, c.writeOutput(cmd, out)
+	return true, c.writeOutput(ctx, cmd, out)
 }
 
 func (c *CommandLine) askConfirm(ctx context.Context, prompt string) error {
@@ -121,7 +122,7 @@ func (c *CommandLine) askConfirm(ctx context.Context, prompt string) error {
 	return aborted
 }
 
-func (c *CommandLine) writeOutput(cmd *command, out any) error {
+func (c *CommandLine) writeOutput(ctx context.Context, cmd *command, out any) error {
 	info := cmd.Output()
 	if info.Result == nil {
 		if fmtter, ok := asCLIFormatter(out); ok {
@@ -140,6 +141,7 @@ func (c *CommandLine) writeOutput(cmd *command, out any) error {
 	}
 	b, err := channel.MarshalJSON(val)
 	if err != nil {
+		cmd.ReportFailure(channel.Key{}, ctx, "cli", "the output can't be JSON", err)
 		return err
 	}
 	if text := jsontext.Value(b); text.Indent() == nil {
@@ -151,10 +153,10 @@ func (c *CommandLine) writeOutput(cmd *command, out any) error {
 
 // writeItem prints one stream item as a compact NDJSON line. CLIFormat is not used:
 // a line per item keeps the output parseable while the stream runs.
-func (c *CommandLine) writeItem(item any) error {
+func (c *CommandLine) writeItem(ctx context.Context, cmd *command, item any) error {
 	b, err := channel.MarshalJSON(item)
 	if err != nil {
-		slog.Error("a stream item can't be JSON", "error", err)
+		cmd.ReportFailure(channel.Key{}, ctx, "cli", "a stream item can't be JSON", err)
 		return core.Internal
 	}
 	_, err = c.out.Write(append(b, '\n'))

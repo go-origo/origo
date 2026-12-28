@@ -1,7 +1,10 @@
 package origo
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/boot"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 func writeDotEnv(t *testing.T, body string) *Env {
@@ -97,6 +101,9 @@ func (*CounterCheck[S]) Setup(app *core.App) error {
 	if err != nil {
 		return err
 	}
+	if from, err := counterModule.From(app.AppContext(channel.Key{}, context.Background())); err != nil || from != c {
+		return fmt.Errorf("From(AppContext) = %v, %v", from, err)
+	}
 	setupStart = c.cfg.Start
 	return nil
 }
@@ -116,5 +123,51 @@ func TestRegisteredOfInSetup(t *testing.T) {
 	}
 	if _, err := counterModule.Of(boot.New(core.App{})); err == nil {
 		t.Fatal("Of on an app without module values succeeded")
+	}
+}
+
+type derivedConfig struct{ Name, Env string }
+
+var derivedModule = Register(Module[derivedConfig, derivedConfig]{
+	Name: "derived",
+	Env:  func(c *derivedConfig, env *Env) { c.Name = env.String("NAME", c.Name) },
+	Defaults: func(c *derivedConfig, app AppConfig) {
+		c.Name = cmp.Or(c.Name, app.Name)
+		c.Env = app.Env
+	},
+	Validate: func(c derivedConfig) error {
+		if c.Env == "broken" {
+			return errors.New("not in this environment")
+		}
+		return nil
+	},
+	Start: func(c derivedConfig) (derivedConfig, error) { return c, nil },
+})
+
+func TestModuleDefaultsBeforeValidate(t *testing.T) {
+	configure := func(cfg *Config, _ *Env) { cfg.App.Env = strings.ToLower(cfg.App.Env) }
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		want derivedConfig
+	}{
+		{"from the app, after Configure", map[string]string{"APP_ENV": "LOCAL"}, derivedConfig{"todos", "local"}},
+		{"the variable wins", map[string]string{"DERIVED_NAME": "mine"}, derivedConfig{Name: "mine"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := New(Options[core.App]{
+				Env: NewEnv(tc.env), Config: Config{App: AppConfig{Name: "todos"}}, Configure: configure,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := derivedModule.Of(a); err != nil || got != tc.want {
+				t.Fatalf("configuration = %+v, %v, want %+v", got, err, tc.want)
+			}
+		})
+	}
+	_, err := New(Options[core.App]{Env: NewEnv(map[string]string{"APP_ENV": "broken"})})
+	if err == nil || !strings.Contains(err.Error(), "origo: derived: not in this environment") {
+		t.Fatalf("New = %v, want Validate to see what Defaults set", err)
 	}
 }

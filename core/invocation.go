@@ -3,9 +3,8 @@ package core
 import (
 	"context"
 	"errors"
-	"fmt"
+	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 
@@ -13,7 +12,16 @@ import (
 )
 
 func runTyped[O any](ctx context.Context, c *Info, callPool *atomic.Pointer[sync.Pool], src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
-	ctx = withRunContext(ctx, c, src.channel, src.req, v)
+	return runInvocation(withRunContext(ctx, c, src.channel, src.req, v), c, callPool, src, v, execute)
+}
+
+// runInvocation is runTyped with the context of the invocation already made.
+func runInvocation[O any](ctx context.Context, c *Info, callPool *atomic.Pointer[sync.Pool], src source, v *View, execute func(context.Context, source, *call) (O, error)) (out O, err error) {
+	if c.s.observers != nil {
+		var end func(error, ...slog.Attr)
+		ctx, end = c.observe(ctx, src.channel)
+		defer endOp(end, &err)
+	}
 	src.origin = c
 	if len(v.mws) == 0 && len(v.ext) == 0 && len(v.befores) == 0 {
 		defer recoverCall(&err)
@@ -126,15 +134,21 @@ func runPipelineTyped[O any](ctx context.Context, callPool *atomic.Pointer[sync.
 }
 
 func runAnyWith(rc *runCtx, src source, v *View, execAny func(context.Context, source, *call) (any, error)) (out any, err error) {
+	var ctx context.Context = rc
+	if c := rc.running.Command; c.s.observers != nil {
+		var end func(error, ...slog.Attr)
+		ctx, end = c.observe(ctx, src.channel)
+		defer endOp(end, &err)
+	}
 	if len(v.mws) == 0 && len(v.ext) == 0 && len(v.befores) == 0 {
 		defer recoverCall(&err)
-		out, err = execAny(rc, src, nil)
+		out, err = execAny(ctx, src, nil)
 		if err != nil {
 			return nil, err
 		}
 		return out, nil
 	}
-	return runPipelineTyped(rc, &anyCallPool, src, v, execAny)
+	return runPipelineTyped(ctx, &anyCallPool, src, v, execAny)
 }
 
 func recoverCall(err *error) {
@@ -142,20 +156,9 @@ func recoverCall(err *error) {
 		if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
 			panic(p)
 		}
-		*err = panicError(p)
+		*err = newPanicError(p)
 	}
 }
-
-func panicError(value any) error {
-	return &invocationPanic{value: value, stack: string(debug.Stack())}
-}
-
-type invocationPanic struct {
-	value any
-	stack string
-}
-
-func (p *invocationPanic) Error() string { return fmt.Sprintf("panic: %v\n%s", p.value, p.stack) }
 
 // RunRaw invokes the command's middleware and resolver pipeline for ch before running fn.
 func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel.Request, fn func(context.Context)) error {
@@ -166,15 +169,16 @@ func (c *Info) RunRaw(_ channel.Key, ctx context.Context, ch string, req channel
 	if !ok || ch == "" {
 		return Internal
 	}
+	rc := withRunContext(ctx, c, ch, req, v)
 	src := source{channel: ch, req: req}
-	_, err := runTyped(ctx, c, &rawCallPool, src, v, func(ctx context.Context, _ source, _ *call) (struct{}, error) {
+	_, err := runInvocation(rc, c, &rawCallPool, src, v, func(ctx context.Context, _ source, _ *call) (struct{}, error) {
 		if fn != nil {
 			fn(ctx)
 		}
 		return struct{}{}, nil
 	})
 	if err != nil {
-		return c.public(ctx, ch, v, err, req.OnRawError)
+		return c.public(rc, v, err, req.OnRawError, req.OnError)
 	}
 	return nil
 }
@@ -192,7 +196,7 @@ func (c *Info) Run(_ channel.Key, ctx context.Context, ch string, req channel.Re
 	src := source{origin: c, channel: ch, req: req, directBody: v.directBodyOK}
 	out, err := c.runAny(rc, src, v)
 	if err != nil {
-		return nil, c.public(rc, ch, v, err, req.OnRawError) //nolint:contextcheck // rc wraps caller ctx
+		return nil, c.public(rc, v, err, req.OnRawError, req.OnError) //nolint:contextcheck // rc wraps caller ctx
 	}
 	return out, nil
 }
@@ -216,7 +220,7 @@ func (c *Info) RunWithHeaders(_ channel.Key, ctx context.Context, ch string, req
 	out, err := runAnyWith(rc, src, v, execFn) //nolint:contextcheck // rc wraps caller ctx
 	hdrs := rc.closeAndTakeHeaders()
 	if err != nil {
-		return nil, hdrs, c.public(rc, ch, v, err, req.OnRawError) //nolint:contextcheck // rc wraps caller ctx
+		return nil, hdrs, c.public(rc, v, err, req.OnRawError, req.OnError) //nolint:contextcheck // rc wraps caller ctx
 	}
 	return out, hdrs, nil
 }

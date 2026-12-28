@@ -3,8 +3,12 @@ package mailtest_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
@@ -46,6 +50,55 @@ func TestFake(t *testing.T) {
 	f.Reset()
 	mailtest.AssertNothingSent(t, f)
 }
+
+// recorder is a testing.TB that keeps the failure of an assertion.
+type recorder struct {
+	testing.TB
+	failed string
+}
+
+func (r *recorder) Helper() {}
+func (r *recorder) Fatalf(format string, a ...any) {
+	r.failed = fmt.Sprintf(format, a...)
+	runtime.Goexit()
+}
+
+func failure(t *testing.T, f func(testing.TB)) string {
+	r := &recorder{TB: t}
+	var wg sync.WaitGroup
+	wg.Go(func() { f(r) })
+	wg.Wait()
+	return r.failed
+}
+
+func TestQueuedAssertions(t *testing.T) {
+	f := mailtest.New()
+	q := mail.Queued{Message: mail.Message{To: []mail.Address{mail.Addr("a@example.com")}}}
+	if err := f.For("bulk").(mail.QueueRecorder).RecordQueued(t.Context(), q, time.Minute, welcome{"Ada"}); err != nil {
+		t.Fatal(err)
+	}
+	mailtest.AssertQueued[welcome](t, f, func(w welcome, m mail.Message) bool { return w.name == "Ada" && m.HasTo("a@example.com") })
+	mailtest.AssertNotQueued[mail.Message](t, f)
+	mailtest.AssertQueuedCount(t, f, 1)
+	mailtest.AssertSentCount(t, f, 0)
+	if got := f.Queued()[0]; got.Mailer != "" || got.Delay != time.Minute {
+		t.Errorf("recorded %+v", got)
+	}
+	for want, assert := range map[string]func(testing.TB){
+		"was queued, not sent":                func(t testing.TB) { mailtest.AssertSent[welcome](t, f) },
+		"welcome was queued":                  func(t testing.TB) { mailtest.AssertNotQueued[welcome](t, f) },
+		"unexpected mailtest_test.welcome":    func(t testing.TB) { mailtest.AssertNotSent[welcome](t, f) },
+		"queued 1 messages, want 0":           func(t testing.TB) { mailtest.AssertNothingSent(t, f) },
+		"no matching mail.Message was queued": func(t testing.TB) { mailtest.AssertQueued[mail.Message](t, f) },
+	} {
+		if got := failure(t, assert); !strings.Contains(got, want) {
+			t.Errorf("failed with %q, want %q", got, want)
+		}
+	}
+	f.Reset()
+	mailtest.AssertNothingSent(t, f)
+}
+
 func TestContract(t *testing.T) { mailtest.Run(t, mailtest.New()) }
 func TestConcurrent(t *testing.T) {
 	f := mailtest.New()

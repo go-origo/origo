@@ -4,7 +4,6 @@ package users
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/cache"
@@ -53,9 +52,8 @@ type LoginInput struct {
 }
 
 // Login logs a browser in.
-func Login(ctx context.Context, in LoginInput) (models.User, core.NoErrors) {
-	err := auth.AttemptThrottled(ctx, in.Email, in.Password, in.Remember, cache.Limit{Max: 5, Per: time.Minute})
-	if err != nil {
+func Login(ctx context.Context, in LoginInput) (models.User, core.Err[cache.TooManyAttempts]) {
+	if err := auth.Attempt(ctx, in.Email, in.Password, in.Remember); err != nil {
 		return models.User{}, err
 	}
 	return *auth.User[models.User](ctx), nil
@@ -81,6 +79,17 @@ func LogoutDevice(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoEr
 	return core.NoOutput{}, err
 }
 
+// LogoutOthersInput is the input of LogoutOthers.
+type LogoutOthersInput struct {
+	Password string `json:"password" validate:"required"`
+}
+
+// LogoutOthers logs the user out of every other device.
+func LogoutOthers(ctx context.Context, in LogoutOthersInput) (core.NoOutput, core.Err[cache.TooManyAttempts]) {
+	err := auth.LogoutOtherDevices(ctx, in.Password)
+	return core.NoOutput{}, err
+}
+
 // UpdatePasswordInput is the input of UpdatePassword.
 type UpdatePasswordInput struct {
 	CurrentPassword string `json:"current_password" validate:"required"`
@@ -93,7 +102,7 @@ func (in UpdatePasswordInput) Validate(ctx context.Context) error {
 }
 
 // UpdatePassword changes the password and logs every other device out.
-func UpdatePassword(ctx context.Context, in UpdatePasswordInput) (core.NoOutput, core.NoErrors) {
+func UpdatePassword(ctx context.Context, in UpdatePasswordInput) (core.NoOutput, core.Err[cache.TooManyAttempts]) {
 	err := auth.UpdatePassword(ctx, in.Password)
 	return core.NoOutput{}, err
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/cache/cachetest"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/commit"
 )
 
 // clock is a time tests move by hand.
@@ -449,6 +450,52 @@ func TestRememberStale(t *testing.T) {
 	})
 }
 
+// refreshedStore runs afterGet once, between a read and what its caller does with it.
+type refreshedStore struct {
+	cache.Store
+	afterGet func()
+}
+
+func (s *refreshedStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	raw, ok, err := s.Store.Get(ctx, key)
+	if f := s.afterGet; f != nil {
+		s.afterGet = nil
+		f()
+	}
+	return raw, ok, err
+}
+
+// A caller that read the stale value before a refresh finished must not start another.
+func TestRememberStaleRefreshesOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &refreshedStore{Store: cache.NewMemory(nil)}
+		err := run(t, nil, func(cfg *cache.Config) { cfg.Store = store }, func(ctx context.Context) {
+			var loads atomic.Int32
+			remember := func(want int32) {
+				t.Helper()
+				v, err := cache.RememberStale(ctx, "a", time.Minute, time.Minute, func(context.Context) (int32, error) {
+					return loads.Add(1), nil
+				})
+				if v != want || err != nil {
+					t.Errorf("RememberStale = %d, %v, want %d", v, err, want)
+				}
+				synctest.Wait()
+			}
+			remember(1)
+			time.Sleep(time.Minute)
+			store.afterGet = func() { remember(1) }
+			remember(1)
+			remember(2)
+			if loads.Load() != 2 {
+				t.Errorf("loads = %d, want 2", loads.Load())
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestRememberStaleStopAndError(t *testing.T) {
 	c := newClock()
 	started := make(chan struct{})
@@ -540,7 +587,7 @@ func TestConfiguration(t *testing.T) {
 		drivers   []cache.Driver
 	}{
 		{"redis://x", "Config.Drivers", nil},
-		{"redis://x", "one of memory, other", []cache.Driver{{Name: "other", Open: open}}},
+		{"redis://x", "one of memory, discard, failover, other", []cache.Driver{{Name: "other", Open: open}}},
 		{"", "CACHE_URL is not set", []cache.Driver{{Name: "redis", Open: open}}},
 		{"redis://x", "CACHE_URL: no such host", []cache.Driver{{Name: "redis", Open: open}}},
 	} {
@@ -691,4 +738,61 @@ func TestCustomStore(t *testing.T) {
 	if got := strings.Join(store.keys, " "); got != want {
 		t.Errorf("keys = %s, want %s", got, want)
 	}
+}
+
+// inTx is ctx in a database transaction, as commit.From sees it.
+func inTx(ctx context.Context) context.Context {
+	return commit.With(ctx, struct{ commit.Binding }{})
+}
+
+// On a database with one writer, the call that loads can wait for the transaction of
+// the call that would wait for it.
+func TestTransactionLoadsByItself(t *testing.T) {
+	type remember func(ctx context.Context, load func(context.Context) (int, error)) (int, error)
+	for name, call := range map[string]remember{
+		"Remember": func(ctx context.Context, load func(context.Context) (int, error)) (int, error) {
+			return cache.Remember(ctx, "k", time.Minute, load)
+		},
+		"RememberStale": func(ctx context.Context, load func(context.Context) (int, error)) (int, error) {
+			return cache.RememberStale(ctx, "k", time.Minute, time.Minute, load)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withClock(t, func(ctx context.Context, _ *clock) {
+				loading, done := make(chan struct{}), make(chan struct{})
+				var wg sync.WaitGroup
+				wg.Go(func() {
+					if v, err := call(ctx, func(context.Context) (int, error) { close(loading); <-done; return 1, nil }); v != 1 || err != nil {
+						t.Errorf("outside = %d, %v", v, err)
+					}
+				})
+				<-loading
+				if v, err := call(inTx(ctx), func(context.Context) (int, error) { return 2, nil }); v != 2 || err != nil {
+					t.Errorf("in the transaction = %d, %v", v, err)
+				}
+				failed := errors.New("failed")
+				if _, err := call(inTx(ctx), func(context.Context) (int, error) { return 0, failed }); err != nil {
+					t.Errorf("the value is stored, but the call loaded: %v", err)
+				}
+				close(done)
+				wg.Wait()
+			})
+		})
+	}
+}
+
+func TestRememberStaleRefreshesOutsideTheTransaction(t *testing.T) {
+	withClock(t, func(ctx context.Context, c *clock) {
+		refreshed := make(chan bool, 1)
+		load := func(ctx context.Context) (int, error) { refreshed <- commit.From(ctx) == nil; return 1, nil }
+		for i, want := range []bool{false, true} {
+			if _, err := cache.RememberStale(inTx(ctx), "k", time.Minute, time.Hour, load); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-refreshed; got != want {
+				t.Errorf("load %d ran outside the transaction: %v, want %v", i, got, want)
+			}
+			c.travel(2 * time.Minute)
+		}
+	})
 }
