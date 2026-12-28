@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"strings"
@@ -14,8 +15,10 @@ make:command writes a command and its parity test in the package directory,
 relative to the module root (todos.Complete writes todos/complete.go and
 todos/complete_test.go), then prints the line that registers it in
 routes.Register; --register adds that line, and the import, to
-routes/routes.go instead. It never overwrites a file, nor reuses a name the
-package declares.
+routes/routes.go instead. If routes.Register has the group origo new writes,
+api := a.HTTP("/api").Branch(), a command bound to HTTP goes on api; the group
+is not recognised in another form. It never overwrites a file, nor reuses a
+name the package declares.
 
 Flags:
 `
@@ -23,7 +26,7 @@ Flags:
 func makeCommandCmd(dir string, args []string, e env) int {
 	set := flag.NewFlagSet("origo make:command", flag.ContinueOnError)
 	set.SetOutput(e.stderr)
-	with := set.String("with", strings.Join(scaffold.DefaultChannels, ","), "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ","))
+	with := set.String("with", "", "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ",")+" (default: those of "+strings.Join(scaffold.DefaultChannels, ",")+" the app has, without cli in one with auth)")
 	summary := set.String("summary", "", `what it does, completing "<Name> ...", such as "marks a todo as done"`)
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
@@ -294,11 +297,14 @@ const makeResourceUsage = `usage: origo make:resource [flags] <Name>
 make:resource writes the model Name with its migration and factory (as
 --with asks), and a package of commands that create, read, list, change and
 delete its records (Post writes posts/posts.go), with a test that runs them
-against DATABASE_URL in a schema, or SQLite file, of its own. It then prints their
+against DATABASE_URL in a schema, or SQLite file, of its own; without DATABASE_URL, in
+memory in an app with the SQLite driver. It then prints their
 registration, bound only to the channels --channels selects; --register adds
 it, with the model and the migration, to routes, bootstrap and migrations.All
-instead. It works in an app that "origo new --with=db" or "--with=sqlite" created, and never
-overwrites a file.
+instead. In an app with auth each record belongs to the user who creates it,
+and the commands find no other; --shared writes them for records that every
+logged-in user reads and changes. It works in an app that "origo new
+--with=db" or "--with=sqlite" created, and never overwrites a file.
 
 Flags:
 `
@@ -310,6 +316,7 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	channels := set.String("channels", "", "the channels the printed registration binds, some of "+strings.Join(scaffold.ResourceChannels, ","))
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
+	shared := set.Bool("shared", false, "in an app with auth, let every logged-in user read and change every record")
 	set.Usage = func() {
 		writeUsage(e.stderr, makeResourceUsage, set)
 	}
@@ -332,7 +339,7 @@ func makeResourceCmd(dir string, args []string, e env) int {
 	if w == nil {
 		w = []string{}
 	}
-	p, err := scaffold.NewResource(m, scaffold.MakeResource{Name: rest[0], With: w, Channels: split(*channels), Now: e.now()})
+	p, err := scaffold.NewResource(m, scaffold.MakeResource{Name: rest[0], With: w, Channels: split(*channels), Shared: *shared, Now: e.now()})
 	if err != nil {
 		return failMake(e, "make:resource", err)
 	}
@@ -363,26 +370,30 @@ func makeTestCmd(dir string, args []string, e env) int {
 	})
 }
 
-var addUsage = `usage: origo add [flags] <feature>...
+const addUsage = `usage: origo add [flags] <feature>...
 
-add adds features to an app laid out by origo new: a channel (http, cli, mcp,
-ws, cron, grpc) becomes a field of origo.Config in config/origo.go, with its
-import; db writes database/migrations; hash, cache, mail, drive, session, queue and
-auth are modules a command uses by importing them. It then prints what is left, such as the
-go get of a module or the code to paste in bootstrap. A feature the app already has
-is skipped, so running it twice changes nothing; it never overwrites a file.
+add adds features and drivers to an app laid out by origo new, such as
 
-Features: ` + strings.Join(scaffold.Features, ", ") + `
+  origo add auth
+  origo add mail/resend session/redis drive/s3
 
-Flags:
+It adds what they need too, writes the files the app lacks, edits app, bootstrap,
+config, routes and migrations.All, documents their variables in .env.example, sets
+them in .env with generated keys, and runs go get and go mod tidy. What the app
+already has is skipped, so running it twice changes nothing. An edit for which it does
+not find the place, in an app that differs from what origo new writes, is not made: it
+does the rest, prints the lines to add by hand and exits with status 1.
+
+Features:
 `
 
-func addCmd(dir string, args []string, e env) int {
+func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	set := flag.NewFlagSet("origo add", flag.ContinueOnError)
 	set.SetOutput(e.stderr)
-	dryRun := set.Bool("dry-run", false, "list the files and changes without writing them")
+	dryRun := set.Bool("dry-run", false, "print the files, changes and go commands without writing or running them")
+	noInstall := set.Bool("no-install", false, "print the go commands instead of running them")
 	set.Usage = func() {
-		writeUsage(e.stderr, addUsage, set)
+		writeUsage(e.stderr, addUsage+featureList()+"\nFlags:\n", set)
 	}
 	if probed(set, e) {
 		return 0
@@ -399,9 +410,57 @@ func addCmd(dir string, args []string, e env) int {
 	if err != nil {
 		return failMake(e, "add", err)
 	}
-	plan, err := scaffold.NewAdd(m, rest)
+	plan, err := scaffold.NewAdd(m, rest, e.now())
 	if err != nil {
 		return failMake(e, "add", err)
 	}
-	return writePlan(e, "add", plan, m.Root, *dryRun, true)
+	if err := plan.Check(m.Root); err != nil {
+		return failMake(e, "add", err)
+	}
+	if !*dryRun {
+		if err := plan.Write(m.Root); err != nil {
+			return failMake(e, "add", err)
+		}
+	}
+	printPlan(e.stdout, plan)
+	s := styleFor(e.stdout)
+	commands := goCommands(plan.Run)
+	switch {
+	case commands == "":
+	case *dryRun:
+		for line := range strings.Lines(commands) {
+			_, _ = fmt.Fprint(e.stdout, "run ", line)
+		}
+	case *noInstall:
+		_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(commands)))
+	default:
+		if left := e.install(ctx, "add", m.Root, plan); left != nil {
+			_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(goCommands(left))))
+			code = 1
+		}
+	}
+	if !*dryRun && plan.Next != "" {
+		_, _ = fmt.Fprintf(e.stdout, "\n%s", s.next(plan.Next))
+	}
+	for _, text := range plan.Manual {
+		_, _ = fmt.Fprintf(e.stdout, "\n%s %s", s.bold(s.required, "By hand:"), text)
+	}
+	if len(plan.Manual) > 0 {
+		_, _ = fmt.Fprintf(e.stderr, "origo add: %d left to do by hand\n", len(plan.Manual))
+		code = 1
+	}
+	return max(code, 0)
+}
+
+// featureList is the values of origo add, a line for the features and one for the drivers.
+func featureList() string {
+	var features, drivers []string
+	for _, f := range scaffold.Features {
+		if strings.Contains(f, "/") {
+			drivers = append(drivers, f)
+		} else {
+			features = append(features, f)
+		}
+	}
+	return "  " + strings.Join(features, ", ") + "\n\nDrivers:\n  " + strings.Join(drivers, ", ") + "\n"
 }

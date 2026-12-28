@@ -3,6 +3,7 @@ package scaffold
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -165,10 +166,14 @@ func TestNewProjectRejects(t *testing.T) {
 		{Project{Name: "app", Version: "(devel)"}, "--origo-version"},
 		{Project{Name: "app", Version: "v1.0.0", With: []string{"smtp"}}, `unknown "smtp"`},
 		{Project{Name: "app", Version: "v1.0.0", With: []string{"cron"}}, "at least one channel"},
+		{Project{Name: "app", Version: "v1.0.0", With: []string{"mail"}}, "at least one channel"},
+		{Project{Name: "app", Version: "v1.0.0", With: []string{"cli"}, Minimal: true}, "give one"},
+		{Project{Name: "app", Version: "v1.0.0", With: []string{"sqlite", "queue"}}, "queue needs PostgreSQL"},
 		{Project{Name: "app", Version: "v0.3.1-0.20261214152838-3487b4775621+dirty"}, "development build"},
 		{Project{Name: "app", Version: "0.3.0"}, "want a module version"},
 		{Project{Name: "app", Version: "v0.3"}, "want a module version"},
 		{Project{Name: "app", Version: "v01.0.0"}, "want a module version"},
+		{Project{Name: "tool", Version: "v1.0.0"}, "a word of the go command"},
 		{Project{Name: "time", Version: "v1.0.0"}, "standard library"},
 		{Project{Name: "net", Version: "v1.0.0"}, "standard library"},
 	} {
@@ -219,21 +224,43 @@ func TestNewProjectGoMod(t *testing.T) {
 		t.Fatalf("go.mod:\n%s", mod)
 	}
 
-	// sqlite is db with another driver, also when both are asked for.
-	p, err = NewProject(Project{Name: "app", Version: "v0.4.0", With: []string{"db", "sqlite"}})
-	if err != nil {
-		t.Fatal(err)
+	// sqlite is db with another driver, and an app with both lists the two.
+	for _, c := range []struct {
+		with     []string
+		postgres bool
+		want     map[string]string
+	}{
+		{[]string{"sqlite"}, false, map[string]string{"bootstrap/bootstrap.go": "[]db.Driver{sqlite.Driver}", "README.md": "on CLI and SQLite."}},
+		{[]string{"db", "sqlite"}, true, map[string]string{"bootstrap/bootstrap.go": "[]db.Driver{sqlite.Driver, postgres.Driver}", "README.md": "\nDATABASE_URL=postgres://"}},
+	} {
+		p, err = NewProject(Project{Name: "app", Version: "v0.4.0", With: c.with, Now: addNow})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := planned(p)
+		maps.Copy(c.want, map[string]string{
+			"go.mod": "database/sqlite v0.4.0", ".env.example": "\nDATABASE_URL=sqlite://storage/app.db\n", ".env": "\nDATABASE_URL=sqlite://storage/app.db\n",
+			"storage/.gitignore": "*\n!.gitignore\n", "database/migrations/migrations.go": "var All",
+		})
+		for path, want := range c.want {
+			if !strings.Contains(files[path], want) {
+				t.Errorf("%v: %s lacks %q:\n%s", c.with, path, want, files[path])
+			}
+		}
+		if want := "\n# APP_URL=http://localhost:8080\n# APP_FRONTEND_URL=http://localhost:5173\n"; !strings.Contains(files[".env.example"], want) {
+			t.Errorf("%v: .env.example lacks %q:\n%s", c.with, want, files[".env.example"])
+		}
+		if strings.Contains(files["go.mod"], "database/postgres v0.4.0") != c.postgres {
+			t.Errorf("%v: go.mod:\n%s", c.with, files["go.mod"])
+		}
 	}
+}
+
+// planned are the bodies of the files of p.
+func planned(p *Plan) map[string]string {
 	files := map[string]string{}
 	for _, f := range p.Files {
 		files[f.Path] = string(f.Body)
 	}
-	for path, want := range map[string]string{
-		"go.mod": "database/sqlite v0.4.0", ".env.example": "DATABASE_URL=sqlite://app.db\n", ".gitignore": "/app.db*\n",
-		"bootstrap/bootstrap.go": `FreshSchema: "main"`, "README.md": "on CLI and SQLite.", "database/migrations/migrations.go": "var All",
-	} {
-		if !strings.Contains(files[path], want) || strings.Contains(files[path], "postgres") {
-			t.Errorf("%s lacks %q or names postgres:\n%s", path, want, files[path])
-		}
-	}
+	return files
 }

@@ -1,12 +1,13 @@
 package migrate
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
 
-	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/internal/plan"
 )
 
@@ -25,7 +26,33 @@ func (c *Commands[S]) Setup(app *core.App) error { return Register(app, c.opts) 
 
 // Refused is the failure of a destructive command the environment forbids.
 type Refused struct {
-	core.Forbidden[Refused] `message:"migrate:fresh runs only in an environment of Options.Disposable, never in an empty or production one"`
+	core.Forbidden[Refused] `message:"migrate:fresh runs only where APP_ENV is in Options.Disposable, never in production or without APP_ENV, and on PostgreSQL needs Options.FreshSchema"`
+}
+
+// Failed is the failure of a migration. Unlike other errors it shows what the
+// database answered: only the command line sees it.
+type Failed struct {
+	core.Conflict[Failed]
+	message string
+}
+
+// Error names the migration and the reason.
+func (f Failed) Error() string { return f.message }
+
+// failed returns err as Failed when a migration failed.
+func failed(err error) error {
+	m, ok := errors.AsType[*migrationError](err)
+	if !ok {
+		return err
+	}
+	f := Failed{message: m.Error()}
+	if e, ok := errors.AsType[*db.Error](err); ok {
+		// Unwrap has the category, if any, and then the driver's error, if any.
+		if causes := e.Unwrap(); len(causes) > 0 && !errors.Is(causes[len(causes)-1], e.Kind) {
+			f.message += ": " + causes[len(causes)-1].Error()
+		}
+	}
+	return f
 }
 
 type (
@@ -52,22 +79,47 @@ type (
 	}
 )
 
+// questionKey holds the func(context.Context) string of what a command asks first,
+// which returns "" when it need not ask.
+type questionKey struct{}
+
+func question(ctx context.Context) string {
+	if cmd := core.Current(ctx).Command; cmd != nil {
+		if v, _ := cmd.Value(questionKey{}); v != nil {
+			return v.(func(context.Context) string)(ctx)
+		}
+	}
+	return ""
+}
+
+// CLIConfirm is what the command that ctx runs asks before it writes, as Register says.
+func (MigrateInput) CLIConfirm(ctx context.Context) string { return question(ctx) }
+
+// CLIConfirm is what the command that ctx runs asks before it writes, as Register says.
+func (SeedInput) CLIConfirm(ctx context.Context) string { return question(ctx) }
+
 // Register adds CLI-only commands to app: migrate [--seed], migrate:status,
 // db:seed [--only=a,b] and migrate:fresh [--seed]. No other channel exposes
-// them. In an empty or "production" Environment the writes ask to confirm
+// them. In an empty or "production" environment the writes ask to confirm
 // unless --yes is given; migrate:fresh always asks, and refuses any
 // environment outside Options.Disposable whatever the answer.
 func Register(app *core.App, opts Options) error {
 	if _, err := opts.check(); err != nil {
 		return err
 	}
-	var confirm []core.CLIOption
-	if opts.Environment == "" || strings.EqualFold(opts.Environment, "production") {
-		confirm = []core.CLIOption{cli.Confirm("Write to the " + envName(opts) + " database?")}
+	write := func(ctx context.Context) string {
+		env := opts.environment(ctx)
+		if !production(env) {
+			return ""
+		}
+		return "Write to the " + cmp.Or(env, "unnamed environment's") + " database?"
 	}
-	app.CLI("migrate", confirm...).
+	drop := func(ctx context.Context) string {
+		return "Drop every table of the " + cmp.Or(opts.environment(ctx), "unnamed environment's") + " schema and migrate again?"
+	}
+	app.Set(questionKey{}, write).CLI("migrate").
 		Doc(core.Doc{Summary: "Apply pending migrations"}).
-		Command(func(ctx context.Context, in MigrateInput) (MigrateOutput, core.NoErrors) {
+		Command(func(ctx context.Context, in MigrateInput) (MigrateOutput, core.Err[Failed]) {
 			out, err := migrateCmd(ctx, opts, in.Seed, Up)
 			return out, err
 		})
@@ -81,7 +133,7 @@ func Register(app *core.App, opts Options) error {
 			states, err := Status(ctx, opts)
 			return StatusOutput{target, states}, err
 		})
-	app.CLI("db:seed", confirm...).
+	app.Set(questionKey{}, write).CLI("db:seed").
 		Doc(core.Doc{Summary: "Run seeders in one transaction"}).
 		Command(func(ctx context.Context, in SeedInput) (MigrateOutput, core.NoErrors) {
 			target, err := plan.Target(ctx)
@@ -95,23 +147,16 @@ func Register(app *core.App, opts Options) error {
 			seeded, err := Seed(ctx, opts, names...)
 			return MigrateOutput{Target: target, Seeded: seeded}, err
 		})
-	app.CLI("migrate:fresh", cli.Confirm("Drop every table of the "+envName(opts)+" schema and migrate again?")).
+	app.Set(questionKey{}, drop).CLI("migrate:fresh").
 		Doc(core.Doc{Summary: "Drop the disposable schema and apply every migration"}).
-		Command(func(ctx context.Context, in MigrateInput) (MigrateOutput, core.Err[Refused]) {
-			if opts.disposable() != nil {
+		Command(func(ctx context.Context, in MigrateInput) (MigrateOutput, core.Err2[Refused, Failed]) {
+			if opts.disposable(ctx) != nil {
 				return MigrateOutput{}, Refused{}
 			}
 			out, err := migrateCmd(ctx, opts, in.Seed, Fresh)
 			return out, err
 		})
 	return nil
-}
-
-func envName(o Options) string {
-	if o.Environment == "" {
-		return "unnamed environment's"
-	}
-	return o.Environment
 }
 
 func migrateCmd(ctx context.Context, o Options, seed bool, run func(context.Context, Options) ([]Applied, error)) (MigrateOutput, error) {
@@ -121,7 +166,7 @@ func migrateCmd(ctx context.Context, o Options, seed bool, run func(context.Cont
 	}
 	out := MigrateOutput{Target: target}
 	if out.Applied, err = run(ctx, o); err != nil {
-		return out, err
+		return out, failed(err)
 	}
 	if out.Applied == nil {
 		out.Applied = []Applied{}

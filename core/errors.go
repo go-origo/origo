@@ -176,6 +176,7 @@ type Error struct {
 	kind         *ErrKind // for a user-defined kind
 	origin       *Info
 	typ          *errorType
+	answer       string
 }
 
 // FieldError describes an invalid input field.
@@ -219,6 +220,17 @@ func validationErrors(origin *Info, fields ...FieldError) error {
 func ChannelError(_ channel.Key, cat Category, code, message string, fields ...FieldError) *Error {
 	return &Error{Category: cat, Code: code, Message: message, Fields: fields, builtin: true}
 }
+
+// AnswerError is ChannelError for a step the client expects, such as the second one of a
+// login: HTTP answers it with status 200 and json instead of a problem.
+func AnswerError(k channel.Key, cat Category, code, message, json string) *Error {
+	err := ChannelError(k, cat, code, message)
+	err.answer = json
+	return err
+}
+
+// Answer returns the json of AnswerError, or "".
+func (e *Error) Answer(channel.Key) string { return e.answer }
 
 // Internal is the public representation of an unexpected failure.
 var Internal = ChannelError(channel.Key{}, CategoryInternal, "internal", "internal error")

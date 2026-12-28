@@ -33,7 +33,7 @@ type oneUser struct{ ana *user }
 
 func (o oneUser) Find(_ context.Context, id string) (*user, error) {
 	if id != o.ana.Name {
-		return nil, nil
+		return nil, auth.ErrUserNotFound
 	}
 	return o.ana, nil
 }
@@ -105,6 +105,11 @@ func TestLoginAndLogout(t *testing.T) {
 	c.HTTP("GET /me", origotest.Cookie(cookie)).OK().JSON("name", "ana")
 	c.HTTP("POST /logout", origotest.Cookie(cookie)).OK()
 	c.HTTP("GET /me", origotest.Cookie(cookie)).Status(401)
+
+	for range 5 {
+		c.HTTP("POST /login", origotest.JSON(loginInput{Name: "ana", Password: "wrong"})).Status(422)
+	}
+	c.HTTP("POST /login", origotest.JSON(in)).Status(429).Code("too_many_attempts")
 }
 
 func TestFailedListenerIsReported(t *testing.T) {

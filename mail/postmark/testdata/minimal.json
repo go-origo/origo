@@ -1,0 +1,7 @@
+{
+  "From": "Acme <from@example.com>",
+  "To": "to@example.com",
+  "Subject": "Hello",
+  "TextBody": "hi",
+  "MessageStream": "outbound"
+}

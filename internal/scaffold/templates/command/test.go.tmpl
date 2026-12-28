@@ -39,7 +39,7 @@ func Test{{.Func}}(t *testing.T) {
 {{- end}}
 		},
 		Routes: func(a *core.App) {
-			cmd = {{.TestBind "a"}}
+			cmd = {{.TestBind}}
 		},
 	})
 	// The zero input is a start: add the cases {{.Func}} must handle.

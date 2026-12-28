@@ -42,6 +42,8 @@ type Field struct {
 	SignedInt bool // int, int8, int16, int32 or int64
 	// SoftDelete is set for the model.DeletedAt type.
 	SoftDelete bool
+	// Encrypted is set for hash.Encrypted.
+	Encrypted bool
 	// Elem is the struct of a StructValue field.
 	Elem *Struct
 	// Target identifies the struct of a StructPtr or StructSlice field.
@@ -98,6 +100,8 @@ type Column struct {
 	Default  bool // omitted from inserts when zero
 	JSON     bool
 	Nullable bool
+	// Encrypted is set for a hash.Encrypted column.
+	Encrypted bool
 	// SignedInt is set for a signed integer kind, named types such as
 	// type UserID int64 included.
 	SignedInt bool
@@ -343,7 +347,11 @@ func (c *compiler) fields(s *Struct, prefix []int, fieldPrefix string, top bool)
 		if col == "" {
 			col = Snake(f.Name)
 		}
-		column := Column{Name: col, Field: name, Path: path, Type: f.Type, Default: opts["default"], JSON: opts["json"], Nullable: f.Nullable, SignedInt: f.SignedInt}
+		if f.Encrypted && opts["json"] {
+			c.fail(name, "an encrypted column is never a json column: remove the json option")
+			continue
+		}
+		column := Column{Name: col, Field: name, Path: path, Type: f.Type, Default: opts["default"], JSON: opts["json"], Nullable: f.Nullable, Encrypted: f.Encrypted, SignedInt: f.SignedInt}
 		if f.SoftDelete {
 			switch {
 			case !top || opts["json"] || opts["pk"]:

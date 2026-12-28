@@ -34,7 +34,7 @@ func Options() origo.Options[app.App] {
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
-			c.Models = []db.Model{model.Of[models.User](), model.Of[models.Post]()}
+			c.Models = []db.Model{model.Of[models.User](), model.Of[models.Post](), model.Of[models.SocialAccount]()}
 			c.Drivers = []db.Driver{sqlite.Driver, postgres.Driver}
 			origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver, sessionredis.Driver}
 			// Without this line users log in with the session only.

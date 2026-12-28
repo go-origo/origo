@@ -125,5 +125,8 @@ func (s *Server) httpServer(reqCtx context.Context) *http.Server {
 		IdleTimeout:       max(s.cfg.IdleTimeout, 0),
 		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
 		BaseContext:       func(net.Listener) context.Context { return reqCtx },
+		// Without it, a panic in a middleware would reach slog through the log
+		// package, which has only the level info.
+		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn),
 	}
 }

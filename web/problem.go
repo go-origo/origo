@@ -63,12 +63,16 @@ func (e *endpoint) writeErrorWithHeaders(ctx context.Context, w http.ResponseWri
 		}
 	}
 	w.Header()["Content-Type"] = contentTypeProblem
+	if pub != nil && pub.Answer(channel.Key{}) != "" {
+		w.Header()["Content-Type"] = contentTypeJSON
+	}
 	w.Header()["X-Content-Type-Options"] = nosniffHeader
 	w.WriteHeader(status)
 	_, _ = w.Write(buf.Bytes())
 }
 
-// problem encodes err as problem+json into buf and returns its status and public error.
+// problem encodes err into buf, as problem+json unless it is a core.AnswerError, and
+// returns its status and public error.
 func (e *endpoint) problem(ctx context.Context, buf *bytes.Buffer, err error) (int, *core.Error) {
 	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
 	var pub *core.Error
@@ -87,6 +91,10 @@ func (e *endpoint) problem(ctx context.Context, buf *bytes.Buffer, err error) (i
 		}
 	}
 	if pub != nil {
+		if answer := pub.Answer(channel.Key{}); answer != "" {
+			buf.WriteString(answer)
+			return http.StatusOK, pub
+		}
 		code, detail = pub.Code, pub.Message
 		var known bool
 		if pub.Data != nil {

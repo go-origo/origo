@@ -3,9 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
 	"net/http"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,6 +76,63 @@ func TestOutputPlanRejections(t *testing.T) {
 	err := app.Build()
 	for _, want := range []string{"embed output fields by value", "Secret has no tag", "cannot be written as HTTP header", `"Retry-After"`, "tags of a reply inside"} {
 		requireError(t, err, want)
+	}
+}
+
+// sealed has the methods of hash.Encrypted, which this module cannot import.
+type sealed struct{ Value string }
+
+func (sealed) EncryptColumn(context.Context) (string, error) { return "", nil }
+func (*sealed) DecryptColumn(context.Context, string) error  { return nil }
+func (sealed) MarshalJSON() ([]byte, error)                  { return nil, errors.New("sealed") }
+
+type sealedByHand struct{ Token sealed }
+
+func (sealedByHand) MarshalJSON() ([]byte, error) { return []byte("{}"), nil }
+
+func TestOutputWithEncryptedField(t *testing.T) {
+	type account struct {
+		Name  string
+		Token *sealed
+	}
+	type page struct {
+		Data []account
+		Next *page
+	}
+	type tagged struct {
+		Name   string
+		Token  sealed  `json:"-"`
+		Backup *sealed `json:"-"`
+		Custom sealedByHand
+		token  sealed
+	}
+	type reply struct {
+		Account account `result:"*"`
+		Status  int     `http:"status=201"`
+	}
+	for name, register := range map[string]func(*App){
+		"field":  func(a *App) { a.Command(func(context.Context, NoInput) (account, NoErrors) { return account{}, nil }) },
+		"nested": func(a *App) { a.Command(func(context.Context, NoInput) (page, NoErrors) { return page{}, nil }) },
+		"result": func(a *App) { a.Command(func(context.Context, NoInput) (reply, NoErrors) { return reply{}, nil }) },
+	} {
+		app := New(App{})
+		register(app)
+		err := app.Build()
+		requireError(t, err, "core.account.Token")
+		requireError(t, err, `json:"-"`)
+		requireError(t, err, "output_test.go:")
+		if err != nil && strings.Count(err.Error(), "stays on the server") != 1 {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	app := New(App{})
+	app.Command(func(context.Context, NoInput) (sealed, NoErrors) { return sealed{}, nil })
+	requireError(t, app.Build(), "core.sealed stays on the server")
+
+	app = New(App{})
+	app.Command(func(context.Context, NoInput) (tagged, NoErrors) { return tagged{token: sealed{}}, nil })
+	if err := app.Build(); err != nil {
+		t.Error(err)
 	}
 }
 

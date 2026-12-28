@@ -77,3 +77,15 @@ func (e *Ext[S]) AppValue(key any) (any, bool) {
 	v, ok := e.n.values[key]
 	return v, ok
 }
+
+// AppContext returns ctx carrying the app, for a first-party module whose Setup checks
+// another one that finds its state in ctx, such as origo/hash.
+func (e *Ext[S]) AppContext(_ channel.Key, ctx context.Context) context.Context {
+	return context.WithValue(ctx, appCtxKey{}, e.n.shared)
+}
+
+// HasChannel reports whether origo.Config has the named channel, for a first-party module
+// whose Setup binds a command only then.
+func (e *Ext[S]) HasChannel(_ channel.Key, name string) bool {
+	return e != nil && e.n != nil && e.n.channelNames[name] != nil
+}

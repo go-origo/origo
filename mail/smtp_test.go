@@ -33,7 +33,7 @@ func TestParseSMTPURL(t *testing.T) {
 				t.Fatalf("options %+v: %v", o, e)
 			}
 			tr := smtpTransport{opt: o}
-			if got := tr.describe(); got != o.scheme+" ("+net.JoinHostPort(tc.host, tc.port)+")" {
+			if got := tr.opt.describe(); got != o.scheme+" ("+net.JoinHostPort(tc.host, tc.port)+")" {
 				t.Fatal(got)
 			}
 		})
@@ -129,6 +129,10 @@ func smtpServer(t *testing.T, mode string) (string, *tls.Config, <-chan smtpResu
 				} else {
 					_ = rw.PrintfLine("235 authenticated")
 				}
+			case mode == "refused" && strings.HasPrefix(upper, "RCPT TO:"):
+				_ = rw.PrintfLine("550 no such user")
+			case mode == "busy" && strings.HasPrefix(upper, "RCPT TO:"):
+				_ = rw.PrintfLine("451 try again later")
 			case strings.HasPrefix(upper, "MAIL FROM:"), strings.HasPrefix(upper, "RCPT TO:"):
 				_ = rw.PrintfLine("250 ok")
 			case upper == "DATA":
@@ -146,6 +150,8 @@ func smtpServer(t *testing.T, mode string) (string, *tls.Config, <-chan smtpResu
 				_ = rw.PrintfLine("250 queued")
 			case upper == "*":
 				_ = rw.PrintfLine("501 canceled")
+			case upper == "QUIT" && mode == "drop-quit":
+				return
 			case upper == "QUIT":
 				_ = rw.PrintfLine("221 bye")
 				return
@@ -158,8 +164,24 @@ func smtpServer(t *testing.T, mode string) (string, *tls.Config, <-chan smtpResu
 	return ln.Addr().String(), clientTLS, done
 }
 
+func TestSMTPRefusals(t *testing.T) {
+	for mode, want := range map[string]error{"refused": ErrRejected, "authfail": ErrUnauthorized, "busy": nil} {
+		t.Run(mode, func(t *testing.T) {
+			addr, _, _ := smtpServer(t, mode)
+			tr, err := openSMTP("smtp://user:secret@" + addr + "?tls=none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, ok := errors.AsType[*Error](tr.Send(t.Context(), testMessage()))
+			if !ok || !errors.Is(sent, ErrDelivery) || sent.Permanent() != (want != nil) || want != nil && !errors.Is(sent, want) {
+				t.Errorf("Send = %v, permanent %v, want %v", sent, sent.Permanent(), want)
+			}
+		})
+	}
+}
+
 func TestSMTPDelivery(t *testing.T) {
-	for _, mode := range []string{"starttls", "implicit", "plain", "no-starttls", "authfail", "stall", "stall-data"} {
+	for _, mode := range []string{"starttls", "implicit", "plain", "drop-quit", "no-starttls", "authfail", "stall", "stall-data"} {
 		t.Run(mode, func(t *testing.T) {
 			addr, tlsCfg, done := smtpServer(t, mode)
 			scheme := "smtp"

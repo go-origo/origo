@@ -75,8 +75,8 @@ func (r Report) Has(k Kind) bool {
 // kind. A renamed $def, recursive or not, is no change.
 //
 // Source positions, ordering, summaries, descriptions and the direct Call view
-// (a compile-time contract) are ignored, and so are declared errors and
-// response headers and statuses, which Diff does not compare yet. A raw
+// (a compile-time contract) are ignored, and so are declared errors,
+// response headers and statuses, and mounts, which Diff does not compare yet. A raw
 // handler counts only by its binding, since it describes nothing else. A schedule
 // change is compatible: no client calls it.
 func Diff(old, cur *Manifest) Report {
