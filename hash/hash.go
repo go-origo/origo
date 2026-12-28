@@ -16,7 +16,8 @@
 // stored hashes can be upgraded at the next successful login.
 //
 // Encrypt and Decrypt use AES-256-GCM with HASH_KEY. Older keys listed in
-// HASH_PREVIOUS_KEYS still decrypt, which allows key rotation.
+// HASH_PREVIOUS_KEYS still decrypt, which allows key rotation. A model field of
+// type Encrypted does both for a database column.
 package hash
 
 import (
@@ -175,7 +176,8 @@ func Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return h.decrypt(ciphertext)
+	plaintext, _, err := h.decrypt(ciphertext)
+	return plaintext, err
 }
 
 type hasher struct {
@@ -355,18 +357,19 @@ func (h *hasher) encrypt(plaintext []byte) ([]byte, error) {
 	return a.Seal(out, nonce, plaintext, out[:1]), nil
 }
 
-func (h *hasher) decrypt(ciphertext []byte) ([]byte, error) {
+// decrypt also reports whether a previous key opened ciphertext.
+func (h *hasher) decrypt(ciphertext []byte) ([]byte, bool, error) {
 	if len(h.aeads) == 0 {
-		return nil, ErrNoKey
+		return nil, false, ErrNoKey
 	}
-	for _, a := range h.aeads {
+	for i, a := range h.aeads {
 		n := 1 + a.NonceSize()
 		if len(ciphertext) < n+a.Overhead() || ciphertext[0] != cipherVersion {
-			return nil, ErrDecrypt
+			return nil, false, ErrDecrypt
 		}
 		if plain, err := a.Open(nil, ciphertext[1:n], ciphertext[n:], ciphertext[:1]); err == nil {
-			return plain, nil
+			return plain, i > 0, nil
 		}
 	}
-	return nil, ErrDecrypt
+	return nil, false, ErrDecrypt
 }
