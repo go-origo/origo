@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -85,6 +87,33 @@ func TestBuiltinRouteList(t *testing.T) {
 	}
 	if _, code, _, _ = runBuiltin(t, inspectOptions(fullConfig()), "route:list", "--channel=smtp"); code != 2 {
 		t.Fatalf("unknown channel: exit %d, want 2", code)
+	}
+}
+
+func TestBuiltinRouteListMounts(t *testing.T) {
+	cfg := fullConfig()
+	cfg.HTTP.Mounts = []web.Mount{{Path: "/assets/", Handler: http.NotFoundHandler()}}
+	o := inspectOptions(cfg)
+	o.Configure = func(cfg *Config, _ *Env) { Section[mountedConfig](cfg).Path = "/files/" }
+	_, code, out, errOut := runBuiltin(t, o, "route:list", "--channel=http")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{`(?m)^mount +http +/assets/ `, `(?m)^mount \(mountone\) +http +/files/ `} {
+		if !regexp.MustCompile(want).MatchString(out) {
+			t.Errorf("output lacks %s:\n%s", want, out)
+		}
+	}
+	if _, _, out, _ = runBuiltin(t, o, "route:list", "--channel=mcp"); strings.Contains(out, "/files/") {
+		t.Errorf("--channel=mcp shows the mounts:\n%s", out)
+	}
+	_, _, out, _ = runBuiltin(t, o, "route:list", "--json")
+	m, err := manifest.Decode(strings.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Mounts) != 2 || *m.Mounts[0] != (manifest.Mount{Path: "/assets/"}) || *m.Mounts[1] != (manifest.Mount{Path: "/files/", Module: "mountone"}) {
+		t.Errorf("mounts = %+v", m.Mounts)
 	}
 }
 

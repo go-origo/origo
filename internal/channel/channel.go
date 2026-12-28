@@ -90,6 +90,13 @@ type HTTPDrainer interface {
 	DrainHTTP(Key)
 }
 
+// ModuleHandler is the handler of a web.Mount that an origo module added, so that
+// a Build error and route:list name the module.
+type ModuleHandler struct {
+	http.Handler
+	Module string
+}
+
 // HTTPReceiver is implemented by the web channel to mount HTTPMounter
 // channels in a second phase after every channel's Attach has completed.
 type HTTPReceiver interface {

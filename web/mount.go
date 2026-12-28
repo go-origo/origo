@@ -153,6 +153,9 @@ func (s *Server) Mount(_ channel.Key, mounters []channel.HTTPMounter) error {
 		for i, m := range s.cfg.Mounts {
 			at := fmt.Sprintf("web: Mounts[%d]", i)
 			h := m.Handler
+			if mh, ok := h.(channel.ModuleHandler); ok {
+				at, h = fmt.Sprintf("web: mount of the %s module", mh.Module), mh.Handler
+			}
 			if h != nil {
 				h = s.inApp(h)
 			}
