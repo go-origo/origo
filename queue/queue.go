@@ -44,8 +44,9 @@
 //
 // In production set QUEUE_DRIVER=database, so that an app without its DATABASE_URL fails to
 // start instead of running each job in the request that dispatches it. deploy:check warns
-// about sync and discard, and about an empty driver, since it can't tell whether there is a
-// database. An app that falls back to sync also logs a warning as it starts to serve.
+// about sync and discard, about an empty driver, since it can't tell whether there is a
+// database, and about a Driver without QUEUE_PREFIX. An app that falls back to sync also logs
+// a warning as it starts to serve.
 //
 // SQLite is for one machine: a second process, such as one with queue:work, must open the
 // same file, on a local disk. One process writes at a time, so a job that stays long in a
@@ -73,8 +74,11 @@
 //     release, without using up an attempt;
 //   - Migrate is not needed.
 //
-// Jobs do not move when QUEUE_DRIVER changes. Run those left in the database with
-// QUEUE_DRIVER=database app queue:work --stop-when-empty.
+// Give each app and each environment, such as production and staging, a QUEUE_PREFIX of its
+// own when they share the server. Without one, a worker runs the jobs of the others.
+//
+// Jobs do not move when QUEUE_DRIVER or QUEUE_PREFIX changes. Run those left in the database
+// with QUEUE_DRIVER=database app queue:work --stop-when-empty.
 //
 // # Tables
 //
@@ -161,7 +165,9 @@ type Config struct {
 	Drivers []Driver
 	// URL is the address of one of Drivers, such as redis://localhost:6379/0. QUEUE_URL.
 	URL string
-	// Prefix keeps apps that share the server of one of Drivers apart. QUEUE_PREFIX.
+	// Prefix keeps apps and environments that share the server of one of Drivers apart:
+	// without it they run each other's jobs, and workers and deploy:check warn.
+	// QUEUE_PREFIX, such as "myapp:production:".
 	Prefix string
 	// Store replaces Driver with a store of your own. Whoever sets it closes it.
 	Store Store
@@ -239,11 +245,18 @@ var module = origo.Register(origo.Module[Config, *state]{
 			return []string{"QUEUE_DRIVER is sync: jobs run inside the request that dispatches them, once: use database"}
 		case driverDiscard:
 			return []string{"QUEUE_DRIVER is discard: no job ever runs: use database"}
+		case driverDatabase:
+		default:
+			if c.Prefix == "" {
+				return []string{noPrefix}
+			}
 		}
 		return nil
 	},
 	Describe: describe,
 })
+
+const noPrefix = "QUEUE_PREFIX is not set: apps and environments that share the server of QUEUE_URL run each other's jobs: set one for each, such as myapp:production:"
 
 func describe(st *state) string {
 	if st.jobs == nil {

@@ -1,10 +1,12 @@
 package queue_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"runtime"
 	"slices"
 	"strconv"
@@ -646,6 +648,43 @@ func TestDrivers(t *testing.T) {
 		origo.Builtin(with(e), []string{"deploy:check"}, &stdout, &stderr)
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("%v lacks %q:\n%s%s", e, want, &stdout, &stderr)
+		}
+		if e["QUEUE_PREFIX"] != "" && strings.Contains(stdout.String(), "deploy-module") {
+			t.Errorf("%v has a warning:\n%s", e, &stdout)
+		}
+	}
+}
+
+// TestPrefixWarning: a worker and deploy:check say that apps may run each other's jobs.
+func TestPrefixWarning(t *testing.T) {
+	old := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(old) })
+	for prefix, want := range map[string]int{"": 1, "app:": 0} {
+		o := options(map[string]string{"QUEUE_DRIVER": "memory", "QUEUE_URL": "memory://", "QUEUE_PREFIX": prefix}, func(a *core.App) {
+			a.Queue("emails.welcome").Command(nop)
+			queue.Register(a)
+		})
+		o.Config.CLI = &cli.Config{Out: io.Discard}
+		o.Configure = func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[queue.Config](cfg).Drivers = []queue.Driver{{
+				Name: "memory",
+				Open: func(string, string) (queue.Store, error) { return newMemory(), nil },
+			}}
+		}
+		var out bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+		app, err := origo.New(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = app.Exec(t.Context(), "queue:work", "--stop-when-empty")
+		if n := strings.Count(out.String(), "QUEUE_PREFIX is not set"); err != nil || n != want {
+			t.Errorf("QUEUE_PREFIX=%q: %d warnings, %v\n%s", prefix, n, err, &out)
+		}
+		var stdout, stderr strings.Builder
+		origo.Builtin(o, []string{"deploy:check"}, &stdout, &stderr)
+		if n := strings.Count(stdout.String(), "deploy-module: queue: QUEUE_PREFIX is not set"); n != want {
+			t.Errorf("QUEUE_PREFIX=%q: deploy:check has %d warnings\n%s%s", prefix, n, &stdout, &stderr)
 		}
 	}
 }

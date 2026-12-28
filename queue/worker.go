@@ -113,6 +113,9 @@ func (e *leased) work(ctx context.Context, o workOptions) error {
 	}
 	ctx, stop, done := st.begin(ctx, o)
 	defer stop()
+	if st.cfg.Store == nil && st.cfg.Prefix == "" {
+		slog.WarnContext(ctx, "queue: "+noPrefix)
+	}
 	// Workers only log a server they can't reach: fail at once instead.
 	if _, err := e.store.Sizes(ctx); err != nil {
 		if ctx.Err() != nil {

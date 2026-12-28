@@ -23,8 +23,10 @@
 //
 // # Keys
 //
-// Every key starts with "{" + QUEUE_PREFIX + "queue}:". Apps that share a server need
-// different prefixes, or they take each other's jobs. The braces keep the keys in one slot
+// Every key starts with "{" + QUEUE_PREFIX + "queue}:". Apps and environments that share a
+// server, such as production and staging, need different prefixes, such as
+// "myapp:production:", or a database number each, or they run each other's jobs. Workers and
+// deploy:check warn when QUEUE_PREFIX is not set. The braces keep the keys in one slot
 // of a cluster, so that a job and the next one of its chain change together: a cluster
 // does not spread the jobs of an app.
 //
@@ -95,8 +97,9 @@ type Store struct {
 }
 
 // NewStore returns a store on a client of yours, for queue.Config.Store, whose keys start
-// with "{" + prefix + "queue}:". You close the client, after the app has stopped. Set its
-// MaxRetries to -1: a command sent twice can store a job twice.
+// with "{" + prefix + "queue}:". Give each app and environment on the server its own prefix:
+// nothing warns about an empty one here. You close the client, after the app has stopped. Set
+// its MaxRetries to -1: a command sent twice can store a job twice.
 func NewStore(client goredis.UniversalClient, prefix string) *Store {
 	return &Store{client: client, keys: []string{"{" + prefix + "queue}:"}}
 }
