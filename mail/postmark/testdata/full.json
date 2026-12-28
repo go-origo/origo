@@ -1,0 +1,44 @@
+{
+  "From": "Acme <from@example.com>",
+  "To": "to@example.com, \"Zoë, Q.\" <z@example.com>",
+  "Cc": "cc@example.com",
+  "Bcc": "bcc@example.com",
+  "ReplyTo": "\"Say \\\"hi\\\"\" <reply@example.com>, second@example.com",
+  "Subject": "Hello",
+  "HtmlBody": "<img src=\"cid:logo\">",
+  "TextBody": "hi",
+  "Tag": "order",
+  "Metadata": {
+    "shipping": "true",
+    "user": "7"
+  },
+  "Headers": [
+    {
+      "Name": "List-Unsubscribe",
+      "Value": "<https://example.com/u>"
+    },
+    {
+      "Name": "X-Entity-Ref-ID",
+      "Value": "42"
+    }
+  ],
+  "Attachments": [
+    {
+      "Name": "invoice.pdf",
+      "Content": "JVBERg==",
+      "ContentType": "application/pdf"
+    },
+    {
+      "Name": "logo.png",
+      "Content": "iVA=",
+      "ContentType": "image/png",
+      "ContentID": "cid:logo"
+    },
+    {
+      "Name": "notes",
+      "Content": "bg==",
+      "ContentType": "application/octet-stream"
+    }
+  ],
+  "MessageStream": "outbound"
+}

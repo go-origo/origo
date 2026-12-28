@@ -171,17 +171,24 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if err := s.attachDocs(); err != nil {
 		return err
 	}
+	observed := b.Observed(channel.Key{})
 	var h http.Handler = http.HandlerFunc(s.route)
+	if observed && len(s.cfg.Middleware) > 0 {
+		h = s.renameRequest(h)
+	}
 	for _, mw := range slices.Backward(s.cfg.Middleware) { // [0] ends up outermost
 		if mw != nil {
 			h = mw(h)
 		}
 	}
-	if len(s.cfg.Middleware) > 0 {
+	if len(s.cfg.Middleware) > 0 && !observed {
 		h = s.inApp(h)
 	}
 	if s.cfg.CrossOrigin != nil {
 		h = s.cfg.CrossOrigin.Handler(h)
+	}
+	if observed {
+		h = s.inApp(s.observe(h))
 	}
 	s.handler = s.track(h)
 	return nil

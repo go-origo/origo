@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -64,6 +65,9 @@ func (c *Channel) Attach(k channel.Key, b *core.Built) error {
 	}
 	if !c.attached.CompareAndSwap(false, true) {
 		return errors.New("queue: channel already attached: call queue.New for each app")
+	}
+	if err := st.pickEngine(b.AppContext(k, context.Background())); err != nil {
+		return err
 	}
 	st.jobs, st.built, c.st = jobs, b, st
 	b.QueueListeners(k, func(ctx context.Context, listener *core.Info, in any) error {
@@ -142,10 +146,18 @@ func (st *state) compile(cmd *core.Info, view core.View) (*job, error) {
 	return j, errors.Join(errs...)
 }
 
-// Serve works the queues until ctx is canceled, then lets running jobs finish.
+// Serve works the queues until ctx is canceled, then lets running jobs finish. With
+// QUEUE_DRIVER=sync or discard there are none, and it only waits.
 func (c *Channel) Serve(_ channel.Key, ctx context.Context) error {
 	if c.st == nil {
 		return errors.New("queue: Serve before Build")
 	}
-	return c.st.work(ctx, workOptions{})
+	if _, ok := c.st.engine.(*inline); ok {
+		if c.st.auto && len(c.st.kinds()) > 0 {
+			slog.WarnContext(ctx, "queue: no database is configured, so each job runs inside its Dispatch, once: set DATABASE_URL, or QUEUE_DRIVER=sync to keep it so")
+		}
+		<-ctx.Done()
+		return nil
+	}
+	return c.st.engine.work(ctx, workOptions{})
 }

@@ -468,6 +468,14 @@ func (s *session) Drop() error {
 	return nil
 }
 
+// Ignore leaves the session and its cookie as they are at the end of the request, which
+// does not even count as activity: another credential authenticates it.
+func (s *session) Ignore() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ignored = true
+}
+
 // tokenLen is the length of a token: 32 random bytes in base64.
 const tokenLen = 43
 

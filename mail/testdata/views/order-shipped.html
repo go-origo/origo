@@ -1,0 +1,7 @@
+{{template "mail::layout" .}}
+{{define "content"}}
+<h1>Hello {{.Name}}</h1>
+<p>Order {{.OrderID}} has shipped.</p>
+{{if not isText}}<img src="https://shop.example.com/hero.png" alt="A parcel">{{end}}
+{{template "mail::button" (dict "Label" "Track it" "URL" .URL)}}
+{{end}}
