@@ -17,6 +17,7 @@ name: Release
 #   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
 #      billing requires only the root, and gets its first tag once TestLive of
 #      billing/stripe passed with a test account (release.sh leaves it out until then).
+#   6. The same for auth/passkeys, which also requires auth.
 #      The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.
@@ -42,6 +43,7 @@ on:
       - "queue/v*"
       - "auth/v*"
       - "billing/v*"
+      - "auth/passkeys/v*"
       - "broker/redis/v*"
       - "broker/postgres/v*"
       - "database/postgres/v*"

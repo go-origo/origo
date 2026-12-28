@@ -7,6 +7,7 @@ import (
 
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/model"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/dbmeta"
 )
 
@@ -107,4 +108,14 @@ func Found[U any](user *U, err error) (*U, error) {
 		return nil, err
 	}
 	return user, nil
+}
+
+// FindUser returns the user that the Users of the app find by id, or nil, for a package of
+// origo that keeps the IDs of users, such as origo/auth/passkeys.
+func FindUser[U Authenticatable](_ channel.Key, ctx context.Context, id string) (*U, error) {
+	users, err := usersOf[U](ctx)
+	if err != nil {
+		return nil, err
+	}
+	return Found(users.Find(ctx, id))
 }

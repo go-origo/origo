@@ -196,6 +196,7 @@ type current interface {
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(ctx context.Context, password string) bool
 	confirmPassword(ctx context.Context, password string) error
+	markPasswordConfirmed(ctx context.Context) error
 	passwordConfirmed(ctx context.Context, within time.Duration) bool
 }
 

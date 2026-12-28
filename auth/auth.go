@@ -252,7 +252,19 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		return *in.User, nil
 	})
 	app.OnBuild(checkDeclared[U])
-	return nil
+	var errs []error
+	for _, check := range setupChecks {
+		errs = append(errs, check(app))
+	}
+	return errors.Join(errs...)
+}
+
+var setupChecks []func(app *core.App) error
+
+// CheckAtSetup makes every app with Auth run check when it starts, and fail with its error,
+// for a package of origo that adds logins, such as origo/auth/passkeys. Call it from init.
+func CheckAtSetup(_ channel.Key, check func(app *core.App) error) {
+	setupChecks = append(setupChecks, check)
 }
 
 // checkDeclared refuses a command that clients reach and that does not say who may
