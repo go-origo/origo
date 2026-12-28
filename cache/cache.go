@@ -14,8 +14,8 @@
 //
 // The memory driver keeps everything in the process, up to Config.MaxEntries
 // entries: each app, and so each test, starts empty, and several instances of an app do not share values, locks
-// or limits. origo/cache/redis and origo/cache/database are drivers that share
-// them.
+// or limits. origo/cache/redis and origo/cache/database (PostgreSQL or SQLite) are
+// drivers that share them and keep them over a restart.
 //
 // cron.OnOneRunner and cron.WithoutOverlapping keep their locks here too.
 package cache
@@ -33,6 +33,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/commit"
 )
 
 // Memory is the name of the built-in driver, which stores values in the process.
@@ -197,7 +198,8 @@ type staleEntry[T any] struct {
 
 // RememberStale returns a cached value while refreshing it after fresh has
 // elapsed. A stale value remains available for stale more time. Concurrent misses
-// and background refreshes are coalesced per key in each app. The loader must
+// and background refreshes are coalesced per key in each app; a miss in a
+// db.Transaction loads by itself, and a refresh runs outside it. The loader must
 // honor cancellation so app shutdown can wait for background work to finish.
 func RememberStale[T any](ctx context.Context, key string, fresh, stale time.Duration, load func(context.Context) (T, error)) (T, error) {
 	var zero T
@@ -228,6 +230,14 @@ func RememberStale[T any](ctx context.Context, key string, fresh, stale time.Dur
 				}
 				return entry.Value, nil
 			}
+		}
+		if commit.From(ctx) != nil {
+			// As in Remember.
+			if raw, err = storeStale(ctx, s, key, fresh, ttl, load); err != nil {
+				return zero, err
+			}
+			entry, err := decode[staleEntry[T]](key, raw)
+			return entry.Value, err
 		}
 		s.mu.Lock()
 		f, exists := s.staleFlights[key]
@@ -291,7 +301,8 @@ func staleLoad[T any](ctx context.Context, s *state, f *flight, key string, fres
 }
 
 func refreshStale[T any](ctx context.Context, s *state, key string, fresh, ttl time.Duration, load func(context.Context) (T, error)) {
-	bg, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	// Outside the caller's transaction, which it could disturb or outlive.
+	bg, cancel := context.WithCancel(commit.With(context.WithoutCancel(ctx), nil))
 	s.mu.Lock()
 	if _, ok := s.refreshing[key]; ok || s.stopping {
 		s.mu.Unlock()
@@ -394,8 +405,8 @@ func Increment(ctx context.Context, key string, by int64, ttl time.Duration) (in
 //
 // Concurrent calls for the same key in one process share one load, which runs
 // with the ctx of the first; if that ctx is canceled, a waiting call loads
-// instead. load must not call Remember with the same key: it would wait for
-// itself.
+// instead. A call in a db.Transaction loads by itself. load must not call Remember
+// with the same key: it would wait for itself.
 func Remember[T any](ctx context.Context, key string, ttl time.Duration, load func(context.Context) (T, error)) (T, error) {
 	var zero T
 	s, err := module.From(ctx)
@@ -414,6 +425,13 @@ func Remember[T any](ctx context.Context, key string, ttl time.Duration, load fu
 			if v, err := decode[T](key, raw); err == nil {
 				return v, nil
 			}
+		}
+		if commit.From(ctx) != nil {
+			// The call that loads could be waiting for this transaction to end.
+			if raw, err = loadOnce(ctx, s, key, ttl, load); err != nil {
+				return zero, err
+			}
+			return decode[T](key, raw)
 		}
 		f, leader := s.join(key)
 		if leader {
