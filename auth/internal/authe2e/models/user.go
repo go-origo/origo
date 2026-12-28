@@ -4,6 +4,8 @@ package models
 import (
 	"strconv"
 	"time"
+
+	"github.com/go-origo/origo/auth/social"
 )
 
 // User is a row of the users table.
@@ -40,4 +42,15 @@ type Post struct {
 	Draft     bool      `json:"draft"`
 	CreatedAt time.Time `json:"-"`
 	UpdatedAt time.Time `json:"-"`
+}
+
+// SocialAccount is a row of the social_accounts table: the account of a user at a login
+// provider.
+type SocialAccount struct {
+	ID         int64           `json:"-"`
+	UserID     int64           `json:"-"`
+	Provider   social.Provider `json:"-"`
+	ProviderID string          `json:"-"`
+	CreatedAt  time.Time       `json:"-"`
+	UpdatedAt  time.Time       `json:"-"`
 }

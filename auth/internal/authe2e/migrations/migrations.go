@@ -30,4 +30,14 @@ var All = []migrate.Migration{
 			t.Timestamps()
 		})
 	}},
+	{Name: "2026_12_28_100000_create_social_accounts_table", Run: func(ctx context.Context) error {
+		return schema.Create(ctx, "social_accounts", func(t *schema.Blueprint) {
+			t.ID()
+			t.ForeignID("user_id")
+			t.String("provider")
+			t.String("provider_id")
+			t.Timestamps()
+			t.UniqueIndex("provider", "provider_id")
+		})
+	}},
 }
