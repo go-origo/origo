@@ -163,6 +163,7 @@ func testDev(t *testing.T) {
 	}
 	r := &devRig{changes: make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel() // a failure must end dev too, or the bubble panics
 	code := make(chan int, 1)
 	go func() { code <- run(ctx, []string{"-C", dir, "dev", "--grace=50ms", "--", "serve"}, r.env(t)) }()
 
