@@ -425,7 +425,7 @@ func pendingApp(ctx context.Context, dir, bin string, e env) ([]string, error) {
 // prints its errors itself. An interrupt lets the migration that runs roll back.
 func appJSON(ctx context.Context, dir, bin, command string, result any, e env) error {
 	var out, errOut bytes.Buffer
-	cmd := exec.CommandContext(ctx, bin, command)
+	cmd := exec.CommandContext(ctx, bin, command) //nolint:gosec // G204: runs the app binary origo just built
 	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, &errOut
 	cmd.Cancel = func() error {
 		if runtime.GOOS == "windows" {
