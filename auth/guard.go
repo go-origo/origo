@@ -191,8 +191,8 @@ func CheckPassword(ctx context.Context, password string) bool {
 //	}
 //
 // It allows five attempts per minute for each user and core.ClientNetwork, counted together
-// with LogoutOtherDevices and apart from logins. Over the limit it returns an error as
-// AttemptThrottled does, on field; the right password clears the count.
+// with LogoutOtherDevices and ConfirmPassword, and apart from logins. Over the limit it
+// returns an error as AttemptThrottled does, on field; the right password clears the count.
 func CurrentPassword(ctx context.Context, field, password string) error {
 	valid, err := currentOf(ctx).verifyPassword(ctx, field, password)
 	if err != nil || valid {
@@ -213,6 +213,8 @@ type current interface {
 	updatePassword(ctx context.Context, password string) error
 	checkPassword(ctx context.Context, password string) bool
 	verifyPassword(ctx context.Context, field, password string) (bool, error)
+	confirmPassword(ctx context.Context, password string) error
+	passwordConfirmed(ctx context.Context, within time.Duration) bool
 }
 
 // guard is the authentication of one call. WithUser and the request guards make one
@@ -706,6 +708,7 @@ func startSession(ctx context.Context, user Authenticatable) error {
 		return err
 	}
 	session.Put(ctx, fingerprintKey, fingerprint(user))
+	session.Forget(ctx, confirmationKey) // a login is not a confirmation, as in Laravel
 	return nil
 }
 

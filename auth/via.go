@@ -38,7 +38,8 @@ func (RequestGuard[U]) requestGuard() {}
 //
 // It runs for the commands that take the user or are behind WithAuth, before their
 // middleware. Without a session Attempt, Login, Logout, LogoutCurrentDevice,
-// LogoutOtherDevices and UpdatePassword return an error.
+// LogoutOtherDevices, UpdatePassword and ConfirmPassword return an error, and nobody passes
+// RequirePassword.
 func Via[U Authenticatable, I any](user func(ctx context.Context, in I) (*U, error)) RequestGuard[U] {
 	return RequestGuard[U]{}.Or(user)
 }
