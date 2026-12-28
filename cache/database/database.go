@@ -4,8 +4,8 @@
 //
 //	origo.Section[cache.Config](cfg).Drivers = []cache.Driver{database.Driver}
 //
-// with CACHE_DRIVER=database and CACHE_URL set to the name of the table, such as
-// cache or app.cache. A migration creates it:
+// with CACHE_DRIVER=database. CACHE_URL names the table, cache by default, or
+// app.cache. A migration creates it:
 //
 //	schema.Create(ctx, "cache", database.Table)
 //
@@ -38,13 +38,20 @@ import (
 
 // Driver stores origo/cache in the table of the app's database that CACHE_URL
 // names.
-var Driver = cache.Driver{Name: "database", Open: func(table string) (cache.Store, error) {
-	s, err := open(table)
-	if err != nil {
-		return nil, err
-	}
-	return s, nil
-}}
+var Driver = cache.Driver{
+	Name: "database",
+	Validate: func(table string) error {
+		_, err := open(table)
+		return err
+	},
+	Open: func(table string) (cache.Store, error) {
+		s, err := open(table)
+		if err != nil {
+			return nil, err
+		}
+		return s, nil
+	},
+}
 
 // Table defines the driver's table, for schema.Create in a migration.
 func Table(t *schema.Blueprint) {
@@ -68,6 +75,9 @@ const live = ` AND expires_at > clock_timestamp()`
 const expires = `clock_timestamp() + $3::float8 * interval '1 microsecond'`
 
 func open(table string) (*store, error) {
+	if table == "" {
+		table = "cache"
+	}
 	t, err := quote(table)
 	if err != nil {
 		return nil, err
@@ -93,7 +103,7 @@ func quote(table string) (string, error) {
 	for _, part := range parts {
 		if !dbmeta.ValidIdent(part) {
 			// Never quote table: it comes from CACHE_URL.
-			return "", errors.New("database: CACHE_URL must name the cache table, such as cache or app.cache")
+			return "", errors.New("database: it must name the cache table, such as cache or app.cache")
 		}
 	}
 	return `"` + strings.Join(parts, `"."`) + `"`, nil

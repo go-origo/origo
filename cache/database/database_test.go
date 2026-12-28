@@ -21,14 +21,15 @@ import (
 )
 
 func TestOpen(t *testing.T) {
-	for _, table := range []string{"cache", "app.cache", "Cache_2"} {
+	for _, table := range []string{"", "cache", "app.cache", "Cache_2"} {
 		if _, err := database.Driver.Open(table); err != nil {
 			t.Errorf("Open(%q) = %v", table, err)
 		}
 	}
-	for _, table := range []string{"", "a.b.c", `x"; DROP TABLE users; --`, "1cache", "a."} {
-		if _, err := database.Driver.Open(table); err == nil || strings.Contains(err.Error(), "DROP") {
-			t.Errorf("Open(%q) = %v, want an error that does not quote it", table, err)
+	for _, table := range []string{"a.b.c", `x"; DROP TABLE users; --`, "1cache", "a."} {
+		_, err := database.Driver.Open(table)
+		if invalid := database.Driver.Validate(table); err == nil || strings.Contains(err.Error(), "DROP") || invalid == nil {
+			t.Errorf("Open(%q) = %v, Validate = %v, want an error that does not quote it", table, err, invalid)
 		}
 	}
 }
@@ -55,14 +56,17 @@ func isolated(t *testing.T) *dbtest.DB {
 	return d
 }
 
-// isolatedApp is isolated for the channels and routes of o.
+// isolatedApp is isolated for the channels, routes and variables of o.
 func isolatedApp(t *testing.T, o origo.Options[core.App]) (*core.App, *dbtest.DB) {
 	t.Helper()
 	dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 	}
-	o.Env = origo.NewEnv(map[string]string{"DATABASE_URL": dsn, "CACHE_DRIVER": "database", "CACHE_URL": "cache"})
+	if o.Env == nil {
+		o.Env = origo.NewEnv(map[string]string{"CACHE_DRIVER": "database", "CACHE_URL": "cache"})
+	}
+	o.Env = o.Env.With(map[string]string{"DATABASE_URL": dsn})
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		c := origo.Section[db.Config](cfg)
 		c.Drivers = []db.Driver{postgres.Driver}
@@ -165,6 +169,29 @@ func TestStore(t *testing.T) {
 
 // A rollback of the command's transaction keeps the locks it took, the calls its
 // limits counted and the values it stored.
+// A named store on the driver needs no URL: its table is cache.
+func TestNamedStore(t *testing.T) {
+	_, d := isolatedApp(t, origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"CACHE_STORES": "reports", "CACHE_REPORTS_DRIVER": "database"})})
+	if err := d.Run(func(ctx context.Context) error {
+		if err := cache.Use("reports").Put(ctx, "2026-12", 7, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		if v, _, err := cache.Use("reports").Get[int](ctx, "2026-12"); v != 7 || err != nil {
+			t.Errorf("Get = %d, %v", v, err)
+		}
+		if _, ok, err := cache.Get[int](ctx, "2026-12"); ok || err != nil {
+			t.Errorf("Get on the default store = %v, %v, want a miss", ok, err)
+		}
+		var n int
+		if err := db.SelectOne(ctx, &n, `SELECT count(*) FROM cache WHERE key = 'value:2026-12'`); err != nil || n != 1 {
+			t.Errorf("%d rows, %v, want 1", n, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRollbackKeepsLocksAndLimits(t *testing.T) {
 	d := isolated(t)
 	errRollback := errors.New("roll back")
