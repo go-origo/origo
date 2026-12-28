@@ -38,7 +38,9 @@ type Provider interface {
 	// Portal opens a page where the customer manages cards, subscriptions and invoices.
 	Portal(ctx context.Context, customerID, returnURL string) (Portal, error)
 	// Subscriptions returns every subscription of the customer as it is now, the ended ones
-	// included, or none for a customer it does not know. The app copies the result.
+	// included, or none for a customer deleted at the provider. The app replaces its copy with
+	// the result, so a customer the provider does not know, such as with the key of another
+	// account, must be an error: none would take away what the customer paid for.
 	Subscriptions(ctx context.Context, customerID string) ([]Subscription, error)
 	// Cancel ends the subscription with the period paid for, or at once.
 	Cancel(ctx context.Context, s Subscription, now bool) error
@@ -48,7 +50,8 @@ type Provider interface {
 	// the customer has to pay for it at once and can't, it returns ErrPaymentDeclined and
 	// changes nothing.
 	Swap(ctx context.Context, s Subscription, price string) error
-	// Invoices returns the customer's invoices, newest first.
+	// Invoices returns the customer's invoices, newest first, with the same error for a customer
+	// it does not know.
 	Invoices(ctx context.Context, customerID string) ([]Invoice, error)
 	// InvoiceURL returns the page of an invoice, or ErrInvoiceNotFound for one the customer
 	// does not have.

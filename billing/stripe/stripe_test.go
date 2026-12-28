@@ -290,13 +290,46 @@ func TestCancelNowWithALostAnswer(t *testing.T) {
 func TestUnknownCustomer(t *testing.T) {
 	p, _ := start(t, "")
 	for name, err := range map[string]error{
-		"Checkout": second(p.Checkout(t.Context(), request("cus_other"))),
-		"Portal":   second(p.Portal(t.Context(), "cus_other", "https://app.example.com")),
-		"Update":   p.UpdateCustomer(t.Context(), "cus_other", billing.Customer{ID: "1"}),
+		"Checkout":      second(p.Checkout(t.Context(), request("cus_other"))),
+		"Portal":        second(p.Portal(t.Context(), "cus_other", "https://app.example.com")),
+		"Subscriptions": second(p.Subscriptions(t.Context(), "cus_other")),
+		"Invoices":      second(p.Invoices(t.Context(), "cus_other")),
+		"Update":        p.UpdateCustomer(t.Context(), "cus_other", billing.Customer{ID: "1"}),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "does not know the customer") || strings.Contains(err.Error(), "cus_other") || strings.Contains(err.Error(), "settings") {
 			t.Errorf("%s = %v", name, err)
 		}
+	}
+}
+
+// Only a customer deleted at Stripe has no subscriptions any more.
+func TestDeletedCustomer(t *testing.T) {
+	p, s := start(t, "")
+	customer := newCustomer(t, p)
+	subscribe(t, p, s, customer)
+	s.DeleteCustomer(customer)
+	if subs, err := p.Subscriptions(t.Context(), customer); err != nil || len(subs) != 0 {
+		t.Errorf("Subscriptions = %+v, %v, want none", subs, err)
+	}
+	if list, err := p.Invoices(t.Context(), customer); err != nil || len(list) != 0 {
+		t.Errorf("Invoices = %+v, %v, want none", list, err)
+	}
+	s.Answer(stripetest.Answer{Status: 400, Body: noSuchCustomer}, stripetest.Answer{Status: 401})
+	if subs, err := p.Subscriptions(t.Context(), customer); err == nil {
+		t.Errorf("Subscriptions = %+v without an answer about the customer", subs)
+	}
+}
+
+const noSuchCustomer = `{"error":{"type":"invalid_request_error","code":"resource_missing","param":"customer"}}`
+
+// A subscription can disappear between two pages.
+func TestObjectMissingBetweenPages(t *testing.T) {
+	p, s := start(t, "")
+	customer := newCustomer(t, p)
+	s.Answer(stripetest.Answer{Status: 200, Body: `{"object":"list","has_more":true,"data":[{"id":"sub_gone","status":"active"}]}`})
+	subs, err := p.Subscriptions(t.Context(), customer)
+	if e, ok := errors.AsType[*APIError](err); !ok || e.Param != "starting_after" {
+		t.Errorf("Subscriptions = %+v, %v, want the error of the second page", subs, err)
 	}
 }
 

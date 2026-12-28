@@ -101,6 +101,19 @@ func (s *Server) Edit(id string, fields map[string]any) {
 	maps.Copy(s.objects[id], fields)
 }
 
+// DeleteCustomer deletes a customer as somebody in the Dashboard does, which also cancels the
+// subscriptions. Only GET /v1/customers/{id} still knows the customer.
+func (s *Server) DeleteCustomer(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.objects {
+		if o["object"] == "subscription" && o["customer"] == id {
+			o["status"], o["ended_at"] = "canceled", time.Now().Unix()
+		}
+	}
+	s.objects[id] = object{"id": id, "object": "customer", "deleted": true}
+}
+
 // AddItem adds an item to a subscription.
 func (s *Server) AddItem(subscriptionID, price string, quantity int) {
 	s.mu.Lock()
@@ -179,8 +192,11 @@ func (s *Server) reply(r *http.Request, key string, form url.Values, err error) 
 }
 
 func (s *Server) answer(method, path string, form url.Values) (int, object) {
-	if id := form.Get("customer"); id != "" && s.objects[id] == nil {
+	if id := form.Get("customer"); id != "" && (s.objects[id] == nil || s.objects[id]["deleted"] == true) {
 		return failure(400, "invalid_request_error", "resource_missing", "customer")
+	}
+	if after := form.Get("starting_after"); after != "" && s.objects[after] == nil {
+		return failure(400, "invalid_request_error", "resource_missing", "starting_after")
 	}
 	kind, id, _ := strings.Cut(path, "/")
 	switch method + " " + path {
@@ -208,6 +224,8 @@ func (s *Server) answer(method, path string, form url.Values) (int, object) {
 	switch {
 	case method == http.MethodGet:
 		return 200, o
+	case o["deleted"] == true:
+		return failure(404, "invalid_request_error", "resource_missing", "id")
 	case kind == "customers" && method == http.MethodPost:
 		for _, name := range [...]string{"email", "name"} {
 			if form.Has(name) {

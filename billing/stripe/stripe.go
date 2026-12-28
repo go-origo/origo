@@ -48,10 +48,16 @@
 //
 //	stripe listen --all-snapshot --forward-to localhost:8080/billing/webhook
 //
-// The customers are apart too, and the app stores their IDs: use a database for each mode. A live
-// key on the database of a test key fails the checkouts and the portal of everybody who is in
-// billing_customers, and so does a customer deleted in the Dashboard. Delete their rows, and the
-// next checkout creates the customers again:
+// The customers are apart too, and the app stores their IDs: use a database for each mode. With a
+// key of another mode or account, every call for a customer in billing_customers fails. The app
+// keeps the subscriptions it has, and answers 500 to the webhooks about them, which Stripe sends
+// again for up to three days in live mode. If the key is the mistake, set the right one and
+// delete nothing.
+//
+// A customer deleted in the Dashboard has no subscriptions any more, and the checkouts and the
+// portal fail. For such a customer, or if the new mode or account is the right one, delete the
+// rows, which also deletes the app's copy of the subscriptions. The next checkout creates the
+// customers again:
 //
 //	DELETE FROM billing_customers WHERE provider = 'stripe'                       -- a new mode or account
 //	DELETE FROM billing_customers WHERE provider = 'stripe' AND customer_id = '7' -- one deleted customer
@@ -325,8 +331,8 @@ type subscription struct {
 // Subscriptions implements billing.Provider.
 func (p *provider) Subscriptions(ctx context.Context, customerID string) ([]billing.Subscription, error) {
 	// Without status=all Stripe leaves out the canceled ones.
-	form := url.Values{"customer": {customerID}, "status": {"all"}}
-	list, err := all(ctx, &p.client, "/v1/subscriptions", form, func(s subscription) string { return s.ID })
+	form := url.Values{"status": {"all"}}
+	list, err := all(ctx, &p.client, "/v1/subscriptions", customerID, form, func(s subscription) string { return s.ID })
 	if err != nil {
 		return nil, err
 	}
@@ -474,7 +480,7 @@ func (i invoice) hidden() bool { return i.Status == "draft" || i.Status == "void
 
 // Invoices implements billing.Provider.
 func (p *provider) Invoices(ctx context.Context, customerID string) ([]billing.Invoice, error) {
-	list, err := all(ctx, &p.client, "/v1/invoices", url.Values{"customer": {customerID}}, func(i invoice) string { return i.ID })
+	list, err := all(ctx, &p.client, "/v1/invoices", customerID, url.Values{}, func(i invoice) string { return i.ID })
 	if err != nil {
 		return nil, err
 	}

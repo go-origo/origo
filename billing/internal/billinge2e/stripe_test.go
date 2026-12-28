@@ -3,6 +3,7 @@ package billinge2e_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -129,6 +130,47 @@ func TestStripeOtherMode(t *testing.T) {
 	c.HTTP("POST /subscribe", as(ana)).Status(500)
 	exec("DELETE FROM billing_customers WHERE provider = 'stripe'")
 	c.HTTP("POST /subscribe", as(ana)).OK()
+}
+
+// A key of another account or mode must not take away what the customers paid for.
+func TestStripeWrongKeyKeepsTheSubscriptions(t *testing.T) {
+	c, api, _ := startStripe(t)
+	var out billinge2e.SubscribeOutput
+	c.HTTP("POST /subscribe", as(ana)).OK().Decode(&out)
+	c.webhook(api.Pay(checkoutID(out.URL))).OK()
+	c.HTTP("GET /reports", as(ana)).OK()
+
+	unknown := func() {
+		const body = `{"error":{"type":"invalid_request_error","code":"resource_missing","param":%q}}`
+		api.Answer(stripetest.Answer{Status: 400, Body: fmt.Sprintf(body, "customer")}, stripetest.Answer{Status: 404, Body: fmt.Sprintf(body, "id")})
+	}
+	header, event := api.Event("customer.subscription.updated", c.subscription(ana).ID)
+	unknown()
+	c.webhook(header, event).Status(500) // Stripe sends it again
+	c.HTTP("GET /reports", as(ana)).OK()
+	c.run(func(ctx context.Context) error {
+		unknown()
+		if err := billing.For(ana).Cancel(ctx); err == nil || errors.Is(err, billing.ErrNoSubscription) {
+			t.Errorf("Cancel with the wrong key = %v, want the error of Stripe", err)
+		}
+		return nil
+	})
+	c.HTTP("GET /reports", as(ana)).OK()
+	c.webhook(header, event).OK()
+	c.HTTP("GET /reports", as(ana)).OK()
+}
+
+func TestStripeDeletedCustomer(t *testing.T) {
+	c, api, _ := startStripe(t)
+	var out billinge2e.SubscribeOutput
+	c.HTTP("POST /subscribe", as(ana)).OK().Decode(&out)
+	c.webhook(api.Pay(checkoutID(out.URL))).OK()
+	c.HTTP("GET /reports", as(ana)).OK()
+	var customer string
+	c.run(func(ctx context.Context) (err error) { customer, err = billing.For(ana).CustomerID(ctx); return err })
+	api.DeleteCustomer(customer)
+	c.webhook(api.Event("customer.deleted", customer)).OK()
+	c.HTTP("GET /reports", as(ana)).Status(402)
 }
 
 func TestStripeUnavailable(t *testing.T) {

@@ -60,6 +60,12 @@ func TestLive(t *testing.T) {
 		if err := p.do(ctx, http.MethodDelete, "/v1/customers/"+customer, nil, nil); err != nil {
 			t.Error(err)
 		}
+		if subs, err := p.Subscriptions(ctx, customer); err != nil || slices.ContainsFunc(subs, func(s billing.Subscription) bool { return !s.Ended() }) {
+			t.Errorf("Subscriptions of a deleted customer = %+v, %v", subs, err)
+		}
+		if _, err := p.Invoices(ctx, customer); err != nil {
+			t.Errorf("Invoices of a deleted customer: %v", err)
+		}
 	}()
 
 	if err := p.UpdateCustomer(ctx, customer, billing.Customer{ID: "1", Name: "origo test, updated"}); err != nil {
@@ -74,8 +80,12 @@ func TestLive(t *testing.T) {
 	if c, err := p.Checkout(ctx, r); err != nil || c.URL == "" {
 		t.Errorf("Checkout = %+v, %v", c, err)
 	}
-	if subs, err := p.Subscriptions(ctx, "cus_unknown"); err != nil || len(subs) != 0 {
-		t.Errorf("Subscriptions of an unknown customer = %+v, %v", subs, err)
+	for name, err := range map[string]error{
+		"Subscriptions": second(p.Subscriptions(ctx, "cus_unknown")), "Invoices": second(p.Invoices(ctx, "cus_unknown")),
+	} {
+		if !noCustomer(err) {
+			t.Errorf("%s of an unknown customer = %v", name, err)
+		}
 	}
 
 	// Only a browser can pay a checkout.

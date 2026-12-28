@@ -147,7 +147,7 @@ func (e *APIError) Error() string {
 	case http.StatusForbidden:
 		s += ": the key of BILLING_URL lacks a permission for this call"
 	}
-	if e.Code == resourceMissing && e.Param == "customer" {
+	if noCustomer(e) {
 		s += ": " + unknownCustomer
 	}
 	for _, field := range [...]struct{ name, value string }{
@@ -212,9 +212,32 @@ func missing(err error) bool {
 	return ok && e.Code == resourceMissing
 }
 
-// all returns the newest objects of a list, at most pageSize*maxPages, or none for a customer
-// that Stripe does not know.
-func all[T any](ctx context.Context, c *client, path string, form url.Values, id func(T) string) ([]T, error) {
+// noCustomer reports whether the object that Stripe does not know is the customer of the call.
+func noCustomer(err error) bool {
+	e, ok := errors.AsType[*APIError](err)
+	return ok && e.Code == resourceMissing && e.Param == "customer"
+}
+
+// gone returns nil if the customer was deleted at Stripe, and otherwise err, with which a list
+// refused the customer. The one of another account or mode is not gone: with no subscriptions
+// here, the app would delete those it has.
+func (c *client) gone(ctx context.Context, customerID string, err error) error {
+	var customer struct {
+		Deleted bool `json:"deleted"`
+	}
+	if e := c.get(ctx, customerPath(customerID), nil, &customer); e != nil && !missing(e) {
+		return e
+	}
+	if customer.Deleted {
+		return nil
+	}
+	return err
+}
+
+// all returns the newest objects of a customer, at most pageSize*maxPages, or none for a customer
+// deleted at Stripe.
+func all[T any](ctx context.Context, c *client, path, customerID string, form url.Values, id func(T) string) ([]T, error) {
+	form.Set("customer", customerID)
 	form.Set("limit", strconv.Itoa(pageSize))
 	var list []T
 	for range maxPages {
@@ -222,8 +245,8 @@ func all[T any](ctx context.Context, c *client, path string, form url.Values, id
 			Data    []T  `json:"data"`
 			HasMore bool `json:"has_more"`
 		}
-		if err := c.get(ctx, path, form, &page); missing(err) {
-			return nil, nil
+		if err := c.get(ctx, path, form, &page); noCustomer(err) {
+			return nil, c.gone(ctx, customerID, err)
 		} else if err != nil {
 			return nil, err
 		}
