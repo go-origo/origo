@@ -1,0 +1,241 @@
+// Package passkeys logs users in with a passkey: the fingerprint, the face or the PIN of
+// their device, or a security key. The names and the behaviour follow the PHP package
+// laravel/passkeys; Laravel for Go has no such package. The device does the work, so it
+// needs no service and no account, and browsers allow it on http://localhost.
+//
+// The app embeds auth.Auth as usual and adds the table to its migrations:
+//
+//	{Name: "2026_12_28_100000_create_passkeys_table", Run: passkeys.CreateTable},
+//
+// Both steps of the browser get a command. The first returns the options for
+// navigator.credentials, the second takes the credential that comes back:
+//
+//	func LoginOptions(ctx context.Context, _ core.NoInput) (passkeys.Options, core.NoErrors) {
+//		options, err := passkeys.LoginOptions(ctx)
+//		return options, err
+//	}
+//
+//	type LoginInput struct {
+//		Credential passkeys.Credential `json:"credential" validate:"required"`
+//		Remember   bool                `json:"remember,omitzero"`
+//	}
+//
+//	func Login(ctx context.Context, in LoginInput) (models.User, core.NoErrors) {
+//		user, err := passkeys.Verify[models.User](ctx, in.Credential)
+//		if err != nil {
+//			return models.User{}, err
+//		}
+//		err = auth.Login(ctx, user, in.Remember)
+//		return *user, err
+//	}
+//
+// RegisterOptions and Register add a passkey to the logged-in user in the same way, and
+// ConfirmOptions and Confirm let one stand in for the password of auth.Auth.RequirePassword.
+// With the routes of Laravel, its npm client @laravel/passkeys works with the API:
+//
+//	a.Public().HTTP("GET /passkeys/login/options").Command(account.LoginOptions)
+//	a.Public().HTTP("POST /passkeys/login").Command(account.Login)
+//	a.HTTP("GET /passkeys/confirm/options").Command(account.ConfirmOptions)
+//	a.HTTP("POST /passkeys/confirm").Command(account.Confirm)
+//	secure := a.RequirePassword().Branch()
+//	secure.HTTP("GET /user/passkeys/options").Command(account.RegisterOptions)
+//	secure.HTTP("POST /user/passkeys").Command(account.Register)
+//	secure.HTTP("DELETE /user/passkeys/{id}").Command(account.Delete)
+//
+// The client reads JSON from every answer, so the commands of the second step return an
+// output, not core.NoOutput.
+//
+// # Configuration
+//
+// APP_FRONTEND_URL is enough: a passkey belongs to its host, the relying party, and works
+// only on pages of its origin. It is a permanent choice: passkeys made for one relying party
+// never work for another. Before the first passkey, set PASSKEYS_RELYING_PARTY_ID to
+// example.com to share them between app.example.com and other subdomains, and list the origin
+// of each in PASSKEYS_ALLOWED_ORIGINS.
+//
+// Register derives the ID that the device knows the user by from HASH_KEY, or from
+// PASSKEYS_USER_HANDLE_SECRET, and fails without either.
+//
+// The challenge between the two steps is in the session, which must reach the frontend's
+// requests: they are sent with credentials, to an API on the same site, such as
+// api.example.com for app.example.com. So the commands work on HTTP only.
+package passkeys
+
+import (
+	"cmp"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/auth"
+	"github.com/go-origo/origo/cache"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/hash"
+	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/dbmeta"
+)
+
+// Config is optional. Change it in bootstrap with origo.Section[passkeys.Config](cfg).
+type Config struct {
+	// RelyingPartyID is the domain the passkeys belong to: by default the host of
+	// APP_FRONTEND_URL (PASSKEYS_RELYING_PARTY_ID). A change makes every passkey useless.
+	RelyingPartyID string
+	// AllowedOrigins are the pages that may use the passkeys, such as
+	// https://app.example.com: by default only APP_FRONTEND_URL (PASSKEYS_ALLOWED_ORIGINS,
+	// comma-separated).
+	AllowedOrigins []string
+	// UserHandleSecret derives the IDs that devices know the users by
+	// (PASSKEYS_USER_HANDLE_SECRET): HASH_KEY by default. Set it before changing HASH_KEY,
+	// or a device keeps an old passkey next to the new one of the same user. The passkeys
+	// work either way.
+	UserHandleSecret string
+	// Timeout is how long the browser waits for the user: 60 seconds by default
+	// (PASSKEYS_TIMEOUT).
+	Timeout time.Duration
+	// Throttle limits the calls of each user, or core.ClientNetwork for a guest, to the
+	// functions of both steps together: six per minute by default, and unlimited for
+	// cache.Limit{}.
+	Throttle cache.Limit
+}
+
+var module = origo.Register(origo.Module[Config, Config]{
+	Name:    "passkeys",
+	Default: Config{Timeout: time.Minute, Throttle: cache.Limit{Max: 6, Per: time.Minute}},
+	Env: func(c *Config, env *origo.Env) {
+		c.RelyingPartyID = env.String("RELYING_PARTY_ID", c.RelyingPartyID)
+		if origins := env.List("ALLOWED_ORIGINS"); origins != nil {
+			c.AllowedOrigins = origins
+		}
+		c.UserHandleSecret = env.String("USER_HANDLE_SECRET", c.UserHandleSecret)
+		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
+	},
+	Defaults: func(c *Config, app origo.AppConfig) {
+		if len(c.AllowedOrigins) == 0 {
+			c.AllowedOrigins = []string{app.FrontendURL}
+		}
+		if u, err := url.Parse(app.FrontendURL); err == nil {
+			c.RelyingPartyID = cmp.Or(c.RelyingPartyID, u.Hostname())
+		}
+	},
+	Validate: validate,
+	Start:    func(c Config) (Config, error) { return c, nil },
+	Deploy: func(c Config) []string {
+		var warns []string
+		if c.RelyingPartyID == "localhost" {
+			warns = append(warns, "PASSKEYS_RELYING_PARTY_ID is localhost, from APP_FRONTEND_URL: passkeys work only on this machine, and never on another domain later")
+		}
+		for _, origin := range c.AllowedOrigins {
+			if !strings.HasPrefix(origin, "https://") {
+				return append(warns, "PASSKEYS_ALLOWED_ORIGINS, or its default APP_FRONTEND_URL, has an origin that is not https: browsers refuse passkeys there")
+			}
+		}
+		return warns
+	},
+	Describe: func(c Config) string { return c.RelyingPartyID },
+})
+
+func validate(c Config) error {
+	var errs []error
+	if protocol.ValidateRPID(c.RelyingPartyID) != nil {
+		errs = append(errs, errors.New("PASSKEYS_RELYING_PARTY_ID, or the host of APP_FRONTEND_URL, must be a domain such as example.com, or localhost: browsers refuse an IP address"))
+	}
+	for _, origin := range c.AllowedOrigins {
+		if u, err := url.Parse(origin); err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" {
+			errs = append(errs, errors.New("PASSKEYS_ALLOWED_ORIGINS must list origins such as https://app.example.com"))
+			break
+		}
+	}
+	if c.Timeout < time.Millisecond {
+		errs = append(errs, errors.New("PASSKEYS_TIMEOUT must be positive"))
+	}
+	return errors.Join(errs...)
+}
+
+// throttle counts a call. The limit is that of the routes of laravel/passkeys.
+func (c Config) throttle(ctx context.Context) error {
+	if c.Throttle == (cache.Limit{}) {
+		return nil
+	}
+	key := "user|" + auth.ID(ctx)
+	if key == "user|" {
+		key = "network|" + core.ClientNetwork(ctx).String()
+	}
+	err := cache.Hit(ctx, "passkeys", key, c.Throttle)
+	e, ok := errors.AsType[cache.TooManyAttempts](err)
+	if !ok {
+		return err
+	}
+	core.SetResponseHeader(ctx, "Retry-After", strconv.Itoa(max(e.RetryAfter, 1)))
+	return core.ChannelError(channel.Key{}, core.CategoryLimited, "too_many_attempts", "Too Many Attempts.")
+}
+
+// userHandle returns the ID that devices know the user by. It says nothing about the user,
+// and is the same every time, so that a device replaces the passkey it has of them. It is
+// text, since iOS corrupts other bytes.
+func userHandle[U auth.Authenticatable](ctx context.Context, c Config, user *U) (string, error) {
+	table := dbmeta.TableName(reflect.TypeFor[U]().Name())
+	if named, ok := any(*user).(interface{ TableName() string }); ok {
+		table = named.TableName()
+	}
+	message := "passkeys|" + table + "|" + (*user).AuthIdentifier()
+	if c.UserHandleSecret != "" {
+		mac := hmac.New(sha256.New, []byte(c.UserHandleSecret))
+		mac.Write([]byte(message))
+		return hex.EncodeToString(mac.Sum(nil)), nil
+	}
+	mac, err := hash.MAC(channel.Key{}, ctx, message)
+	if errors.Is(err, hash.ErrNoKey) {
+		return "", fmt.Errorf("passkeys: set HASH_KEY or PASSKEYS_USER_HANDLE_SECRET: %w", err)
+	}
+	return hex.EncodeToString(mac), err
+}
+
+// names returns what the browser shows of user. See RegisterOptions.
+func names(user auth.Authenticatable) (username, displayName string) {
+	email := column(user, "email")
+	username = cmp.Or(email, user.AuthIdentifier())
+	if u, ok := user.(interface{ PasskeyUsername() string }); ok {
+		username = u.PasskeyUsername()
+	}
+	displayName = cmp.Or(column(user, "name"), email, user.AuthIdentifier())
+	if u, ok := user.(interface{ PasskeyDisplayName() string }); ok {
+		displayName = u.PasskeyDisplayName()
+	}
+	return username, displayName
+}
+
+// column returns the text in the field of model for the column name, or "".
+func column(model any, name string) string {
+	v := reflect.ValueOf(model)
+	if v.Kind() != reflect.Struct {
+		return ""
+	}
+	for _, f := range reflect.VisibleFields(v.Type()) {
+		tag, _, _ := strings.Cut(f.Tag.Get("db"), ",")
+		if !f.IsExported() || f.Anonymous || cmp.Or(tag, dbmeta.Snake(f.Name)) != name {
+			continue
+		}
+		field, err := v.FieldByIndexErr(f.Index)
+		if err != nil {
+			return "" // in an embedded pointer that is nil
+		}
+		if field.Kind() == reflect.Pointer {
+			field = field.Elem()
+		}
+		if field.Kind() == reflect.String {
+			return field.String()
+		}
+	}
+	return ""
+}
