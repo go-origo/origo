@@ -62,7 +62,10 @@ func isolatedApp(t *testing.T, o origo.Options[core.App]) (*core.App, *dbtest.DB
 	if dsn == "" {
 		t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 	}
-	o.Env = origo.NewEnv(map[string]string{"DATABASE_URL": dsn, "CACHE_DRIVER": "database", "CACHE_URL": "cache"})
+	if o.Env == nil {
+		o.Env = origo.NewEnv(nil)
+	}
+	o.Env = o.Env.With(map[string]string{"DATABASE_URL": dsn, "CACHE_DRIVER": "database", "CACHE_URL": "cache"})
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		c := origo.Section[db.Config](cfg)
 		c.Drivers = []db.Driver{postgres.Driver}
@@ -75,7 +78,7 @@ func isolatedApp(t *testing.T, o origo.Options[core.App]) (*core.App, *dbtest.DB
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = app.Close(context.Background()) })
-	if err := d.Setup(func(ctx context.Context) error { return schema.Create(ctx, "cache", database.Table) }); err != nil {
+	if err := d.Setup(database.CreateTable); err != nil {
 		t.Fatal(err)
 	}
 	return app, d
@@ -234,6 +237,24 @@ func TestLockOwner(t *testing.T) {
 			t.Error("the expired owner released the second lock")
 		}
 		return second.Release(ctx)
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The cache stays in the default database on a ctx of a named connection.
+func TestNamedConnection(t *testing.T) {
+	_, d := isolatedApp(t, origo.Options[core.App]{Env: origo.NewEnv(map[string]string{
+		"DATABASE_CONNECTIONS": "reports", "DATABASE_REPORTS_URL": os.Getenv("ORIGO_TEST_POSTGRES_DSN"),
+	})})
+	if err := d.Run(func(ctx context.Context) error {
+		if err := cache.Put(db.Connection(ctx, "reports"), "k", 7, time.Hour); err != nil {
+			return err
+		}
+		if v, ok, err := cache.Get[int](ctx, "k"); v != 7 || !ok || err != nil {
+			t.Errorf("Get = %d, %v, %v", v, ok, err)
+		}
+		return database.DropTable(ctx)
 	}); err != nil {
 		t.Fatal(err)
 	}
