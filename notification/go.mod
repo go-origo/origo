@@ -1,4 +1,4 @@
-module github.com/go-origo/origo/notifications
+module github.com/go-origo/origo/notification
 
 go 1.27
 

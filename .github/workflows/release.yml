@@ -11,7 +11,7 @@ name: Release
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit.
 #   4. cache/redis, cache/database, mail/ses, drive/s3, session/database,
-#      session/redis, database/search, queue, auth, webhook, notifications and examples also require some of those modules
+#      session/redis, database/search, queue, auth, webhook, notification and examples also require some of those modules
 #      (siblings in release.sh lists which): go get the root and them at
 #      vX.Y.Z in each, and merge.
 #   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
@@ -49,7 +49,7 @@ on:
       - "queue/redis/v*"
       - "auth/v*"
       - "webhook/v*"
-      - "notifications/v*"
+      - "notification/v*"
       - "auth/passkeys/v*"
       - "tracing/v*"
       - "billing/v*"
@@ -144,7 +144,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | image/* | httpclient/* | session/* | sentry/* | log/* | queue/* | feature/* | auth/* | billing/* | tracing/* | webhook/* | notifications/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | image/* | httpclient/* | session/* | sentry/* | log/* | queue/* | feature/* | auth/* | billing/* | tracing/* | webhook/* | notification/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
