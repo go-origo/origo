@@ -76,6 +76,12 @@
 //
 //	a.On(webhook.EndpointDisabled).Command(hooks.TellOwner)
 //
+// The jobs join the transaction of Send when origo/queue keeps them in the database. With
+// QUEUE_DRIVER=redis they are queued right after the commit, so when the process dies or
+// Redis is down at that moment, a delivery stays pending: Redeliver sends it again.
+// QUEUE_DRIVER=sync, for local work, makes all the attempts at once, without the waits,
+// before Send or the transaction returns.
+//
 // Deliveries is the log to show the customer, with the status and the start of the last
 // answer, and Redeliver sends one again. Each message is stored as plain text, with what it
 // says of a person, until Prune deletes it: run webhook:prune from a daily cron job.
