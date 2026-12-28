@@ -8,13 +8,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/auth/authtest"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/model"
 	"github.com/go-origo/origo/session"
-	sessiondb "github.com/go-origo/origo/session/database"
 	origotest "github.com/go-origo/origo/testing"
 
 	"github.com/go-origo/origo/auth/internal/authe2e/app"
@@ -159,41 +157,14 @@ func TestConfirmationEnds(t *testing.T) {
 	}
 }
 
-// The confirmation is for the browser that made it, not for a copy of its cookie, and an
-// older request that ends later does not undo it.
-func TestConfirmPasswordRenewsTheSession(t *testing.T) {
-	for name, configure := range map[string]func(*origo.Config, *auth.Config){"memory": nil, "database": databaseSessions} {
-		t.Run(name, func(t *testing.T) {
-			started, finish := make(chan struct{}), make(chan struct{})
-			e := start(t, setup{configure: configure, routes: func(a *app.App) {
-				sensitive(a)
-				a.WithAuth().HTTP("POST /slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
-					session.Put(ctx, "cart", 1)
-					close(started)
-					<-finish
-					return core.NoOutput{}, nil
-				})
-			}})
-			if configure != nil {
-				e.db(sessiondb.CreateTable)
-			}
-			b, thief, tab := e.browser().login(false), e.browser(), e.browser()
-			thief.jar, tab.jar = maps.Clone(b.jar), maps.Clone(b.jar)
-
-			slow := make(chan *origotest.Result)
-			go func() { slow <- tab.send("POST /slow") }()
-			<-started
-			b.confirm()
-			close(finish)
-			r := (<-slow).OK()
-			if got := r.Headers.Values("Set-Cookie"); len(got) > 0 {
-				t.Errorf("the older request sent cookies: %v", got)
-			}
-
-			thief.send("DELETE /account").Status(401)
-			b.send("DELETE /account").OK()
-		})
-	}
+// As in Laravel for Go, confirming keeps the session ID: the requests a page sends together
+// with the confirmation stay logged in.
+func TestConfirmPasswordKeepsTheSession(t *testing.T) {
+	e := start(t, setup{routes: sensitive})
+	b, tab := e.browser().login(false), e.browser()
+	tab.jar = maps.Clone(b.jar)
+	b.confirm()
+	tab.send("DELETE /account").OK()
 }
 
 // A caller that has no session of its own never passes, even next to a confirmed one.
@@ -246,7 +217,7 @@ func TestConfirmationOnWebSocket(t *testing.T) {
 	call(early, "account.delete", `{}`, `"forbidden"`)
 	call(early, "confirm", `{"password":"correct horse"}`, `"internal"`) // the session is read-only
 	b.confirm()
-	early.expectRevoked(t)
+	call(early, "account.delete", `{}`, `"forbidden"`) // it has the session of its handshake
 	call(b.dial(srv), "account.delete", `{}`, `"output"`)
 	call(dial(t, srv, "Authorization: Bearer "+anaToken), "account.delete", `{}`, `"forbidden"`)
 	call(dial(t, srv, "X-None: 1"), "account.delete", `{}`, `"unauthenticated"`)

@@ -48,12 +48,10 @@ func TestRequirePassword(t *testing.T) {
 	c.HTTP("DELETE /account", authtest.ActingAs(t.Context(), ana)).Status(423).Code("password_confirmation_required")
 	c.HTTP("DELETE /account", authtest.ActingAs(t.Context(), ana, authtest.PasswordConfirmed())).OK()
 
-	sessionOf := func(r *origotest.Result) origotest.RequestOption {
-		return origotest.Header("Cookie", strings.Split(r.OK().Headers.Get("Set-Cookie"), ";")[0])
-	}
-	session := sessionOf(c.HTTP("POST /login", origotest.JSON(loginInput{Name: "ana", Password: "correct horse"})))
+	login := c.HTTP("POST /login", origotest.JSON(loginInput{Name: "ana", Password: "correct horse"})).OK()
+	session := origotest.Header("Cookie", strings.Split(login.Headers.Get("Set-Cookie"), ";")[0])
 	c.HTTP("DELETE /account", session).Status(423)
-	session = sessionOf(c.HTTP("POST /confirm-password", session, origotest.JSON(confirmInput{"correct horse"})))
+	c.HTTP("POST /confirm-password", session, origotest.JSON(confirmInput{"correct horse"})).OK()
 	c.HTTP("DELETE /account", session).OK()
 
 	spec, err := web.Spec(built)

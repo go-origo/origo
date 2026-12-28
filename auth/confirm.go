@@ -70,10 +70,9 @@ func (a *Auth[S, U]) RequirePassword(within ...time.Duration) *S {
 // session, for RequirePassword and PasswordConfirmed. A login, a logout and a new password,
 // also that of LogoutOtherDevices, end the confirmation; a login does not count as one.
 //
-// The session gets a new ID, as for a login, so that a copy of its cookie made earlier is
-// not confirmed too. Except with the cookie driver, the old cookie stops working, so a
-// request sent before the browser has the new one is a guest's, and the WebSocket
-// connections opened with it close.
+// The session keeps its ID, as in Laravel for Go, so a copy of its cookie is confirmed too.
+// Call session.Regenerate first to end the copies, and the requests still using the old
+// cookie with them.
 //
 // For a wrong password it returns a validation error on "password": "The provided password
 // is incorrect." It allows five attempts per minute for each user and core.ClientNetwork,
@@ -112,9 +111,6 @@ func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
 		return invalid("password", wrongPassword)
 	}
 	if err := cache.Clear(ctx, confirmThrottle, key); err != nil {
-		return err
-	}
-	if err := session.Regenerate(ctx); err != nil {
 		return err
 	}
 	session.Put(ctx, confirmationKey, confirmation{User: id, At: core.Now(ctx).UTC()})
