@@ -1,0 +1,33 @@
+update config/origo.go
+    Channels: []core.Channel{grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})},
+run go get github.com/go-origo/origo/grpc@v0.5.0
+run go mod tidy
+
+grpc: bind commands in routes.Register with a.GRPC("pkg.v1.Service/Method").
+
+-- config/origo.go --
+// Package config holds the settings of every channel. Environment variables
+// such as APP_NAME and HTTP_ADDR override them: see .env.example.
+package config
+
+import (
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/grpc"
+	"github.com/go-origo/origo/web"
+)
+
+// Version is the app's version. Commands read it, after APP_VERSION, with
+// origo.AppOf(ctx).
+const Version = "0.1.0"
+
+// Origo configures every channel of the app. A nil channel is absent.
+func Origo() origo.Config {
+	return origo.Config{
+		App:      origo.AppConfig{Name: "demo", Version: Version},
+		HTTP:     &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
+		CLI:      &cli.Config{},
+		Channels: []core.Channel{grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})},
+	}
+}

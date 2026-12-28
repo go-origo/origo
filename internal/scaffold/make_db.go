@@ -1,6 +1,7 @@
 package scaffold
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"go/token"
@@ -28,6 +29,13 @@ type MakeMigration struct {
 	Now           time.Time
 	// fields are the columns a create migration adds besides id and the timestamps.
 	fields []field
+	// call replaces the body with a call of a module's own migration, which imports and
+	// doc describe; noTransaction is for one that can't run in a transaction.
+	call, doc     string
+	imports       []Import
+	noTransaction bool
+	// pkg is the package of Dir when it is not on disk yet.
+	pkg string
 }
 
 var (
@@ -61,11 +69,13 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 		return "", err
 	}
 	data := struct {
-		Package, Func, Name, Table string
-		Create, NewPackage         bool
-		Fields                     []field
-	}{Func: Camel(mm.Name), Name: mm.Name, Fields: mm.fields}
+		Package, Func, Name, Table, Call, Doc string
+		Create, NewPackage                    bool
+		Fields                                []field
+		Imports                               []Import
+	}{Func: Camel(mm.Name), Name: mm.Name, Call: mm.call, Doc: mm.doc, Fields: mm.fields, Imports: mm.imports}
 	switch {
+	case mm.call != "":
 	case mm.Create != "":
 		data.Table, data.Create = mm.Create, true
 	case mm.Table != "":
@@ -81,6 +91,7 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	pkg = cmp.Or(pkg, mm.pkg)
 	data.Package, data.NewPackage = packageName(pkg, mm.Dir), pkg == ""
 	if !token.IsIdentifier(data.Package) {
 		return "", fmt.Errorf("%q: not a usable package name", path.Base(mm.Dir))
@@ -106,9 +117,18 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err := p.Add(mm.Dir+"/"+full+".go", body); err != nil {
 		return "", err
 	}
-	entry := fmt.Sprintf("{Name: %s, Run: %s}", strconv.Quote(full), data.Func)
+	entry := mm.entry(full)
 	p.Registrations = append(p.Registrations, Registration{Dir: mm.Dir, Anchor: MigrationsAll, Entry: entry})
 	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t%s,\n", data.Package, mm.Dir, entry), nil
+}
+
+// entry is the element of All for mm, whose file is full.go.
+func (mm MakeMigration) entry(full string) string {
+	entry := fmt.Sprintf("{Name: %s, Run: %s", strconv.Quote(full), Camel(mm.Name))
+	if mm.noTransaction {
+		entry += ", NoTransaction: true"
+	}
+	return entry + "}"
 }
 
 // MakeModel describes the model origo make:model generates.

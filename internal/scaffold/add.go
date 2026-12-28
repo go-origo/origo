@@ -8,247 +8,755 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"text/template"
+	"time"
 )
 
-// Features are the values of origo add.
-var Features = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc", "hash", "cache", "mail", "drive", "session", "queue", "auth"}
-
-// channelEntry is the field of origo.Config a channel adds in config, as
-// origo new writes it.
-type channelEntry struct {
-	key, entry string
-	imports    []string
-	next       string
-}
-
-var channelEntries = map[string]channelEntry{
-	"http": {"HTTP", `HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}`, []string{"github.com/go-origo/origo/web"},
-		"Add api := a.HTTP(\"/api\").Branch() to routes.Register and bind commands to HTTP with api.HTTP(\"POST /path\"): pages on other origins may call the paths under /api. Add HTTP_ADDR=127.0.0.1:8080 to .env.example."},
-	"cli": {"CLI", `CLI: &cli.Config{}`, []string{"github.com/go-origo/origo/cli"},
-		"Bind commands to the CLI in routes.Register with a.CLI(\"name\")."},
-	"mcp": {"MCP", `MCP: &mcp.Config{}`, []string{"github.com/go-origo/origo/mcp"},
-		"Bind commands to MCP in routes.Register with a.MCP(\"tool_name\"); the app serves it on stdio with \"<app> mcp\"."},
-	"ws": {"WS", `WS: &ws.Config{}`, []string{"github.com/go-origo/origo/ws"},
-		"Bind commands to WebSocket in routes.Register with a.WS(\"method\")."},
-	"cron": {"Cron", `Cron: &cron.Config{}`, []string{"github.com/go-origo/origo/cron"},
-		"Schedule commands in routes.Register with a.Cron(\"@every 1h\"), or write one with origo make:job."},
-	"grpc": {"Channels", `Channels: []core.Channel{grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})}`,
-		[]string{"github.com/go-origo/origo/core", "github.com/go-origo/origo/grpc"},
-		"Bind commands to gRPC in routes.Register with a.GRPC(\"pkg.v1.Service/Method\")."},
-}
-
-// NewAdd plans what adding features to an app laid out by origo new takes: the
-// channels become fields of the origo.Config literal in config, through
-// Registrations; db writes the migrations package; every feature prints what
-// is left, such as the go get of a module. A feature the app already has is
-// skipped and said so, so running it twice changes nothing.
-func NewAdd(m Module, features []string) (*Plan, error) {
+// NewAdd plans what adding features, some of Features, to an app laid out by origo new
+// takes: the recipes they need too, the files the app lacks, the edits of the others, the
+// variables of .env.example and .env, and the go commands that fetch the modules. What the
+// app already has is skipped, so running it twice changes nothing. An edit that finds no
+// place, or more than one, is left out and described in Plan.Manual.
+func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 	if len(features) == 0 {
 		return nil, fmt.Errorf("want a feature, some of %s", strings.Join(Features, ", "))
 	}
-	want := map[string]bool{}
 	for _, f := range features {
 		if !slices.Contains(Features, f) {
 			return nil, fmt.Errorf("unknown feature %q, want some of %s", f, strings.Join(Features, ", "))
 		}
-		want[f] = true
 	}
-	// As origo new: WebSocket is served by the web server, migrate's commands
-	// are CLI-only.
-	if want["ws"] {
-		want["http"] = true
-	}
-	if want["sqlite"] {
-		delete(want, "db")
-	}
-	if want["db"] || want["sqlite"] {
-		want["cli"] = true
-	}
-	cfgFile, cfgSrc, err := findAnchor(m.Root, "config", ConfigOrigo)
-	if err != nil {
+	a := &adder{m: m, tree: newTree(m.Root), now: now}
+	if _, _, err := a.tree.find("config", ConfigOrigo); err != nil {
 		return nil, fmt.Errorf("%w: origo add works in an app laid out by origo new", err)
 	}
-	keys, err := configKeys(cfgFile, cfgSrc)
+	var err error
+	if a.mod, err = a.tree.read("go.mod"); err != nil {
+		return nil, err
+	}
+	if err := a.scan(); err != nil {
+		return nil, err
+	}
+	recipes, err := a.resolve(features)
 	if err != nil {
 		return nil, err
 	}
-	mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod"))
-	if err != nil {
-		return nil, err
-	}
-	p := &Plan{}
-	var next []string
-	have := func(f, where string) { next = append(next, fmt.Sprintf("%s: already in %s.", f, where)) }
-	for _, f := range Features {
-		if !want[f] {
-			continue
+	// Every check comes before the first change.
+	have := map[string]presence{}
+	for _, r := range recipes {
+		if r.PostgreSQL && a.data.SQLite {
+			return nil, fmt.Errorf("%s needs PostgreSQL, and this app is on SQLite", r.Name)
 		}
-		switch f {
-		case "db", "sqlite":
-			if err := addDB(m, p, &next, mod, f); err != nil {
+		if r.check != nil {
+			if have[r.Name], err = r.check(a); err != nil {
 				return nil, err
 			}
-			continue
-		case "hash", "cache", "mail", "drive", "session", "queue", "auth":
-			addModule(f, &next, mod)
-			continue
-		}
-		c := channelEntries[f]
-		if keys[c.key] {
-			if f == "grpc" && !bytes.Contains(cfgSrc, []byte("grpc.New(")) {
-				return nil, fmt.Errorf("%s already sets Channels: add grpc.New(grpc.Config{Addr: \"127.0.0.1:9090\"}) to it by hand", cfgFile)
-			}
-			have(f, cfgFile)
-			continue
-		}
-		entry := c.entry
-		if f == "mcp" && (keys["HTTP"] || want["http"]) {
-			entry = `MCP: &mcp.Config{Path: "/mcp"}`
-		}
-		r := Registration{Dir: "config", Anchor: ConfigOrigo, Entry: entry}
-		for _, im := range c.imports {
-			r.Imports = append(r.Imports, Import{Path: im})
-		}
-		p.Registrations = append(p.Registrations, r)
-		next = append(next, c.next)
-		if f == "grpc" && !requires(mod, "github.com/go-origo/origo/grpc") {
-			next = append(next, goGet(mod, "github.com/go-origo/origo/grpc"))
 		}
 	}
-	p.Next = strings.Join(next, "\n") + "\n"
-	p.After = p.Next
+	p := &Plan{}
+	var touched []Recipe
+	for _, r := range recipes {
+		before, changed := len(a.manual), false
+		if have[r.Name] != own {
+			if changed, err = a.add(r, have[r.Name] == added); err != nil {
+				return nil, err
+			}
+		}
+		if changed || slices.Contains(features, r.Name) && have[r.Name] == absent {
+			touched = append(touched, r)
+		}
+		switch next, err := a.render(r.Next); {
+		case err != nil:
+			return nil, err
+		case changed:
+			p.Next += r.Name + ": " + next + "\n"
+		case len(a.manual) == before && slices.Contains(features, r.Name):
+			p.Next += r.Name + ": already added.\n"
+		}
+	}
+	if err := a.link(); err != nil {
+		return nil, err
+	}
+	if err := a.dotenv(touched); err != nil {
+		return nil, err
+	}
+	p.Files, p.Edits, p.Manual, p.After = a.tree.files(), a.tree.edits(), a.manual, p.Next
+	p.Run = a.commands(recipes)
 	return p, nil
 }
 
+// adder plans one origo add.
+type adder struct {
+	m    Module
+	tree *tree
+	now  time.Time
+	mod  []byte // go.mod
+	data appData
+	// imported are the paths the app imported before, and refers what it referred to.
+	imported, refers map[string]bool
+	links            []Registration // the BootstrapImport ones, which come last
+	broker           bool           // one of the recipes is a broker
+	// commandsField is set for an App that embeds migrate.Commands itself.
+	commandsField bool
+	manual        []string
+}
+
+// appData is what the templates of a Recipe see.
+type appData struct {
+	Module    string
+	Snake     string // the last element of the module path, for names on shared servers
+	HTTP      bool   // the app has the HTTP channel
+	SQLite    bool   // its database is SQLite, not PostgreSQL
+	Auth      bool   // auth is being added
+	NewModels bool   // it has no models package
+	// Prefix comes before the HTTP paths of the generated commands.
+	Prefix string
+}
+
+// Driver is the package of database/ with the app's driver.
+func (d appData) Driver() string { return projectData{SQLite: d.SQLite}.Driver() }
+
+// resolve returns the recipes of features and those they need, in the order of Recipes,
+// and sets a.data.
+func (a *adder) resolve(features []string) ([]Recipe, error) {
+	want := map[string]bool{}
+	var need func(name string)
+	need = func(name string) {
+		if want[name] {
+			return
+		}
+		want[name] = true
+		for _, r := range Recipes {
+			if r.Name == name {
+				for _, n := range r.Needs {
+					need(n)
+				}
+			}
+		}
+	}
+	for _, f := range features {
+		need(f)
+	}
+	// An app has one database, on either driver.
+	postgres, sqlite := a.database()
+	switch {
+	case slices.Contains(features, "sqlite") && postgres && !sqlite:
+		return nil, errors.New("sqlite: the app already has a PostgreSQL database: to move it to SQLite, change the driver in bootstrap, and DATABASE_URL")
+	case want["db"] && (sqlite && !postgres || want["sqlite"]):
+		delete(want, "db")
+		want["sqlite"] = true
+	}
+	_, cfg, err := a.tree.find("config", ConfigOrigo)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := configKeys(cfg)
+	if err != nil {
+		return nil, err
+	}
+	models, declared, err := readPackage(filepath.Join(a.m.Root, "models"))
+	if err != nil {
+		return nil, err
+	}
+	base := path.Base(a.m.Path)
+	a.data = appData{
+		Module: a.m.Path, HTTP: want["http"] || keys["HTTP"], SQLite: want["sqlite"], Auth: want["auth"], NewModels: models == "" || len(declared) == 0,
+		Snake: strings.Map(func(r rune) rune {
+			if r == '~' || r == '+' {
+				return '_'
+			}
+			return r
+		}, Snake(base)),
+	}
+	if !want["db"] && !want["sqlite"] {
+		a.data.SQLite = sqlite && !postgres
+	}
+	if group := findGroup(a.m.Root); group.Name != "" {
+		a.data.Prefix = group.Prefix
+	} else if !a.hasHTTPRoutes() {
+		a.data.Prefix = apiGroup.Prefix
+	}
+	return slices.DeleteFunc(slices.Clone(Recipes), func(r Recipe) bool { return !want[r.Name] }), nil
+}
+
 // configKeys lists the fields the origo.Config literal of src sets.
-func configKeys(name string, src []byte) (map[string]bool, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+func configKeys(src []byte) (map[string]bool, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
 	keys := map[string]bool{}
-	ast.Inspect(f, func(node ast.Node) bool {
-		if lit := configLit(node); lit != nil {
-			for _, el := range lit.Elts {
-				if kv, ok := el.(*ast.KeyValueExpr); ok {
-					if id, ok := kv.Key.(*ast.Ident); ok {
-						keys[id.Name] = true
+	for _, node := range anchorNodes(f, ConfigOrigo) {
+		for _, el := range node.(*ast.CompositeLit).Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				if id, ok := kv.Key.(*ast.Ident); ok {
+					keys[id.Name] = true
+				}
+			}
+		}
+	}
+	return keys, nil
+}
+
+// scan reads what the Go files of the app import and refer to, without its tests.
+func (a *adder) scan() error {
+	a.imported, a.refers = map[string]bool{}, map[string]bool{}
+	root := a.m.Root
+	return filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if name == root {
+				return nil
+			}
+			base := d.Name()
+			_, nested := os.Stat(filepath.Join(name, "go.mod"))
+			if base[0] == '.' || base[0] == '_' || base == "vendor" || base == "testdata" || base == "node_modules" || nested == nil {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, spec := range f.Imports {
+			a.imported[unquote(spec.Path.Value)] = true
+		}
+		maps.Copy(a.refers, references(f, path.Join(a.m.Path, filepath.ToSlash(rel(root, filepath.Dir(name))))))
+		return nil
+	})
+}
+
+// render executes text, a template that sees a.data.
+func (a *adder) render(text string) (string, error) {
+	if !strings.Contains(text, "{{") {
+		return text, nil
+	}
+	t, err := template.Must(templates.Clone()).New("").Parse(text)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	err = t.Execute(&b, a.data)
+	return b.String(), err
+}
+
+// add plans r and reports whether it changes anything. With again, it only makes the
+// edits an earlier run could not.
+func (a *adder) add(r Recipe, again bool) (bool, error) {
+	changed := false
+	files := r.Files
+	if again {
+		files = nil
+	}
+	for _, f := range files {
+		created, err := a.file(f)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || created
+	}
+	for _, mm := range r.Migrations {
+		created, err := a.migration(mm, again)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || created
+	}
+	for _, reg := range r.Edits {
+		if reg.Anchor == BootstrapImport {
+			a.links = append(a.links, reg)
+			changed = changed || !a.linked(reg)
+			continue
+		}
+		added, err := a.register(reg)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || added
+	}
+	if r.finish != nil {
+		finished, err := r.finish(a, again)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || finished
+	}
+	added, err := a.example(r)
+	return changed || added, err
+}
+
+// file plans the file of f, unless it exists or its package declares what it would.
+func (a *adder) file(f Template) (bool, error) {
+	if _, err := a.tree.read(f.Path); err == nil {
+		return false, nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	_, declared, err := readPackage(filepath.Join(a.m.Root, filepath.FromSlash(path.Dir(f.Path))))
+	if err != nil {
+		return false, err
+	}
+	if f.Declares != "" && declared[f.Declares] {
+		return false, nil
+	}
+	body, err := render(f.Name, a.data)
+	if err != nil {
+		return false, err
+	}
+	p := &Plan{}
+	if err := p.Add(f.Path, body); err != nil {
+		return false, err
+	}
+	a.tree.create(f.Path, p.Files[0].Body, 0)
+	return true, nil
+}
+
+// migration plans mm, unless the app has a migration of the same name or again is set, and
+// its entry in migrations.All.
+func (a *adder) migration(mm MakeMigration, again bool) (bool, error) {
+	const dir = "database/migrations"
+	_, declared, err := readPackage(filepath.Join(a.m.Root, filepath.FromSlash(dir)))
+	if err != nil {
+		return false, err
+	}
+	if fn := Camel(mm.Name); declared[fn] {
+		if a.refers[a.m.Path+"/"+dir+"."+fn] {
+			return false, nil
+		}
+		names, err := a.tree.goFiles(dir)
+		if err != nil {
+			return false, err
+		}
+		for _, name := range names {
+			if full, ok := strings.CutSuffix(path.Base(name), "_"+mm.Name+".go"); ok {
+				return a.register(Registration{Dir: dir, Anchor: MigrationsAll, Entry: mm.entry(full + "_" + mm.Name)})
+			}
+		}
+		return false, nil
+	}
+	if again {
+		return false, nil
+	}
+	mm.Now, mm.pkg = a.now, "migrations"
+	p := &Plan{}
+	if _, err := mm.add(a.m, p); err != nil {
+		return false, err
+	}
+	// The next migration gets a later time, which is its version.
+	at, err := time.Parse(migrationLayout, path.Base(p.Files[0].Path)[:len(migrationLayout)])
+	if err != nil {
+		return false, err
+	}
+	a.now = at.Add(time.Second)
+	a.tree.create(p.Files[0].Path, p.Files[0].Body, 0)
+	_, err = a.register(p.Registrations[0])
+	return true, err
+}
+
+// register plans reg, and reports whether it changes anything. What it can't add goes to
+// a.manual.
+func (a *adder) register(reg Registration) (bool, error) {
+	var err error
+	if reg.Entry, err = a.render(reg.Entry); err != nil {
+		return false, err
+	}
+	reg.Imports = slices.Clone(reg.Imports)
+	for i := range reg.Imports {
+		if reg.Imports[i].Path, err = a.render(reg.Imports[i].Path); err != nil {
+			return false, err
+		}
+	}
+	reg.Unless = slices.Clone(reg.Unless)
+	for i := range reg.Unless {
+		if reg.Unless[i], err = a.render(reg.Unless[i]); err != nil {
+			return false, err
+		}
+		if a.refers[reg.Unless[i]] {
+			return false, nil
+		}
+	}
+	before := a.tree.lines()
+	if err := a.tree.register(reg); err != nil {
+		a.manual = append(a.manual, reg.byHand(err))
+		for _, im := range reg.Imports { // that edit imports them, so nothing else has to
+			a.imported[im.Path] = true
+		}
+		return false, nil
+	}
+	return a.tree.lines() > before, nil
+}
+
+// link imports the modules nothing else in the app imports.
+func (a *adder) link() error {
+	for name, f := range a.tree.planned {
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, f.after, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		for _, spec := range file.Imports {
+			a.imported[unquote(spec.Path.Value)] = true
+		}
+	}
+	for _, reg := range a.links {
+		if a.linked(reg) {
+			continue
+		}
+		if _, err := a.register(reg); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *adder) linked(reg Registration) bool {
+	return slices.ContainsFunc(reg.Unless, func(p string) bool { return a.imported[p] })
+}
+
+// byHand describes how to do what r could not, for err.
+func (r Registration) byHand(err error) string {
+	where := map[Anchor]string{
+		RoutesRegister: "to Register in routes", MigrationsAll: "to All in database/migrations", BootstrapModels: "to c.Models in bootstrap",
+		ConfigOrigo: "to origo.Config in config", ConfigChannels: "to Channels of origo.Config in config", AppFields: "to App in app, after core.Core[App]",
+		BootstrapApp: "to App: app.App{...} in bootstrap", BootstrapConfigure: "to Configure in bootstrap", BootstrapDrivers: "to Configure in bootstrap",
+		BootstrapImport: "to the imports of bootstrap",
+	}[r.Anchor]
+	entry := r.Entry
+	switch r.Anchor {
+	case BootstrapDrivers:
+		pkg := path.Base(r.Of)
+		entry = fmt.Sprintf("origo.Section[%s.Config](cfg).Drivers = []%s.Driver{%s}", pkg, pkg, entry)
+	case BootstrapImport:
+		entry = r.Imports[0].String()
+	case RoutesRegister, AppFields, BootstrapConfigure:
+	default:
+		entry += ","
+	}
+	if r.Anchor != RoutesRegister { // whose entries have the indentation of the body
+		entry = strings.ReplaceAll(entry, "\n", "\n\t")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%v.\nAdd %s:\n\n\t%s\n", err, where, entry)
+	if r.Anchor != BootstrapImport && len(r.Imports) > 0 {
+		b.WriteString("\nimporting:\n\n")
+		for _, im := range r.Imports {
+			fmt.Fprintf(&b, "\t%s\n", im)
+		}
+	}
+	return b.String()
+}
+
+// checkDatabase finds the database of an app older than app.Migrations, which embeds
+// migrate.Commands itself.
+func checkDatabase(a *adder) (presence, error) {
+	_, src, err := a.tree.find("app", AppFields)
+	if err != nil {
+		return absent, nil //nolint:nilerr // register reports it
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
+	if err != nil {
+		return absent, err
+	}
+	for _, node := range anchorNodes(f, AppFields) {
+		for _, fd := range node.(*ast.StructType).Fields.List {
+			if ix, ok := fd.Type.(*ast.IndexExpr); ok && len(fd.Names) == 0 && isSel(ix.X, "migrate", "Commands") {
+				a.commandsField = true
+				return own, nil
+			}
+		}
+	}
+	return absent, nil
+}
+
+// checkAuth refuses an app with users of its own: which of its fields hold what auth
+// needs is not for origo to guess.
+func checkAuth(a *adder) (presence, error) {
+	pkg, models, err := readPackage(filepath.Join(a.m.Root, "models"))
+	if err != nil {
+		return absent, err
+	}
+	accounts, _, err := readPackage(filepath.Join(a.m.Root, "accounts"))
+	if err != nil {
+		return absent, err
+	}
+	var why string
+	switch {
+	case a.imported[origoPath+"/auth"] && models["User"] && accounts != "":
+		return added, nil
+	case a.imported[origoPath+"/auth"]:
+		return own, nil
+	case models["User"]:
+		why = "models already declares User"
+	case pkg != "" && pkg != "models":
+		why = "models holds package " + pkg
+	case accounts != "":
+		why = "the app already has a package in accounts"
+	default:
+		return absent, nil
+	}
+	return absent, fmt.Errorf(`auth: %s, so nothing was changed. To log its users in:
+
+  - give the model the columns id, email, password and remember_token (nullable), and
+    the methods of auth.Authenticatable: AuthIdentifier, AuthPassword, AuthRememberToken;
+  - embed auth.Auth[App, models.User] in App (app/app.go), after core.Core[App];
+  - add commands that call auth.Attempt, auth.Logout and hash.Make;
+  - say who may call each command: a field with ext:"auth", WithAuth or Public.
+
+See go doc %s/auth`, why, origoPath)
+}
+
+// checkBroker refuses a second broker.
+func checkBroker(name string) func(*adder) (presence, error) {
+	return func(a *adder) (presence, error) {
+		_, declared, err := readPackage(filepath.Join(a.m.Root, "bootstrap"))
+		if err != nil {
+			return absent, err
+		}
+		another := a.broker
+		a.broker = true
+		switch imported := a.imported[origoPath+"/broker/"+name]; {
+		case another, declared["broker"] && !imported:
+			return absent, fmt.Errorf("broker/%s: an app has one broker, and bootstrap declares another", name)
+		case declared["broker"]:
+			return added, nil
+		case imported:
+			return own, nil
+		}
+		return absent, nil
+	}
+}
+
+// finishAuth registers the commands of accounts, and lets guests call the example command
+// of origo new: with auth, every command that clients reach says who may call it.
+func finishAuth(a *adder, again bool) (bool, error) {
+	if !again {
+		if err := a.sessionsInDatabase(); err != nil {
+			return false, err
+		}
+	}
+	group := findGroup(a.m.Root)
+	var lines []string
+	if group.Name == "" {
+		group.Name = "a"
+		if a.data.Prefix != "" { // the first HTTP commands of the app
+			group = apiGroup
+			lines = append(lines, fmt.Sprintf("%s := a.HTTP(%q).Branch()", group.Name, group.Prefix))
+		}
+	}
+	_, declared, err := readPackage(filepath.Join(a.m.Root, "accounts"))
+	if err != nil {
+		return false, err
+	}
+	bound, wired := 0, false
+	for _, c := range []struct{ guard, http, fn, summary string }{
+		{".Public().With(accounts.LimitRegister)", "POST /register", "Register", "creates an account and logs it in"},
+		{".Public()", "POST /login", "Login", "logs a user in"},
+		{".WithAuth()", "POST /logout", "Logout", "logs the user out"},
+		{"", "GET /me", "Me", "returns the logged-in user"},
+	} {
+		wired = wired || a.refers[a.m.Path+"/accounts."+c.fn]
+		if again && !declared[c.fn] {
+			continue
+		}
+		if again && !declared["LimitRegister"] {
+			c.guard = strings.TrimSuffix(c.guard, ".With(accounts.LimitRegister)")
+		}
+		bound++
+		lines = append(lines, Command{
+			Package: "accounts", Func: c.fn, Summary: c.summary, HTTP: c.http, Group: Group{Name: group.Name + c.guard},
+		}.Bind())
+	}
+	changed := false
+	if bound > 0 && !wired { // an app with some of them left the others out, such as Register
+		changed, err = a.register(Registration{Dir: "routes", Anchor: RoutesRegister, Entry: strings.Join(lines, "\n\t"), Imports: []Import{
+			{Path: origoPath + "/core"}, {Path: "{{.Module}}/accounts"},
+		}})
+		if err != nil {
+			return false, err
+		}
+	}
+	if a.commandsField {
+		a.manual = append(a.manual, `App embeds migrate.Commands[App], a field that hides Core.Commands from origotest.New, so accounts/accounts_test.go does not compile.
+Embed an alias in app instead, and set it in bootstrap as App: app.App{Migrations: migrate.New[app.App](...)}:
+
+	type Migrations = migrate.Commands[App]
+`)
+	}
+	published, err := a.publish("hello.Greet", "accounts", again)
+	return changed || published, err
+}
+
+// publish puts the command example behind Public, and lists the others of routes.Register
+// that clients reach and nobody said who may call, but those of the package own. It reports
+// whether it changes routes. With again, the inputs of commands may say who.
+func (a *adder) publish(example, own string, again bool) (bool, error) {
+	name, src, err := a.tree.find("routes", RoutesRegister)
+	if err != nil {
+		return false, nil //nolint:nilerr // register reported it
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return false, err
+	}
+	s := &source{name: name, src: src, fset: fset, file: f}
+	vars := map[string]chain{}
+	var open []string
+	for _, stmt := range anchorNodes(f, RoutesRegister)[0].(*ast.FuncDecl).Body.List {
+		var e ast.Expr
+		switch st := stmt.(type) {
+		case *ast.ExprStmt:
+			e = st.X
+		case *ast.AssignStmt:
+			if len(st.Lhs) != 1 || len(st.Rhs) != 1 {
+				continue
+			}
+			e = st.Rhs[0]
+		default:
+			continue
+		}
+		c := chainOf(e, vars)
+		if as, ok := stmt.(*ast.AssignStmt); ok {
+			if id, ok := as.Lhs[0].(*ast.Ident); ok {
+				vars[id.Name] = c
+			}
+		}
+		if c.root == nil || c.command == nil || c.has("Public", "WithAuth") || !c.has("HTTP", "WS", "MCP", "GRPC") {
+			continue
+		}
+		cmd := s.text(c.command)
+		if cmd == example {
+			s.insert(s.offset(c.root.End()), ".Public()")
+		} else if !strings.HasPrefix(cmd, own+".") && (!again || !a.takesExt(f, c.command)) {
+			open = append(open, cmd)
+		}
+	}
+	if len(open) > 0 {
+		a.manual = append(a.manual, fmt.Sprintf("%s does not say who may call %s, so the app does not start.\n"+
+			"Put each behind Public or WithAuth, as in api.Public().HTTP(...), or give its input the user:\n\n\tUser models.User `ext:\"auth\"`\n", name, strings.Join(open, ", ")))
+	}
+	if len(s.changes) == 0 {
+		return false, nil
+	}
+	out, err := s.apply()
+	if err != nil {
+		return false, err
+	}
+	return true, a.tree.change(name, out, "Public() on "+example)
+}
+
+// takesExt reports whether the input of the command e, a function that the routes file f
+// names, may take the user: it has a field with an ext tag or an embedded one, or its
+// source is not in the app.
+func (a *adder) takesExt(f *ast.File, e ast.Expr) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return true
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return true
+	}
+	dir := ""
+	for _, spec := range f.Imports {
+		if p := unquote(spec.Path.Value); importName(spec.Name, p) == pkg.Name {
+			dir, _ = strings.CutPrefix(p, a.m.Path+"/")
+		}
+	}
+	names, err := a.tree.goFiles(dir)
+	if err != nil {
+		return true
+	}
+	var input string
+	structs := map[string]*ast.StructType{}
+	for _, name := range names {
+		src, err := a.tree.read(name)
+		if err != nil {
+			return true
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+		if err != nil {
+			return true
+		}
+		for _, d := range file.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv != nil || d.Name.Name != sel.Sel.Name || len(d.Type.Params.List) < 2 {
+					continue
+				}
+				switch t := d.Type.Params.List[1].Type.(type) {
+				case *ast.Ident:
+					input = t.Name
+				case *ast.SelectorExpr:
+					if isSel(t, "core", "NoInput") {
+						return false
+					}
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if ts, ok := spec.(*ast.TypeSpec); ok {
+						if st, ok := ts.Type.(*ast.StructType); ok {
+							structs[ts.Name.Name] = st
+						}
 					}
 				}
 			}
 		}
-		return true
+	}
+	st := structs[input]
+	return st == nil || slices.ContainsFunc(st.Fields.List, func(fd *ast.Field) bool {
+		return len(fd.Names) == 0 || fd.Tag != nil && strings.Contains(fd.Tag.Value, "ext:")
 	})
-	return keys, nil
 }
 
-// addDB writes the migrations package and prints how to wire the database in
-// app and bootstrap, which hold code of the user's that add does not rewrite.
-func addDB(m Module, p *Plan, next *[]string, mod []byte, feature string) error {
-	const migrations = "database/migrations/migrations.go"
-	switch _, err := os.Stat(filepath.Join(m.Root, filepath.FromSlash(migrations))); {
-	case err == nil && feature == "sqlite" && !requires(mod, "github.com/go-origo/origo/database/sqlite"):
-		*next = append(*next, "sqlite: the app already has a database, in "+migrations+": to move it to SQLite, change the driver in go.mod and bootstrap, and DATABASE_URL.")
-		return nil
-	case err == nil:
-		*next = append(*next, feature+": already in "+migrations+".")
-		return nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return err
-	}
-	body, err := render("new/migrations.go.tmpl", nil)
-	if err != nil {
-		return err
-	}
-	if err := p.Add(migrations, body); err != nil {
-		return err
-	}
-	driver, url, fresh := "postgres", "postgres://localhost:5432/<app>", ""
-	if feature == "sqlite" {
-		driver, url, fresh = "sqlite", "sqlite://<app>.db", `, FreshSchema: "main"`
-	}
-	for _, dep := range []string{"github.com/go-origo/origo/database/migrate", "github.com/go-origo/origo/database/" + driver} {
-		if !requires(mod, dep) {
-			*next = append(*next, goGet(mod, dep))
+// chain is a call chain of routes.Register, such as api.HTTP("GET /me").Command(f).
+type chain struct {
+	root    *ast.Ident // the variable it starts with
+	methods []string   // with those of the chain the variable holds
+	command ast.Expr   // the argument of Command or Stream, or nil
+}
+
+func (c chain) has(methods ...string) bool {
+	return slices.ContainsFunc(c.methods, func(m string) bool { return slices.Contains(methods, m) })
+}
+
+func chainOf(e ast.Expr, vars map[string]chain) chain {
+	var c chain
+	for {
+		switch x := e.(type) {
+		case *ast.CallExpr:
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
+				if (sel.Sel.Name == "Command" || sel.Sel.Name == "Stream") && len(x.Args) == 1 && c.command == nil {
+					c.command = x.Args[0]
+				}
+				c.methods = append(c.methods, sel.Sel.Name)
+				e = sel.X
+				continue
+			}
+		case *ast.Ident:
+			c.root = x
+			c.methods = append(c.methods, vars[x.Name].methods...)
 		}
-	}
-	*next = append(*next, fmt.Sprintf(`%s: embed the migrate commands in app.App (app/app.go):
-
-	migrate.Commands[App]
-
-and in bootstrap.Options (bootstrap/bootstrap.go), importing
-%q,
-%q,
-db %q and %q:
-
-	App: app.App{Commands: migrate.New[app.App](migrate.Options{Migrations: migrations.All%s})},
-	Configure: func(cfg *origo.Config, _ *origo.Env) {
-		c := origo.Section[db.Config](cfg)
-		c.Models = []db.Model{}
-		if c.URL != "" {
-			c.Drivers = []db.Driver{%s.Driver}
-		}
-	},
-
-then add DATABASE_URL=%s to .env.example.`,
-		feature, "github.com/go-origo/origo/database/migrate", "github.com/go-origo/origo/database/"+driver,
-		"github.com/go-origo/origo/database", m.Path+"/database/migrations", fresh, driver, url))
-	return nil
-}
-
-// addModule prints how to use hash, cache, mail, drive, session, queue or auth: importing the package registers
-// the module, so a command that calls it is all the wiring most of them need.
-func addModule(f string, next *[]string, mod []byte) {
-	dep := "github.com/go-origo/origo/" + f
-	if !requires(mod, dep) {
-		*next = append(*next, goGet(mod, dep))
-	}
-	switch f {
-	case "hash":
-		*next = append(*next, `hash: call hash.Make(ctx, password) and hash.Check(ctx, password, hashed) from a command; HASH_* variables configure it.`)
-	case "cache":
-		*next = append(*next, `cache: call cache.Remember, cache.Put or cache.Get on the invocation ctx from a command; CACHE_DRIVER and CACHE_* variables configure it.`)
-	case "mail":
-		*next = append(*next, `mail: call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command; MAIL_DRIVER, MAIL_URL and MAIL_* variables configure it. Resend and Amazon SES also need resend.Driver or ses.Driver in mail.Config.Drivers: see go doc github.com/go-origo/origo/mail.`)
-	case "drive":
-		*next = append(*next, `drive: call drive.Put, drive.Get or drive.Disk(name) on the invocation ctx from a command; DRIVE_DRIVER, DRIVE_ROOT and DRIVE_* variables configure it.`)
-	case "queue":
-		*next = append(*next, `queue: it needs the db feature. Add queue.New() to Channels in config, a migration with Run: queue.Migrate and NoTransaction: true, and queue.Console[App] embedded in the App type for queue:work, queue:stats, queue:failed, queue:retry and the other queue commands, then bind a command with a.Queue("emails.welcome") and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in); QUEUE_QUEUES and QUEUE_* variables configure it. See go doc github.com/go-origo/origo/queue.`)
-	case "auth":
-		*next = append(*next, `auth: it needs the db feature. Embed auth.Auth[App, models.User] in the App type (app/app.go), where models.User has the columns id, email, password and remember_token (nullable) and implements auth.Authenticatable. Then every command that clients reach takes the user with ext:"auth", or goes behind WithAuth or Public, or the app does not start. Log users in with auth.Attempt(ctx, email, password, remember) from a command served over HTTP; SESSION_* variables configure the session, HASH_* the password hashes, and remember needs HASH_KEY. See go doc github.com/go-origo/origo/auth.`)
-	case "session":
-		*next = append(*next, `session: call session.Put, session.Value or, after a login, session.SetUser on the invocation ctx from a command served over HTTP; SESSION_DRIVER and SESSION_* variables configure it. SESSION_DRIVER=database or redis also needs the Driver of origo/session/database or origo/session/redis in session.Config.Drivers: see go doc github.com/go-origo/origo/session.`)
+		return c
 	}
 }
 
-// goGet is how to require dep at the version of the origo module go.mod requires.
-func goGet(mod []byte, dep string) string {
-	if bytes.Contains(mod, []byte("github.com/go-origo/origo =>")) {
-		return "go.mod replaces github.com/go-origo/origo: require and replace " + dep + " the same way, then run go mod tidy"
-	}
-	if v := requiredVersion(mod, "github.com/go-origo/origo"); v != "" {
-		dep += "@" + v
-	}
-	return "go get " + dep
-}
-
-// requires reports whether go.mod requires dep.
-func requires(mod []byte, dep string) bool {
-	return requiredVersion(mod, dep) != ""
-}
-
-// requiredVersion is the version go.mod requires of dep, in a require block
-// or line, or "".
-func requiredVersion(mod []byte, dep string) string {
-	for line := range strings.Lines(string(mod)) {
-		fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
-		if len(fields) >= 2 && fields[0] == dep && strings.HasPrefix(fields[1], "v") {
-			return fields[1]
-		}
-	}
-	return ""
+// hasHTTPRoutes reports whether routes.Register binds anything to HTTP.
+func (a *adder) hasHTTPRoutes() bool {
+	_, src, err := a.tree.find("routes", RoutesRegister)
+	return err == nil && bytes.Contains(squash(src), squash([]byte(".HTTP(")))
 }

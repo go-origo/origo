@@ -3,6 +3,7 @@ package origo
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -141,6 +142,27 @@ func TestEnvMethods(t *testing.T) {
 	var nilEnv *Env
 	if _, ok := nilEnv.Lookup("X"); ok || nilEnv.String("X", "d") != "d" || nilEnv.Err() != nil {
 		t.Error("nil *Env behaved unexpectedly")
+	}
+}
+
+// A client that Configure can't open fails the app and env:check, which name the variable.
+func TestEnvInvalid(t *testing.T) {
+	o := Options[core.App]{
+		Config: Config{CLI: &cli.Config{}},
+		Env:    NewEnv(map[string]string{"BROKER_URL": "redis:"}),
+		Configure: func(_ *Config, env *Env) {
+			if url := env.String("BROKER_URL", ""); url != "" {
+				env.Invalid("BROKER_URL", errors.New("no host"))
+			}
+			env.Invalid("OTHER", nil)
+		},
+	}
+	if _, err := New(o); err == nil || err.Error() != "origo: env BROKER_URL: no host" {
+		t.Errorf("New = %v", err)
+	}
+	r, code, _ := envCheckJSON(t, o, "--example=")
+	if code == 0 || !slices.Equal(r.Problems, []string{"BROKER_URL is invalid"}) || varOf(r, "BROKER_URL").Status != "invalid" {
+		t.Errorf("env:check: exit %d, %+v", code, r)
 	}
 }
 
