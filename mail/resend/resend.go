@@ -378,21 +378,19 @@ type APIError struct {
 	// Name is Resend's error name, such as "validation_error", or "".
 	Name string
 	// Message is Resend's error message, without control characters, cut to
-	// 300 bytes and with the API key redacted.
+	// 300 bytes and with the API key redacted. It may quote an email address,
+	// so Error leaves it out.
 	Message string
 	// RetryAfter is the Retry-After delay of a 429 response, at most
 	// maxRetryAfter (24 hours), or 0.
 	RetryAfter time.Duration
 }
 
-// Error describes the response without quoting the API key.
+// Error describes the response without Message.
 func (e *APIError) Error() string {
 	s := "resend: API error " + strconv.Itoa(e.StatusCode)
 	if e.Name != "" {
 		s += " (" + e.Name + ")"
-	}
-	if e.Message != "" {
-		s += ": " + e.Message
 	}
 	return s
 }

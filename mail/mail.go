@@ -71,6 +71,7 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -171,7 +172,9 @@ type Config struct {
 	MaxAttachmentBytes int64
 	// Queue names the queue of origo/queue where the messages of Queue wait
 	// (MAIL_QUEUE). Empty is its default queue or, when QUEUE_QUEUES does not
-	// name that one, the first of its queues by name.
+	// name that one, the first of its queues by name. Set it in every process of
+	// an app whose processes name different queues: one that queues and its worker
+	// could otherwise choose different ones, and the mail would wait.
 	Queue string
 	// Templates is an optional fs.FS of .html/.gohtml and .txt/.gotxt templates
 	// compiled at startup and rendered with Render.
@@ -686,6 +689,7 @@ func (p Pending) Send(ctx context.Context, m Mailable) error {
 }
 
 func (st *state) send(ctx context.Context, entry mailerEntry, msg Message, m Mailable) error {
+	msg.ID = cmp.Or(msg.ID, uuid.NewV7().String())
 	if st.alwaysTo.Email != "" {
 		msg.To = []Address{st.alwaysTo}
 		msg.Cc = nil
@@ -713,9 +717,6 @@ func (st *state) build(ctx context.Context, p Pending, m Mailable) (mailerEntry,
 		return mailerEntry{}, Message{}, err
 	}
 	msg = msg.clone()
-	if msg.ID == "" {
-		msg.ID = uuid.NewV7().String()
-	}
 	msg.To = append(msg.To, p.to...)
 	msg.Cc = append(msg.Cc, p.cc...)
 	msg.Bcc = append(msg.Bcc, p.bcc...)

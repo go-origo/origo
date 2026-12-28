@@ -318,6 +318,7 @@ func TestAPIErrors(t *testing.T) {
 		{"idempotency in progress", 409, `{"statusCode":409,"name":"concurrent_idempotent_requests","message":"There is another request in progress with the same idempotency key."}`, "", mail.ErrIdempotencyConflict, "concurrent_idempotent_requests", "idempotency key conflict", 0},
 		{"idempotency key reused", 409, `{"statusCode":409,"name":"invalid_idempotent_request","message":"This idempotency key has been used with this HTTP method and endpoint within the last 24 hours, but the request body was modified."}`, "", mail.ErrIdempotencyConflict, "invalid_idempotent_request", "idempotency key conflict", 0},
 		{"server error", 500, `{"statusCode":500,"name":"application_error","message":"An unexpected error occurred."}`, "", nil, "application_error", "unexpected error", 0},
+		{"address", 422, `{"name":"validation_error","message":"Invalid to field: Ada <ada.l+x@mail.example.com>, bob@example.com."}`, "", mail.ErrRejected, "validation_error", "Invalid to field: Ada <[address]>, [address].", 0},
 		{"request timeout", 408, ``, "", nil, "", "408", 0},
 		{"another conflict", 409, ``, "", nil, "", "409", 0},
 		{"unavailable", 503, ``, "", nil, "", "503", 0},
@@ -353,7 +354,7 @@ func TestAPIErrors(t *testing.T) {
 			if !strings.Contains(msg, tt.detail) {
 				t.Errorf("message %q does not contain %q", msg, tt.detail)
 			}
-			if strings.Contains(msg, apiKey) || strings.Contains(apiErr.Error(), apiKey) || strings.ContainsAny(msg, "\r\n") {
+			if strings.Contains(msg, apiKey) || strings.Contains(apiErr.Error(), apiKey) || strings.ContainsAny(msg+apiErr.Error(), "\r\n@") {
 				t.Errorf("unsafe message: %q / %q", msg, apiErr.Error())
 			}
 		})

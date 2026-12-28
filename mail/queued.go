@@ -1,8 +1,10 @@
 package mail
 
 import (
+	"cmp"
 	"context"
 	"time"
+	"uuid"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/commit"
@@ -66,6 +68,7 @@ func (p Pending) Queue(ctx context.Context, m Mailable) error {
 	if err != nil {
 		return err
 	}
+	msg.ID = cmp.Or(msg.ID, uuid.NewV7().String())
 	q := Queued{Mailer: p.mailer, Message: msg}
 	run := func(ctx context.Context) error { return st.send(ctx, entry, msg, m) }
 	if recorder, ok := entry.transport.(QueueRecorder); ok {
@@ -103,7 +106,8 @@ type Queued struct {
 //
 // The queue stores the whole message, attachments included, so what it says, such as a
 // password reset link, is in the database until the job is deleted. A job can run twice,
-// and so can its email arrive twice.
+// and so can its email arrive twice: set Message.ID, which Queued leaves as it is, to send
+// each attempt with the same one.
 func (p Pending) Queued(ctx context.Context, m Mailable) (Queued, error) {
 	st, err := module.From(ctx)
 	if err != nil {

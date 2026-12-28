@@ -44,7 +44,15 @@ func TestQueued(t *testing.T) {
 		if _, err := mail.Deliver(ctx, back); err != nil {
 			t.Error(err)
 		}
-		if got := sent.Messages(); len(got) != 1 || !reflect.DeepEqual(got[0].Message, q.Message) {
+		if q.Message.ID != "" {
+			t.Errorf("Queued set the ID %q, which a worker of an older release refuses", q.Message.ID)
+		}
+		got := sent.Messages()
+		if len(got) != 1 || got[0].Message.ID == "" {
+			t.Fatalf("sent %+v, want one message with an ID", got)
+		}
+		q.Message.ID = got[0].Message.ID
+		if !reflect.DeepEqual(got[0].Message, q.Message) {
 			t.Errorf("sent %+v", got)
 		}
 	})

@@ -150,6 +150,8 @@ func smtpServer(t *testing.T, mode string) (string, *tls.Config, <-chan smtpResu
 				_ = rw.PrintfLine("250 queued")
 			case upper == "*":
 				_ = rw.PrintfLine("501 canceled")
+			case upper == "QUIT" && mode == "drop-quit":
+				return
 			case upper == "QUIT":
 				_ = rw.PrintfLine("221 bye")
 				return
@@ -179,7 +181,7 @@ func TestSMTPRefusals(t *testing.T) {
 }
 
 func TestSMTPDelivery(t *testing.T) {
-	for _, mode := range []string{"starttls", "implicit", "plain", "no-starttls", "authfail", "stall", "stall-data"} {
+	for _, mode := range []string{"starttls", "implicit", "plain", "drop-quit", "no-starttls", "authfail", "stall", "stall-data"} {
 		t.Run(mode, func(t *testing.T) {
 			addr, tlsCfg, done := smtpServer(t, mode)
 			scheme := "smtp"

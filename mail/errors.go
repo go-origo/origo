@@ -3,6 +3,7 @@ package mail
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 )
 
@@ -50,8 +51,16 @@ type Error struct {
 	Err    error
 }
 
-// Error returns a sanitized description of the failure.
+// addressPattern finds the email addresses that providers quote in their messages.
+var addressPattern = regexp.MustCompile(`(?:"[^"]*"|[^\s@<>()\[\]"'\x60,;:]+)@[\pL\pN.-]*[\pL\pN]`)
+
+// Error returns a sanitized description of the failure, with "[address]" in place of each
+// email address, since the text ends up in logs and in the jobs table.
 func (e *Error) Error() string {
+	return addressPattern.ReplaceAllLiteralString(e.text(), "[address]")
+}
+
+func (e *Error) text() string {
 	var prefix string
 	switch {
 	case e.Mailer != "" && e.Op != "":

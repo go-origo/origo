@@ -211,9 +211,8 @@ func (t *smtpTransport) Send(ctx context.Context, msg Message) error {
 	if err := wc.Close(); err != nil {
 		return fail(ErrDelivery, SMTP, "data", "finalize SMTP message", refused(err))
 	}
-	if err := client.Quit(); err != nil {
-		return fail(ErrDelivery, SMTP, "quit", "SMTP QUIT failed", err)
-	}
+	// The server has accepted the message, so a lost QUIT must not make a caller send it again.
+	_ = client.Quit()
 	return nil
 }
 
