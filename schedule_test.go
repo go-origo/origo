@@ -10,6 +10,7 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/runlock"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
 )
@@ -169,5 +170,77 @@ func TestBuiltinScheduleUsesAppClock(t *testing.T) {
 	_, code, out, errOut := runBuiltin(t, o, "schedule:list", "--json")
 	if code != 0 || !strings.Contains(out, `"next":"2030-06-02T03:00:00+02:00"`) {
 		t.Fatalf("exit %d: %s%s", code, out, errOut)
+	}
+}
+
+// lockCache stands for origo/cache, on a store that is shared or not.
+func lockCache(t *testing.T, shared bool) {
+	runlock.Lock = func(context.Context, string, time.Duration) (func(context.Context) error, error) {
+		return func(context.Context) error { return nil }, nil
+	}
+	runlock.Shared = func(context.Context) bool { return shared }
+	t.Cleanup(func() { runlock.Lock, runlock.Shared = nil, nil })
+}
+
+func TestScheduleListLocks(t *testing.T) {
+	scheduleNow = func() time.Time { return time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { scheduleNow = time.Now })
+	o := scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}})
+	o.Routes = func(a *core.App) {
+		job := &purgeJob{}
+		a.Cron("0 3 * * *", cron.OnOneRunner()).Command(job.Report)
+		a.Cron("@every 5m", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(job.Purge)
+	}
+	for _, shared := range []bool{true, false} {
+		lockCache(t, shared)
+		_, code, out, errOut := runBuiltin(t, o, "schedule:list")
+		want := "JOB                    SCHEDULE   OPTIONS                          NEXT\n" +
+			"origo.purgeJob.Report  0 3 * * *  one runner                       2026-12-16 03:00 UTC\n" +
+			"origo.purgeJob.Purge   @every 5m  one runner, without overlapping  every 5m0s from start\n"
+		if code != 0 || out != want {
+			t.Fatalf("schedule:list = %d\n%s\nwant\n%s", code, out, want)
+		}
+		if warned := strings.Contains(errOut, "warning: the memory cache"); warned == shared {
+			t.Fatalf("shared %v: stderr = %q", shared, errOut)
+		}
+	}
+	_, _, out, _ := runBuiltin(t, o, "schedule:list", "--json")
+	if !strings.Contains(out, `"onOneRunner":true,"withoutOverlapping":true}`) || strings.Contains(out, "warning") {
+		t.Fatalf("schedule:list --json = %s", out)
+	}
+}
+
+func TestDeployCheckOneRunner(t *testing.T) {
+	const finding = "warning deploy-cron: cron.OnOneRunner"
+	one := func(a *core.App) { a.Cron("@daily", cron.OnOneRunner()).Command((&purgeJob{}).Report) }
+	for name, tc := range map[string]struct {
+		shared bool
+		routes func(*core.App)
+		want   string
+	}{
+		"memory":     {false, one, finding},
+		"shared":     {true, one, ""},
+		"no option":  {false, func(a *core.App) { a.Cron("@daily").Command((&purgeJob{}).Report) }, ""},
+		"no startup": {false, func(a *core.App) { a.Cron("nope").Command((&purgeJob{}).Report) }, "warning deploy-cron: the cron jobs were not checked"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			lockCache(t, tc.shared)
+			log := &lifeLog{}
+			o := scheduleOptions(log, nil)
+			o.Routes = tc.routes
+			_, code, out, _ := runBuiltin(t, o, "deploy:check")
+			if code != 0 || tc.want == "" && strings.Contains(out, "deploy-cron") || !strings.Contains(out, tc.want) {
+				t.Fatalf("deploy:check = %d\n%s", code, out)
+			}
+			if got := log.get(); len(got) != 4 {
+				t.Fatalf("calls = %v, want the modules started and stopped", got)
+			}
+		})
+	}
+	log := &lifeLog{}
+	o := scheduleOptions(log, nil)
+	o.Routes = func(a *core.App) { a.Cron("@daily").Command((&purgeJob{}).Report) }
+	if _, _, out, _ := runBuiltin(t, o, "deploy:check"); strings.Contains(out, "deploy-cron") || len(log.get()) != 0 {
+		t.Fatalf("without origo/cache: calls = %v\n%s", log.get(), out)
 	}
 }

@@ -9,7 +9,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/cron"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/manifest"
+	"github.com/go-origo/origo/internal/runlock"
 	"github.com/go-origo/origo/internal/term"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
@@ -33,8 +37,12 @@ type deployReport struct {
 var errDeployCheck = errors.New("deploy:check found problems")
 
 // deployCheck runs the configuration stage of o, as env:check does, and reports
-// what the configuration lacks for production. It starts no module.
-func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
+// what the configuration lacks for production. It starts the modules only for
+// oneRunnerFinding, once the configuration is valid.
+func deployCheck[S any, P interface {
+	*S
+	Build() error
+}](o Options[S], args []string, w io.Writer) error {
 	fs := flags("deploy:check")
 	envFile := fs.String("env-file", "", "read the environment from this file and the process instead of .env")
 	strict := fs.Bool("strict", false, "fail on warnings too")
@@ -51,6 +59,9 @@ func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
 	}
 	cfg, env, cfgErr := configure(o)
 	r := deployReport{Env: cfg.App.Env, Findings: deployFindings(cfg, env, cfgErr, *envFile == "")}
+	if cfgErr == nil && cfg.Cron != nil && runlock.Lock != nil {
+		r.Findings = append(r.Findings, oneRunnerFinding[S, P](o)...)
+	}
 	r.OK = !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity == "error" || *strict })
 	if *asJSON {
 		b, err := channel.MarshalJSON(r)
@@ -72,6 +83,28 @@ func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
 		return errDeployCheck
 	}
 	return nil
+}
+
+// oneRunnerFinding warns when a cron.OnOneRunner job locks on a store its copies do
+// not share. Only the built app knows its jobs.
+func oneRunnerFinding[S any, P interface {
+	*S
+	Build() error
+}](o Options[S]) []deployFinding {
+	unshared := false
+	err := withApp[S, P](o, func(a *S, built *core.Built, _ *manifest.Manifest) error {
+		jobs, err := appJobs(a, built)
+		unshared = slices.ContainsFunc(jobs, func(j cron.Job) bool { return j.OnOneRunner }) && !sharedLocks(built)
+		return err
+	})
+	if err != nil {
+		// The error may quote a value: route:list shows it.
+		return []deployFinding{{Code: "deploy-cron", Severity: "warning", Message: "the cron jobs were not checked because the app does not start: run route:list to see why"}}
+	}
+	if !unshared {
+		return nil
+	}
+	return []deployFinding{{Code: "deploy-cron", Severity: "warning", Message: "cron.OnOneRunner locks on the memory cache, so every copy of the app runs those jobs: set CACHE_DRIVER to a store they share"}}
 }
 
 func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFinding {

@@ -1,0 +1,415 @@
+package cron_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/cron"
+	"github.com/go-origo/origo/internal/boot"
+	"github.com/go-origo/origo/internal/runlock"
+)
+
+// lockStore is a cache that every app of a test shares.
+type lockStore struct {
+	mu      sync.Mutex
+	expires map[string]time.Time
+	owner   map[string]int
+	owners  int
+	taken   []string
+	err     error // of Lock
+	lostErr error // of release
+}
+
+// useLocks installs a shared store in place of origo/cache.
+func useLocks(t *testing.T) *lockStore {
+	s := &lockStore{expires: map[string]time.Time{}, owner: map[string]int{}}
+	runlock.Lock = s.lock
+	t.Cleanup(func() { runlock.Lock = nil })
+	return s
+}
+
+func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (func(context.Context) error, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if s.err != nil {
+		return nil, s.err
+	}
+	if time.Now().Before(s.expires[key]) {
+		return nil, nil
+	}
+	s.owners++
+	owner := s.owners
+	s.expires[key], s.owner[key] = time.Now().Add(ttl), owner
+	s.taken = append(s.taken, key)
+	return func(ctx context.Context) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case s.lostErr != nil:
+			return s.lostErr
+		case s.owner[key] != owner || !time.Now().Before(s.expires[key]):
+			return runlock.ErrLost
+		}
+		delete(s.expires, key)
+		return nil
+	}, nil
+}
+
+// held returns the locks nobody released, expired ones included, and when they end.
+func (s *lockStore) held() map[string]time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return maps.Clone(s.expires)
+}
+
+// runs records when a job ran, over all apps.
+type runs struct {
+	mu    sync.Mutex
+	at    []time.Time
+	takes time.Duration
+	then  func()
+}
+
+func (r *runs) Job(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	r.mu.Lock()
+	r.at = append(r.at, time.Now())
+	r.mu.Unlock()
+	time.Sleep(r.takes)
+	if r.then != nil {
+		r.then()
+	}
+	return core.NoOutput{}, nil
+}
+
+func (r *runs) times() []time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.at)
+}
+
+// serve starts one copy of the app and returns how to stop it.
+func serve(t *testing.T, cfg cron.Config, routes func(*core.App)) (stop func()) {
+	t.Helper()
+	app := boot.New(core.App{}, cron.New(cfg))
+	routes(app)
+	if err := app.Build(); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- app.Exec(ctx) }()
+	return func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("Exec = %v", err)
+		}
+	}
+}
+
+func TestOnOneRunner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{}
+		routes := func(a *core.App) { a.Cron("0 3 * * *", cron.OnOneRunner()).Command(r.Job) }
+		for range 3 {
+			defer serve(t, cron.Config{}, routes)()
+		}
+		time.Sleep(28 * time.Hour)
+		synctest.Wait()
+		want := []time.Time{time.Date(2000, 1, 1, 3, 0, 0, 0, time.UTC), time.Date(2000, 1, 2, 3, 0, 0, 0, time.UTC)}
+		if got := r.times(); !slices.EqualFunc(got, want, time.Time.Equal) {
+			t.Fatalf("runs = %v, want %v", got, want)
+		}
+		// Each lock stays for an hour, so a copy with a slow clock finds it.
+		ends := slices.SortedFunc(maps.Values(locks.held()), time.Time.Compare)
+		if len(ends) != 2 || !ends[1].Equal(want[1].Add(time.Hour)) {
+			t.Fatalf("the locks end at %v", ends)
+		}
+	})
+}
+
+// The copies start at different moments, so their intervals do not line up.
+func TestOnOneRunnerEvery(t *testing.T) {
+	for _, every := range []time.Duration{5 * time.Minute, 6 * time.Hour} {
+		t.Run(every.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				useLocks(t)
+				r := &runs{}
+				routes := func(a *core.App) { a.Cron("@every "+every.String(), cron.OnOneRunner()).Command(r.Job) }
+				defer serve(t, cron.Config{}, routes)()
+				time.Sleep(every / 4)
+				defer serve(t, cron.Config{}, routes)()
+				time.Sleep(every / 2)
+				defer serve(t, cron.Config{}, routes)()
+				time.Sleep(10 * every)
+				synctest.Wait()
+				seen := map[time.Time]int{}
+				for _, at := range r.times() {
+					seen[at.Truncate(every)]++
+				}
+				if len(seen) != 10 || len(r.times()) != 10 {
+					t.Fatalf("runs = %v, want one in each of 10 intervals", r.times())
+				}
+			})
+		})
+	}
+}
+
+// The repeated hour of the end of daylight saving time is two scheduled times.
+func TestOnOneRunnerDaylightSaving(t *testing.T) {
+	rome, err := time.LoadLocation("Europe/Rome")
+	if err != nil {
+		t.Skip(err)
+	}
+	for _, day := range []time.Time{time.Date(2000, 3, 26, 0, 0, 0, 0, rome), time.Date(2000, 10, 29, 0, 0, 0, 0, rome)} {
+		synctest.Test(t, func(t *testing.T) {
+			useLocks(t)
+			r := &runs{}
+			routes := func(a *core.App) {
+				a.Cron("30 * * * *", cron.OnOneRunner(), cron.Location(rome)).Command(r.Job)
+			}
+			time.Sleep(time.Until(day))
+			for range 2 {
+				defer serve(t, cron.Config{}, routes)()
+			}
+			end := day.AddDate(0, 0, 1)
+			time.Sleep(time.Until(end))
+			synctest.Wait()
+			if got, want := len(r.times()), int(end.Sub(day).Hours()); got != want || want == 24 {
+				t.Fatalf("%s: %d runs, want %d", day.Format(time.DateOnly), got, want)
+			}
+		})
+	}
+}
+
+func TestLockErrorSkipsTheRun(t *testing.T) {
+	for name, opt := range map[string]core.CronOption{"one runner": cron.OnOneRunner(), "overlap": cron.WithoutOverlapping()} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				locks, r := useLocks(t), &runs{}
+				down := errors.New("cache down")
+				locks.err = down
+				var errs []error
+				defer serve(t, cron.Config{OnError: func(_ *core.Info, err error) { errs = append(errs, err) }}, func(a *core.App) {
+					a.Cron("@hourly", opt).Command(r.Job)
+				})()
+				time.Sleep(90 * time.Minute)
+				synctest.Wait()
+				if len(r.times()) != 0 || len(errs) != 1 || !errors.Is(errs[0], down) {
+					t.Fatalf("runs = %v, errors = %v: want no run and one error", r.times(), errs)
+				}
+			})
+		})
+	}
+}
+
+func TestWithoutOverlapping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		useLocks(t)
+		// Each run outlasts the next tick, so every second one is skipped, on both copies.
+		r := &runs{takes: 90 * time.Minute}
+		routes := func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job) }
+		for range 2 {
+			defer serve(t, cron.Config{Overlap: true}, routes)()
+		}
+		time.Sleep(4*time.Hour + time.Minute)
+		synctest.Wait()
+		if got := r.times(); len(got) != 2 || got[1].Sub(got[0]) != 2*time.Hour {
+			t.Fatalf("runs = %v, want 01:00 and 03:00", got)
+		}
+	})
+}
+
+// A skipped run must not use up the scheduled time of the OnOneRunner lock.
+func TestOverlapLockComesFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
+		for range 2 {
+			defer serve(t, cron.Config{}, func(a *core.App) {
+				a.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+			})()
+		}
+		time.Sleep(2*time.Hour + time.Minute)
+		synctest.Wait()
+		if len(r.times()) != 1 || len(locks.held()) != 2 {
+			t.Fatalf("runs = %v, locks = %v: want one run with its two locks", r.times(), locks.held())
+		}
+	})
+}
+
+// A copy that loses the scheduled time to a finished run gives the overlap lock back.
+func TestLostElectionReleasesOverlapLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{}
+		for range 2 {
+			defer serve(t, cron.Config{}, func(a *core.App) {
+				a.Cron("@every 1h", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+			})()
+			time.Sleep(time.Minute)
+		}
+		time.Sleep(3 * time.Hour)
+		synctest.Wait()
+		for key := range locks.held() {
+			if strings.HasSuffix(key, ":overlap") {
+				t.Errorf("%s is still held", key)
+			}
+		}
+		if len(r.times()) != 3 {
+			t.Fatalf("runs = %v, want 3", r.times())
+		}
+	})
+}
+
+func TestOverlapLockReleased(t *testing.T) {
+	for name, tc := range map[string]struct {
+		then  func()
+		takes time.Duration
+	}{
+		"after a panic":    {then: func() { panic("boom") }},
+		"after a shutdown": {takes: time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				locks, r := useLocks(t), &runs{takes: tc.takes, then: tc.then}
+				stop := serve(t, cron.Config{OnError: func(*core.Info, error) {}}, func(a *core.App) {
+					a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job)
+				})
+				time.Sleep(time.Hour + time.Minute)
+				synctest.Wait()
+				if tc.takes > 0 && len(locks.held()) != 1 {
+					t.Fatalf("locks during the run = %v", locks.held())
+				}
+				stop()
+				if len(r.times()) != 1 || len(locks.held()) != 0 {
+					t.Fatalf("runs = %v, locks = %v: want one run and no lock", r.times(), locks.held())
+				}
+			})
+		})
+	}
+}
+
+func TestRunOutlastsItsLimit(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
+		routes := func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlappingFor(30*time.Minute)).Command(r.Job) }
+		for range 2 {
+			defer serve(t, cron.Config{}, routes)()
+		}
+		time.Sleep(2*time.Hour + 5*time.Minute)
+		synctest.Wait()
+		if len(r.times()) != 2 { // one on each copy: the lock of 01:00 ended at 01:30
+			t.Fatalf("runs = %v, want 01:00 and 02:00", r.times())
+		}
+		time.Sleep(26 * time.Minute) // the first run ends at 02:30, when the second lock ends too
+		synctest.Wait()
+		if len(locks.held()) != 1 {
+			t.Fatalf("locks = %v: the first run released the lock of the second", locks.held())
+		}
+	})
+	if !strings.Contains(buf.String(), "outlasted its WithoutOverlapping limit") {
+		t.Fatalf("log = %q", buf.String())
+	}
+}
+
+func TestTriggerAndLocks(t *testing.T) {
+	locks, r := useLocks(t), &runs{}
+	app := boot.New(core.App{}, cron.New(cron.Config{OnError: func(*core.Info, error) {}}))
+	cmd := app.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+	// Someone asks for each run, so OnOneRunner does not count.
+	for range 2 {
+		if err := cron.Trigger(t.Context(), app, cmd.Info()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(r.times()) != 2 || len(locks.taken) != 2 {
+		t.Fatalf("runs = %v, locks = %v", r.times(), locks.taken)
+	}
+	release, err := locks.lock(t.Context(), locks.taken[0], time.Hour) // another copy runs it
+	if err != nil || release == nil {
+		t.Fatal("the lock is still held")
+	}
+	if err := cron.Trigger(t.Context(), app, cmd.Info()); !errors.Is(err, cron.ErrJobRunning) {
+		t.Fatalf("Trigger = %v, want ErrJobRunning", err)
+	}
+	if err := release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	locks.lostErr = errors.New("cache down")
+	if err := cron.Trigger(t.Context(), app, cmd.Info()); !errors.Is(err, locks.lostErr) || len(r.times()) != 3 {
+		t.Fatalf("Trigger = %v after %d runs, want the failed release", err, len(r.times()))
+	}
+}
+
+func TestLockBuildErrors(t *testing.T) {
+	r := &runs{}
+	for name, tc := range map[string]struct {
+		routes  func(*core.App)
+		noCache bool
+		want    string
+	}{
+		"no cache": {func(a *core.App) { a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job) }, true, "import github.com/go-origo/origo/cache"},
+		"overlap": {func(a *core.App) {
+			a.Cron("@hourly", cron.Overlap(true), cron.WithoutOverlapping()).Command(r.Job)
+		}, false, "contradict"},
+		"limit": {func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlappingFor(0)).Command(r.Job) }, false, "WithoutOverlappingFor(0s)"},
+		"same job": {func(a *core.App) {
+			a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job)
+			a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job)
+		}, false, "cannot tell them apart"},
+		"literals": {func(a *core.App) {
+			for range 2 {
+				a.Cron("@hourly", cron.WithoutOverlapping()).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			}
+		}, false, "cannot tell them apart"},
+		"other schedule or location": {func(a *core.App) {
+			a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job)
+			a.Cron("@daily", cron.OnOneRunner()).Command(r.Job)
+			a.Cron("@daily", cron.OnOneRunner(), cron.Location(time.FixedZone("EST", -5*3600))).Command(r.Job)
+			a.Cron("@daily").Command(r.Job)
+		}, false, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if !tc.noCache {
+				useLocks(t)
+			}
+			app := boot.New(core.App{}, cron.New(cron.Config{}))
+			tc.routes(app)
+			err := app.Build()
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "lock_test.go:")) {
+				t.Fatalf("Build = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestJobsReportLocks(t *testing.T) {
+	useLocks(t)
+	r := &runs{}
+	app := boot.New(core.App{}, cron.New(cron.Config{Overlap: true}))
+	app.Cron("@daily", cron.WithoutOverlapping()).Command(r.Job)
+	jobs, err := cron.Jobs(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].OnOneRunner || !jobs[0].WithoutOverlapping || jobs[0].Overlap {
+		t.Fatalf("jobs = %+v", jobs)
+	}
+}

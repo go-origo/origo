@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/go-origo/origo/cron"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/manifest"
+	"github.com/go-origo/origo/internal/runlock"
 	"github.com/go-origo/origo/internal/term"
 )
 
@@ -28,12 +30,27 @@ type scheduledJob struct {
 	Overlap  bool      `json:"overlap,omitzero"`
 	Every    string    `json:"every,omitzero"` // an @every job, which has no next run before the scheduler starts
 	Next     time.Time `json:"next,omitzero"`
+
+	OnOneRunner        bool `json:"onOneRunner,omitzero"`
+	WithoutOverlapping bool `json:"withoutOverlapping,omitzero"`
+}
+
+// options lists the options that lock the job, for the table.
+func (r scheduledJob) options() string {
+	var out []string
+	if r.OnOneRunner {
+		out = append(out, "one runner")
+	}
+	if r.WithoutOverlapping {
+		out = append(out, "without overlapping")
+	}
+	return strings.Join(out, ", ")
 }
 
 func scheduleList[S any, P interface {
 	*S
 	Build() error
-}](o Options[S], args []string, w io.Writer) error {
+}](o Options[S], args []string, w, stderr io.Writer) error {
 	fs := flags("schedule:list")
 	asJSON := fs.Bool("json", false, "print JSON")
 	pos, err := parse(fs, args, w)
@@ -55,7 +72,10 @@ func scheduleList[S any, P interface {
 			now = c.clock()
 		}
 		for _, j := range jobs {
-			r := scheduledJob{ID: shortID(m, ids[j.Command]), Schedule: j.Schedule.String(), Overlap: j.Overlap}
+			r := scheduledJob{
+				ID: shortID(m, ids[j.Command]), Schedule: j.Schedule.String(), Overlap: j.Overlap,
+				OnOneRunner: j.OnOneRunner, WithoutOverlapping: j.WithoutOverlapping,
+			}
 			if loc := j.Schedule.Location(); loc != nil {
 				r.Location = loc.String()
 			}
@@ -65,6 +85,9 @@ func scheduleList[S any, P interface {
 				r.Next = j.Schedule.Next(now)
 			}
 			rows = append(rows, r)
+		}
+		if slices.ContainsFunc(rows, func(r scheduledJob) bool { return r.options() != "" }) && !sharedLocks(built) {
+			_, _ = fmt.Fprintln(stderr, "warning: the memory cache keeps locks in one process, so OnOneRunner and WithoutOverlapping cannot see the other copies of the app: set CACHE_DRIVER to a store they share")
 		}
 		return nil
 	})
@@ -89,11 +112,19 @@ func scheduleList[S any, P interface {
 		return err
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(tw, "JOB\tSCHEDULE\tNEXT")
+	options := slices.ContainsFunc(rows, func(r scheduledJob) bool { return r.options() != "" })
+	header := "JOB\tSCHEDULE\tNEXT"
+	if options {
+		header = "JOB\tSCHEDULE\tOPTIONS\tNEXT"
+	}
+	_, _ = fmt.Fprintln(tw, header)
 	for _, r := range rows {
 		next := "every " + r.Every + " from start"
 		if r.Every == "" {
 			next = r.Next.Format("2006-01-02 15:04 MST")
+		}
+		if options {
+			next = r.options() + "\t" + next
 		}
 		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", term.Sanitize(r.ID), term.Sanitize(r.Schedule), next)
 	}
@@ -160,6 +191,11 @@ func appJobs(a any, built *core.Built) ([]cron.Job, error) {
 		return nil, fmt.Errorf("origo: %T hides core.Core's Channel method: rename its own", a)
 	}
 	return cron.Jobs(app)
+}
+
+// sharedLocks reports whether other processes see the locks of the app's jobs.
+func sharedLocks(built *core.Built) bool {
+	return runlock.Shared != nil && runlock.Shared(built.AppContext(channel.Key{}, context.Background()))
 }
 
 func shortID(m *manifest.Manifest, id string) string {
