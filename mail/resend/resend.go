@@ -2,17 +2,16 @@
 // sends each message with one POST /emails request on net/http, with no
 // third-party dependency, so it lives in the mail module itself.
 //
-// Register the driver in bootstrap and select it with MAIL_DRIVER=resend:
+// Register the driver in bootstrap; the URL selects it:
 //
 //	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}
 //
-//	MAIL_DRIVER=resend
 //	MAIL_URL=resend://re_xxxxxxxx
 //
 // The URL is the API key after resend://. The longer resend://API_KEY@default
 // also takes a key that does not start with "re_" or has reserved characters,
-// percent-encoded. Named mailers use MAIL_<NAME>_DRIVER=resend and
-// MAIL_<NAME>_URL the same way. Errors never quote the URL or the key.
+// percent-encoded. Named mailers use MAIL_<NAME>_URL the same way. Errors never
+// quote the URL or the key.
 //
 // Message.Metadata entries become Resend tags (name and value), and each of
 // Message.Tags becomes a tag whose value is "true": both are limited to ASCII
@@ -37,14 +36,12 @@
 package resend
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -54,9 +51,10 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/mail"
+	"github.com/go-origo/origo/mail/internal/api"
 )
 
-// Name is the MAIL_DRIVER value that selects the driver.
+// Name is the URL scheme, and the MAIL_DRIVER value, that selects the driver.
 const Name = "resend"
 
 // DefaultBaseURL is the Resend API the transport calls.
@@ -66,8 +64,6 @@ const (
 	maxTo          = 50
 	maxTagLen      = 256
 	maxIdempotency = 256
-	maxErrorBody   = 64 << 10
-	maxDetail      = 300
 	maxRetryAfter  = 24 * time.Hour
 )
 
@@ -92,10 +88,10 @@ func WithBaseURL(baseURL string) Option {
 
 // Transport is a mail.Transport that delivers through the Resend API.
 type Transport struct {
-	apiKey   string
-	client   *http.Client
-	baseURL  string
-	endpoint string
+	apiKey  string
+	client  *http.Client
+	baseURL string
+	api     *api.Client
 }
 
 var _ mail.Transport = (*Transport)(nil)
@@ -103,41 +99,19 @@ var _ mail.Transport = (*Transport)(nil)
 // NewTransport returns a Transport authenticating with apiKey, for
 // mail.Config.Transport or MailerConfig.Transport.
 func NewTransport(apiKey string, opts ...Option) (*Transport, error) {
-	if err := checkKey(apiKey); err != nil {
+	if err := api.CheckKey(Name, "API key", apiKey); err != nil {
 		return nil, err
 	}
 	t := &Transport{apiKey: apiKey, baseURL: DefaultBaseURL}
 	for _, opt := range opts {
 		opt(t)
 	}
-	client := http.Client{}
-	if t.client != nil {
-		client = *t.client
+	c, err := api.New(Name, "Resend", t.client, t.baseURL, "/emails")
+	if err != nil {
+		return nil, err
 	}
-	if client.CheckRedirect == nil {
-		// A followed 302 turns the POST into a GET, whose 200 would report
-		// an email nobody accepted; a 307 would forward the message.
-		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	}
-	t.client = &client
-	u, err := url.Parse(t.baseURL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("resend: invalid base URL: use http://host[:port][/path] or https://host[:port][/path]")
-	}
-	t.endpoint = strings.TrimSuffix(u.String(), "/") + "/emails"
+	t.api = c
 	return t, nil
-}
-
-func checkKey(key string) error {
-	if key == "" {
-		return errors.New("resend: API key is empty")
-	}
-	for i := range len(key) {
-		if c := key[i]; c <= ' ' || c == 0x7f {
-			return errors.New("resend: API key contains spaces or control characters")
-		}
-	}
-	return nil
 }
 
 func parseURL(rawURL string) (string, error) {
@@ -161,7 +135,7 @@ func parseURL(rawURL string) (string, error) {
 		return "", errors.New("resend: URL takes no path, query or fragment: use resend://API_KEY@default, with the key percent-encoded")
 	}
 	key := u.User.Username()
-	if err := checkKey(key); err != nil {
+	if err := api.CheckKey(Name, "API key", key); err != nil {
 		return "", err
 	}
 	return key, nil
@@ -224,37 +198,6 @@ func invalid(detail string) error {
 	return &mail.Error{Kind: mail.ErrInvalidMessage, Mailer: Name, Op: "send", Detail: detail}
 }
 
-// unsupported reports a message the mail module accepts but Resend would
-// refuse. It matches mail.ErrRejected, not mail.ErrInvalidMessage, so a
-// failover mailer still tries the next mailer, which may deliver it.
-func unsupported(detail string) error {
-	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: mail.ErrRejected}
-}
-
-// formatAddress keeps a UTF-8 display name as is: Resend parses the JSON
-// string itself, so RFC 2047 encoding would show up verbatim.
-func formatAddress(a mail.Address) string {
-	if a.Name == "" {
-		return a.Email
-	}
-	if strings.ContainsAny(a.Name, `()<>[]:;@\,."`) {
-		r := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-		return `"` + r.Replace(a.Name) + `" <` + a.Email + ">"
-	}
-	return a.Name + " <" + a.Email + ">"
-}
-
-func formatAddresses(addrs []mail.Address) []string {
-	if len(addrs) == 0 {
-		return nil
-	}
-	out := make([]string, len(addrs))
-	for i, a := range addrs {
-		out[i] = formatAddress(a)
-	}
-	return out
-}
-
 func validTag(s string) bool {
 	if s == "" || len(s) > maxTagLen {
 		return false
@@ -272,13 +215,13 @@ func tags(msg mail.Message) ([]tag, error) {
 	out := make([]tag, 0, len(msg.Metadata)+len(msg.Tags))
 	for _, k := range slices.Sorted(maps.Keys(msg.Metadata)) {
 		if !validTag(k) || !validTag(msg.Metadata[k]) {
-			return nil, unsupported("metadata keys and values must be 1-256 ASCII letters, digits, _ or -")
+			return nil, api.Unsupported(Name, "metadata keys and values must be 1-256 ASCII letters, digits, _ or -")
 		}
 		out = append(out, tag{Name: k, Value: msg.Metadata[k]})
 	}
 	for _, t := range msg.Tags {
 		if !validTag(t) {
-			return nil, unsupported("tags must be 1-256 ASCII letters, digits, _ or -")
+			return nil, api.Unsupported(Name, "tags must be 1-256 ASCII letters, digits, _ or -")
 		}
 		if _, dup := msg.Metadata[t]; dup || slices.ContainsFunc(out, func(x tag) bool { return x.Name == t }) {
 			continue
@@ -290,21 +233,21 @@ func tags(msg mail.Message) ([]tag, error) {
 
 func buildPayload(msg mail.Message) (payload, error) {
 	if len(msg.To) == 0 {
-		return payload{}, unsupported("Resend requires at least one To recipient")
+		return payload{}, api.Unsupported(Name, "Resend requires at least one To recipient")
 	}
 	if len(msg.To) > maxTo {
-		return payload{}, unsupported(fmt.Sprintf("Resend accepts at most %d To recipients", maxTo))
+		return payload{}, api.Unsupported(Name, fmt.Sprintf("Resend accepts at most %d To recipients", maxTo))
 	}
 	tg, err := tags(msg)
 	if err != nil {
 		return payload{}, err
 	}
 	p := payload{
-		From:    formatAddress(msg.From),
-		To:      formatAddresses(msg.To),
-		Cc:      formatAddresses(msg.Cc),
-		Bcc:     formatAddresses(msg.Bcc),
-		ReplyTo: formatAddresses(msg.ReplyTo),
+		From:    api.Address(msg.From),
+		To:      api.Addresses(msg.To),
+		Cc:      api.Addresses(msg.Cc),
+		Bcc:     api.Addresses(msg.Bcc),
+		ReplyTo: api.Addresses(msg.ReplyTo),
 		Subject: msg.Subject,
 		HTML:    msg.HTML,
 		Text:    msg.Text,
@@ -334,36 +277,17 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 	if err != nil {
 		return err
 	}
-	// Resend refuses a reused idempotency key with a different payload, so
-	// the same message must encode to the same bytes.
-	body, err := json.Marshal(p, json.Deterministic(true))
-	if err != nil {
-		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "encode", Detail: "encode Resend request", Err: err}
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "build Resend request", Err: err}
-	}
-	req.Header.Set("Authorization", "Bearer "+t.apiKey)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "origo-mail-resend")
+	header := http.Header{"Authorization": {"Bearer " + t.apiKey}}
 	key, _ := ctx.Value(idempotencyKey{}).(string)
 	if key = cmp.Or(key, msg.ID); key != "" {
 		if len(key) > maxIdempotency || strings.ContainsFunc(key, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 			return invalid("idempotency key must be at most 256 bytes without control characters")
 		}
-		req.Header.Set("Idempotency-Key", key)
+		header.Set("Idempotency-Key", key)
 	}
-	resp, err := t.client.Do(req)
-	if err != nil {
-		// The *url.Error names only the endpoint; the key travels in a header.
-		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "Resend API request failed", Err: err}
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
-		return nil
+	resp, err := t.api.Post(ctx, header, p)
+	if err != nil || resp.OK() {
+		return err
 	}
 	apiErr := t.apiError(resp)
 	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: apiErr.detail(), Err: apiErr, Wait: apiErr.RetryAfter}
@@ -440,35 +364,19 @@ func (e *APIError) status() string {
 	return strconv.Itoa(e.StatusCode) + " " + e.Name
 }
 
-func (t *Transport) apiError(resp *http.Response) *APIError {
-	e := &APIError{StatusCode: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+func (t *Transport) apiError(resp *api.Response) *APIError {
+	e := &APIError{StatusCode: resp.Status, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	var body struct {
 		Name    string `json:"name"`
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(raw, &body) == nil {
+	if json.Unmarshal(resp.Body, &body) == nil {
 		if validTag(body.Name) {
 			e.Name = body.Name
 		}
-		e.Message = t.sanitize(body.Message)
+		e.Message = api.Clean(body.Message, t.apiKey)
 	}
 	return e
-}
-
-func (t *Transport) sanitize(s string) string {
-	s = strings.ReplaceAll(s, t.apiKey, "[redacted]")
-	s = strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, s)
-	s = strings.TrimSpace(s)
-	if len(s) > maxDetail {
-		s = strings.ToValidUTF8(s[:maxDetail], "") + "..."
-	}
-	return s
 }
 
 func retryAfter(v string) time.Duration {

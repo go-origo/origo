@@ -78,6 +78,10 @@ type Module[C, T any] struct {
 	// message each, for deploy:check: such as a database URL without TLS. It
 	// runs without Start, and its messages must never quote a value. It may be nil.
 	Deploy func(cfg C) []string
+	// Uses says in a few words what the final configuration selects, such as the
+	// mail driver, for deploy:check to show without a Start. It must never include a
+	// secret, and is "" for a configuration that selects nothing valid. It may be nil.
+	Uses func(cfg C) string
 	// Describe summarizes the started state in a few words for about, such as
 	// the database driver and host. It must never include a secret: no password,
 	// key or token. It may be nil.
@@ -171,6 +175,13 @@ func (r *Registered[C, T]) deploy(cfg any) []string {
 	return r.m.Deploy(*cfg.(*C))
 }
 
+func (r *Registered[C, T]) uses(cfg any) string {
+	if r.m.Uses == nil {
+		return ""
+	}
+	return r.m.Uses(*cfg.(*C))
+}
+
 // defaults returns Default with the module's environment variables applied.
 func (r *Registered[C, T]) defaults(env *Env) any {
 	c := r.m.Default
@@ -190,6 +201,7 @@ type module interface {
 	stopper(state any) func(context.Context) error
 	validate(cfg any) error
 	deploy(cfg any) []string
+	uses(cfg any) string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
 }

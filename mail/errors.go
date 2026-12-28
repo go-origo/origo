@@ -35,6 +35,11 @@ var (
 	// when a provider driver finds the message outside the provider's limits
 	// before sending it. A failover mailer still tries its next mailer.
 	ErrRejected = errors.New("mail: provider rejected the message")
+	// ErrSuppressed is returned, along with ErrDelivery and ErrRejected, when a
+	// provider refuses the message because every recipient bounced before or
+	// reported an email as spam. A failover mailer never tries another mailer with
+	// it, which would write to them again.
+	ErrSuppressed = fmt.Errorf("%w: every recipient is inactive", ErrRejected)
 	// ErrIdempotencyConflict is returned, along with ErrDelivery, when a
 	// provider refuses a send because its idempotency key belongs to a send
 	// still in progress (retry later) or to a different message. A failover

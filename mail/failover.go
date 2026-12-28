@@ -49,8 +49,9 @@ func (f *failoverTransport) send(ctx context.Context, msg Message, m Mailable) e
 			return err
 		}
 		// Never retry message validation errors on another mailer, nor a send
-		// another request with the same idempotency key may still deliver.
-		if errors.Is(err, ErrInvalidMessage) || errors.Is(err, ErrNoRecipients) || errors.Is(err, ErrMissingFrom) || errors.Is(err, ErrAttachmentTooLarge) || errors.Is(err, ErrIdempotencyConflict) {
+		// another request with the same idempotency key may still deliver, nor one
+		// to people who reported the app as spam.
+		if errors.Is(err, ErrInvalidMessage) || errors.Is(err, ErrNoRecipients) || errors.Is(err, ErrMissingFrom) || errors.Is(err, ErrAttachmentTooLarge) || errors.Is(err, ErrIdempotencyConflict) || errors.Is(err, ErrSuppressed) {
 			return err
 		}
 		errs = append(errs, &Error{Kind: ErrDelivery, Mailer: f.names[i], Op: "send", Err: err})

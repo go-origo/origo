@@ -560,21 +560,25 @@ func TestFailoverProviderErrors(t *testing.T) {
 	}
 }
 
-func TestFailoverStopsOnIdempotencyConflict(t *testing.T) {
-	calls := 0
-	var sendErr error
-	err := run(t, func(c *mail.Config) {
-		c.Driver = mail.Failover
-		c.Failover = []string{"primary", "secondary"}
-		c.Mailers = map[string]mail.MailerConfig{
-			"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
-				return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: mail.ErrIdempotencyConflict}
-			})},
-			"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
-		}
-	}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) })
-	if err != nil || !errors.Is(sendErr, mail.ErrIdempotencyConflict) || calls != 0 {
-		t.Fatalf("err %v, send %v, secondary calls %d", err, sendErr, calls)
+func TestFailoverStops(t *testing.T) {
+	for _, kind := range []error{mail.ErrIdempotencyConflict, mail.ErrSuppressed} {
+		t.Run(kind.Error(), func(t *testing.T) {
+			calls := 0
+			var sendErr error
+			err := run(t, func(c *mail.Config) {
+				c.Driver = mail.Failover
+				c.Failover = []string{"primary", "secondary"}
+				c.Mailers = map[string]mail.MailerConfig{
+					"primary": {Transport: transportFunc(func(context.Context, mail.Message) error {
+						return &mail.Error{Kind: mail.ErrDelivery, Mailer: "primary", Op: "send", Err: kind}
+					})},
+					"secondary": {Transport: transportFunc(func(context.Context, mail.Message) error { calls++; return nil })},
+				}
+			}, func(ctx context.Context) { sendErr = mail.Send(ctx, valid()) })
+			if err != nil || !errors.Is(sendErr, kind) || calls != 0 {
+				t.Fatalf("err %v, send %v, secondary calls %d", err, sendErr, calls)
+			}
+		})
 	}
 }
 
