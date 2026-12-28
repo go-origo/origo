@@ -15,6 +15,10 @@ if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_REDIS_URL:-}" ]; then
 	echo "ORIGO_TEST_REDIS_URL is required in CI" >&2
 	exit 1
 fi
+if [ -n "${CI:-}" ] && [ -z "${ORIGO_TEST_S3_URL:-}" ]; then
+	echo "ORIGO_TEST_S3_URL is required in CI" >&2
+	exit 1
+fi
 
 GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cache" "$PWD/cache/redis" "$PWD/cache/database" "$PWD/mail" "$PWD/mail/ses" "$PWD/sms" "$PWD/drive" "$PWD/drive/s3" "$PWD/session" "$PWD/log" "$PWD/queue" "$PWD/queue/redis" "$PWD/auth" "$PWD/auth/internal/authe2e" "$PWD/tracing" "$PWD/webhook" "$PWD/webhook/internal/webhooke2e" "$PWD/auth/passkeys" "$PWD/auth/passkeys/internal/passkeyse2e" "$PWD/session/database" "$PWD/session/redis" "$PWD/broker/redis" "$PWD/broker/postgres" "$PWD/examples" \
 	"$PWD/database/postgres" "$PWD/database/sqlite" "$PWD/database/migrate" "$PWD/database/internal/pgparse" "$PWD/database/internal/sqlitetest" "$PWD/cmd/origo"
