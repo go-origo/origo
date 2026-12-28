@@ -56,8 +56,10 @@ func put(s *s3.Store, p, data string, opts drive.PutOptions) error {
 func TestContract(t *testing.T) {
 	for _, prefix := range []string{"", "tenant/a"} {
 		t.Run("prefix="+prefix, func(t *testing.T) {
-			s, _ := newStore(t, s3.Options{Prefix: prefix, UseACL: true})
-			drivetest.Run(t, s)
+			for _, useACL := range []bool{true, false} {
+				s, _ := newStore(t, s3.Options{Prefix: prefix, UseACL: useACL})
+				drivetest.Run(t, s)
+			}
 		})
 	}
 }
@@ -880,7 +882,7 @@ func TestAppDriver(t *testing.T) {
 	}
 
 	for url, want := range map[string]string{
-		"": "requires a URL",
+		"": "requires a URL: s3: invalid URL",
 		"s3://AKIDLEAK:SecretLeak@bkt?acl=SecretLeak": "acl must be",
 		"http://AKIDLEAK:SecretLeak@bkt":              "s3: invalid URL",
 	} {

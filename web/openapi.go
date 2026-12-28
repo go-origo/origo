@@ -136,7 +136,7 @@ func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
 		r.Content = map[string]openapi.Media{"text/event-stream": {Schema: s.Type(out.Result)}}
 		return r
 	}
-	if out.Result != nil {
+	if out.Result != nil && !out.HeaderOnly {
 		r.Content = map[string]openapi.Media{"application/json": {Schema: s.Type(out.Result)}}
 	}
 	for _, f := range out.Headers {
@@ -144,7 +144,7 @@ func (e *endpoint) success(s *core.Schemas, status int) *openapi.Response {
 			r.Headers = map[string]openapi.Header{}
 		}
 		r.Headers[f.Name] = openapi.Header{Schema: headerSchema(s, f.Type)}
-		if out.Result == nil || !isContentType(f) {
+		if out.Result == nil || out.HeaderOnly || !isContentType(f) {
 			continue
 		}
 		contentType, fallback := f.Tag.Get("default"), ""

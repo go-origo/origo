@@ -258,6 +258,22 @@ func TestBuiltinAboutModules(t *testing.T) {
 	}
 }
 
+func TestBuiltinAboutDescribesTheBuiltApp(t *testing.T) {
+	o := inspectOptions(fullConfig())
+	routes := o.Routes
+	o.Routes = func(a *core.App) {
+		routes(a)
+		c, err := counterModule.Of(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.cfg.Step = 9 // as a channel that settles its module during Build
+	}
+	if _, _, out, errOut := runBuiltin(t, o, "about"); !strings.Contains(out, "counter (step 9)") {
+		t.Fatalf("about = %s%s", out, errOut)
+	}
+}
+
 func TestBuiltinIgnoresOtherCommands(t *testing.T) {
 	for _, args := range [][]string{nil, {"item", "list"}, {"help"}} {
 		if handled, _, _, _ := runBuiltin(t, inspectOptions(fullConfig()), args...); handled {

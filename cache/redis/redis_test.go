@@ -3,6 +3,7 @@ package redis_test
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"github.com/go-origo/origo/cache/cachetest"
 	"github.com/go-origo/origo/cache/redis"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/cron"
 )
 
 // testURL is the server of the integration tests, which skip without it.
@@ -193,11 +195,178 @@ func TestServerDown(t *testing.T) {
 	}
 }
 
+// hung returns the address of a server that accepts connections and never answers.
+func hung(t *testing.T) string {
+	t.Helper()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }() // once the listener closes
+		}
+	}()
+	return l.Addr().String()
+}
+
+// The documented setup: the app works on memory while Redis is down or hangs, but takes
+// no lock.
+func TestFailover(t *testing.T) {
+	const timeouts = "/0?dial_timeout=1s&dialer_retries=1&read_timeout=1s"
+	limit := cache.Limit{Max: 1, Per: time.Minute}
+	for name, url := range map[string]string{
+		"up":   os.Getenv("ORIGO_TEST_REDIS_URL"),
+		"down": "redis://127.0.0.1:1" + timeouts,
+		"hung": "redis://" + hung(t) + timeouts,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if url == "" {
+				t.Skip("ORIGO_TEST_REDIS_URL is not set")
+			}
+			var cmd *core.Command[core.NoInput, core.NoOutput]
+			app, err := origo.New(origo.Options[core.App]{
+				Env: origo.NewEnv(map[string]string{
+					"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "redis,memory", "CACHE_URL": url,
+					"CACHE_PREFIX": t.Name() + time.Now().Format(time.RFC3339Nano) + ":",
+				}),
+				Configure: func(cfg *origo.Config, _ *origo.Env) {
+					origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
+				},
+				Routes: func(a *core.App) {
+					cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+						start := time.Now()
+						if err := cache.Put(ctx, "k", 1, time.Minute); err != nil {
+							t.Errorf("Put = %v", err)
+						}
+						if took := time.Since(start); took > 4*time.Second { // go-redis reads for 5s
+							t.Errorf("Put took %s, want about the timeout of 1s", took)
+						}
+						if v, ok, err := cache.Get[int](ctx, "k"); v != 1 || !ok || err != nil {
+							t.Errorf("Get = %d, %v, %v", v, ok, err)
+						}
+						if _, ok, err := cache.Use("memory").Get[int](ctx, "k"); ok != (name != "up") || err != nil {
+							t.Errorf("the value is in memory: %v, %v", ok, err)
+						}
+						if err := cache.Hit(ctx, "login", "", limit); err != nil {
+							t.Errorf("Hit = %v", err)
+						}
+						if err := cache.Hit(ctx, "login", "", limit); !errors.As(err, new(cache.TooManyAttempts)) {
+							t.Errorf("second Hit = %v, want TooManyAttempts", err)
+						}
+						l, err := cache.Lock(ctx, "l", time.Minute)
+						if (err != nil) != (name != "up") || (l == nil) != (err != nil) {
+							t.Errorf("Lock = %v, %v", l, err)
+						}
+						if l != nil {
+							_ = l.Release(ctx)
+						}
+						if err := errors.Join(cache.Clear(ctx, "login", ""), cache.Forget(ctx, "k")); err != nil {
+							t.Error(err)
+						}
+						return core.NoOutput{}, nil
+					})
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = app.Close(context.Background()) }()
+			if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestInvalidURL(t *testing.T) {
 	for _, url := range []string{"http://ada:s3cret@host", "redis://ada:s3cret@host:port", "redis://:s3cret@host/%zz", "s3cret"} {
 		_, _, err := instance(t, url, "")
 		if err == nil || strings.Contains(err.Error(), "s3cret") || !strings.Contains(err.Error(), "CACHE_URL") {
 			t.Errorf("New with an invalid URL = %v, want an error that names CACHE_URL and hides it", err)
 		}
+		// env:check does not open the store.
+		if err := redis.Driver.Validate(url); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("Validate = %v, want an error that hides the URL", err)
+		}
 	}
+}
+
+// Two instances schedule the same jobs: each interval gets one run, and a job that one
+// instance runs is not started by the other.
+func TestCronLocksAcrossInstances(t *testing.T) {
+	url, prefix := testURL(t), t.Name()+time.Now().Format(time.RFC3339Nano)+":"
+	job := &cronJob{entered: make(chan struct{}), leave: make(chan struct{})}
+	start := func() *core.App {
+		app, err := origo.New(origo.Options[core.App]{
+			Env:    origo.NewEnv(map[string]string{"CACHE_DRIVER": "redis", "CACHE_URL": url, "CACHE_PREFIX": prefix}),
+			Config: origo.Config{Cron: &cron.Config{}},
+			Configure: func(cfg *origo.Config, _ *origo.Env) {
+				origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
+			},
+			Routes: func(a *core.App) {
+				a.Cron("@every 300ms", cron.OnOneRunner()).Command(job.Count)
+				a.Cron("@yearly", cron.WithoutOverlappingFor(time.Minute)).Command(job.Wait)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close(context.Background()) })
+		return app
+	}
+	first, second := start(), start()
+
+	running := make(chan error, 1)
+	go func() { running <- cron.Trigger(t.Context(), first, first.Commands()[1]) }()
+	<-job.entered
+	if err := cron.Trigger(t.Context(), second, second.Commands()[1]); !errors.Is(err, cron.ErrJobRunning) {
+		t.Errorf("Trigger on the other instance = %v, want ErrJobRunning", err)
+	}
+	close(job.leave)
+	if err := <-running; err != nil {
+		t.Fatal(err)
+	}
+	if err := cron.Trigger(t.Context(), second, second.Commands()[1]); err != nil {
+		t.Errorf("Trigger after the run = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, app := range []*core.App{first, second} {
+		wg.Go(func() {
+			if err := app.Exec(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+		time.Sleep(100 * time.Millisecond)
+	}
+	wg.Wait()
+	// 2s touch at most 8 intervals of 300ms; without the lock two instances run 12 times.
+	if n := job.count.Load(); n < 1 || n > 8 {
+		t.Fatalf("%d runs in 2s, want one every 300ms", n)
+	}
+}
+
+type cronJob struct {
+	count          atomic.Int32
+	entered, leave chan struct{}
+	once           sync.Once
+}
+
+func (j *cronJob) Count(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	j.count.Add(1)
+	return core.NoOutput{}, nil
+}
+
+func (j *cronJob) Wait(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	j.once.Do(func() { close(j.entered) })
+	<-j.leave
+	return core.NoOutput{}, nil
 }

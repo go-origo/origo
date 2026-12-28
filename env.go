@@ -189,16 +189,21 @@ func (e *Env) addErr(err error) {
 
 // Lookup returns the raw value for name and whether the variable is set.
 func (e *Env) Lookup(name string) (string, bool) {
+	return e.Global(e.key(name))
+}
+
+// Global returns the raw value of the variable called exactly name, whatever
+// prefix e adds, and whether it is set. A module reads with it a fixed list of
+// standard names that other programs share, such as AWS_ACCESS_KEY_ID, so that
+// they work from the .env file too. env:check lists them.
+func (e *Env) Global(name string) (string, bool) {
 	if e == nil {
 		return "", false
 	}
 	if e.seen != nil {
-		e.seen.add(e.key(name))
+		e.seen.add(name)
 	}
-	if e.vars == nil {
-		return "", false
-	}
-	v, ok := e.vars[e.key(name)]
+	v, ok := e.vars[name]
 	return v, ok
 }
 
@@ -423,6 +428,8 @@ func applyEnv(cfg *Config, e *Env) {
 	cfg.App.Version = e.String("APP_VERSION", cfg.App.Version)
 	cfg.App.Description = e.String("APP_DESCRIPTION", cfg.App.Description)
 	cfg.App.Env = e.String("APP_ENV", cfg.App.Env)
+	cfg.App.URL = e.String("APP_URL", cfg.App.URL)
+	cfg.App.FrontendURL = e.String("APP_FRONTEND_URL", cfg.App.FrontendURL)
 
 	if cfg.HTTP != nil {
 		cfg.HTTP.Addr = e.String("HTTP_ADDR", cfg.HTTP.Addr)

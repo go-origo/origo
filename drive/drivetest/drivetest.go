@@ -145,7 +145,9 @@ func AssertCount(t testing.TB, f *Fake, want int) {
 	}
 }
 
-// Run checks a store's basic operations and cancellation contract.
+// Run checks a store's basic operations and cancellation contract. A store
+// whose SetVisibility fails with drive.ErrUnsupported, such as a bucket without
+// object ACLs, skips the check of public files.
 func Run(t *testing.T, s drive.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -176,12 +178,13 @@ func Run(t *testing.T, s drive.Store) {
 			t.Fatalf("list recursive=%v: %v %v", tc.recursive, files, err)
 		}
 	}
-	if err := s.SetVisibility(ctx, "contract/a", drive.Public); err != nil {
+	if err := s.SetVisibility(ctx, "contract/a", drive.Public); err == nil {
+		info, err = s.Stat(ctx, "contract/a")
+		if err != nil || info.Visibility != drive.Public {
+			t.Fatalf("visibility: %+v %v", info, err)
+		}
+	} else if !errors.Is(err, drive.ErrUnsupported) {
 		t.Fatal(err)
-	}
-	info, err = s.Stat(ctx, "contract/a")
-	if err != nil || info.Visibility != drive.Public {
-		t.Fatalf("visibility: %+v %v", info, err)
 	}
 	if err := s.Delete(ctx, "contract/a"); err != nil {
 		t.Fatal(err)
