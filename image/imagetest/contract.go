@@ -119,6 +119,7 @@ func Run(t *testing.T, p image.Processor) {
 			"empty": nil,
 			"text":  []byte("a file with another content, whatever its name says"),
 			"large": PNG(1001, 1000),
+			"scans": progressive(1000),
 		}
 		for name, data := range files() {
 			bad["half a "+name] = data[:len(data)/2]
@@ -129,6 +130,9 @@ func Run(t *testing.T, p image.Processor) {
 				t.Errorf("%s: err = %v, want image.Invalid", name, err)
 			}
 		}
+	})
+	t.Run("scans", func(t *testing.T) {
+		AssertSize(t, process(t, progressive(20), image.PNG), 8, 8)
 	})
 	t.Run("canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -178,6 +182,22 @@ func files() map[string][]byte {
 		panic("imagetest: " + err.Error())
 	}
 	return map[string][]byte{"jpeg": JPEG(24, 16), "png": PNG(24, 16), "gif": b.Bytes(), "webp": w}
+}
+
+// progressive returns a gray JPEG of 8 x 8 pixels that is sent in many scans.
+func progressive(scans int) []byte {
+	const (
+		tables = "\xff\xdb\x00\x43\x00" + // the quantization table, 64 times 1
+			"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01" +
+			"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01" +
+			"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01" +
+			"\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01" +
+			"\xff\xc4\x00\x14\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00" // the bit 0 says "no change"
+		frame = "\xff\xc2\x00\x0b\x08\x00\x08\x00\x08\x01\x01\x11\x00"
+		first = "\xff\xda\x00\x08\x01\x01\x00\x00\x00\x01\x00" // the average of the block, without its last bit,
+		last  = "\xff\xda\x00\x08\x01\x01\x00\x00\x00\x10\x00" // and that bit, again and again
+	)
+	return []byte("\xff\xd8" + tables + frame + first + strings.Repeat(last, scans-1) + "\xff\xd9")
 }
 
 // oriented returns a JPEG that shows picture(width, height) once turned as its EXIF

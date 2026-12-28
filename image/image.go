@@ -6,8 +6,13 @@
 // Commands use it with their invocation ctx, here on a file that the client sent
 // straight to storage with a drive.TemporaryUploadURL:
 //
-//	func SetAvatar(ctx context.Context, in Me) (core.NoOutput, core.Err[image.Invalid]) {
+//	type NoUpload struct{ core.NotFound[NoUpload] }
+//
+//	func SetAvatar(ctx context.Context, in Me) (core.NoOutput, core.Err2[NoUpload, image.Invalid]) {
 //		file, _, err := drive.Open(ctx, fmt.Sprintf("incoming/%d", in.User.ID))
+//		if errors.Is(err, drive.ErrNotFound) {
+//			return core.NoOutput{}, NoUpload{} // the client did not upload it yet
+//		}
 //		if err != nil {
 //			return core.NoOutput{}, err
 //		}
@@ -19,6 +24,14 @@
 //		err = drive.Put(ctx, fmt.Sprintf("avatars/%d.jpg", in.User.ID), data)
 //		return core.NoOutput{}, err
 //	}
+//
+// A reader gives one result. For two sizes, call From twice:
+//
+//	photo, err := io.ReadAll(file)
+//	// ...
+//	small, err := image.From(bytes.NewReader(photo)).Orient().Cover(256, 256).ToJPEG().Bytes(ctx)
+//	// ...
+//	large, err := image.From(bytes.NewReader(photo)).Orient().Scale(1600, 1600).ToJPEG().Bytes(ctx)
 //
 // It reads JPEG, PNG, GIF (the first frame) and WebP (not animated), recognized by
 // their content and never by a file name, and writes JPEG and PNG. Any other file,
@@ -40,14 +53,18 @@
 // ctx ends. An image holds its place while its reader is read: pass a stored or
 // already received file, not the body of a slow client.
 //
-// An avatar from a photo of 12 megapixels takes about 35 MB while it is made, and from
-// one of 48 about 120 MB; a progressive JPEG takes three times as much, and a large
-// result adds up to 200 MB for 2048 x 2048. Lower both limits on a small server.
+// An avatar from a phone photo of 12 megapixels takes about 35 MB while it is made, and
+// from one of 48 about 120 MB; a result of 2048 x 2048 takes 220 and 460 MB. The worst
+// files take more: up to 30 bytes for each pixel of IMAGE_MAX_PIXELS, which is 1.5 GB at
+// the default, for a file of less than 1 MB, and IMAGE_CONCURRENCY of them may run at
+// once. Set both to fit the server when strangers upload: IMAGE_MAX_PIXELS=15000000 and
+// IMAGE_CONCURRENCY=1 need 450 MB at most and accept photos of 12 megapixels.
 //
 // Reading stops when ctx ends, but decoding, resizing and encoding do not: ctx is
 // checked between them. An avatar takes one CPU for 0.1 to 0.2 seconds from a photo of
-// 12 megapixels and for about one from 48. When the client need not wait for the
-// result, bind the command to a queue.
+// 12 megapixels and for about one from 48. A JPEG with more than 100 scans, which could
+// take minutes, is Invalid. When the client need not wait for the result, bind the
+// command to a queue.
 //
 //	IMAGE_DRIVER=go             # the default, or the name of one of Config.Drivers
 //	IMAGE_MAX_PIXELS=50000000
@@ -61,9 +78,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
@@ -93,7 +112,8 @@ type Config struct {
 	// URL configures a driver of Drivers (IMAGE_URL). Go takes none. Errors never quote it.
 	URL string
 	// MaxPixels is the largest width times height accepted (IMAGE_MAX_PIXELS), for
-	// a file and for the size Cover makes. 0 selects DefaultMaxPixels.
+	// a file and for the size Cover makes. 0 selects DefaultMaxPixels, and
+	// math.MaxInt32 is the most.
 	MaxPixels int
 	// Concurrency is how many images are processed at once (IMAGE_CONCURRENCY).
 	// 0 selects the number of CPUs the app may use.
@@ -147,6 +167,9 @@ func validate(cfg Config) error {
 	if cfg.MaxPixels < 0 {
 		errs = append(errs, errors.New("IMAGE_MAX_PIXELS must not be negative"))
 	}
+	if cfg.MaxPixels > math.MaxInt32 {
+		errs = append(errs, fmt.Errorf("IMAGE_MAX_PIXELS must not be above %d", math.MaxInt32))
+	}
 	if cfg.Concurrency < 0 {
 		errs = append(errs, errors.New("IMAGE_CONCURRENCY must not be negative"))
 	}
@@ -175,13 +198,14 @@ func start(cfg Config) (*state, error) {
 // run in the order they are called once Bytes or WriteTo is.
 type Pending struct {
 	r    io.Reader
+	read *atomic.Bool // whether r was, by any copy
 	plan Plan
 }
 
 // From starts the processing of the image in r. Bytes and WriteTo read r, so a
 // Pending makes one result: for several sizes, call From for each with a new reader.
 func From(r io.Reader) Pending {
-	return Pending{r: r, plan: Plan{Quality: DefaultQuality}}
+	return Pending{r: r, read: new(atomic.Bool), plan: Plan{Quality: DefaultQuality}}
 }
 
 func (p Pending) step(s Step) Pending {
@@ -232,7 +256,8 @@ func (p Pending) Quality(quality int) Pending {
 }
 
 // Bytes processes the picture and returns the result. It fails with Invalid for a bad
-// file, with the error of the reader when that fails, and with that of ctx.
+// file, with the error of the reader when that fails, and with that of ctx. A second
+// result from the same reader is a mistake in the app and not Invalid.
 func (p Pending) Bytes(ctx context.Context) ([]byte, error) {
 	s, err := module.From(ctx)
 	if err != nil {
@@ -247,6 +272,9 @@ func (p Pending) Bytes(ctx context.Context) ([]byte, error) {
 		defer func() { <-s.slots }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
+	}
+	if p.read.Swap(true) {
+		return nil, errors.New("image: this reader was read for another result: call From for each result, with a new reader")
 	}
 	src := s.source(ctx, p.r)
 	out, err := s.processor.Process(ctx, src, p.plan)

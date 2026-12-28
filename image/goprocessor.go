@@ -47,21 +47,25 @@ func matches(b []byte, magic string) bool {
 type header struct {
 	format        Format
 	width, height int
-	read          *bytes.Buffer // the bytes taken from the reader
 	decode        func(io.Reader) (image.Image, error)
 }
 
+// maxHeader is how far into a file its size may be. Photos with a second picture in
+// their metadata, such as a depth map, need some megabytes.
+const maxHeader = 16 << 20
+
 func readHeader(r io.Reader) (header, error) {
-	h := header{read: new(bytes.Buffer)}
-	if _, err := io.CopyN(h.read, r, longestMagic); err != nil {
+	var h header
+	r = io.LimitReader(r, maxHeader)
+	start := make([]byte, longestMagic)
+	if _, err := io.ReadFull(r, start); err != nil {
 		return h, Invalid{}
 	}
-	start := bytes.Clone(h.read.Bytes())
 	for _, d := range decoders {
 		if !matches(start, d.magic) {
 			continue
 		}
-		cfg, err := d.config(io.MultiReader(bytes.NewReader(start), io.TeeReader(r, h.read)))
+		cfg, err := d.config(io.MultiReader(bytes.NewReader(start), r))
 		if err != nil || cfg.Width < 1 || cfg.Height < 1 {
 			return h, Invalid{}
 		}
@@ -79,7 +83,8 @@ func (goProcessor) Process(ctx context.Context, src io.Reader, p Plan) ([]byte, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	h, err := readHeader(src)
+	var read bytes.Buffer // what readHeader takes from src
+	h, err := readHeader(io.TeeReader(src, &read))
 	if err != nil {
 		return nil, err
 	}
@@ -87,10 +92,12 @@ func (goProcessor) Process(ctx context.Context, src io.Reader, p Plan) ([]byte, 
 		return nil, Invalid{}
 	}
 	orientation := 1
+	file := io.MultiReader(&read, src)
 	if h.format == JPEG {
-		orientation = jpegOrientation(h.read.Bytes())
+		orientation = jpegOrientation(read.Bytes())
+		file = &scanLimit{r: file}
 	}
-	img, err := h.decode(io.MultiReader(h.read, src))
+	img, err := h.decode(file)
 	if err != nil {
 		return nil, Invalid{}
 	}

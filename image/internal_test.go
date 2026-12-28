@@ -10,8 +10,10 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"testing"
+	"testing/iotest"
 )
 
 // exif returns EXIF data with one entry, in big endian.
@@ -67,6 +69,37 @@ func TestJPEGOrientation(t *testing.T) {
 	for n := range whole {
 		if got := jpegOrientation(whole[:n]); got != 1 {
 			t.Errorf("cut to %d bytes: orientation = %d, want 1", n, got)
+		}
+	}
+}
+
+func TestScanLimit(t *testing.T) {
+	const sequential, progressive, dht, sos = 0xc0, 0xc2, 0xc4, 0xda
+	scan := append(segment(sos, make([]byte, 6)), "data\xff\x00\xff\xd0data"...) // an escaped 0xff and a restart
+	file := func(frame byte, scans int) []byte {
+		b := append([]byte("\xff\xd8"), segment(0xe2, bytes.Repeat([]byte{0xff, sos}, 500))...) // not scans
+		b = append(b, segment(frame, make([]byte, 9))...)
+		for range scans {
+			b = append(append(b, segment(dht, nil)...), scan...)
+		}
+		return append(b, 0xff, 0xff, 0xd9) // with padding
+	}
+	for _, tc := range []struct {
+		name string
+		file []byte
+		ok   bool
+	}{
+		{"sequential, one for each component", file(sequential, 4), true},
+		{"sequential, one more", file(sequential, 5), false},
+		{"progressive, the most", file(progressive, 100), true},
+		{"progressive, one more", file(progressive, 101), false},
+		{"another picture after the end", append(file(progressive, 100), file(progressive, 100)...), true},
+	} {
+		for _, r := range []io.Reader{bytes.NewReader(tc.file), iotest.OneByteReader(bytes.NewReader(tc.file))} {
+			got, err := io.ReadAll(&scanLimit{r: r})
+			if tc.ok && (err != nil || !bytes.Equal(got, tc.file)) || !tc.ok && !errors.Is(err, Invalid{}) {
+				t.Errorf("%s: %d of %d bytes, err = %v", tc.name, len(got), len(tc.file), err)
+			}
 		}
 	}
 }

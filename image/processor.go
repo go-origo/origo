@@ -18,8 +18,9 @@ type Driver struct {
 // encodes one time. It is used by several goroutines, at most Config.Concurrency.
 type Processor interface {
 	// Process reads an image from src and returns the encoded result. It returns
-	// Invalid for a file it cannot read and for one with more than p.MaxPixels
-	// pixels, which it finds out before it decodes. The result has no metadata.
+	// Invalid for a file it cannot read, for one with more than p.MaxPixels pixels,
+	// which it finds out before it decodes, and for a JPEG with hundreds of scans,
+	// which takes minutes. The result has no metadata.
 	// It returns the error of ctx when ctx ends, at the latest after the step
 	// that is running. When src fails, any error will do: the caller of the
 	// app gets the one of src.

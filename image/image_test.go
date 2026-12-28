@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -84,8 +85,27 @@ func TestPendingIsImmutable(t *testing.T) {
 	}
 }
 
+func TestReaderReadTwice(t *testing.T) {
+	err := run(t, nil, func(ctx context.Context) {
+		photo := image.From(bytes.NewReader(imagetest.PNG(100, 100))).Orient()
+		if _, err := photo.Cover(0, 1).Bytes(ctx); err == nil {
+			t.Error("Cover(0, 1) worked")
+		}
+		if _, err := photo.Cover(20, 20).Bytes(ctx); err != nil {
+			t.Fatal(err)
+		}
+		_, err := photo.Scale(50, 50).Bytes(ctx)
+		if err == nil || errors.Is(err, image.Invalid{}) || !strings.Contains(err.Error(), "call From for each result") {
+			t.Errorf("a second result: err = %v, want a plain error", err)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDimensions(t *testing.T) {
-	err := run(t, map[string]string{"IMAGE_MAX_PIXELS": "10000"}, func(ctx context.Context) {
+	err := run(t, map[string]string{"IMAGE_MAX_PIXELS": "900000"}, func(ctx context.Context) {
 		data := imagetest.JPEG(1200, 800) // above the limit
 		w, h, err := image.Dimensions(ctx, bytes.NewReader(data[:len(data)/2]))
 		if w != 1200 || h != 800 || err != nil {
@@ -93,6 +113,18 @@ func TestDimensions(t *testing.T) {
 		}
 		if _, _, err := image.Dimensions(ctx, strings.NewReader("no image")); !errors.Is(err, image.Invalid{}) {
 			t.Errorf("Dimensions of a text: %v", err)
+		}
+		comments := bytes.Repeat(append([]byte("\xff\xfe\xff\xff"), make([]byte, 65533)...), 40)
+		data = slices.Concat(data[:2], comments, data[2:]) // 2.6 MB before the size
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		w, h, err = image.Dimensions(ctx, bytes.NewReader(data))
+		runtime.ReadMemStats(&after)
+		if w != 1200 || h != 800 || err != nil {
+			t.Errorf("Dimensions after long metadata = %d, %d, %v", w, h, err)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 1<<20 {
+			t.Errorf("reading the size allocated %d bytes", n)
 		}
 	})
 	if err != nil {
@@ -303,6 +335,8 @@ func TestConfiguration(t *testing.T) {
 		{map[string]string{"IMAGE_DRIVER": "broken"}, "no library"},
 		{map[string]string{"IMAGE_URL": "secret"}, "IMAGE_URL is set"},
 		{map[string]string{"IMAGE_MAX_PIXELS": "-1"}, "IMAGE_MAX_PIXELS"},
+		{map[string]string{"IMAGE_MAX_PIXELS": "2147483647"}, ""},
+		{map[string]string{"IMAGE_MAX_PIXELS": "2147483648"}, "IMAGE_MAX_PIXELS must not be above"},
 		{map[string]string{"IMAGE_CONCURRENCY": "-1"}, "IMAGE_CONCURRENCY"},
 	} {
 		err := run(t, tc.env, func(ctx context.Context) {
