@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -29,7 +30,7 @@ type lockStore struct {
 	err     error // of Lock
 	lostErr error // of release
 
-	lockDelay, releaseDelay time.Duration // how long the store takes to answer
+	lockDelay, releaseDelay, heldDelay time.Duration // how long the store takes to answer
 }
 
 // answer waits for d as a slow store does: until ctx ends.
@@ -82,7 +83,10 @@ func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (fu
 	}, nil
 }
 
-func (s *lockStore) isHeld(_ context.Context, key string) (bool, error) {
+func (s *lockStore) isHeld(ctx context.Context, key string) (bool, error) {
+	if err := answer(ctx, s.heldDelay); err != nil {
+		return false, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return time.Now().Before(s.expires[key]), s.err
@@ -549,14 +553,41 @@ func TestClearLocksFreesARunningJob(t *testing.T) {
 	}
 }
 
+// The limit is for each call: a slow cache that answers does not keep the locks of the
+// last jobs, and one that hangs ends the command at the first.
+func TestClearLocksSlowCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{}
+		app := boot.New(core.App{}, cron.New(cron.Config{}))
+		var last *core.Info
+		for minute := range 10 {
+			last = app.Cron(strconv.Itoa(minute)+" * * * *", cron.WithoutOverlapping()).Command(r.Job).Info()
+		}
+		r.then = func() { // during the run, which holds its lock
+			locks.heldDelay = time.Second
+			if got, err := cron.ClearLocks(t.Context(), app); err != nil || !slices.Equal(got, []*core.Info{last}) {
+				t.Errorf("ClearLocks = %v, %v", got, err)
+			}
+			locks.heldDelay = time.Hour
+			start := time.Now()
+			if _, err := cron.Locked(t.Context(), app); !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 5*time.Second {
+				t.Errorf("Locked = %v after %s", err, time.Since(start))
+			}
+		}
+		if err := cron.Trigger(t.Context(), app, last); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestClearLocksErrors(t *testing.T) {
 	locks := useLocks(t)
 	locks.err = errors.New("cache down")
 	app := boot.New(core.App{}, cron.New(cron.Config{}))
 	app.Cron("@daily", cron.WithoutOverlapping()).Command((&runs{}).Job)
 	for name, f := range map[string]func(context.Context, cron.App) ([]*core.Info, error){"Locked": cron.Locked, "ClearLocks": cron.ClearLocks} {
-		if _, err := f(t.Context(), app); !errors.Is(err, locks.err) {
-			t.Errorf("%s = %v, want the error of the cache", name, err)
+		if _, err := f(t.Context(), app); !errors.Is(err, locks.err) || !strings.Contains(err.Error(), "runs.Job (@daily)") {
+			t.Errorf("%s = %v, want the job and the error of the cache", name, err)
 		}
 		if _, err := f(t.Context(), nil); err == nil {
 			t.Errorf("%s of a nil app succeeded", name)

@@ -99,8 +99,6 @@ func overlapLocks(ctx context.Context, app App, f func(context.Context, string) 
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, lockTimeout)
-	defer cancel()
 	var found []*core.Info
 	for _, j := range s.jobs {
 		if j.locks.limit == 0 {
@@ -109,9 +107,12 @@ func overlapLocks(ctx context.Context, app App, f func(context.Context, string) 
 		if f == nil {
 			return nil, errors.New("cron: this version of origo/cache cannot show or clear locks: go get github.com/go-origo/origo/cache@latest")
 		}
-		ok, err := f(s.built.AppContext(channel.Key{}, ctx), j.locks.overlapName())
+		// One limit per call: the time for all of them grows with the jobs.
+		callCtx, cancel := context.WithTimeout(s.built.AppContext(channel.Key{}, ctx), lockTimeout)
+		ok, err := f(callCtx, j.locks.overlapName())
+		cancel()
 		if err != nil {
-			return found, fmt.Errorf("cron: the lock of %s: %w", j.cmd, err)
+			return found, fmt.Errorf("cron: the cache failed on the lock of %s (%s): %w", cmp.Or(j.cmd.Func, j.cmd.String()), j.sched, err)
 		}
 		if ok {
 			found = append(found, j.cmd)
