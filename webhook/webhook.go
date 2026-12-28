@@ -52,7 +52,7 @@
 //
 //	Channels: []core.Channel{queue.New()}
 //
-//	migrate.Migration{Name: "2026_01_02_150405_create_webhook_tables", Run: webhook.CreateTables}
+//	migrate.Migration{Name: "2026_01_02_150500_create_webhook_tables", Run: webhook.CreateTables}
 //
 // This package binds its job, "webhook.deliver", and the command webhook:prune. Locally,
 // WEBHOOK_ALLOW_PRIVATE=true sends to http://localhost too. In production, give the job a

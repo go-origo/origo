@@ -132,7 +132,7 @@ const table = "features"
 
 // CreateTable creates the table of the DatabaseStore, features, as a migration:
 //
-//	{Name: "2026_01_01_000000_create_features_table", Run: feature.CreateTable}
+//	{Name: "2026_01_01_000100_create_features_table", Run: feature.CreateTable}
 func CreateTable(ctx context.Context) error {
 	return schema.Create(ctx, table, func(t *schema.Blueprint) {
 		t.ID()
