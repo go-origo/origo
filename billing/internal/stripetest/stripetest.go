@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,6 +53,7 @@ type Answer struct {
 // Server is the API.
 type Server struct {
 	*httptest.Server
+	t testing.TB
 
 	mu       sync.Mutex
 	last     int
@@ -65,7 +68,7 @@ type Server struct {
 
 // New starts an API without any object.
 func New(t testing.TB) *Server {
-	s := &Server{replays: map[string]object{}, objects: map[string]object{}, forms: map[string]url.Values{}}
+	s := &Server{t: t, replays: map[string]object{}, objects: map[string]object{}, forms: map[string]url.Values{}}
 	s.Server = httptest.NewServer(http.HandlerFunc(s.serve))
 	t.Cleanup(s.Close)
 	return s
@@ -166,6 +169,9 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status, answer := s.reply(r, key, form, err)
+	if status == http.StatusOK {
+		s.compare(r, form, answer)
+	}
 	out, err := json.Marshal(answer)
 	if err != nil {
 		panic(err)
@@ -173,6 +179,89 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(out) //nolint:gosec // G705: JSON for the client of a test
+}
+
+// compare sends a call that s accepts to stripe-mock too, at ORIGO_TEST_STRIPE_MOCK_URL. That
+// server of Stripe checks the parameters against Stripe's OpenAPI description, and answers with
+// an example of the object: a field of answer that it lacks, or has with another type, is one
+// that s made up. It knows no state, so it can't replace s.
+func (s *Server) compare(r *http.Request, form url.Values, answer object) {
+	base := os.Getenv("ORIGO_TEST_STRIPE_MOCK_URL")
+	if base == "" {
+		return
+	}
+	call := r.Method + " " + r.URL.Path
+	var sent io.Reader
+	if r.Method != http.MethodGet {
+		sent = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequestWithContext(s.t.Context(), r.Method, base+r.URL.RequestURI(), sent) //nolint:gosec // G704: base is from the environment of the test
+	if err != nil {
+		s.t.Errorf("%s: %v", call, err)
+		return
+	}
+	req.Header = r.Header.Clone()
+	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: as above
+	if err != nil {
+		s.t.Errorf("%s: %v", call, err)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		s.t.Errorf("stripe-mock refuses %s with %v: %d %s, %v", call, form, resp.StatusCode, body, err)
+		return
+	}
+	var example object
+	if err := json.Unmarshal(body, &example); err != nil {
+		s.t.Errorf("%s: %v", call, err)
+		return
+	}
+	encoded, err := json.Marshal(answer)
+	var own object
+	if err == nil {
+		err = json.Unmarshal(encoded, &own)
+	}
+	if err != nil {
+		s.t.Errorf("%s: %v", call, err)
+		return
+	}
+	for _, difference := range differences("", own, example) {
+		s.t.Errorf("%s: %s", call, difference)
+	}
+}
+
+// differences returns the fields of own that example lacks or has with another type. A null
+// says nothing about the type, and the keys of metadata are the caller's.
+func differences(path string, own, example any) []string {
+	if own == nil || example == nil || path == ".metadata" {
+		return nil
+	}
+	if o, ok := own.(object); ok && o["deleted"] == true {
+		return nil // stripe-mock has no example of a deleted object
+	}
+	if reflect.TypeOf(own) != reflect.TypeOf(example) {
+		return []string{fmt.Sprintf("%s is %T here and %T at Stripe", path, own, example)}
+	}
+	var out []string
+	switch own := own.(type) {
+	case object:
+		for name, value := range own {
+			theirs, ok := example.(object)[name]
+			if !ok {
+				out = append(out, path+"."+name+" is not in the example of Stripe")
+				continue
+			}
+			out = append(out, differences(path+"."+name, value, theirs)...)
+		}
+	case []any:
+		if theirs := example.([]any); len(theirs) > 0 {
+			for _, value := range own {
+				out = append(out, differences(path+"[]", value, theirs[0])...)
+			}
+		}
+	}
+	return out
 }
 
 func (s *Server) reply(r *http.Request, key string, form url.Values, err error) (int, object) {
