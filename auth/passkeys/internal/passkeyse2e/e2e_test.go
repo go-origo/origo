@@ -498,6 +498,14 @@ func TestEvents(t *testing.T) {
 	}
 }
 
+// A page on another origin can't log its visitor in, which is no failure of the app.
+func TestLoginFromAnotherOrigin(t *testing.T) {
+	e := start(t, setup{})
+	r := e.HTTP(loginRoute, credential(passkeys.Credential(`{}`)),
+		origotest.Header("Origin", "https://evil.example.com"), origotest.Header("Sec-Fetch-Site", "cross-site"))
+	r.Status(http.StatusForbidden).Code("forbidden")
+}
+
 // TestWithoutSession calls LoginOptions where no session can keep the challenge.
 func TestWithoutSession(t *testing.T) {
 	var a *app.App

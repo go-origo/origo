@@ -1,6 +1,7 @@
 package passkeys
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -285,7 +286,7 @@ func started(ctx context.Context) (Config, error) {
 		return c, err
 	}
 	if !session.HasSession(ctx) {
-		return c, errSession
+		return c, cmp.Or(auth.RefusedOrigin(channel.Key{}, ctx), errSession)
 	}
 	return c, c.throttle(ctx)
 }
