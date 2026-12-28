@@ -42,6 +42,7 @@ type session struct {
 	othersOf    string // the user of DestroyOtherSessions, or ""
 	dirty       bool
 	used        bool        // the app read or changed it
+	ignored     bool        // Ignore was called
 	varies      atomic.Bool // Vary was called
 	locked      error       // why it can't change any more
 	err         error       // a change that failed, and so fails the response
@@ -326,6 +327,27 @@ func SetUser(ctx context.Context, id string) error {
 // the WebSocket connections opened with a session of the user close, this one's included.
 func DestroyOtherSessions(ctx context.Context, id string) error {
 	return change(ctx, func(s *session) { s.othersOf = id })
+}
+
+// DestroyUserSessions ends every session of the user id, the one of SetUser, from any ctx
+// of the app: a guest who reset a password, a CLI command or a job. As with
+// DestroyOtherSessions, only a store that implements UserSessions deletes them, and with
+// every store their WebSocket connections close. A session that this request starts
+// afterwards stays.
+//
+// It acts at once: in a database transaction call it from db.AfterCommit, or a rollback
+// does not bring the sessions back.
+func DestroyUserSessions(ctx context.Context, id string) error {
+	if id == "" {
+		return errors.New("session: DestroyUserSessions needs a user: \"\" would end every session without one")
+	}
+	st, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, saveTimeout)
+	defer cancel()
+	return st.destroyUser(ctx, id, "")
 }
 
 // Regenerate gives the session a new ID and cookie and ends the old ones, keeping

@@ -21,7 +21,7 @@ import (
 func newObservedApp() (*core.App, *observetest.Recorder) {
 	rec := &observetest.Recorder{}
 	values := map[any]any{observe.Key{}: []observe.Observer{rec}}
-	return boot.NewWith(core.App{}, values, nil, web.New(web.Config{})), rec
+	return boot.NewWith(core.App{}, values, nil, nil, web.New(web.Config{})), rec
 }
 
 func wantLines(t *testing.T, rec *observetest.Recorder, want ...string) {
