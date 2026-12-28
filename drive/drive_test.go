@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -175,13 +176,21 @@ func TestModuleInspectionAndStop(t *testing.T) {
 }
 
 func TestDriverHooks(t *testing.T) {
-	var opened []map[string]string
+	type opening struct {
+		vars  map[string]string
+		store *closingStore
+	}
+	var opened []opening
 	hooks := drive.Driver{
 		Name: "hooks",
 		Vars: []string{"HOOKS_KEY", "HOOKS_EMPTY", "HOOKS_UNSET"},
 		OpenVars: func(_ string, vars map[string]string) (drive.Store, error) {
-			opened = append(opened, vars)
-			return drive.NewMemoryStore(), nil
+			if vars["HOOKS_KEY"] == "" {
+				return nil, errors.New("set HOOKS_KEY")
+			}
+			store := &closingStore{MemoryStore: drive.NewMemoryStore()}
+			opened = append(opened, opening{vars, store})
+			return store, nil
 		},
 		Validate: func(url string) error {
 			if url != "good" {
@@ -208,9 +217,8 @@ func TestDriverHooks(t *testing.T) {
 	if err := app.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"HOOKS_KEY": "secret-value"}
-	if len(opened) != 2 || !maps.Equal(opened[0], want) || !maps.Equal(opened[1], want) {
-		t.Errorf("OpenVars got %v", opened)
+	if len(opened) == 0 {
+		t.Error("OpenVars not called")
 	}
 
 	builtin := func(command string) string {
@@ -232,8 +240,27 @@ func TestDriverHooks(t *testing.T) {
 	if strings.Contains(check+deploy, "secret-value") {
 		t.Error("an inspection command shows a variable")
 	}
-	if len(opened) != 2 {
-		t.Error("an inspection command opened the driver")
+	for _, o := range opened {
+		if !maps.Equal(o.vars, map[string]string{"HOOKS_KEY": "secret-value"}) {
+			t.Errorf("OpenVars got %v", o.vars)
+		}
+		if !o.store.closed {
+			t.Error("a store was left open")
+		}
+	}
+	delete(vars, "HOOKS_KEY")
+	for _, command := range []string{"env:check", "deploy:check"} {
+		if out := builtin(command); !strings.Contains(out, "set HOOKS_KEY") {
+			t.Errorf("%s does not report the missing variable:\n%s", command, out)
+		}
+	}
+
+	replaced := options(vars, hooks)
+	replaced.Configure = func(cfg *origo.Config, _ *origo.Env) {
+		*origo.Section[drive.Config](cfg) = drive.Config{Driver: "hooks", URL: "good", Drivers: []drive.Driver{hooks}}
+	}
+	if _, err := origo.New(replaced); err == nil || !strings.Contains(err.Error(), "instead of replacing") {
+		t.Errorf("New with a replaced Config = %v", err)
 	}
 
 	lax := hooks
@@ -271,6 +298,27 @@ func TestEnvironment(t *testing.T) {
 	}
 	if err := app.Close(context.Background()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// DRIVE_DRIVER=local is all a local .env needs.
+func TestLocalRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	opts := func(vars map[string]string) origo.Options[core.App] {
+		return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
+			a.HTTP("POST /files").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				err := drive.Put(ctx, "a.txt", []byte("a"))
+				return core.NoOutput{}, err
+			})
+		}}
+	}
+	origotest.New(t, opts(map[string]string{"DRIVE_DRIVER": "local"})).HTTP("POST /files").OK()
+	if data, err := os.ReadFile("storage/app/private/a.txt"); err != nil || string(data) != "a" {
+		t.Errorf("file = %q, %v", data, err)
+	}
+	_, err := origo.New(opts(map[string]string{"DRIVE_DISKS": "exports", "DRIVE_EXPORTS_DRIVER": "local"}))
+	if err == nil || !strings.Contains(err.Error(), "set DRIVE_EXPORTS_ROOT") {
+		t.Errorf("New with a disk without root = %v", err)
 	}
 }
 

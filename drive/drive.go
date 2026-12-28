@@ -18,8 +18,8 @@
 // "local" (sandboxed to Root with Go's os.Root and atomic temp-file renames).
 // Cloud drivers register through Config.Drivers in separate modules so this
 // package stays zero-dependency. origo/drive/s3 stores files on any S3-compatible
-// service: files are on disk locally with DRIVE_DRIVER=local and DRIVE_ROOT, and in
-// a bucket in production with DRIVE_DRIVER=s3 and DRIVE_URL.
+// service: files are on disk locally with DRIVE_DRIVER=local, and in a bucket in
+// production with DRIVE_DRIVER=s3 and DRIVE_URL.
 package drive
 
 import (
@@ -136,7 +136,8 @@ type Driver struct {
 	// such as AWS_ACCESS_KEY_ID, for OpenVars.
 	Vars []string
 	// OpenVars replaces Open when not nil. vars holds the non-empty Vars, from
-	// the process environment or the .env file.
+	// the process environment or the .env file. New, env:check and deploy:check
+	// also call it, and close the Store again, to report a missing variable.
 	OpenVars func(url string, vars map[string]string) (Store, error)
 	// Validate checks url without side effects, so that New, env:check and
 	// deploy:check report a bad DRIVE_URL before any Start. An empty url is
@@ -182,7 +183,8 @@ type Config struct {
 	// Driver selects the default disk driver (DRIVE_DRIVER): Memory (default),
 	// Local, or the name of one of Drivers.
 	Driver string
-	// Root is the root directory when Driver is Local (DRIVE_ROOT).
+	// Root is the root directory when Driver is Local (DRIVE_ROOT):
+	// storage/app/private by default. Each of Disks needs a root of its own.
 	Root string
 	// URL is the driver connection address for external Drivers (DRIVE_URL).
 	URL string
@@ -222,6 +224,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 	Name: "drive",
 	Default: Config{
 		Driver:       Memory,
+		Root:         "storage/app/private",
 		Visibility:   Private,
 		MaxFileBytes: DefaultMaxFileBytes,
 	},
@@ -308,7 +311,12 @@ func findDriver(name string, drivers []Driver) (*Driver, bool) {
 	return nil, false
 }
 
-func validateDiskConfig(label string, dc DiskConfig, drivers []Driver, env *origo.Env) error {
+// validateDiskConfig checks the disk called name, or the default one when empty.
+func validateDiskConfig(name string, dc DiskConfig, drivers []Driver, env *origo.Env) error {
+	label, prefix := "default disk", "DRIVE_"
+	if name != "" {
+		label, prefix = "disk "+name, "DRIVE_"+strings.ToUpper(name)+"_"
+	}
 	var errs []error
 	if !validVisibility(dc.Visibility) {
 		errs = append(errs, fmt.Errorf("%s: visibility must be private or public", label))
@@ -329,7 +337,7 @@ func validateDiskConfig(label string, dc DiskConfig, drivers []Driver, env *orig
 	case Memory:
 	case Local:
 		if dc.Root == "" {
-			errs = append(errs, fmt.Errorf("%s: driver is local but Root is not set", label))
+			errs = append(errs, fmt.Errorf("%s: driver is local but Root is not set: set %sROOT", label, prefix))
 		}
 	default:
 		d, ok := findDriver(driver, drivers)
@@ -346,7 +354,10 @@ func (d *Driver) validate(rawURL string, env *origo.Env) error {
 	if d.Open == nil && d.OpenVars == nil {
 		return fmt.Errorf("driver %q has nil Open", d.Name)
 	}
-	d.vars(env) // recorded as read, for env:check
+	if d.OpenVars != nil && env == nil {
+		return fmt.Errorf("driver %q cannot read its variables: set the fields of origo.Section[drive.Config](cfg) instead of replacing the whole Config", d.Name)
+	}
+	vars := d.vars(env) // read before any error, for env:check to list them
 	if d.Validate != nil {
 		err := d.Validate(rawURL)
 		if err != nil && rawURL == "" {
@@ -358,6 +369,16 @@ func (d *Driver) validate(rawURL string, env *origo.Env) error {
 	}
 	if rawURL == "" {
 		return fmt.Errorf("driver %q requires a URL", d.Name)
+	}
+	if d.OpenVars == nil {
+		return nil
+	}
+	store, err := d.OpenVars(rawURL, vars)
+	if err != nil {
+		return err
+	}
+	if c, ok := store.(io.Closer); ok {
+		return c.Close()
 	}
 	return nil
 }
@@ -385,7 +406,7 @@ func validate(cfg Config) error {
 		Visibility: cfg.Visibility,
 		Store:      cfg.Store,
 	}
-	if err := validateDiskConfig("default disk", def, cfg.Drivers, cfg.env); err != nil {
+	if err := validateDiskConfig("", def, cfg.Drivers, cfg.env); err != nil {
 		errs = append(errs, err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
@@ -393,7 +414,7 @@ func validate(cfg Config) error {
 			errs = append(errs, fmt.Errorf("disk name %q must be lower case letters, digits and _, starting with a letter, at most 32 bytes", name))
 			continue
 		}
-		if err := validateDiskConfig("disk "+name, cfg.Disks[name], cfg.Drivers, cfg.env); err != nil {
+		if err := validateDiskConfig(name, cfg.Disks[name], cfg.Drivers, cfg.env); err != nil {
 			errs = append(errs, err)
 		}
 	}
