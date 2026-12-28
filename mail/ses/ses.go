@@ -3,11 +3,10 @@
 // attachments, inline parts and custom headers arrive exactly as the smtp
 // driver would send them, with Bcc recipients only in the envelope.
 //
-// Register the driver in bootstrap and select it with MAIL_DRIVER=ses:
+// Register the driver in bootstrap; the URL selects it:
 //
 //	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
 //
-//	MAIL_DRIVER=ses
 //	MAIL_URL=ses://default?region=eu-west-1&configuration_set=transactional
 //
 // The URL host is "default" or empty, and every query parameter is optional:
@@ -19,7 +18,7 @@
 // the standard AWS chain: environment (AWS_ACCESS_KEY_ID,
 // AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN), shared profiles (AWS_PROFILE), web
 // identity, ECS or EC2 instance roles. Named mailers use
-// MAIL_<NAME>_DRIVER=ses and MAIL_<NAME>_URL. Errors never quote the URL.
+// MAIL_<NAME>_URL. Errors never quote the URL.
 //
 // The AWS SDK reads the process environment, not origo's .env file. To keep
 // AWS_* variables there, export it in Configure (and handle the error):
@@ -70,7 +69,7 @@ import (
 	"github.com/go-origo/origo/mail"
 )
 
-// Name is the MAIL_DRIVER value that selects the driver.
+// Name is the URL scheme, and the MAIL_DRIVER value, that selects the driver.
 const Name = "ses"
 
 const (

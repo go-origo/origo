@@ -106,8 +106,8 @@ func openSMTP(rawURL string) (*smtpTransport, error) {
 	return &smtpTransport{opt: opt}, nil
 }
 
-func (t *smtpTransport) describe() string {
-	return fmt.Sprintf("%s (%s)", t.opt.scheme, net.JoinHostPort(t.opt.host, t.opt.port))
+func (o smtpOptions) describe() string {
+	return fmt.Sprintf("%s (%s)", o.scheme, net.JoinHostPort(o.host, o.port))
 }
 
 func (t *smtpTransport) tlsCfg() *tls.Config {
