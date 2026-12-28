@@ -30,6 +30,9 @@ type Provider interface {
 	// CreateCustomer returns the ID of a new customer. Concurrent calls for the same
 	// Customer.ID may return different ones: the app uses only one of them.
 	CreateCustomer(ctx context.Context, c Customer) (id string, err error)
+	// UpdateCustomer replaces the email and the name of the customer with those of c, also
+	// with empty ones, and fails for a customer it does not know.
+	UpdateCustomer(ctx context.Context, customerID string, c Customer) error
 	// Checkout opens a page where the customer pays.
 	Checkout(ctx context.Context, r CheckoutRequest) (Checkout, error)
 	// Portal opens a page where the customer manages cards, subscriptions and invoices.
@@ -58,10 +61,13 @@ type Provider interface {
 // Customer is who pays, as the app knows it.
 type Customer struct {
 	// ID never changes and is never given to another customer, such as the primary key of
-	// the user.
-	ID    string
-	Email string
-	Name  string
+	// the user. When models of two types pay, such as users and teams, the key alone would
+	// give team 1 the subscriptions and invoices of user 1: add a prefix to the ID of the
+	// teams, such as "team:1". A customer whose ID changes loses the subscriptions in the app.
+	ID string
+	// Email and Name are copied when the customer is created at the provider.
+	// Account.SyncCustomerDetails copies them again.
+	Email, Name string
 }
 
 // CheckoutRequest describes a checkout to a Provider. The provider fails with ErrUnsupported

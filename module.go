@@ -48,10 +48,10 @@ type Module[C, T any] struct {
 	Default C
 	// Env reads the module's variables; names are relative to the module prefix. It may be nil.
 	Env func(cfg *C, env *Env)
-	// Defaults runs after Env and Configure and before Validate, with the app's
+	// Derive runs after Env and Configure and before Validate, with the app's
 	// final AppConfig, so that a module fills in what depends on the app, such as
 	// its address or its environment. It may be nil.
-	Defaults func(cfg *C, app AppConfig)
+	Derive func(cfg *C, app AppConfig)
 	// Validate checks the final configuration without side effects: no
 	// connection, file or goroutine. New and Run call it for every module before
 	// any Start, and env:check and deploy:check report its errors without
@@ -125,8 +125,8 @@ func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
 }
 
 func (r *Registered[C, T]) derive(cfg any, app AppConfig) {
-	if r.m.Defaults != nil {
-		r.m.Defaults(cfg.(*C), app)
+	if r.m.Derive != nil {
+		r.m.Derive(cfg.(*C), app)
 	}
 }
 
@@ -255,7 +255,7 @@ func readModules(cfg *Config, env *Env) {
 	}
 }
 
-// deriveModules runs every module's Defaults on its configuration.
+// deriveModules runs every module's Derive on its configuration.
 func deriveModules(cfg *Config) {
 	for _, m := range registered() {
 		if c, ok := cfg.sections[m.config()]; ok {

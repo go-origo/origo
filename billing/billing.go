@@ -24,13 +24,29 @@
 // Commands reach the customer with For. The frontend sends the browser to the URL of the
 // checkout:
 //
-//	checkout, err := billing.For(user).NewSubscription("pro").TrialDays(14).Checkout(ctx)
+//	checkout, err := billing.For(user).NewSubscription("pro").Checkout(ctx)
 //
 // A command behind WithSubscription, or that takes the subscription as an input, answers 402
 // to a user without one, on every channel:
 //
 //	Subscription billing.Subscription  `ext:"billing"` // required
 //	Subscription *billing.Subscription `ext:"billing"` // nil without one
+//
+// # Trials
+//
+// TrialDays gives a trial to every subscription it sells, as Laravel Cashier does, also to a
+// customer who had one before: whoever cancels and subscribes again never pays. Give it only to
+// customers without an earlier subscription:
+//
+//	sale := billing.For(user).NewSubscription("pro")
+//	earlier, err := billing.For(user).Subscription(ctx)
+//	if err != nil {
+//		return SubscribeOutput{}, err
+//	}
+//	if earlier == nil {
+//		sale = sale.TrialDays(14)
+//	}
+//	checkout, err := sale.Checkout(ctx)
 //
 // # Without an account
 //
@@ -129,7 +145,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 		}
 		c.KeepPastDue = env.Bool("KEEP_PAST_DUE", c.KeepPastDue)
 	},
-	Defaults: func(c *Config, app origo.AppConfig) { c.env = app.Env },
+	Derive:   func(c *Config, app origo.AppConfig) { c.env = app.Env },
 	Validate: validate,
 	Start:    start,
 	Middleware: func(st *state) func(http.Handler) http.Handler {
@@ -266,7 +282,7 @@ func (st *state) priceName(id string) string {
 }
 
 // Billable is implemented by the model that pays: the user or, for a subscription that
-// several users share, their team.
+// several users share, their team. When models of two types pay, see Customer.ID.
 type Billable interface{ BillingCustomer() Customer }
 
 // Billing is the extension an App embeds, once, with its user model U. Something in the app

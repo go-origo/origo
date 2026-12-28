@@ -230,6 +230,17 @@ func (p *provider) CreateCustomer(ctx context.Context, c billing.Customer) (stri
 	return out.ID, err
 }
 
+// UpdateCustomer implements billing.Provider. An empty value removes the one that Stripe has.
+func (p *provider) UpdateCustomer(ctx context.Context, customerID string, c billing.Customer) error {
+	err := p.post(ctx, customerPath(customerID), url.Values{"email": {c.Email}, "name": {c.Name}}, nil)
+	if missing(err) { // Stripe names the ID in the path, not the customer, as the wrong parameter
+		err = fmt.Errorf("%w: %s", err, unknownCustomer)
+	}
+	return err
+}
+
+func customerPath(id string) string { return "/v1/customers/" + url.PathEscape(id) }
+
 // The metadata of a checkout, since its webhook does not say what was bought.
 const (
 	metaPrice    = "origo_price"

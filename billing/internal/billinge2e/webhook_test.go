@@ -1,9 +1,11 @@
 package billinge2e_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -27,8 +29,9 @@ import (
 type stub struct {
 	mu      sync.Mutex
 	created int
+	updated map[string]billing.Customer // by ID at the provider
 	subs    func(ctx context.Context) ([]billing.Subscription, error)
-	cancel  func()
+	cancel  func(billing.Subscription)
 }
 
 func (s *stub) answer(subs func(context.Context) ([]billing.Subscription, error)) {
@@ -50,6 +53,16 @@ func (s *stub) CreateCustomer(context.Context, billing.Customer) (string, error)
 	return id, nil
 }
 
+func (s *stub) UpdateCustomer(_ context.Context, id string, c billing.Customer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.updated == nil {
+		s.updated = map[string]billing.Customer{}
+	}
+	s.updated[id] = c
+	return nil
+}
+
 func (*stub) Checkout(_ context.Context, r billing.CheckoutRequest) (billing.Checkout, error) {
 	return billing.Checkout{ID: "chk_1", URL: "https://pay.example.com/" + r.CustomerID + "/" + r.Price}, nil
 }
@@ -65,9 +78,13 @@ func (s *stub) Subscriptions(ctx context.Context, _ string) ([]billing.Subscript
 	return subs(ctx)
 }
 
-func (s *stub) Cancel(context.Context, billing.Subscription, bool) error { s.cancel(); return nil }
-func (*stub) Resume(context.Context, billing.Subscription) error         { return nil }
-func (*stub) Swap(context.Context, billing.Subscription, string) error   { return nil }
+func (s *stub) Cancel(_ context.Context, sub billing.Subscription, _ bool) error {
+	s.cancel(sub)
+	return nil
+}
+
+func (*stub) Resume(context.Context, billing.Subscription) error       { return nil }
+func (*stub) Swap(context.Context, billing.Subscription, string) error { return nil }
 func (*stub) Invoices(context.Context, string) ([]billing.Invoice, error) {
 	return nil, billing.ErrUnavailable
 }
@@ -161,6 +178,44 @@ func TestWebhookRefusals(t *testing.T) {
 		t.Errorf("the app received %q, want %q", got.received, want)
 	}
 	c.HTTP("GET /reports", as(ana)).Status(402)
+}
+
+// The answer is 200, since the event can be of another app on the same account, but a payment
+// that nobody delivers must not pass in silence.
+func TestPaidCheckoutOfAnUnknownCustomer(t *testing.T) {
+	c, _, got := startStub(t, nil)
+	var out bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	defer slog.SetDefault(before)
+	c.send(billing.Event{ID: "evt_1", Type: "updated", CustomerID: "cus_unknown"}).OK()
+	if out.Len() != 0 {
+		t.Errorf("an event without a payment logged %s", &out)
+	}
+	c.send(billing.Event{ID: "evt_2", Type: "completed", CustomerID: "cus_unknown", Checkout: &billing.CompletedCheckout{
+		ID: "chk_1", Price: "price_1", Reference: "ana@example.com",
+	}}).OK()
+	for _, want := range []string{"level=WARN", "evt_2", "chk_1", "cus_unknown"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("the log lacks %q: %s", want, &out)
+		}
+	}
+	if strings.Contains(out.String(), "ana@example.com") {
+		t.Errorf("the log quotes what the app gave the checkout: %s", &out)
+	}
+	if n := c.count("billing_events"); n != 0 || len(got.completed) != 0 {
+		t.Errorf("%d events were recorded and %+v completed", n, got.completed)
+	}
+}
+
+// The app opens every checkout for a customer, so one without a customer is not its own, and its
+// reference can be that of an order of the app.
+func TestPaidCheckoutWithoutACustomer(t *testing.T) {
+	c, _, got := startStub(t, nil)
+	c.send(billing.Event{ID: "evt_1", Type: "completed", Checkout: &billing.CompletedCheckout{ID: "chk_1", Price: "price_2", Reference: "42"}}).OK()
+	if n := c.count("billing_events"); n != 0 || len(got.completed) != 0 || len(got.received) != 0 {
+		t.Errorf("%d events were recorded, %+v completed and %q received", n, got.completed, got.received)
+	}
 }
 
 func TestUnavailableProvider(t *testing.T) {
@@ -301,7 +356,7 @@ func TestChangeWithoutTheReadAfterIt(t *testing.T) {
 	canceled := active("price_1")
 	canceled[0].EndsAt = new(time.Now().Add(24 * time.Hour))
 	p.answer(func(context.Context) ([]billing.Subscription, error) { return active("price_1"), nil })
-	p.cancel = func() {
+	p.cancel = func(billing.Subscription) {
 		p.answer(func(context.Context) ([]billing.Subscription, error) { return nil, billing.ErrUnavailable })
 	}
 	c.run(func(ctx context.Context) error { return billing.For(ana).Cancel(ctx) })
@@ -321,6 +376,25 @@ func TestChangeWithoutTheReadAfterIt(t *testing.T) {
 	}
 }
 
+// An incomplete subscription next to the active one has the same price.
+func TestCancelNowNextToAnIncomplete(t *testing.T) {
+	c, p, _ := startStub(t, nil)
+	c.HTTP("GET /customer", as(ana)).OK()
+	subs := append(active("price_1"), billing.Subscription{ID: "sub_2", Status: billing.StatusIncomplete, Prices: []string{"price_1"}, CreatedAt: time.Now()})
+	p.answer(func(context.Context) ([]billing.Subscription, error) { return subs, nil })
+	var canceled []string
+	p.cancel = func(s billing.Subscription) { canceled = append(canceled, s.ID) }
+	c.run(func(ctx context.Context) error {
+		if err := billing.For(ana).CancelNow(ctx, "pro"); err == nil {
+			t.Error("CancelNow chose one of two")
+		}
+		return billing.For(ana).CancelNow(ctx, "sub_1")
+	})
+	if !slices.Equal(canceled, []string{"sub_1"}) {
+		t.Errorf("canceled %q, want sub_1", canceled)
+	}
+}
+
 func TestOneCustomer(t *testing.T) {
 	c, _, _ := startStub(t, nil)
 	ids := make([]string, 8)
@@ -336,6 +410,26 @@ func TestOneCustomer(t *testing.T) {
 	if n := c.count("billing_customers"); n != 1 {
 		t.Errorf("%d customers are stored", n)
 	}
+}
+
+func TestSyncCustomerDetails(t *testing.T) {
+	c, p, _ := startStub(t, nil)
+	renamed := ana
+	renamed.Email = "new@example.com"
+	update := func(ctx context.Context) error { return billing.For(renamed).SyncCustomerDetails(ctx) }
+	c.run(update)
+	if p.created != 0 || len(p.updated) != 0 {
+		t.Errorf("before a checkout %d customers were created and %v updated", p.created, p.updated)
+	}
+	c.HTTP("GET /customer", as(ana)).OK()
+	c.run(update)
+	if want := (billing.Customer{ID: "1", Email: "new@example.com", Name: "Ana"}); len(p.updated) != 1 || p.updated["cus_1"] != want {
+		t.Errorf("the provider has %v, want %v", p.updated, want)
+	}
+
+	fake, _ := startFake(t, nil)
+	fake.HTTP("POST /subscribe", as(ana)).OK()
+	fake.run(update)
 }
 
 func TestRealDriverTakesOnlyKnownPrices(t *testing.T) {

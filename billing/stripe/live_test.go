@@ -62,6 +62,13 @@ func TestLive(t *testing.T) {
 		}
 	}()
 
+	if err := p.UpdateCustomer(ctx, customer, billing.Customer{ID: "1", Name: "origo test, updated"}); err != nil {
+		t.Errorf("UpdateCustomer: %v", err)
+	}
+	if err := p.UpdateCustomer(ctx, "cus_unknown", billing.Customer{ID: "1"}); err == nil || !strings.Contains(err.Error(), unknownCustomer) {
+		t.Errorf("UpdateCustomer of an unknown customer = %v", err)
+	}
+
 	r := request(customer)
 	r.Price, r.TrialDays, r.Extra = pro, 14, []billing.Extra{Param("allow_promotion_codes", "true")}
 	if c, err := p.Checkout(ctx, r); err != nil || c.URL == "" {

@@ -61,6 +61,18 @@ func (a Account) CustomerID(ctx context.Context) (string, error) {
 	return c.ProviderID, nil
 }
 
+// SyncCustomerDetails gives the provider the email and the name that BillingCustomer returns
+// now, for the invoices and the receipts. Call it after the user changed one of them, since the
+// app does not do it by itself. It does nothing for a customer the app has not created at the
+// provider yet.
+func (a Account) SyncCustomerDetails(ctx context.Context) error {
+	st, c, err := a.find(ctx)
+	if err != nil || c == nil {
+		return err
+	}
+	return st.provider.UpdateCustomer(ctx, c.ProviderID, a.customer)
+}
+
 // SubscriptionBuilder describes a subscription to sell. Its methods return a changed copy.
 type SubscriptionBuilder struct {
 	account  Account
@@ -76,7 +88,8 @@ func (a Account) NewSubscription(price string) SubscriptionBuilder {
 	return SubscriptionBuilder{account: a, price: price}
 }
 
-// TrialDays starts the subscription with a trial of n days.
+// TrialDays starts the subscription with a trial of n days, also for a customer who had one
+// before: the package documentation shows how to give it once.
 func (b SubscriptionBuilder) TrialDays(n int) SubscriptionBuilder { b.trial = n; return b }
 
 // With adds options that only one provider has, made by the package of its driver.
@@ -94,7 +107,7 @@ func (b SubscriptionBuilder) ReturnTo(page string) SubscriptionBuilder { b.retur
 // Checkout opens the page where the customer subscribes. It returns ErrAlreadySubscribed when
 // there is a subscription that has not ended, paid or not, unless AllowMultiple. It asks the
 // provider, since the webhook of a payment can be late. Two checkouts open at the same time
-// can both be paid.
+// can both be paid: Cancel takes the ID of the one to end.
 func (b SubscriptionBuilder) Checkout(ctx context.Context) (Checkout, error) {
 	if b.trial < 0 {
 		return Checkout{}, errors.New("billing: TrialDays must not be negative")
@@ -238,8 +251,9 @@ func (a Account) Subscribed(ctx context.Context, prices ...string) (bool, error)
 }
 
 // Swap moves the subscription to price, a name of BILLING_PRICES. It also undoes a Cancel. A
-// customer with several subscriptions needs from, the prices of the one to move. It returns
-// ErrPaymentDeclined when the provider asks for a payment at once and does not get it.
+// customer with several subscriptions needs from, the price or the Subscription.ID of the one
+// to move. It returns ErrPaymentDeclined when the provider asks for a payment at once and does
+// not get it.
 func (a Account) Swap(ctx context.Context, price string, from ...string) error {
 	return a.change(ctx, from, Subscription.open, func(st *state, s Subscription) error {
 		id, err := st.priceID(price)
@@ -251,30 +265,32 @@ func (a Account) Swap(ctx context.Context, price string, from ...string) error {
 }
 
 // Cancel ends the subscription with the period paid for; until then it still gives access. A
-// customer with several subscriptions needs prices, those of the one to cancel.
-func (a Account) Cancel(ctx context.Context, prices ...string) error {
-	return a.change(ctx, prices, func(s Subscription) bool { return s.open() && !s.Canceled() }, func(st *state, s Subscription) error {
+// customer with several subscriptions needs which, the price or the Subscription.ID of the one
+// to cancel. Only the ID tells two of the same price apart.
+func (a Account) Cancel(ctx context.Context, which ...string) error {
+	return a.change(ctx, which, func(s Subscription) bool { return s.open() && !s.Canceled() }, func(st *state, s Subscription) error {
 		return st.provider.Cancel(ctx, s, false)
 	})
 }
 
 // CancelNow ends the subscription at once, as Cancel does later.
-func (a Account) CancelNow(ctx context.Context, prices ...string) error {
-	return a.change(ctx, prices, func(s Subscription) bool { return !s.Ended() }, func(st *state, s Subscription) error {
+func (a Account) CancelNow(ctx context.Context, which ...string) error {
+	return a.change(ctx, which, func(s Subscription) bool { return !s.Ended() }, func(st *state, s Subscription) error {
 		return st.provider.Cancel(ctx, s, true)
 	})
 }
 
-// Resume undoes a Cancel while the subscription is in its grace period.
-func (a Account) Resume(ctx context.Context, prices ...string) error {
-	return a.change(ctx, prices, Subscription.OnGracePeriod, func(st *state, s Subscription) error {
+// Resume undoes a Cancel while the subscription is in its grace period. which is as for Cancel.
+func (a Account) Resume(ctx context.Context, which ...string) error {
+	return a.change(ctx, which, Subscription.OnGracePeriod, func(st *state, s Subscription) error {
 		return st.provider.Resume(ctx, s)
 	})
 }
 
-// change runs do on the subscription for which can is true. It decides on what the provider
-// says now, since the app's copy can be late, and keeps the copy up to date.
-func (a Account) change(ctx context.Context, prices []string, can func(Subscription) bool, do func(*state, Subscription) error) error {
+// change runs do on the subscription for which can is true, limited to the prices and IDs of which
+// if there are some. It decides on what the provider says now, since the app's copy can be late,
+// and keeps the copy up to date.
+func (a Account) change(ctx context.Context, which []string, can func(Subscription) bool, do func(*state, Subscription) error) error {
 	st, c, err := a.find(ctx)
 	if err != nil {
 		return err
@@ -288,11 +304,11 @@ func (a Account) change(ctx context.Context, prices []string, can func(Subscript
 	}
 	found := -1
 	for i, s := range st.named(ctx, subs) {
-		if !can(s) || !s.matches(prices) {
+		if !can(s) || !s.matches(which) && !slices.Contains(which, s.ID) {
 			continue
 		}
 		if found >= 0 {
-			return errors.New("billing: the customer has several subscriptions: pass the price of the one to change")
+			return errors.New("billing: the customer has several subscriptions: pass the price of the one to change, or its ID when the price is the same")
 		}
 		found = i
 	}

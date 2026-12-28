@@ -162,6 +162,16 @@ func (f *fake) CreateCustomer(_ context.Context, c Customer) (string, error) {
 	return id, nil
 }
 
+// UpdateCustomer implements Provider. No page of the fake shows the email or the name.
+func (f *fake) UpdateCustomer(ctx context.Context, customerID string, _ Customer) error {
+	c, err := f.customer(ctx, customerID)
+	defer f.mu.Unlock()
+	if err == nil && c == nil {
+		err = errFakeCustomer
+	}
+	return err
+}
+
 // customer returns the customer with f.mu locked, also when the call fails. The subscriptions
 // come from the app's tables for a customer of an earlier run of the app, and when a command in
 // another process, which has a fake of its own, changed them later.

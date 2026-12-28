@@ -77,6 +77,20 @@ func TestContract(t *testing.T) {
 	})
 }
 
+func TestUpdateCustomer(t *testing.T) {
+	p, s := start(t, "")
+	customer := newCustomer(t, p)
+	s.Calls()
+	if err := p.UpdateCustomer(t.Context(), customer, billing.Customer{ID: "1", Name: "New name"}); err != nil {
+		t.Fatal(err)
+	}
+	// Stripe keeps a field that is not sent.
+	want := url.Values{"email": {""}, "name": {"New name"}}
+	if calls := s.Calls(); len(calls) != 1 || calls[0].Path != "/v1/customers/"+customer || calls[0].Form.Encode() != want.Encode() {
+		t.Errorf("Stripe received %+v, want %v", calls, want)
+	}
+}
+
 func TestCheckoutForm(t *testing.T) {
 	base := url.Values{
 		"mode": {"subscription"}, "customer": {"cus_1"}, "line_items[0][price]": {"price_1Pro"}, "line_items[0][quantity]": {"1"},
@@ -278,6 +292,7 @@ func TestUnknownCustomer(t *testing.T) {
 	for name, err := range map[string]error{
 		"Checkout": second(p.Checkout(t.Context(), request("cus_other"))),
 		"Portal":   second(p.Portal(t.Context(), "cus_other", "https://app.example.com")),
+		"Update":   p.UpdateCustomer(t.Context(), "cus_other", billing.Customer{ID: "1"}),
 	} {
 		if err == nil || !strings.Contains(err.Error(), "does not know the customer") || strings.Contains(err.Error(), "cus_other") || strings.Contains(err.Error(), "settings") {
 			t.Errorf("%s = %v", name, err)
@@ -688,6 +703,9 @@ func TestStripeMockTakesEveryCall(t *testing.T) {
 		}
 		p.url = address
 		customer := newCustomer(t, p)
+		if err := p.UpdateCustomer(t.Context(), customer, billing.Customer{ID: "1"}); err != nil {
+			t.Errorf("UpdateCustomer: %v", err)
+		}
 		r := request(customer)
 		r.TrialDays, r.Extra = 14, []billing.Extra{Param("allow_promotion_codes", "true")}
 		if _, err := p.Checkout(t.Context(), r); err != nil {

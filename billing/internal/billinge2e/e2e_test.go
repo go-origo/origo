@@ -115,6 +115,48 @@ func TestSubscribe(t *testing.T) {
 	c.HTTP("POST /subscribe", as(user)).Status(409).Code("already_subscribed")
 }
 
+// The trial of the package documentation is for customers who never had a subscription.
+func TestOneTrial(t *testing.T) {
+	c, pay := startFake(t, nil)
+	for i, trial := range []bool{true, false} {
+		c.HTTP("POST /subscribe", as(ana)).OK()
+		pay.Pay(t, ana)
+		c.HTTP("GET /plan", as(ana)).OK().JSON("trial", trial)
+		c.run(func(ctx context.Context) error {
+			if list, err := billing.For(ana).Invoices(ctx); err != nil || len(list) != i {
+				t.Errorf("Invoices = %+v, %v, want %d", list, err, i)
+			}
+			return billing.For(ana).CancelNow(ctx)
+		})
+	}
+}
+
+type team struct{ id string }
+
+func (t team) BillingCustomer() billing.Customer { return billing.Customer{ID: "team:" + t.id} }
+
+// Users and teams can both pay: the prefix keeps user 1 and team 1 apart.
+func TestCustomersOfTwoModels(t *testing.T) {
+	c, pay := startFake(t, nil)
+	c.subscribe(pay, ana, "pro")
+	c.run(func(ctx context.Context) error {
+		account := billing.For(team{"1"})
+		if subs, err := account.Subscriptions(ctx); err != nil || len(subs) != 0 {
+			t.Errorf("the team has the subscriptions %+v, %v of the user", subs, err)
+		}
+		portal, err := account.Portal(ctx)
+		if err != nil {
+			return err
+		}
+		u, err := url.Parse(portal.URL)
+		if err != nil {
+			return err
+		}
+		c.HTTP("GET " + u.EscapedPath()).OK()
+		return nil
+	})
+}
+
 func TestDecline(t *testing.T) {
 	c, pay := startFake(t, nil)
 	c.HTTP("POST /subscribe", as(ana)).OK()
@@ -241,6 +283,61 @@ func TestChangeSubscription(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// Two checkouts open at the same time can both be paid: the price does not tell them apart.
+func TestChangeOneOfTheSamePrice(t *testing.T) {
+	c, pay := startFake(t, nil)
+	c.subscribe(pay, bob, "pro")
+	c.subscribe(pay, ana, "pro")
+	c.subscribe(pay, ana, "pro")
+	other := c.subscription(bob).ID
+	c.run(func(ctx context.Context) error {
+		account := billing.For(ana)
+		for name, change := range map[string]func(context.Context, ...string) error{"Cancel": account.Cancel, "CancelNow": account.CancelNow} {
+			if err := change(ctx, "pro"); err == nil || !strings.Contains(err.Error(), "ID") {
+				t.Errorf("%s of one of two = %v, want an error that asks for the ID", name, err)
+			}
+			if err := change(ctx, other); !errors.Is(err, billing.ErrNoSubscription) {
+				t.Errorf("%s of somebody else's = %v, want ErrNoSubscription", name, err)
+			}
+		}
+		get := func() (first, second billing.Subscription) {
+			t.Helper()
+			subs, err := account.Subscriptions(ctx)
+			if err != nil || len(subs) != 2 {
+				t.Fatalf("Subscriptions = %+v, %v, want two", subs, err)
+			}
+			return subs[1], subs[0]
+		}
+		first, _ := get()
+		if err := account.Cancel(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		first, second := get()
+		if !first.OnGracePeriod() || second.Canceled() {
+			t.Errorf("after Cancel the subscriptions are %+v and %+v", first, second)
+		}
+		if err := account.Resume(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := account.Swap(ctx, "team", second.ID); err != nil {
+			t.Fatal(err)
+		}
+		if first, second = get(); first.Canceled() || !first.HasPrice("pro") || !second.HasPrice("team") {
+			t.Errorf("after Resume and Swap the subscriptions are %+v and %+v", first, second)
+		}
+		if err := account.CancelNow(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if first, second = get(); !first.Ended() || second.Ended() {
+			t.Errorf("after CancelNow the subscriptions are %+v and %+v", first, second)
+		}
+		return nil
+	})
+	if bobs := c.subscription(bob); bobs.Canceled() {
+		t.Errorf("the subscription of somebody else is %+v", bobs)
+	}
 }
 
 func TestInvoices(t *testing.T) {

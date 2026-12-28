@@ -148,7 +148,7 @@ func (e *APIError) Error() string {
 		s += ": the key of BILLING_URL lacks a permission for this call"
 	}
 	if e.Code == resourceMissing && e.Param == "customer" {
-		s += ": the account or the mode of the key does not know the customer in billing_customers, see the documentation of billing/stripe"
+		s += ": " + unknownCustomer
 	}
 	for _, field := range [...]struct{ name, value string }{
 		{"type", e.Type}, {"code", e.Code}, {"param", e.Param}, {"request", e.RequestID},
@@ -201,7 +201,10 @@ func apiError(resp *http.Response, answer []byte) *APIError {
 	return e
 }
 
-const resourceMissing = "resource_missing"
+const (
+	resourceMissing = "resource_missing"
+	unknownCustomer = "the account or the mode of the key does not know the customer in billing_customers, see the documentation of billing/stripe"
+)
 
 // missing reports whether Stripe does not know the object of the call.
 func missing(err error) bool {

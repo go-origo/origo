@@ -208,6 +208,13 @@ func (s *Server) answer(method, path string, form url.Values) (int, object) {
 	switch {
 	case method == http.MethodGet:
 		return 200, o
+	case kind == "customers" && method == http.MethodPost:
+		for _, name := range [...]string{"email", "name"} {
+			if form.Has(name) {
+				o[name] = form.Get(name)
+			}
+		}
+		return 200, o
 	case kind == "subscriptions" && o["status"] == "canceled":
 		return failure(404, "invalid_request_error", "resource_missing", "id")
 	case kind == "subscriptions" && method == http.MethodDelete:
