@@ -30,7 +30,8 @@
 //
 // WebSocket commands see the user of the session, and can't log anybody in or out. A
 // login or logout closes the connections opened with the session it ends, and
-// UpdatePassword and LogoutOtherDevices those of all the user's sessions.
+// UpdatePassword, LogoutOtherDevices, ConfirmTwoFactor and DisableTwoFactor those of all the
+// user's sessions, this one's included.
 // origo.Config.Broker tells the other instances, which otherwise find out within a minute,
 // except of a logout with the cookie driver. Connections of a Config.Guard credential need
 // keys of their own: see ws.Config.ConnectionKeys.
@@ -217,9 +218,6 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 	case !ok:
 		return fmt.Errorf("auth.Config.Users is a %T, which is not an auth.Users[%v]", st.cfg.Users, reflect.TypeFor[U]())
 	}
-	if err := checkTwoFactor(app, users); err != nil {
-		return err
-	}
 	st.users = users
 	st.loggedIn = func(ctx context.Context) (bool, error) {
 		print, ours := session.Value[string](ctx, fingerprintKey)
@@ -261,7 +259,8 @@ func (a *Auth[S, U]) Setup(app *core.App) error {
 		return *in.User, nil
 	})
 	app.OnBuild(checkDeclared[U])
-	return nil
+	// Last: without the resolvers every command that takes the user would report an error too.
+	return checkTwoFactor(app, users)
 }
 
 // checkDeclared refuses a command that clients reach and that does not say who may

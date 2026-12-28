@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 	"github.com/go-origo/origo/hash"
 	"github.com/go-origo/origo/session/sessiontest"
 	origotest "github.com/go-origo/origo/testing"
+	"github.com/go-origo/origo/web"
 
 	"github.com/go-origo/origo/auth/internal/authe2e/migrations"
 	"github.com/go-origo/origo/auth/internal/authe2e/models"
@@ -340,6 +342,38 @@ func TestTwoFactorEndsOtherLogins(t *testing.T) {
 	e.phone().login(false)
 }
 
+// That also closes the WebSocket connections of all their sessions, as the package says.
+func TestTwoFactorClosesConnections(t *testing.T) {
+	var a *memberApp
+	e := startMembers(t, false, nil, func(app *memberApp) { a = app })
+	h, err := web.Handler(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	connect := func(b phone) wsConn {
+		t.Helper()
+		c := dial(t, srv, "Cookie: "+sessionCookie+"="+b.Cookie(sessionCookie).Value)
+		c.call(t, "$methods", `{}`)
+		return c
+	}
+	laptop, other := e.phone(), e.phone()
+	laptop.login(false)
+	other.login(false)
+	mine, theirs := connect(laptop), connect(other)
+	var secret string
+	laptop.HTTP("POST /two-factor").OK().Decode(&secret)
+	laptop.post("POST /two-factor/confirm", codeInput{authtest.TwoFactorCode(t, secret, e.clock.Now())}).OK()
+	mine.expectRevoked(t)
+	theirs.expectRevoked(t)
+
+	mine = connect(laptop)
+	laptop.HTTP("DELETE /two-factor").OK()
+	mine.expectRevoked(t)
+	laptop.HTTP("GET /me").OK()
+}
+
 // A logout that read the user before the authenticator was removed must not undo that.
 func TestLateLogoutKeepsTheGeneration(t *testing.T) {
 	e := startMembers(t, true, nil, nil)
@@ -383,6 +417,25 @@ func TestTwoFactorCodeWorksOnce(t *testing.T) {
 	early := e.code()
 	e.clock.Travel(-30 * time.Second)
 	b.enter(early).OK()
+}
+
+// The first step of a login may renew the stored hash, which the challenge then has to fit.
+func TestTwoFactorLoginRenewsTheHash(t *testing.T) {
+	e := startMembers(t, true, nil, nil)
+	old, err := oldHash()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.db(func(ctx context.Context) error {
+		m := e.reloadIn(ctx)
+		return model.Update(ctx, &m, db.Values{"password": old})
+	})
+	b := e.phone().challenged(false)
+	if e.reload().Password == old {
+		t.Error("the login did not renew the hash")
+	}
+	b.enter(e.code()).OK()
+	b.HTTP("GET /me").OK()
 }
 
 func TestTwoFactorChallengeEnds(t *testing.T) {

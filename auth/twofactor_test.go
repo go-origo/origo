@@ -357,10 +357,18 @@ type pointersApp struct {
 type onlyUsers struct{ auth.Users[member] }
 
 func TestTwoFactorFailsAtStart(t *testing.T) {
+	onlyCause := func(err error) {
+		t.Helper()
+		if err != nil && strings.Contains(err.Error(), "no resolver gives") {
+			t.Errorf("the commands that take the user are reported too: %v", err)
+		}
+	}
 	start := func(users any, change func(*origo.Options[memberApp])) error {
+		t.Helper()
 		o := memberOptions(memberApp{}, users, twoFactorRoutes)
 		change(&o)
 		_, err := origo.New(o)
+		onlyCause(err)
 		return err
 	}
 	noKey := start(&members{}, func(o *origo.Options[memberApp]) { o.Env = origo.NewEnv(nil) })
@@ -370,9 +378,15 @@ func TestTwoFactorFailsAtStart(t *testing.T) {
 	if err := start(onlyUsers{&members{}}, func(*origo.Options[memberApp]) {}); err == nil || !strings.Contains(err.Error(), "auth.TwoFactorUpdater") {
 		t.Errorf("Users without UpdateTwoFactor: %v", err)
 	}
-	if _, err := origo.New(memberOptions(pointersApp{}, nil, func(*pointersApp) {})); err == nil || !strings.Contains(err.Error(), "value receivers") {
+	_, err := origo.New(memberOptions(pointersApp{}, nil, func(a *pointersApp) {
+		a.WithAuth().HTTP("GET /me").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, nil
+		})
+	}))
+	if err == nil || !strings.Contains(err.Error(), "value receivers") {
 		t.Errorf("pointer receivers: %v", err)
 	}
+	onlyCause(err)
 }
 
 // A model without the methods can't use two-factor authentication, and says what to add.

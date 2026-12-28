@@ -37,11 +37,17 @@ const (
 // command that returns it answers HTTP with status 200 and {"two_factor":true}, as Laravel for
 // Go does, in place of its output. The OpenAPI document does not have this answer: to put it
 // there, check for the error with errors.Is and return an output of your own.
+//
+// It is an error for db.Transaction, though, which rolls back: do not call Attempt inside one.
+// The rollback would undo a password hash that Attempt renewed for new hash settings, and the
+// login could then never finish.
 var ErrTwoFactorRequired error = core.AnswerError(channel.Key{}, core.CategoryUnauthenticated,
 	"two_factor_required", "Two-factor authentication is required.", `{"two_factor":true}`)
 
 // TwoFactorAuthenticatable is what the user model implements, on value receivers, for
 // two-factor authentication. The app then needs HASH_KEY, and does not start without it.
+// env:check and deploy:check do not report that, so set the key in every environment before
+// you deploy the model.
 //
 //	TwoFactor *auth.TwoFactorCredentials `json:"-"` // t.Text("two_factor").Nullable()
 //
