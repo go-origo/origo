@@ -191,6 +191,17 @@ func (b *binding) Defer(_ context.Context, fn func(context.Context) error) error
 	return nil
 }
 
+// A connection has a key for its session and one for its user: one check covers both.
+func TestRecheckAllAsksEachConnectionOnce(t *testing.T) {
+	var ws watched
+	w := ws.add([]string{"session:1", "user:7"}, func() {})
+	w.recheck = make(chan struct{}, 2)
+	ws.recheckAll()
+	if n := len(w.recheck); n != 1 {
+		t.Errorf("rechecks = %d, want 1", n)
+	}
+}
+
 func TestCloseConnectionsNeedsAnAppAndWaitsForTheCommit(t *testing.T) {
 	if CloseConnections(t.Context(), "ada") == nil {
 		t.Error("no error outside an app")
