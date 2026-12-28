@@ -4,7 +4,8 @@
 //	origo.Section[drive.Config](cfg).Drivers = []drive.Driver{s3.Driver}
 //
 // and set the bucket, the endpoint and the keys in the process environment or in
-// .env, as the console of the service shows them:
+// .env, as the console of the service shows them. The endpoint is without the
+// bucket, which some consoles append to it:
 //
 //	DRIVE_DRIVER=s3
 //	DRIVE_URL=s3://uploads?endpoint=https://ACCOUNT.r2.cloudflarestorage.com
@@ -27,16 +28,17 @@
 // A path after the bucket is a prefix of every key: s3://uploads/prod?region=...
 // The query parameters are:
 //
-//   - endpoint: the URL of the service, http(s)://host[:port]. Without it the
-//     service is AWS S3.
-//   - region: with an endpoint, the default is the region in a host such as
-//     s3.us-west-004.backblazeb2.com, "auto" on Cloudflare R2, else AWS_REGION or
-//     AWS_DEFAULT_REGION, else us-east-1. Without an endpoint, it is AWS_REGION,
-//     AWS_DEFAULT_REGION or the region of the AWS profile, and is required.
+//   - endpoint: the URL of the service, http(s)://host[:port], without the
+//     bucket. Without it the service is AWS S3.
+//   - region: the default is AWS_REGION, AWS_DEFAULT_REGION or the region of the
+//     AWS profile. Without an endpoint one of them is required. With an endpoint,
+//     the region in a host such as s3.us-west-004.backblazeb2.com, or "auto" on
+//     Cloudflare R2, comes before them, and us-east-1 after them.
 //   - path_style: true puts the bucket in the path instead of the host name. The
 //     default is true when the endpoint's host has no dot or is an IP address,
 //     as in http://minio:9000 and http://127.0.0.1:9000. Set it for a server
-//     without a wildcard DNS name, such as http://minio.internal.example.com.
+//     without a wildcard DNS name, such as http://minio.internal.example.com, or
+//     under a path, such as https://example.com/s3.
 //   - acl: true sends canned ACLs and supports SetVisibility. The default is
 //     false: AWS buckets with Bucket Owner Enforced, R2 and B2 have no object
 //     ACLs.
@@ -69,11 +71,14 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -244,9 +249,6 @@ func open(rawURL string, vars map[string]string, optFns ...func(*awss3.Options))
 		}
 	}
 	region := cmp.Or(p.Region, vars["AWS_REGION"], vars["AWS_DEFAULT_REGION"])
-	if region == "" && p.Endpoint != "" {
-		region = defaultRegion
-	}
 	var creds aws.CredentialsProvider
 	if accessKey != "" {
 		creds = credentials.NewStaticCredentialsProvider(accessKey, secretKey, token)
@@ -259,6 +261,9 @@ func open(rawURL string, vars map[string]string, optFns ...func(*awss3.Options))
 		if err != nil {
 			return nil, errors.New("s3: failed to load default AWS config")
 		}
+	}
+	if cfg.Region == "" && p.Endpoint != "" {
+		cfg.Region = defaultRegion
 	}
 	if cfg.Region == "" {
 		return nil, errors.New("s3: region is required: add ?region=REGION to the URL or set AWS_DEFAULT_REGION")
@@ -329,7 +334,7 @@ func cannedACL(vis drive.Visibility) types.ObjectCannedACL {
 }
 
 func isNotFound(err error) bool {
-	if err == nil {
+	if err == nil || credentialsFailed(err) {
 		return false
 	}
 	var noSuchKey *types.NoSuchKey
@@ -360,6 +365,50 @@ func isNotFound(err error) bool {
 
 func wrapErr(kind error, op, p, msg string, err error) error {
 	return &drive.Error{Kind: kind, Op: op, Path: p, Detail: msg, Err: err}
+}
+
+// requestErr wraps a failed request to the service. The SDK's own text holds the
+// endpoint, so the detail says only what kind of failure it is.
+func requestErr(op, p, msg string, err error) error {
+	return wrapErr(nil, op, p, msg+": "+reason(err), err)
+}
+
+func reason(err error) string {
+	status := 0
+	if re, ok := errors.AsType[*smithyhttp.ResponseError](err); ok {
+		status = re.HTTPStatusCode()
+	}
+	apiErr, isAPI := errors.AsType[smithy.APIError](err)
+	_, notSent := errors.AsType[*smithyhttp.RequestSendError](err)
+	_, notResolved := errors.AsType[*net.DNSError](err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case credentialsFailed(err):
+		return "no usable AWS credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or check the profile or role"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	// The code comes from the service: only a plain word goes to the log.
+	case isAPI && errorCode.MatchString(apiErr.ErrorCode()):
+		return fmt.Sprintf("%s (%d)", apiErr.ErrorCode(), status)
+	case status != 0:
+		return fmt.Sprintf("unexpected response (%d)", status)
+	case notResolved:
+		return "cannot find the host of the service: check the endpoint, and set path_style=true if the bucket is not a subdomain of it"
+	case notSent:
+		return "cannot reach the service"
+	default:
+		return "the request could not be made"
+	}
+}
+
+var errorCode = regexp.MustCompile(`^[A-Za-z0-9]{1,64}$`)
+
+// credentialsFailed reports whether the SDK found no usable keys. It has no type
+// for that, and the cause may be a response of another service, such as STS.
+func credentialsFailed(err error) bool {
+	op, ok := errors.AsType[*smithy.OperationError](err)
+	return ok && op.Err != nil && strings.HasPrefix(op.Err.Error(), "get identity: ")
 }
 
 // Put implements drive.Store. Small payloads (up to PartSize) are sent with a
@@ -422,7 +471,7 @@ func (s *Store) putSingle(ctx context.Context, p, key string, data []byte, opts 
 		in.ACL = cannedACL(opts.Visibility)
 	}
 	if _, err := s.client.PutObject(ctx, in); err != nil {
-		return wrapErr(nil, "put", p, "s3 put object", err)
+		return requestErr("put", p, "s3 put object", err)
 	}
 	return nil
 }
@@ -440,7 +489,7 @@ func (s *Store) putMultipart(ctx context.Context, p, key string, firstPart []byt
 	}
 	created, err := s.client.CreateMultipartUpload(ctx, createIn)
 	if err != nil {
-		return wrapErr(nil, "put", p, "s3 create multipart upload", err)
+		return requestErr("put", p, "s3 create multipart upload", err)
 	}
 	uploadID := aws.ToString(created.UploadId)
 	if uploadID == "" {
@@ -477,7 +526,7 @@ func (s *Store) putMultipart(ctx context.Context, p, key string, firstPart []byt
 			ContentLength: aws.Int64(int64(len(chunk))),
 		})
 		if err != nil {
-			return wrapErr(nil, "put", p, "s3 upload part", err)
+			return requestErr("put", p, "s3 upload part", err)
 		}
 		completed = append(completed, types.CompletedPart{
 			ETag:       out.ETag,
@@ -521,7 +570,7 @@ func (s *Store) putMultipart(ctx context.Context, p, key string, firstPart []byt
 	})
 	if err != nil {
 		abort()
-		return wrapErr(nil, "put", p, "s3 complete multipart upload", err)
+		return requestErr("put", p, "s3 complete multipart upload", err)
 	}
 	return nil
 }
@@ -540,7 +589,7 @@ func (s *Store) Open(ctx context.Context, p string) (io.ReadCloser, drive.FileIn
 		if isNotFound(err) {
 			return nil, drive.FileInfo{}, wrapErr(drive.ErrNotFound, "open", p, "", err)
 		}
-		return nil, drive.FileInfo{}, wrapErr(nil, "open", p, "s3 get object", err)
+		return nil, drive.FileInfo{}, requestErr("open", p, "s3 get object", err)
 	}
 	vis := drive.Private
 	if s.useACL {
@@ -575,7 +624,7 @@ func (s *Store) Stat(ctx context.Context, p string) (drive.FileInfo, error) {
 		if isNotFound(err) {
 			return drive.FileInfo{}, wrapErr(drive.ErrNotFound, "stat", p, "", err)
 		}
-		return drive.FileInfo{}, wrapErr(nil, "stat", p, "s3 head object", err)
+		return drive.FileInfo{}, requestErr("stat", p, "s3 head object", err)
 	}
 	vis := drive.Private
 	if s.useACL {
@@ -603,7 +652,7 @@ func (s *Store) objectVisibility(ctx context.Context, p, key string) (drive.Visi
 		if isNotFound(err) {
 			return "", wrapErr(drive.ErrNotFound, "stat", p, "", err)
 		}
-		return "", wrapErr(nil, "stat", p, "s3 get object acl", err)
+		return "", requestErr("stat", p, "s3 get object acl", err)
 	}
 	for _, g := range out.Grants {
 		if g.Grantee != nil && aws.ToString(g.Grantee.URI) == allUsersACLURI {
@@ -625,7 +674,7 @@ func (s *Store) Delete(ctx context.Context, p string) error {
 		Key:    aws.String(s.fullKey(p)),
 	})
 	if err != nil && !isNotFound(err) {
-		return wrapErr(nil, "delete", p, "s3 delete object", err)
+		return requestErr("delete", p, "s3 delete object", err)
 	}
 	return nil
 }
@@ -663,7 +712,7 @@ func (s *Store) List(ctx context.Context, prefix string, recursive bool) ([]driv
 		}
 		resp, err := s.client.ListObjectsV2(ctx, in)
 		if err != nil {
-			return nil, wrapErr(nil, "list", prefix, "s3 list objects", err)
+			return nil, requestErr("list", prefix, "s3 list objects", err)
 		}
 		for _, obj := range resp.Contents {
 			key := aws.ToString(obj.Key)
@@ -711,7 +760,7 @@ func (s *Store) SetVisibility(ctx context.Context, p string, vis drive.Visibilit
 		if isNotFound(err) {
 			return wrapErr(drive.ErrNotFound, "visibility", p, "", err)
 		}
-		return wrapErr(nil, "visibility", p, "s3 put object acl", err)
+		return requestErr("visibility", p, "s3 put object acl", err)
 	}
 	return nil
 }
@@ -741,7 +790,7 @@ func (s *Store) TemporaryURL(ctx context.Context, p string, ttl time.Duration, o
 	}
 	req, err := s.presign.PresignGetObject(ctx, in, awss3.WithPresignExpires(ttl))
 	if err != nil {
-		return "", wrapErr(nil, "temporary_url", p, "s3 presign get object", err)
+		return "", requestErr("temporary_url", p, "s3 presign get object", err)
 	}
 	return req.URL, nil
 }
@@ -771,7 +820,7 @@ func (s *Store) TemporaryUploadURL(ctx context.Context, p string, ttl time.Durat
 	}
 	req, err := s.presign.PresignPutObject(ctx, in, awss3.WithPresignExpires(ttl))
 	if err != nil {
-		return drive.SignedUpload{}, wrapErr(nil, "temporary_upload_url", p, "s3 presign put object", err)
+		return drive.SignedUpload{}, requestErr("temporary_upload_url", p, "s3 presign put object", err)
 	}
 	var hdrs map[string]string
 	for k, vals := range req.SignedHeader {

@@ -3,16 +3,17 @@ package s3
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -319,6 +320,7 @@ func TestPrecedence(t *testing.T) {
 		aws1  = "s3://uploads"
 		b2    = "s3://uploads?endpoint=https://s3.us-west-004.backblazeb2.com"
 		minio = "s3://uploads?endpoint=http://minio:9000"
+		corp  = "s3://uploads?endpoint=http://s3.my-corp.example.com"
 	)
 	keys := map[string]string{"AWS_ACCESS_KEY_ID": "var", "AWS_SECRET_ACCESS_KEY": "s/e+c", "AWS_SESSION_TOKEN": "tok"}
 	with := func(extra ...string) map[string]string {
@@ -341,6 +343,7 @@ func TestPrecedence(t *testing.T) {
 		"no region on AWS":                   {aws1, with(), "", "", false},
 		"URL region before the endpoint's":   {b2 + "&region=a-1", with(), "a-1", "var", false},
 		"endpoint's region before variables": {b2, with("AWS_REGION", "b-1"), "us-west-004", "var", false},
+		"variables before another host":      {corp, with("AWS_REGION", "b-1"), "b-1", "var", false},
 		"variables before the fallback":      {minio, with("AWS_DEFAULT_REGION", "c-1"), "c-1", "var", true},
 		"fallback":                           {minio, with(), "us-east-1", "var", true},
 		"URL keys before variables":          {"s3://url:secret@uploads?endpoint=http://minio:9000", with(), "us-east-1", "url", true},
@@ -377,6 +380,114 @@ func TestPrecedence(t *testing.T) {
 				t.Error("the secret or the token comes from another source than the key")
 			}
 		})
+	}
+}
+
+// The region of the AWS profile comes before the fallback of an endpoint.
+func TestProfileRegion(t *testing.T) {
+	clearAWSEnv(t)
+	config := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(config, []byte("[default]\nregion = garage-eu\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", config)
+	for rawURL, want := range map[string]string{
+		"s3://uploads": "garage-eu",
+		"s3://uploads?endpoint=http://storage.example.com":                               "garage-eu",
+		"s3://" + testAK + ":" + testSK + "@uploads?endpoint=http://storage.example.com": "garage-eu",
+		"s3://uploads?endpoint=https://s3.us-west-004.backblazeb2.com":                   "us-west-004",
+	} {
+		store, err := open(rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := store.(*Store).client.(*awss3.Client).Options().Region; got != want {
+			t.Errorf("%s: region %q, want %q", strings.TrimPrefix(rawURL, "s3://"), got, want)
+		}
+	}
+}
+
+// A failure says why in the log, without the endpoint or a key.
+func TestRequestErrors(t *testing.T) {
+	respond := func(status int, body string) roundTripper {
+		return func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/xml"}}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+		}
+	}
+	failing := func(err error) roundTripper {
+		return func(*http.Request) (*http.Response, error) { return nil, err }
+	}
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	keys := map[string]string{"AWS_ACCESS_KEY_ID": testAK, "AWS_SECRET_ACCESS_KEY": testSK}
+	for name, tc := range map[string]struct {
+		vars   map[string]string
+		client http.RoundTripper
+		want   string
+	}{
+		"wrong key":   {keys, respond(403, "<Error><Code>SignatureDoesNotMatch</Code><Message>"+testHost+"</Message></Error>"), "SignatureDoesNotMatch (403)"},
+		"down":        {keys, respond(503, "<Error><Code>SlowDown</Code></Error>"), "SlowDown (503)"},
+		"not S3":      {keys, respond(502, "<html>"+testHost+"</html>"), "(502)"},
+		"odd code":    {keys, respond(400, "<Error><Code>x "+testHost+"</Code></Error>"), "unexpected response (400)"},
+		"no keys":     {nil, respond(200, ""), "no usable AWS credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY"},
+		"refused":     {keys, http.DefaultTransport, "cannot reach the service"},
+		"no DNS name": {keys, failing(&net.DNSError{Err: "no such host", Name: testHost, IsNotFound: true}), "path_style=true"},
+		"timeout":     {keys, failing(context.DeadlineExceeded), "timed out"},
+		"canceled":    {keys, failing(context.Canceled), "canceled"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clearAWSEnv(t)
+			store, err := open("s3://uploads?endpoint="+closed.URL, tc.vars, func(o *awss3.Options) {
+				o.HTTPClient = &http.Client{Transport: tc.client}
+				o.RetryMaxAttempts = 1
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, statErr := store.Stat(t.Context(), "a.txt")
+			_, listErr := store.List(t.Context(), "", true)
+			for op, err := range map[string]error{
+				"put":    store.Put(t.Context(), "a.txt", strings.NewReader("a"), drive.PutOptions{}),
+				"delete": store.Delete(t.Context(), "a.txt"),
+				"stat":   statErr,
+				"list":   listErr,
+			} {
+				if err == nil {
+					t.Errorf("%s succeeded", op)
+					continue
+				}
+				got := err.Error()
+				// A HEAD response has no body to take the code from.
+				if op != "stat" && !strings.Contains(got, tc.want) {
+					t.Errorf("%s: %q, want %q", op, got, tc.want)
+				}
+				for _, secret := range []string{testAK, testSK, testHost, "127.0.0.1", "http:", "uploads"} {
+					if strings.Contains(got, secret) {
+						t.Errorf("%s: %q shows %q", op, got, secret)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A 404 of the EC2 metadata service, on a machine without a role, is not a
+// missing file.
+func TestNoRoleIsNotMissingFile(t *testing.T) {
+	clearAWSEnv(t)
+	metadata := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(metadata.Close)
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
+	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", metadata.URL)
+	store, err := open("s3://uploads?endpoint=http://minio:9000", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(t.Context(), "a.txt"); err == nil || !strings.Contains(err.Error(), "no usable AWS credentials") {
+		t.Errorf("Delete = %v", err)
+	}
+	if _, err := store.Stat(t.Context(), "a.txt"); err == nil || errors.Is(err, drive.ErrNotFound) {
+		t.Errorf("Stat = %v", err)
 	}
 }
 
@@ -469,9 +580,9 @@ func TestAppSwitchesWithDotEnv(t *testing.T) {
 	}
 
 	t.Run("local", func(t *testing.T) {
-		root := t.TempDir()
-		path := postAvatar(t, bootstrapOptions(readDotEnv(t, "DRIVE_DRIVER=local", "DRIVE_ROOT="+strconv.Quote(root))))
-		if data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(path))); err != nil || string(data) != "png" {
+		t.Chdir(t.TempDir())
+		path := postAvatar(t, bootstrapOptions(readDotEnv(t, "DRIVE_DRIVER=local")))
+		if data, err := os.ReadFile(filepath.Join("storage/app/private", filepath.FromSlash(path))); err != nil || string(data) != "png" {
 			t.Errorf("file = %q, %v", data, err)
 		}
 	})
@@ -516,6 +627,10 @@ func TestAppSwitchesWithDotEnv(t *testing.T) {
 					t.Errorf("%s shows %q", command, secret)
 				}
 			}
+		}
+		var out, errOut bytes.Buffer
+		if _, code := origo.Builtin(bootstrapOptions(readDotEnv(t, production[:3]...)), []string{"env:check"}, &out, &errOut); code == 0 || !strings.Contains(out.String()+errOut.String(), "set both AWS_ACCESS_KEY_ID") {
+			t.Errorf("env:check with half a pair of keys = %d:\n%s%s", code, &out, &errOut)
 		}
 		_, err := origo.New(bootstrapOptions(origo.NewEnv(map[string]string{"DRIVE_DRIVER": "s3", "DRIVE_URL": testCreds + "?endpoint=" + testHost})))
 		if err == nil || !strings.Contains(err.Error(), "invalid endpoint") || strings.Contains(err.Error(), testHost) || strings.Contains(err.Error(), testSK) {

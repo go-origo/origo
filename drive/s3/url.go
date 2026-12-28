@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -76,7 +77,7 @@ func parseURL(rawURL string) (parsedURL, error) {
 	if err != nil {
 		return parsedURL{}, errors.New("s3: invalid query string")
 	}
-	var endpointHost string
+	var endpointHost, endpointPath string
 	for k, vals := range q {
 		// An unknown name may be a piece of a badly escaped secret: not quoted.
 		if !slices.Contains(queryParams, k) {
@@ -98,7 +99,7 @@ func parseURL(rawURL string) (parsedURL, error) {
 				return parsedURL{}, errors.New("s3: invalid endpoint URL: use http://host[:port] or https://host[:port]")
 			}
 			out.Endpoint = v
-			endpointHost = strings.ToLower(ep.Hostname())
+			endpointHost, endpointPath = strings.ToLower(ep.Hostname()), ep.Path
 		case "path_style":
 			b, err := strconv.ParseBool(v)
 			if err != nil {
@@ -128,6 +129,13 @@ func parseURL(rawURL string) (parsedURL, error) {
 	}
 	if endpointHost != "" && !q.Has("path_style") {
 		out.PathStyle = pathStyleHost(endpointHost)
+		if !out.PathStyle && strings.HasPrefix(endpointHost, strings.ToLower(bucket)+".") {
+			return parsedURL{}, errors.New("s3: the endpoint must not contain the bucket: remove it from the host, or set path_style if the service really has this name")
+		}
+	}
+	// Consoles show the endpoint followed by the bucket, which would end in every key.
+	if strings.Trim(endpointPath, "/") != "" && (!out.PathStyle || !q.Has("path_style")) {
+		return parsedURL{}, errors.New("s3: the endpoint must not have a path: remove the bucket from it, or set path_style=true if the service is under a path")
 	}
 	if out.SessionToken != "" && out.AccessKey == "" {
 		return parsedURL{}, errors.New("s3: session_token requires static credentials in the URL")
@@ -135,15 +143,17 @@ func parseURL(rawURL string) (parsedURL, error) {
 	return out, nil
 }
 
+var regionLabel = regexp.MustCompile(`^[a-z]{2}(-[a-z]+)+-[0-9]+$`)
+
 // hostRegion returns the region an endpoint's host implies, or "". The label after
-// "s3" is a region only when it has a dash, as in s3.us-west-1.idrivee2.com:
-// s3.internal.example.com names none.
+// "s3" is a region only when it looks like one of AWS, as in
+// s3.us-west-1.idrivee2.com: s3.my-corp.example.com names none.
 func hostRegion(host string) string {
 	if strings.HasSuffix(host, ".r2.cloudflarestorage.com") {
 		return "auto"
 	}
 	labels := strings.Split(host, ".")
-	if len(labels) >= 4 && labels[0] == "s3" && strings.Contains(labels[1], "-") {
+	if len(labels) >= 3 && labels[0] == "s3" && regionLabel.MatchString(labels[1]) {
 		return labels[1]
 	}
 	return ""
