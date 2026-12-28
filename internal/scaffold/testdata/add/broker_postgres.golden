@@ -1,0 +1,74 @@
+create bootstrap/broker.go
+update .env.example
+    # Shares events between the instances of the app; without it they stay in the process.
+    # BROKER_URL=postgres://localhost:5432/demo
+update bootstrap/bootstrap.go
+    broker(cfg, env)
+run go get github.com/go-origo/origo/broker/postgres@v0.5.0
+run go mod tidy
+
+broker/postgres: BROKER_URL turns it on: see .env.example.
+
+-- bootstrap/broker.go --
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/broker/postgres"
+)
+
+// broker shares the events of the app with its other instances through the PostgreSQL of
+// BROKER_URL, which may be the one of DATABASE_URL. Without it, they stay in this process.
+func broker(cfg *origo.Config, env *origo.Env) {
+	url := env.String("BROKER_URL", "")
+	if url == "" {
+		return
+	}
+	// The channel keeps apps and environments that share a database apart.
+	b, err := postgres.Open(url, "demo_events")
+	if err != nil {
+		env.Invalid("BROKER_URL", err)
+		return
+	}
+	cfg.Broker = b
+}
+
+-- .env.example --
+# Copy to .env for local settings; "origo env:check" compares the two.
+APP_NAME=demo
+APP_ENV=local
+# The public addresses of this API and of its frontend, for links in mails and
+# redirects. Production needs APP_URL, with https. APP_FRONTEND_URL is APP_URL unless
+# the frontend has its own address. These are the local ones.
+# APP_URL=http://localhost:8080
+# APP_FRONTEND_URL=http://localhost:5173
+HTTP_ADDR=127.0.0.1:8080
+
+# Shares events between the instances of the app; without it they stay in the process.
+# BROKER_URL=postgres://localhost:5432/demo
+
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its type, its configuration and its
+// routes. main.go only runs it.
+package bootstrap
+
+import (
+	"github.com/go-origo/origo"
+
+	"example.com/demo/app"
+	"example.com/demo/config"
+	"example.com/demo/routes"
+)
+
+// Options returns the whole app for origo.Run.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Config: config.Origo(),
+		// Configure is where modules take their settings: .env and the process
+		// environment are applied before it.
+		Configure: func(cfg *origo.Config, env *origo.Env) {
+			broker(cfg, env)
+		},
+		Routes: routes.Register,
+	}
+}
