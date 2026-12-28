@@ -26,7 +26,7 @@ Flags:
 func makeCommandCmd(dir string, args []string, e env) int {
 	set := flag.NewFlagSet("origo make:command", flag.ContinueOnError)
 	set.SetOutput(e.stderr)
-	with := set.String("with", strings.Join(scaffold.DefaultChannels, ","), "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ","))
+	with := set.String("with", "", "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ",")+" (default: those of "+strings.Join(scaffold.DefaultChannels, ",")+" the app has)")
 	summary := set.String("summary", "", `what it does, completing "<Name> ...", such as "marks a todo as done"`)
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
@@ -420,10 +420,7 @@ func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	}
 	printPlan(e.stdout, plan)
 	s := styleFor(e.stdout)
-	var commands string
-	for _, args := range plan.Run {
-		commands += "go " + strings.Join(args, " ") + "\n"
-	}
+	commands := goCommands(plan)
 	switch {
 	case commands == "":
 	case *dryRun:
@@ -433,13 +430,8 @@ func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	case *noInstall:
 		_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(commands)))
 	default:
-		for _, args := range plan.Run {
-			_, _ = fmt.Fprintf(e.stdout, "run go %s\n", strings.Join(args, " "))
-			if err := e.runGo(ctx, m.Root, args); err != nil {
-				_, _ = fmt.Fprintf(e.stderr, "origo add: go %s: %v\nThe files are written: fix the cause and run that command again, then go mod tidy.\n", args[0], err)
-				code = 1
-				break
-			}
+		if !e.install(ctx, "add", m.Root, plan) {
+			code = 1
 		}
 	}
 	if !*dryRun && plan.Next != "" {

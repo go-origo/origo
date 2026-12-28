@@ -37,6 +37,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/go-origo/origo/internal/scaffold"
 )
 
 func main() {
@@ -59,7 +61,7 @@ type env struct {
 	start func(ctx context.Context, dir, bin string, args []string, e env) int
 	// clock is the time generators use, time.Now when nil.
 	clock func() time.Time
-	// goTool replaces the go command that origo add runs in dir, when set.
+	// goTool replaces the go command that origo new and add run in dir, when set.
 	goTool func(ctx context.Context, dir string, args []string, e env) error
 	// dev replaces what origo dev watches and runs, when set.
 	dev *devHooks
@@ -97,6 +99,27 @@ func (e env) runGo(ctx context.Context, dir string, args []string) error {
 	return cmd.Run()
 }
 
+// install runs the go commands of plan in dir until one fails, which it reports.
+func (e env) install(ctx context.Context, cmd, dir string, plan *scaffold.Plan) bool {
+	for _, args := range plan.Run {
+		_, _ = fmt.Fprintf(e.stdout, "run go %s\n", strings.Join(args, " "))
+		if err := e.runGo(ctx, dir, args); err != nil {
+			_, _ = fmt.Fprintf(e.stderr, "origo %s: go %s: %v\nThe files are written: fix the cause and run that command again, then go mod tidy.\n", cmd, args[0], err)
+			return false
+		}
+	}
+	return true
+}
+
+// goCommands are the go commands of plan, one a line.
+func goCommands(plan *scaffold.Plan) string {
+	var b strings.Builder
+	for _, args := range plan.Run {
+		b.WriteString("go " + strings.Join(args, " ") + "\n")
+	}
+	return b.String()
+}
+
 const usage = `usage: origo [-C dir] [-p package] <command> [arguments]
 
 origo builds the app in the current directory and runs it with the command:
@@ -128,8 +151,10 @@ Commands every app has:
 Any other command is the app's own, such as "origo migrate:status".
 
 Commands of origo itself:
-  new            create an app (see "origo new -h")
-  dev            rebuild and restart the app on every change (see "origo dev -h")
+  new            create an app with accounts, a database and more, or a
+                 --minimal one (see "origo new -h")
+  dev            rebuild and restart the app on every change, with --migrate
+                 after its migrations (see "origo dev -h")
   make:command   write a command and its test (see "origo make:command -h")
   make:migration write a migration (see "origo make:migration -h")
   make:model     write a model, with --migration and --factory (see "origo make:model -h")
@@ -160,7 +185,7 @@ var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []s
 	"check": checkCmd,
 	"diff":  diffCmd,
 	"dev":   devCmd,
-	"new":   func(_ context.Context, dir, _ string, args []string, e env) int { return newCmd(dir, args, e) },
+	"new":   func(ctx context.Context, dir, _ string, args []string, e env) int { return newCmd(ctx, dir, args, e) },
 	"make:command": func(_ context.Context, dir, _ string, args []string, e env) int {
 		return makeCommandCmd(dir, args, e)
 	},

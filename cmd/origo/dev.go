@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -32,6 +34,10 @@ leaves the running app as it was. A restart interrupts the app, as Ctrl-C
 does, and waits up to --grace for it to stop before killing it. After each
 build the origo analyzer runs in the background and prints what it finds.
 
+With --migrate, dev runs the app's pending migrations before each start, without
+asking. If one fails, dev prints why, does not start the app and waits for a
+change.
+
 The app runs without arguments, so it serves; give others after --.
 
 Flags:
@@ -50,8 +56,10 @@ func (l *listFlag) Set(v string) error {
 // devHooks are what dev needs besides env, so tests can drive it.
 type devHooks struct {
 	// watch sends on changed after each change under root, until ctx ends.
-	watch   func(ctx context.Context, root string, changed chan<- struct{}) error
-	spawn   func(dir, bin string, args []string, e env) (process, error)
+	watch func(ctx context.Context, root string, changed chan<- struct{}) error
+	spawn func(dir, bin string, args []string, e env) (process, error)
+	// migrate runs the migrations of the app bin and returns the names of those applied.
+	migrate func(ctx context.Context, dir, bin string, e env) ([]string, error)
 	analyze func(ctx context.Context, dir string) ([]check.Diagnostic, error)
 	quiet   time.Duration // without changes before a build
 }
@@ -68,7 +76,8 @@ type process interface {
 
 func defaultDevHooks() devHooks {
 	return devHooks{
-		spawn: spawnApp,
+		spawn:   spawnApp,
+		migrate: migrateApp,
 		analyze: func(ctx context.Context, dir string) ([]check.Diagnostic, error) {
 			return check.Analyze(ctx, dir, "./...")
 		},
@@ -81,6 +90,7 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	set.SetOutput(e.stderr)
 	grace := set.Duration("grace", 10*time.Second, "how long a restart waits for the app to stop before killing it")
 	noCheck := set.Bool("no-check", false, "do not run the analyzer after each build")
+	migrate := set.Bool("migrate", false, "run the pending migrations before each start")
 	var exts, exclude listFlag
 	set.Var(&exts, "watch-ext", "also watch files with these comma-separated extensions, such as svg,png (repeatable)")
 	poll := set.Bool("poll", false, "look for changes every 300ms instead of being notified, for file systems that send no notifications such as some Docker volumes and NFS")
@@ -121,7 +131,7 @@ func devCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	// it within grace and exits.
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	d := &devLoop{dir: dir, pkg: pkg, root: m.Root, args: set.Args(), e: e, h: h, grace: *grace, check: !*noCheck}
+	d := &devLoop{dir: dir, pkg: pkg, root: m.Root, args: set.Args(), e: e, h: h, grace: *grace, check: !*noCheck, migrate: *migrate}
 	return d.run(ctx)
 }
 
@@ -131,7 +141,7 @@ type devLoop struct {
 	e              env
 	h              devHooks
 	grace          time.Duration
-	check          bool
+	check, migrate bool
 
 	app         process
 	cleanup     func() // removes the running app's binary, when set
@@ -211,12 +221,14 @@ func (d *devLoop) rebuild(ctx context.Context) {
 		return
 	}
 	d.stopApp()
-	app, err := d.h.spawn(d.dir, bin, d.args, d.e)
+	app, err := d.start(ctx, bin)
 	if err != nil {
 		if cleanup != nil {
 			cleanup()
 		}
-		d.logf("%v", err)
+		if ctx.Err() == nil {
+			d.logf("%v", err)
+		}
 		return
 	}
 	d.app, d.cleanup = app, cleanup
@@ -225,6 +237,20 @@ func (d *devLoop) rebuild(ctx context.Context) {
 	if d.check {
 		d.runCheck(ctx)
 	}
+}
+
+// start runs bin, after its migrations if asked.
+func (d *devLoop) start(ctx context.Context, bin string) (process, error) {
+	if d.migrate {
+		applied, err := d.h.migrate(ctx, d.dir, bin, d.e)
+		for _, name := range applied {
+			d.logf("migrated %s", name)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the migrations failed (%w), so the app does not start; waiting for a change", err)
+		}
+	}
+	return d.h.spawn(d.dir, bin, d.args, d.e)
 }
 
 // runCheck runs the analyzer in the background, canceling the previous run.
@@ -302,6 +328,41 @@ type childProcess struct {
 	cmd  *exec.Cmd
 	done chan struct{}
 	code int
+}
+
+// migrateApp runs "bin migrate", which prints the errors itself. An interrupt lets the
+// migration that runs roll back.
+func migrateApp(ctx context.Context, dir, bin string, e env) ([]string, error) {
+	var out bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, "migrate")
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, &out, e.stderr
+	// The command asks, and has --yes, only in some environments. The answer on stdin is for
+	// an app with an EnvPrefix, which does not read CLI_YES.
+	cmd.Env, cmd.Stdin = append(os.Environ(), "CLI_YES=true"), strings.NewReader("y\n")
+	cmd.Cancel = func() error {
+		if runtime.GOOS == "windows" {
+			return cmd.Process.Kill()
+		}
+		return cmd.Process.Signal(os.Interrupt)
+	}
+	cmd.WaitDelay = 10 * time.Second
+	if err := cmd.Run(); err != nil {
+		_, _ = e.stderr.Write(out.Bytes())
+		return nil, err
+	}
+	var result struct {
+		Applied []struct {
+			Name string `json:"name"`
+		} `json:"applied"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+		return nil, fmt.Errorf("the app's migrate command is not that of origo/database/migrate: %w", err)
+	}
+	names := make([]string, len(result.Applied))
+	for i, m := range result.Applied {
+		names[i] = m.Name
+	}
+	return names, nil
 }
 
 func spawnApp(dir, bin string, args []string, e env) (process, error) {

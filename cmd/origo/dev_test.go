@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,11 +52,14 @@ type devRig struct {
 	mu        sync.Mutex
 	changes   chan struct{}
 	failBuild bool
-	builds    int
-	cleaned   int
-	apps      []*devApp
-	stubborn  bool
-	stderr    syncBuffer
+	// migrated are the binaries whose migrations ran, and failMigrate makes them fail.
+	migrated    []string
+	failMigrate bool
+	builds      int
+	cleaned     int
+	apps        []*devApp
+	stubborn    bool
+	stderr      syncBuffer
 }
 
 type syncBuffer struct {
@@ -124,6 +129,18 @@ func (r *devRig) env(t *testing.T) env {
 				app := &devApp{bin: bin, stubborn: r.stubborn, done: make(chan struct{})}
 				r.apps = append(r.apps, app)
 				return app, nil
+			},
+			migrate: func(_ context.Context, _, bin string, _ env) ([]string, error) {
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				if len(r.apps) > 0 && r.apps[len(r.apps)-1].interrupted == 0 {
+					t.Error("the migrations ran beside the app")
+				}
+				r.migrated = append(r.migrated, bin)
+				if r.failMigrate {
+					return []string{"one"}, errors.New("exit status 1")
+				}
+				return nil, nil
 			},
 			analyze: func(context.Context, string) ([]check.Diagnostic, error) {
 				return []check.Diagnostic{{File: "x.go", Line: 1, Message: "unregistered origo command X"}}, nil
@@ -217,6 +234,68 @@ func TestDev(t *testing.T) {
 	}
 	if _, cleaned, _ := r.state(); cleaned != 5 {
 		t.Errorf("cleaned %d binaries, want all 5", cleaned)
+	}
+}
+
+// TestDevMigrate runs the migrations between two runs of the app, and starts none after a
+// failure.
+func TestDevMigrate(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := &devRig{changes: make(chan struct{})}
+	ctx, cancel := context.WithCancel(context.Background())
+	code := make(chan int, 1)
+	go func() { code <- run(ctx, []string{"-C", dir, "dev", "--migrate", "--", "serve"}, r.env(t)) }()
+	eventually(t, "the first app", func() bool { _, _, apps := r.state(); return len(apps) == 1 })
+
+	r.set(func() { r.failMigrate = true })
+	r.change()
+	eventually(t, "the failed migration", func() bool {
+		return strings.Contains(r.stderr.String(), "migrated one\n") &&
+			strings.Contains(r.stderr.String(), "the migrations failed (exit status 1), so the app does not start; waiting for a change")
+	})
+	if _, cleaned, apps := r.state(); len(apps) != 1 || cleaned != 2 {
+		t.Fatalf("%d apps started, %d binaries cleaned", len(apps), cleaned)
+	}
+	r.set(func() { r.failMigrate = false })
+	r.change()
+	eventually(t, "the second app", func() bool { _, _, apps := r.state(); return len(apps) == 2 })
+	cancel()
+	if c := <-code; c != 0 {
+		t.Fatalf("exit %d", c)
+	}
+	if want := []string{"bin1", "bin2", "bin3"}; !slices.Equal(r.migrated, want) {
+		t.Errorf("migrated %q, want %q", r.migrated, want)
+	}
+}
+
+func TestMigrateApp(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the app is a shell script")
+	}
+	for _, c := range []struct {
+		script  string
+		applied []string
+		err     string
+		stderr  string
+	}{
+		{`echo "{\"target\": \"$*\", \"applied\": [{\"name\": \"one\"}, {\"name\": \"two\"}]}"; echo log >&2`, []string{"one", "two"}, "", "log\n"},
+		{`echo '{"applied": []}'`, []string{}, "", ""},
+		{`read answer; echo "error: $* $CLI_YES $answer"; exit 3`, nil, "exit status 3", "error: migrate true y\n"},
+		{`echo done`, nil, "not that of origo/database/migrate", ""},
+	} {
+		dir := t.TempDir()
+		bin := filepath.Join(dir, "app")
+		if err := os.WriteFile(bin, []byte("#!/bin/sh\n"+c.script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		applied, err := migrateApp(t.Context(), dir, bin, env{stderr: &stderr})
+		if !slices.Equal(applied, c.applied) || stderr.String() != c.stderr || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("%s: %q, %v, stderr %q", c.script, applied, err, &stderr)
+		}
 	}
 }
 
