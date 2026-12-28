@@ -209,6 +209,7 @@ func withAppCloser[S any, P interface {
 	return f(a, built, manifest.Build(manifest.Source{
 		App:     manifest.App{Name: c.app.Name, Version: c.app.Version},
 		Modules: modules,
+		Mounts:  c.mounts,
 		Built:   built,
 	}), c)
 }

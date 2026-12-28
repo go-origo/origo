@@ -14,7 +14,9 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/manifest"
 	"github.com/go-origo/origo/internal/observe"
+	"github.com/go-origo/origo/web"
 )
 
 // Module describes a package that origo configures and starts for every app, such
@@ -78,6 +80,12 @@ type Module[C, T any] struct {
 	// Logger runs outside web.Config.Middleware instead, so that it also sees the
 	// requests the app's own middleware answers. It may be nil.
 	Middleware func(state T) func(http.Handler) http.Handler
+	// Mounts returns handlers the module serves on apps with an HTTP channel, such as
+	// the files of origo/drive's local disks. A route or mount of the app on the same
+	// path, or on one beneath it, wins over one. Build fails for a route such as
+	// GET /{a}/{b}, which would hide some of its paths, and for two modules on one
+	// path. It may be nil.
+	Mounts func(state T) []web.Mount
 	// Deploy reports what the final configuration lacks for production, one
 	// message each, for deploy:check: such as a database URL without TLS. It
 	// runs without Start, and its messages must never quote a value. It may be nil.
@@ -176,6 +184,13 @@ func (r *Registered[C, T]) middleware(state any) func(http.Handler) http.Handler
 	return r.m.Middleware(state.(T))
 }
 
+func (r *Registered[C, T]) mounts(state any) []web.Mount {
+	if r.m.Mounts == nil {
+		return nil
+	}
+	return r.m.Mounts(state.(T))
+}
+
 func (r *Registered[C, T]) describe(state any) string {
 	if r.m.Describe == nil {
 		return ""
@@ -233,6 +248,7 @@ type module interface {
 	uses(cfg any) string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
+	mounts(state any) []web.Mount
 	observer(state any) observe.Observer
 	logger(state any) *slog.Logger
 }
@@ -370,7 +386,7 @@ func unreadModuleVars(env *Env) error {
 // keyed by module, for Registered.From, plus the app's close function under
 // channel.CloseKey. When a Start fails, the modules that did start are stopped
 // again and their errors are joined after the start failures. It adds the modules'
-// HTTP middleware to cfg.HTTP.
+// HTTP middleware and mounts to cfg.HTTP.
 func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
 	values := make(map[any]any, len(mods)+2)
@@ -385,6 +401,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	}()
 	var errs []error
 	var outer, middleware []func(http.Handler) http.Handler
+	var mounts []web.Mount
 	var observers []observe.Observer
 	var loggerOf string
 	for _, m := range mods {
@@ -418,15 +435,30 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			default:
 				middleware = append(middleware, mw)
 			}
+			for _, mount := range m.mounts(v) {
+				if !mounted(cfg.HTTP.Mounts, mount.Path) {
+					mount.Handler = channel.ModuleHandler{Handler: mount.Handler, Module: m.name()}
+					mounts = append(mounts, mount)
+				}
+			}
 		}
 	}
 	done = true
 	if len(errs) > 0 {
 		return nil, nil, errors.Join(append(errs, c.unwind())...)
 	}
+	// cfg.HTTP is the app's own copy, but its slices may be the caller's.
 	if len(outer)+len(middleware) > 0 {
-		// cfg.HTTP is the app's own copy, but its slice may be the caller's.
 		cfg.HTTP.Middleware = slices.Concat(outer, cfg.HTTP.Middleware, middleware)
+	}
+	if len(mounts) > 0 {
+		cfg.HTTP.Mounts = slices.Concat(cfg.HTTP.Mounts, mounts)
+	}
+	if cfg.HTTP != nil {
+		for _, m := range cfg.HTTP.Mounts {
+			h, _ := m.Handler.(channel.ModuleHandler)
+			c.mounts = append(c.mounts, &manifest.Mount{Path: m.Path, Module: h.Module})
+		}
 	}
 	values[channel.CloseKey{}] = c.close
 	if observers != nil {
@@ -440,6 +472,18 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	c.app = cfg.App
 	c.clock = cfg.Clock
 	return values, c, nil
+}
+
+// mounted reports whether mounts has path, as "/files/" or as "/files/{path...}",
+// which is the same pattern to http.ServeMux.
+func mounted(mounts []web.Mount, path string) bool {
+	return slices.ContainsFunc(mounts, func(m web.Mount) bool {
+		own := m.Path
+		if i := strings.LastIndex(own, "/{"); i >= 0 && strings.HasSuffix(own, "...}") {
+			own = own[:i+1]
+		}
+		return own == path
+	})
 }
 
 // setupModules runs every module's Setup with its state in values.
@@ -475,7 +519,9 @@ type closer struct {
 	logger *slog.Logger
 	// modules describe the started modules, in start order, for about, which calls
 	// them once the app is built.
-	modules  []func() moduleAbout
+	modules []func() moduleAbout
+	// mounts are the handlers of the HTTP channel that are no command, for route:list.
+	mounts   []*manifest.Mount
 	once     sync.Once
 	stops    []func(context.Context) error
 	err      error

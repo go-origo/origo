@@ -14,13 +14,16 @@ import (
 )
 
 // Filter keeps the commands bound to ch, with only that binding, input and errors,
-// and leaves m unchanged. An empty ch keeps every command.
+// and the mounts when ch is http, and leaves m unchanged. An empty ch keeps every command.
 func (m *Manifest) Filter(ch string) *Manifest {
 	if ch == "" {
 		return m
 	}
 	out := *m
 	out.Commands = nil
+	if ch != "http" {
+		out.Mounts = nil
+	}
 	for _, c := range m.Commands {
 		b, ok := c.Bindings[ch]
 		if !ok {
@@ -44,6 +47,7 @@ func (m *Manifest) Filter(ch string) *Manifest {
 func KnownChannel(ch string) bool { return slices.Contains(channel.Names, ch) }
 
 // WriteList writes one row per binding: the command, the channel and the address.
+// The mounts, with the module that added them, come last.
 func WriteList(w io.Writer, m *Manifest) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, "COMMAND\tCHANNEL\tBINDING\tAT")
@@ -64,6 +68,13 @@ func WriteList(w io.Writer, m *Manifest) error {
 			}
 			_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", name, ch, term.Sanitize(c.Bindings[ch].String()), at)
 		}
+	}
+	for _, mt := range m.Mounts {
+		name := "mount"
+		if mt.Module != "" {
+			name += " (" + mt.Module + ")"
+		}
+		_, _ = fmt.Fprintf(tw, "%s\thttp\t%s\t-\n", term.Sanitize(name), term.Sanitize(mt.Path))
 	}
 	return tw.Flush()
 }

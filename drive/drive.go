@@ -14,6 +14,41 @@
 //	path, err := drive.Disk("public").PutFile(ctx, "avatars", "photo.png", r)
 //	url, err := drive.Disk("exports").TemporaryURL(ctx, "2026.csv", 15*time.Minute)
 //
+// The app serves its memory and local disks itself, at the path of their BaseURL
+// (/storage by default), so that URL, TemporaryURL and TemporaryUploadURL work as
+// they do on S3, with no route:
+//
+//	upload, err := drive.TemporaryUploadURL(ctx, "avatars/1", 5*time.Minute)
+//	// The frontend sends the file with upload.Method to upload.URL.
+//
+// A public disk answers for its public files; everything else needs a signed URL,
+// and so DRIVE_SIGNING_KEY (openssl rand -base64 32). Public are all files of a
+// public local disk that every user of the system may read, also those that something
+// else than this package put in its Root. A route of the app at the same path, or
+// beneath it, wins. One such as GET /{a}/{b}, which would hide some of the files, fails
+// New: change it, or set DRIVE_BASE_URL or DRIVE_SERVE=false.
+//
+// Without DRIVE_BASE_URL a URL is a path, such as /storage/avatars/1. That is enough for
+// a frontend on the same origin, but not for an e-mail. For a frontend on another origin:
+//
+//   - Set DRIVE_BASE_URL to the address of the API with a path, such as
+//     https://api.example.com/storage: without it URLs have no host, and without a
+//     path the app does not serve the files. The other memory and local disks use it
+//     too, unless DRIVE_<NAME>_BASE_URL says otherwise. If the default disk is
+//     remote, set that variable for each of them.
+//   - Let the CORS settings of the app accept PUT and Content-Type from that
+//     origin, or the browser refuses the upload. If web.Config.CrossOrigin is set,
+//     add the origin with its AddTrustedOrigin.
+//   - An upload is held to MaxFileBytes, not to web.Config.MaxBodyBytes, and may
+//     take an hour as long as it never stops for 30 seconds, whatever
+//     web.Config.ReadTimeout says.
+//
+// If a proxy strips a prefix, so that https://example.com/api/storage reaches the app as
+// /storage, set DRIVE_SERVE=false and mount ServeHandler at the path the app sees.
+//
+// In production a reverse proxy may serve the files of a local disk instead: turn
+// this off with DRIVE_SERVE=false.
+//
 // Built-in drivers are "memory" (default, for local development and tests) and
 // "local" (sandboxed to Root with Go's os.Root and atomic temp-file renames).
 // Cloud drivers register through Config.Drivers in separate modules so this
@@ -175,6 +210,8 @@ type DiskConfig struct {
 	BaseURL    string
 	Visibility Visibility
 	Store      Store
+	// DisableServe keeps the app from serving this disk (DRIVE_<NAME>_SERVE=false).
+	DisableServe bool
 }
 
 // Config is the drive module configuration. Override it in bootstrap with
@@ -189,14 +226,20 @@ type Config struct {
 	// URL is the driver connection address for external Drivers (DRIVE_URL).
 	URL string
 	// BaseURL is the public URL prefix for URL and local signed URLs (DRIVE_BASE_URL).
+	// The app serves a memory or local disk at its path, and at /storage when it is
+	// empty; it does not serve one whose BaseURL has no path. Where it serves this
+	// disk, Disks without a BaseURL share it.
 	BaseURL string
+	// DisableServe keeps the app from serving any disk (DRIVE_SERVE=false), such as
+	// when a reverse proxy does.
+	DisableServe bool
 	// Visibility is the default visibility for new files (DRIVE_VISIBILITY):
 	// Private (default) or Public.
 	Visibility Visibility
 	// Disks defines additional named disks selected with Disk(name).
 	// Environment variables: DRIVE_DISKS=public,exports with DRIVE_<NAME>_DRIVER,
-	// DRIVE_<NAME>_ROOT, DRIVE_<NAME>_URL, DRIVE_<NAME>_BASE_URL, and
-	// DRIVE_<NAME>_VISIBILITY.
+	// DRIVE_<NAME>_ROOT, DRIVE_<NAME>_URL, DRIVE_<NAME>_BASE_URL,
+	// DRIVE_<NAME>_VISIBILITY, and DRIVE_<NAME>_SERVE.
 	Disks map[string]DiskConfig
 	// SigningKey is a base64-encoded 32-byte HMAC-SHA256 key for local
 	// TemporaryURL and TemporaryUploadURL (DRIVE_SIGNING_KEY).
@@ -235,6 +278,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.URL = env.String("URL", c.URL)
 		c.BaseURL = env.String("BASE_URL", c.BaseURL)
 		c.Visibility = Visibility(env.String("VISIBILITY", string(c.Visibility)))
+		c.DisableServe = !env.Bool("SERVE", !c.DisableServe)
 		c.SigningKey = env.String("SIGNING_KEY", c.SigningKey)
 		if keys := env.List("PREVIOUS_SIGNING_KEYS"); keys != nil {
 			c.PreviousSigningKeys = keys
@@ -251,12 +295,14 @@ var module = origo.Register(origo.Module[Config, *state]{
 			dc.URL = env.String(prefix+"URL", dc.URL)
 			dc.BaseURL = env.String(prefix+"BASE_URL", dc.BaseURL)
 			dc.Visibility = Visibility(env.String(prefix+"VISIBILITY", string(dc.Visibility)))
+			dc.DisableServe = !env.Bool(prefix+"SERVE", !dc.DisableServe)
 			c.Disks[name] = dc
 		}
 	},
 	Validate: validate,
 	Start:    start,
 	Stop:     stop,
+	Mounts:   mounts,
 	Deploy:   deploy,
 	Describe: describe,
 })
@@ -266,7 +312,20 @@ type diskEntry struct {
 	closer     io.Closer
 	visibility Visibility
 	baseURL    string
+	mount      string // the path the app serves the disk at, or ""
 	desc       string
+}
+
+// serve sets where the app serves e, when only the app can: at the path of its
+// BaseURL, or of baseURL without one.
+func (e *diskEntry) serve(disabled bool, baseURL string) {
+	if _, own := e.store.(ownStore); !own || disabled {
+		return
+	}
+	if e.baseURL == "" {
+		e.baseURL = baseURL
+	}
+	e.mount = mountPath(e.baseURL)
 }
 
 type state struct {
@@ -498,7 +557,13 @@ func start(cfg Config) (*state, error) {
 	if err != nil {
 		return nil, err
 	}
+	entry.serve(cfg.DisableServe, defaultBaseURL)
 	st.defaultDisk = entry
+	// The other disks the app serves are on the host of the default one.
+	baseURL := defaultBaseURL
+	if entry.mount != "" {
+		baseURL = entry.baseURL
+	}
 
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
 		e, err := openDisk(cfg.Disks[name], cfg.Drivers, cfg.env, now)
@@ -506,6 +571,7 @@ func start(cfg Config) (*state, error) {
 			cleanup()
 			return nil, fmt.Errorf("disk %s: %w", name, err)
 		}
+		e.serve(cfg.DisableServe || cfg.Disks[name].DisableServe, baseURL)
 		st.disks[name] = e
 	}
 	return st, nil
@@ -549,16 +615,31 @@ func deploy(cfg Config) []string {
 			}
 		}
 	}
+	signs := false
+	checkServed := func(label string, dc DiskConfig, shared bool) {
+		_, own := dc.Store.(ownStore)
+		if !own && (dc.Store != nil || dc.Driver != "" && dc.Driver != Memory && dc.Driver != Local) {
+			return
+		}
+		served := !cfg.DisableServe && !dc.DisableServe
+		if served && dc.BaseURL != "" && mountPath(dc.BaseURL) == "" {
+			warns = append(warns, label+" BaseURL has no path, so the app does not serve its files: add one, such as /storage, or turn serving off")
+		}
+		if served && dc.BaseURL == "" && !shared && dc.Driver == Local {
+			warns = append(warns, label+": URLs of its files have no host, so they work only for a frontend on the same origin and not in an e-mail: set DRIVE_BASE_URL")
+		}
+		signs = signs || served || dc.BaseURL != ""
+	}
 	checkDisk("DRIVE_DRIVER", cfg.Driver, cfg.URL, cfg.BaseURL, cfg.Store != nil)
-	hasLocalBase := cfg.BaseURL != "" && (cfg.Driver == "" || cfg.Driver == Memory || cfg.Driver == Local)
+	checkServed("DRIVE_DRIVER", DiskConfig{Driver: cfg.Driver, BaseURL: cfg.BaseURL, Store: cfg.Store}, false)
+	// The other disks share the BaseURL of a default disk that the app serves.
+	shared := (cfg.Driver == Local || cfg.Driver == Memory) && cfg.Store == nil && !cfg.DisableServe && mountPath(cfg.BaseURL) != ""
 	for _, name := range slices.Sorted(maps.Keys(cfg.Disks)) {
 		dc := cfg.Disks[name]
 		checkDisk("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc.Driver, dc.URL, dc.BaseURL, dc.Store != nil)
-		if dc.BaseURL != "" && (dc.Driver == "" || dc.Driver == Memory || dc.Driver == Local) {
-			hasLocalBase = true
-		}
+		checkServed("DRIVE_"+strings.ToUpper(name)+"_DRIVER", dc, shared)
 	}
-	if hasLocalBase && cfg.SigningKey == "" {
+	if signs && cfg.SigningKey == "" {
 		warns = append(warns, "DRIVE_SIGNING_KEY is not set: TemporaryURL and TemporaryUploadURL on local disks will fail")
 	}
 	return warns
@@ -926,7 +1007,8 @@ func (d DiskRef) SetVisibility(ctx context.Context, p string, vis Visibility) er
 }
 
 // URL returns the public URL for path on the default disk. It fails with
-// ErrUnsupported if the disk has no BaseURL or is not Public.
+// ErrUnsupported if the disk has no BaseURL (one the app does not serve) or is not
+// Public.
 func URL(ctx context.Context, path string) (string, error) {
 	return (DiskRef{}).URL(ctx, path)
 }
@@ -938,7 +1020,7 @@ func (d DiskRef) URL(ctx context.Context, p string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, entry, err := d.resolve(ctx)
+	st, entry, err := d.resolve(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -947,6 +1029,9 @@ func (d DiskRef) URL(ctx context.Context, p string) (string, error) {
 	}
 	if entry.visibility != Public {
 		return "", fail(ErrUnsupported, d.name, "url", clean, "cannot build public URL for private disk; use TemporaryURL", nil)
+	}
+	if err := st.servable(entry, d.name, "url", clean); err != nil {
+		return "", err
 	}
 	raw, err := joinBaseURL(entry.baseURL, clean)
 	if err != nil {
@@ -991,7 +1076,10 @@ func (d DiskRef) TemporaryURL(ctx context.Context, p string, ttl time.Duration, 
 	if s, ok := entry.store.(Signer); ok {
 		return s.TemporaryURL(ctx, clean, ttl, uo)
 	}
-	signed, _, err := st.signLocalURL(d.name, entry, "GET", clean, ttl, uo.ContentType, 0, uo.DownloadFilename, "", nil, st.now(ctx))
+	signed, _, err := st.signLocalURL(entry, grant{
+		method: "GET", disk: d.name, path: clean,
+		contentType: uo.ContentType, download: uo.DownloadFilename, inline: uo.InlineFilename,
+	}, ttl, st.now(ctx))
 	return signed, err
 }
 
@@ -1037,7 +1125,10 @@ func (d DiskRef) TemporaryUploadURL(ctx context.Context, p string, ttl time.Dura
 	if s, ok := entry.store.(Signer); ok {
 		return s.TemporaryUploadURL(ctx, clean, ttl, po)
 	}
-	signed, exp, err := st.signLocalURL(d.name, entry, "PUT", clean, ttl, po.ContentType, po.MaxBytes, "", po.Visibility, po.AllowedTypes, st.now(ctx))
+	signed, exp, err := st.signLocalURL(entry, grant{
+		method: "PUT", disk: d.name, path: clean,
+		contentType: po.ContentType, maxBytes: po.MaxBytes, vis: po.Visibility, types: normalizeAllowedTypes(po.AllowedTypes),
+	}, ttl, st.now(ctx))
 	if err != nil {
 		return SignedUpload{}, err
 	}
