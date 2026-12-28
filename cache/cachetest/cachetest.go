@@ -1,5 +1,9 @@
-// Package cachetest checks that a cache.Store keeps the contract that the cache
-// package relies on. A driver or a store of your own runs it in a test:
+// Package cachetest helps to test apps and stores of origo/cache.
+//
+// Isolate gives an app memory stores that a test can make fail by name.
+//
+// Run checks that a cache.Store keeps the contract that the cache package relies on. A
+// driver or a store of your own runs it in a test:
 //
 //	func TestStore(t *testing.T) {
 //		cachetest.Run(t, func(t *testing.T) cache.Store { return newStore(t) })

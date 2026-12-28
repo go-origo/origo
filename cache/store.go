@@ -102,6 +102,11 @@ type entry struct {
 // expired entries would never shrink.
 const sweepPerWrite = 4
 
+// NewMemoryStore returns a store like the memory driver's, for up to DefaultMaxEntries
+// entries: for Config.Store and StoreConfig.Store in tests, as cachetest.Isolate does. A
+// nil now is the app's clock, as for Config.Now.
+func NewMemoryStore(now func() time.Time) Store { return newMemory(clockOf(now), DefaultMaxEntries) }
+
 func newMemory(now func(context.Context) time.Time, limit int) *memory {
 	return &memory{now: now, limit: limit, entries: map[string]*entry{}}
 }
