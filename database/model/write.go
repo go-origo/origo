@@ -281,6 +281,16 @@ func insertRow(d *plan.Desc, rv reflect.Value, t time.Time) (map[string]any, err
 	return values, nil
 }
 
+// written tells plan.Written of the write of *m, see there.
+func written[T any](ctx context.Context, d *plan.Desc, m *T, columns []string) {
+	if plan.Written == nil {
+		return
+	}
+	if k, err := key(d, reflect.ValueOf(m).Elem()); err == nil {
+		plan.Written(ctx, d, k, columns)
+	}
+}
+
 func nilRecord(d *plan.Desc, clause string) error { return invalid(d, clause, "", "nil record") }
 
 // Create inserts *m and refreshes it from the row the database returns, so
@@ -304,6 +314,7 @@ func Create[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, m, nil)
 	return nil
 }
 
@@ -383,6 +394,9 @@ func CreateMany[T any](ctx context.Context, records []T) error {
 		return err
 	}
 	copy(records, tmp)
+	for i := range records {
+		written(ctx, d, &records[i], nil)
+	}
 	return nil
 }
 
@@ -483,6 +497,7 @@ func update[T any](ctx context.Context, d *plan.Desc, m *T, set map[string]any) 
 			return err
 		}
 	}
+	var columns []string
 	err = atomic(ctx, d, dbmeta.BeforeUpdate|dbmeta.AfterUpdate, func(ctx context.Context) error {
 		before := tmp
 		if err := hook(ctx, d, dbmeta.BeforeUpdate, &tmp); err != nil {
@@ -511,6 +526,7 @@ func update[T any](ctx context.Context, d *plan.Desc, m *T, set map[string]any) 
 			}
 		}
 		touch(ctx, d, vals)
+		columns = slices.Collect(maps.Keys(vals))
 		st, err := byKey(d, k).UpdateStmt(vals, true)
 		if err != nil {
 			return err
@@ -526,6 +542,7 @@ func update[T any](ctx context.Context, d *plan.Desc, m *T, set map[string]any) 
 	// Only after the commit (or the savepoint's release): a failed COMMIT
 	// leaves *m unchanged.
 	*m = tmp
+	written(ctx, d, m, columns)
 	return nil
 }
 
@@ -717,6 +734,7 @@ func Increment[T any](ctx context.Context, m *T, column string, amount int64) er
 		return err
 	}
 	*m = tmp
+	written(ctx, d, m, append(slices.Collect(maps.Keys(extra)), column))
 	return nil
 }
 
@@ -775,6 +793,7 @@ func Upsert[T any](ctx context.Context, m *T, opts ...db.UpsertOption) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, m, nil)
 	return nil
 }
 
@@ -839,6 +858,7 @@ func FirstOrCreate[T any](ctx context.Context, match, defaults db.Values) (T, bo
 	if err != nil {
 		return zero, false, err
 	}
+	written(ctx, d, tmp, nil)
 	return *tmp, true, nil
 }
 
@@ -905,6 +925,7 @@ func Delete[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, m, nil)
 	return nil
 }
 
@@ -949,6 +970,7 @@ func forceDelete[T any](ctx context.Context, d *plan.Desc, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, m, nil)
 	return nil
 }
 
@@ -979,5 +1001,6 @@ func Restore[T any](ctx context.Context, m *T) error {
 		return err
 	}
 	*m = tmp
+	written(ctx, d, m, nil)
 	return nil
 }
