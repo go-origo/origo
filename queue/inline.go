@@ -11,6 +11,7 @@ import (
 
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/commit"
 )
 
 // inline is the engine of the sync driver, which runs jobs inside Dispatch, and of
@@ -29,20 +30,37 @@ type inlineBatch struct {
 	after callbacks
 }
 
-// maxNested stops a job that dispatches itself, before it overflows the stack.
-const maxNested = 100
+// maxNested stops a job that dispatches itself without end. That many take about 128 MB of
+// stack, and the process dies near 1 GB.
+const maxNested = 10_000
 
 type nestedKey struct{}
 
 func (e *inline) insert(ctx context.Context, rs []ready) error {
-	if e.discard {
-		return nil
+	return e.take(ctx, func(ctx context.Context) error { return e.runAll(ctx, rs) })
+}
+
+// take calls run now, or after the commit in a transaction, unless the jobs are dropped.
+func (e *inline) take(ctx context.Context, run func(context.Context) error) error {
+	if err := checkForeign(ctx); err != nil || e.discard {
+		return err
 	}
-	return db.AfterCommit(ctx, func(ctx context.Context) error { return e.runAll(ctx, rs) })
+	inTx := commit.From(ctx) != nil
+	return db.AfterCommit(ctx, func(ctx context.Context) error {
+		if inTx {
+			// db.AfterCommit allows 30 seconds to all the work of a transaction together. A job
+			// has its own Timeout, and nobody could run it again.
+			ctx = context.WithoutCancel(ctx)
+		}
+		return run(ctx)
+	})
 }
 
 // runAll runs every job, whatever the others return, as workers do.
 func (e *inline) runAll(ctx context.Context, rs []ready) error {
+	if len(rs) == 1 { // nested jobs must not grow a chain of joined errors
+		return e.run(ctx, rs[0])
+	}
 	var errs []error
 	for _, r := range rs {
 		errs = append(errs, e.run(ctx, r))
@@ -53,8 +71,8 @@ func (e *inline) runAll(ctx context.Context, rs []ready) error {
 // run runs a job and what follows it.
 func (e *inline) run(ctx context.Context, r ready) error {
 	outcome, err := e.attempt(ctx, r)
-	if err != nil {
-		err = fmt.Errorf("queue: job %q: %w", r.job.name, err)
+	if err != nil && !ranInside(err) {
+		err = channel.JobError{Err: fmt.Errorf("queue: job %q: %w", r.job.name, err)}
 	}
 	if outcome == Succeeded && len(r.meta.Chain) > 0 {
 		next, err := e.st.follow(r.meta.Chain, r.meta.Batch)
@@ -63,7 +81,16 @@ func (e *inline) run(ctx context.Context, r ready) error {
 		}
 		return e.st.insert(ctx, []ready{next})
 	}
+	if r.meta.Batch == "" {
+		return err
+	}
 	return errors.Join(err, e.settle(ctx, r.meta.Batch, outcome))
+}
+
+// ranInside reports whether err is that of a job which the one that returned it dispatched.
+func ranInside(err error) bool {
+	_, ok := errors.AsType[channel.JobError](err)
+	return ok
 }
 
 // attempt runs a job once.
@@ -87,7 +114,7 @@ func (e *inline) attempt(ctx context.Context, r ready) (Outcome, error) {
 		}
 		var wait time.Duration
 		outcome, wait, err = e.st.attempt(run, r.job, r.data, at) //nolint:contextcheck // see above
-		if outcome == Snoozed {
+		if outcome == Snoozed && !ranInside(err) {
 			err = fmt.Errorf("it asked to run again in %v, but QUEUE_DRIVER=sync runs a job once: %w", wait, err)
 		}
 		if err != nil {
@@ -130,10 +157,7 @@ func (e *inline) settle(ctx context.Context, batch string, o Outcome) error {
 }
 
 func (e *inline) startBatch(ctx context.Context, b batch) error {
-	if e.discard {
-		return nil
-	}
-	return db.AfterCommit(ctx, func(ctx context.Context) error {
+	return e.take(ctx, func(ctx context.Context) error {
 		_, _ = e.pruneBatches(ctx, retention)
 		e.mu.Lock()
 		if e.batches == nil {

@@ -442,6 +442,13 @@ func testUniqueIgnoresMapOrder(t *testing.T, on target) {
 
 func TestDispatchInAnotherConnectionsTransaction(t *testing.T) {
 	onEach(t, testDispatchInAnotherConnectionsTransaction)
+	for _, driver := range []string{"sync", "discard"} {
+		t.Run(driver, func(t *testing.T) {
+			on := onSQLite(t)
+			on.queue = driver
+			testDispatchInAnotherConnectionsTransaction(t, on)
+		})
+	}
 }
 
 func testDispatchInAnotherConnectionsTransaction(t *testing.T, on target) {
@@ -451,6 +458,12 @@ func testDispatchInAnotherConnectionsTransaction(t *testing.T, on target) {
 	h.must(func(ctx context.Context) error {
 		if err := db.Transaction(db.Connection(ctx, "other"), dispatch); err == nil || !strings.Contains(err.Error(), "another connection") {
 			t.Errorf("Dispatch = %v", err)
+		}
+		if err := db.Transaction(db.Connection(ctx, "other"), func(ctx context.Context) error {
+			_, err := queue.Batch{Jobs: []queue.Pending{welcomeJob.With(welcome{UserID: 1})}}.Dispatch(ctx)
+			return err
+		}); err == nil || !strings.Contains(err.Error(), "another connection") {
+			t.Errorf("Batch.Dispatch = %v", err)
 		}
 		return db.Transaction(db.Connection(ctx, "other"), func(ctx context.Context) error { return dispatch(db.Outside(ctx)) })
 	})

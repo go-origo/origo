@@ -105,6 +105,7 @@ func (j Job[T]) Dispatch(ctx context.Context, in T, opts ...Option) error {
 }
 
 // DispatchMany queues the job once for each of ins, all of them or, on an error, none.
+// With QUEUE_DRIVER=sync they all run, and it returns the errors of those that failed.
 func (j Job[T]) DispatchMany(ctx context.Context, ins []T, opts ...Option) error {
 	ps := make([]Pending, len(ins))
 	for i, in := range ins {
@@ -266,6 +267,20 @@ const retention = 24 * time.Hour
 
 var errForeign = errors.New("queue: Dispatch inside a transaction of another connection: jobs live in the default one, so a rollback would not drop the job; use db.Outside(ctx) to queue it anyway")
 
+// checkForeign fails inside a transaction of another connection than the default one.
+// Without a database there is none to check.
+func checkForeign(ctx context.Context) error {
+	c, err := commit.AcquireSQL(db.Connection(ctx, ""))
+	if err != nil {
+		return nil //nolint:nilerr // see above
+	}
+	c.Release()
+	if c.Foreign {
+		return errForeign
+	}
+	return nil
+}
+
 // faked reports whether tests record the job instead of storing it.
 func (st *state) faked(name string) bool { return st.cfg.fake != nil && st.cfg.fake.Fakes(name) }
 
@@ -300,12 +315,8 @@ func (st *state) insert(ctx context.Context, rs []ready) error {
 }
 
 func (st *state) insertFake(ctx context.Context, rs []ready) error {
-	// Without a database there is no transaction to check.
-	if c, err := commit.AcquireSQL(db.Connection(ctx, "")); err == nil {
-		c.Release()
-		if c.Foreign {
-			return errForeign
-		}
+	if err := checkForeign(ctx); err != nil {
+		return err
 	}
 	return db.AfterCommit(ctx, func(ctx context.Context) error {
 		for _, r := range rs {

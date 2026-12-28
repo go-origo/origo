@@ -35,8 +35,14 @@
 //     logged as that of db.AfterCommit. It runs once, as on a worker, and Dispatch returns
 //     its error. Delay, At, Unique and Debounce are ignored and nothing is stored, so
 //     the commands of Console find no job. Chains, batches, OnFailure and Processed work, and a
-//     job that asks to run again, as with Snooze, has failed.
+//     job that asks to run again, as with Snooze, has failed. So has one dispatched by
+//     10,000 others that each dispatched the next, since it would never end.
 //   - discard checks the input and drops the job.
+//
+// In production set QUEUE_DRIVER=database, so that an app without its DATABASE_URL fails to
+// start instead of running each job in the request that dispatches it. deploy:check warns
+// about sync and discard only when the variable or Config.Driver says so; when nothing
+// does, the app logs a warning as it starts to serve.
 //
 // SQLite is for one machine: a second process, such as one with queue:work, must open the
 // same file, on a local disk. One process writes at a time, so a job that stays long in a
@@ -87,7 +93,8 @@
 // # Events, chains and batches
 //
 // A listener with a job name, a.On(orders.Paid).Queue("orders.invoice").Command(f), runs
-// as a job queued in the transaction that dispatches the event. Chain runs jobs one after
+// as a job queued in the transaction that dispatches the event; one that fails on sync does
+// not stop the other listeners. Chain runs jobs one after
 // another, and Batch runs them together and then others. A job of a batch that
 // queue:clear, queue:forget or queue:flush deletes counts as given up.
 //

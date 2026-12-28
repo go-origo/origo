@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-origo/origo"
@@ -130,13 +131,15 @@ func TestSyncRunsAsOnAWorker(t *testing.T) {
 		} {
 			if err := job(name).Dispatch(ctx, core.NoInput{}); err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s = %v, want %q", name, err, want)
+			} else if strings.Count(err.Error(), "queue: job") != 1 {
+				t.Errorf("%s names more than the job that failed: %.200s", name, err)
 			}
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if n := runs.Load(); n != 100 {
+	if n := runs.Load(); n != 10_000 {
 		t.Errorf("a job that dispatches itself ran %d times", n)
 	}
 }
@@ -285,6 +288,60 @@ func TestSyncConsole(t *testing.T) {
 	}
 }
 
+// TestSyncOutlastsTheCommit: db.AfterCommit allows its callbacks 30 seconds in all, but jobs
+// have their own limit.
+func TestSyncOutlastsTheCommit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var l trace
+		h := onSync(t, func(a *core.App) {
+			logged(&l)(a)
+			a.Queue("slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				select {
+				case <-time.After(40 * time.Second):
+					return core.NoOutput{}, nil
+				case <-ctx.Done():
+					return core.NoOutput{}, ctx.Err()
+				}
+			})
+		})
+		slow := queue.Job[core.NoInput]("slow")
+		h.must(func(ctx context.Context) error {
+			return db.Transaction(ctx, func(ctx context.Context) error {
+				_, err := queue.Batch{
+					Jobs: []queue.Pending{queue.Chain(slow.With(core.NoInput{}), slow.With(core.NoInput{}))},
+					Then: []queue.Pending{stepJob.With(step{Name: "then"})},
+				}.Dispatch(ctx)
+				return errors.Join(err, slow.Dispatch(ctx, core.NoInput{}))
+			})
+		})
+		l.want(t, "succeeded", "succeeded", "then", "succeeded", "succeeded")
+	})
+}
+
+// TestSyncListeners: a queued listener that fails does not stop the others.
+func TestSyncListeners(t *testing.T) {
+	var l trace
+	listener := func(name string, err error) func(context.Context, paid) (core.NoOutput, core.NoErrors) {
+		return func(context.Context, paid) (core.NoOutput, core.NoErrors) {
+			l.add(name)
+			return core.NoOutput{}, err
+		}
+	}
+	if err := call(t, options(nil, func(a *core.App) {
+		a.On(orderPaid).Command(listener("plain", nil))
+		a.On(orderPaid).Queue("l.one").Command(listener("one", errMail))
+		a.On(orderPaid).Queue("l.two").Command(listener("two", nil))
+	}), func(ctx context.Context) error {
+		if err := orderPaid.Dispatch(ctx, paid{1}); !errors.Is(err, errMail) || err.Error() != `queue: job "l.one": smtp is down` {
+			t.Errorf("Dispatch = %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	l.want(t, "one", "two", "plain")
+}
+
 func TestDiscard(t *testing.T) {
 	var l trace
 	if err := call(t, options(map[string]string{"QUEUE_DRIVER": "discard"}, func(a *core.App) {
@@ -332,5 +389,13 @@ func TestDeploy(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("deploy:check lacks %q:\n%s%s", want, &stdout, &stderr)
 		}
+	}
+}
+
+func TestAbout(t *testing.T) {
+	var stdout, stderr strings.Builder
+	origo.Builtin(options(nil, nil), []string{"about"}, &stdout, &stderr)
+	if !strings.Contains(stdout.String(), "queue (sync, without a database)") {
+		t.Errorf("about:\n%s%s", &stdout, &stderr)
 	}
 }
