@@ -67,6 +67,15 @@ func TestClientTS(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(1, "out of date")
+
+	// The first run may be before the frontend has the directory.
+	if r := runFake(t, "", nil, "-C", dir, "client:ts", "-o", "web/src/api.ts"); r.code != 0 {
+		t.Fatalf("%+v", r)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "web", "src"))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "api.ts" {
+		t.Fatalf("%v, %v", entries, err)
+	}
 }
 
 func TestDevClient(t *testing.T) {
@@ -111,6 +120,9 @@ func TestDevClient(t *testing.T) {
 	}
 	r.change()
 	within(t, "the error", func() bool { return strings.Contains(r.stderr.String(), file+" is not up to date: ") })
+	if left, _ := filepath.Glob(filepath.Join(dir, ".origo-client-*")); len(left) > 0 {
+		t.Errorf("temporary files are left: %q", left)
+	}
 	cancel()
 	if c := <-code; c != 0 {
 		t.Fatalf("exit %d", c)

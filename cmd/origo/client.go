@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -25,11 +26,15 @@ declared error. In the frontend:
   if (res.ok) console.log(res.data.id)
   else if (res.error.code === "invalid_input") console.log(res.error.errors)
 
+The call is client.<package>.<function>; the package is the last element of its
+import path. Set OperationID in core.Doc to name a function literal, or one of two
+functions with the same name.
+
 A call returns { ok: true, data } or { ok: false, error } and never throws: a
 request without an answer has the code "network". A stream command gives an
-async iterator of such results. Set OperationID in core.Doc to name a function
-literal, or one of two functions with the same name. Raw handlers and commands
-with web.Undocumented are left out.
+async iterator of such results. Raw handlers and commands with web.Undocumented
+are left out. An object inside an input requires each of its fields, also those
+the API would accept without: give a field omitzero to make it optional.
 
 The client sends cookies, for sessions. When the frontend has another origin
 than the API, the API must allow that origin and credentials with CORS.
@@ -86,7 +91,7 @@ func clientCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 }
 
 // writeClient writes the client of m to path, unless the file already holds it, so
-// that the frontend's own watcher sees only real changes.
+// that the frontend's own watcher sees only real changes, and never half a file.
 func writeClient(path string, m *manifest.Manifest) (changed bool, err error) {
 	src, err := tsclient.Generate(m)
 	if err != nil {
@@ -95,7 +100,25 @@ func writeClient(path string, m *manifest.Manifest) (changed bool, err error) {
 	if old, err := os.ReadFile(filepath.Clean(path)); err == nil && bytes.Equal(old, src) {
 		return false, nil
 	}
-	return true, os.WriteFile(path, src, 0o644) //nolint:gosec // G306: source code meant to be read and committed
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: a directory of the frontend's source code
+		return false, err
+	}
+	tmp, err := os.CreateTemp(dir, ".origo-client-*")
+	if err != nil {
+		return false, err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	_, werr := tmp.Write(src)
+	// Source code is meant to be read and committed; CreateTemp makes a private file.
+	if err := errors.Join(werr, tmp.Chmod(0o644), tmp.Close()); err != nil {
+		return false, err
+	}
+	return true, os.Rename(tmp.Name(), path)
 }
 
 func failClient(e env, format string, args ...any) int {
