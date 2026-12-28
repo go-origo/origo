@@ -56,7 +56,8 @@ type Provider interface {
 // Customer is who pays, as the app knows it.
 type Customer struct {
 	// ID never changes and is never given to another customer, such as the primary key of
-	// the user.
+	// the user. When models of two types pay, such as users and teams, the key alone would
+	// give team 1 the subscriptions and invoices of user 1: add a prefix, such as "team:1".
 	ID    string
 	Email string
 	Name  string

@@ -91,9 +91,18 @@ type SubscribeOutput struct {
 	URL string `json:"url"`
 }
 
-// Subscribe opens the checkout of a subscription; the frontend sends the browser to its URL.
+// Subscribe opens the checkout of a subscription; the frontend sends the browser to its URL. The
+// trial is for customers who never had one.
 func Subscribe(ctx context.Context, in SubscribeInput) (SubscribeOutput, core.NoErrors) {
-	checkout, err := billing.For(in.User).NewSubscription("pro").TrialDays(14).Checkout(ctx)
+	sale := billing.For(in.User).NewSubscription("pro")
+	earlier, err := billing.For(in.User).Subscription(ctx)
+	if err != nil {
+		return SubscribeOutput{}, err
+	}
+	if earlier == nil {
+		sale = sale.TrialDays(14)
+	}
+	checkout, err := sale.Checkout(ctx)
 	if err != nil {
 		return SubscribeOutput{}, err
 	}

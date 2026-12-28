@@ -76,7 +76,8 @@ func (a Account) NewSubscription(price string) SubscriptionBuilder {
 	return SubscriptionBuilder{account: a, price: price}
 }
 
-// TrialDays starts the subscription with a trial of n days.
+// TrialDays starts the subscription with a trial of n days, also for a customer who had one
+// before: the package documentation shows how to give it once.
 func (b SubscriptionBuilder) TrialDays(n int) SubscriptionBuilder { b.trial = n; return b }
 
 // With adds options that only one provider has, made by the package of its driver.

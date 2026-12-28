@@ -115,6 +115,48 @@ func TestSubscribe(t *testing.T) {
 	c.HTTP("POST /subscribe", as(user)).Status(409).Code("already_subscribed")
 }
 
+// The trial of the package documentation is for customers who never had a subscription.
+func TestOneTrial(t *testing.T) {
+	c, pay := startFake(t, nil)
+	for i, trial := range []bool{true, false} {
+		c.HTTP("POST /subscribe", as(ana)).OK()
+		pay.Pay(t, ana)
+		c.HTTP("GET /plan", as(ana)).OK().JSON("trial", trial)
+		c.run(func(ctx context.Context) error {
+			if list, err := billing.For(ana).Invoices(ctx); err != nil || len(list) != i {
+				t.Errorf("Invoices = %+v, %v, want %d", list, err, i)
+			}
+			return billing.For(ana).CancelNow(ctx)
+		})
+	}
+}
+
+type team struct{ id string }
+
+func (t team) BillingCustomer() billing.Customer { return billing.Customer{ID: "team:" + t.id} }
+
+// Users and teams can both pay: the prefix keeps user 1 and team 1 apart.
+func TestCustomersOfTwoModels(t *testing.T) {
+	c, pay := startFake(t, nil)
+	c.subscribe(pay, ana, "pro")
+	c.run(func(ctx context.Context) error {
+		account := billing.For(team{"1"})
+		if subs, err := account.Subscriptions(ctx); err != nil || len(subs) != 0 {
+			t.Errorf("the team has the subscriptions %+v, %v of the user", subs, err)
+		}
+		portal, err := account.Portal(ctx)
+		if err != nil {
+			return err
+		}
+		u, err := url.Parse(portal.URL)
+		if err != nil {
+			return err
+		}
+		c.HTTP("GET " + u.EscapedPath()).OK()
+		return nil
+	})
+}
+
 func TestDecline(t *testing.T) {
 	c, pay := startFake(t, nil)
 	c.HTTP("POST /subscribe", as(ana)).OK()
