@@ -36,6 +36,11 @@
 //
 //	LOG_LEVEL=info,github.com/acme/shop/billing=debug,acme/mailer=error
 //
+// Such an entry also replaces the level of each channel: with it,
+// LOG_DAILY_LEVEL=error still writes the debug lines of billing. A channel that
+// must never get them, such as one that sends alerts, is a [Driver] whose handler
+// has its own level: one whose Enabled returns false for debug gets no debug line.
+//
 // A JSON line has the keys time (in UTC), level (in lower case) and message, and
 // each attribute at the top level next to them. In both formats, an attribute of
 // the line named time, level, msg or message is written as attr.time, attr.level,
@@ -127,9 +132,10 @@ type Driver struct {
 	// reads fails startup.
 	Name string
 	// Open returns the handler of the channel, which gets only records that
-	// reach level or the level of their package. It must not log. A handler that
-	// is an io.Closer is closed when the app stops, after the other modules. Run
-	// gives all modules together 30 seconds and does not wait longer for Close.
+	// reach level or the level of their package, and that it enables. It must not
+	// log. A handler that is an io.Closer is closed when the app stops, after the
+	// other modules. Run gives all modules together 30 seconds and does not wait
+	// longer for Close.
 	Open func(level slog.Level) (slog.Handler, error)
 }
 
@@ -140,8 +146,9 @@ type Config struct {
 	Channels []Channel
 	// Level is the lowest level written (LOG_LEVEL).
 	Level slog.Level
-	// Levels replaces the level of every channel for the lines of a package, by
-	// its import path or its last segments (the package=level entries of LOG_LEVEL).
+	// Levels replaces the level of every channel, also one with its own, for the
+	// lines of a package, by its import path or its last segments (the
+	// package=level entries of LOG_LEVEL).
 	Levels map[string]slog.Level
 	// Format is Text (the default) or JSON (LOG_FORMAT).
 	Format string

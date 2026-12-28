@@ -327,6 +327,28 @@ func TestChannelLevel(t *testing.T) {
 	}
 }
 
+// An entry of LOG_LEVEL goes below the level of a channel, as in Laravel, but not
+// below what the handler of a driver enables itself.
+func TestPackageLevelAndTheLevelOfAChannel(t *testing.T) {
+	var own strings.Builder
+	cfg := dailyConfig(t, Text)
+	cfg.Channels[0].Level = slog.LevelError
+	cfg.Channels = append(cfg.Channels, Channel{Name: "alerts"})
+	cfg.Drivers = []Driver{{Name: "alerts", Open: func(slog.Level) (slog.Handler, error) {
+		return slog.NewTextHandler(&own, &slog.HandlerOptions{Level: slog.LevelError}), nil
+	}}}
+	cfg.Levels = map[string]slog.Level{"origo/log": slog.LevelDebug}
+	l := open(t, cfg)
+	l.Debug("debug")
+	l.Error("error")
+	if got := lines(t, cfg.Path); len(got) != 2 {
+		t.Errorf("daily = %q, want both lines", got)
+	}
+	if got := own.String(); strings.Contains(got, "msg=debug") || !strings.Contains(got, "msg=error") {
+		t.Errorf("alerts = %q, want only the error", got)
+	}
+}
+
 func TestDailyRotation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := dailyConfig(t, Text)
