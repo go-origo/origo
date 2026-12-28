@@ -3,6 +3,7 @@ package origotest_test
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -19,8 +20,8 @@ type OpenInput struct {
 }
 
 func OpenInvoice(ctx context.Context, in OpenInput) (core.Redirect, core.NoErrors) {
-	url, err := origo.FrontendURL(ctx, "/invoices/"+in.ID)
-	return core.Redirect{URL: url}, err
+	link, err := origo.FrontendURL(ctx, "/invoices/"+url.PathEscape(in.ID))
+	return core.Redirect{URL: link}, err
 }
 
 type loginOutput struct {
@@ -29,9 +30,9 @@ type loginOutput struct {
 }
 
 func login(ctx context.Context, _ core.NoInput) (loginOutput, core.NoErrors) {
-	url, err := origo.FrontendURL(ctx, "/home")
+	link, err := origo.FrontendURL(ctx, "/home")
 	return loginOutput{
-		Redirect: core.Redirect{URL: url, Status: http.StatusSeeOther},
+		Redirect: core.Redirect{URL: link, Status: http.StatusSeeOther},
 		Cookie:   http.Cookie{Name: "session", Value: "s1", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode},
 	}, err
 }
@@ -70,6 +71,11 @@ func TestRedirect(t *testing.T) {
 	c.CLI("open", "--id=42").OK().JSONEq(`"` + invoice + `"`)
 	c.MCP("open", OpenInput{ID: "42"}).OK().JSONEq(`"` + invoice + `"`)
 	origotest.Parity(t, c, open, OpenInput{ID: "42"})
+
+	for id, segment := range map[string]string{"100%": "100%25", "../../logout": "..%2F..%2Flogout", "a?admin=1#x": "a%3Fadmin=1%23x", "\n": "%0A"} {
+		c.HTTP("GET /i/"+url.PathEscape(id)).Status(302).Header("Location", "https://app.example.com/invoices/"+segment)
+		c.CLI("open", "--id="+id).OK().JSONEq(`"https://app.example.com/invoices/` + segment + `"`)
+	}
 
 	c.HTTP("POST /login").Status(303).Header("Location", "https://app.example.com/home").
 		Header("Set-Cookie", "session=s1; HttpOnly; Secure; SameSite=Lax")

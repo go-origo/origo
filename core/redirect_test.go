@@ -14,6 +14,8 @@ func TestRedirectOutputPlan(t *testing.T) {
 		Redirect
 		Cookie http.Cookie `http:"header=Set-Cookie"`
 	}
+	type redirect = Redirect
+	type unexported struct{ redirect }
 	type page struct {
 		Redirect
 		Note string `result:"*"`
@@ -27,6 +29,7 @@ func TestRedirectOutputPlan(t *testing.T) {
 	}{
 		{r, r.URL, 1, true},
 		{login{Redirect: r}, r.URL, 2, true},
+		{unexported{r}, r.URL, 1, true},
 		{page{Redirect: r, Note: "moved"}, "moved", 1, false},
 	} {
 		plan := readOutputType(reflect.TypeOf(tc.out))
@@ -55,10 +58,18 @@ func TestRedirectURL(t *testing.T) {
 		Redirect
 		Cookie http.Cookie `http:"header=Set-Cookie"`
 	}
+	type redirect = Redirect
+	type unexported struct {
+		redirect
+		Cookie http.Cookie `http:"header=Set-Cookie"`
+	}
 	app := New(App{})
 	cmd := app.Command(func(_ context.Context, in in) (Redirect, NoErrors) { return Redirect{URL: in.URL}, nil })
 	nested := app.Command(func(_ context.Context, in in) (embedded, NoErrors) {
 		return embedded{Redirect: Redirect{URL: in.URL}}, nil
+	})
+	alias := app.Command(func(_ context.Context, in in) (unexported, NoErrors) {
+		return unexported{redirect: Redirect{URL: in.URL}}, nil
 	})
 	requireBuild(t, app)
 	for _, tc := range []struct {
@@ -82,7 +93,8 @@ func TestRedirectURL(t *testing.T) {
 	} {
 		_, err := cmd.Call(t.Context(), in{tc.url})
 		_, nestedErr := nested.Call(t.Context(), in{tc.url})
-		for _, err := range []error{err, nestedErr} {
+		_, aliasErr := alias.Call(t.Context(), in{tc.url})
+		for _, err := range []error{err, nestedErr, aliasErr} {
 			if (err == nil) != tc.ok || err != nil && strings.Contains(err.Error(), "hunter2") {
 				t.Errorf("%q: %v, want ok %t without the URL", tc.url, err, tc.ok)
 			}

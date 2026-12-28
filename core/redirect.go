@@ -13,8 +13,8 @@ import (
 // other channels cannot redirect, so there the URL is the result:
 //
 //	func OpenInvoice(ctx context.Context, in OpenInput) (core.Redirect, core.NoErrors) {
-//		url, err := origo.FrontendURL(ctx, "/invoices/"+in.ID)
-//		return core.Redirect{URL: url}, err
+//		link, err := origo.FrontendURL(ctx, "/invoices/"+url.PathEscape(in.ID))
+//		return core.Redirect{URL: link}, err
 //	}
 //
 // Embed it in an output that also sets a header or a cookie.
@@ -24,6 +24,7 @@ import (
 // a URL taken from user input, such as ?next=, is an open redirect, which lets an
 // attacker send your users to any site through a link to yours. Take a path instead and
 // build the URL with origo.FrontendURL, which keeps the host, or compare it with a list.
+// Escape a value inside a path with url.PathEscape, as above, so that it stays one segment.
 type Redirect struct {
 	URL string `http:"header=Location"`
 	// Status is 302 Found when it is 0. Use 303 See Other after a POST, PUT or DELETE,
@@ -35,9 +36,9 @@ var redirectT = reflect.TypeFor[Redirect]()
 
 var errRedirectURL = errors.New("origo: the URL of a core.Redirect must be an absolute http or https URL without control characters, such as one from origo.FrontendURL")
 
-func (r Redirect) check() error {
-	u, err := url.Parse(r.URL)
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" || strings.ContainsFunc(r.URL, unicode.IsControl) {
+func checkRedirectURL(s string) error {
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Hostname() == "" || strings.ContainsFunc(s, unicode.IsControl) {
 		return errRedirectURL // without the URL, whose query can hold a token
 	}
 	return nil
@@ -68,10 +69,12 @@ func checkRedirect[I, O any, L failures](f func(context.Context, I) (O, Result[L
 	if !ok {
 		return f
 	}
+	field, _ := redirectT.FieldByName("URL")
+	index = append(index, field.Index...)
 	return func(ctx context.Context, in I) (O, Result[L]) {
 		out, failed := f(ctx, in)
 		if failed == nil {
-			failed = reflect.ValueOf(out).FieldByIndex(index).Interface().(Redirect).check()
+			failed = checkRedirectURL(reflect.ValueOf(out).FieldByIndex(index).String())
 		}
 		return out, failed
 	}

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/go-origo/origo/web"
 )
@@ -16,17 +17,17 @@ import (
 // URL returns the public address of path in this app, for a link that leaves it, such
 // as the callback of a login provider:
 //
-//	url, err := origo.URL(ctx, "/auth/github/callback")
+//	link, err := origo.URL(ctx, "/auth/github/callback")
 //	// https://api.example.com/auth/github/callback
 //
 // The address is APP_URL and never the Host header of the request, which the client
-// chooses. path may have a query and a fragment, which are kept, and holds valid
-// percent-encoding: other characters that a URL cannot hold are escaped. A value that may
-// itself contain "/", "?", "#" or "%" goes through url.PathEscape or url.QueryEscape
-// first. No path changes the host: "//example.com" becomes APP_URL/example.com.
+// chooses. path may have a query and a fragment, which are kept, and percent-encoding such
+// as %2F; other characters that a URL cannot hold are escaped. No path changes the host:
+// "//example.com" becomes APP_URL/example.com. A value from input goes through
+// url.PathEscape or url.QueryEscape first, or its "/", "?" and "#" lead to another page.
 //
 // It fails when ctx comes from outside an invocation, such as context.Background, and
-// for a path with a control character or an invalid percent-encoding.
+// for a path with a control character.
 func URL(ctx context.Context, path string) (string, error) {
 	app, err := appOf(ctx, "URL")
 	if err != nil {
@@ -37,7 +38,7 @@ func URL(ctx context.Context, path string) (string, error) {
 
 // FrontendURL is URL for a page of the frontend, under APP_FRONTEND_URL:
 //
-//	url, err := origo.FrontendURL(ctx, "/invoices/"+in.ID)
+//	link, err := origo.FrontendURL(ctx, "/invoices/"+url.PathEscape(in.ID))
 //	// https://app.example.com/invoices/42
 func FrontendURL(ctx context.Context, path string) (string, error) {
 	app, err := appOf(ctx, "FrontendURL")
@@ -47,7 +48,7 @@ func FrontendURL(ctx context.Context, path string) (string, error) {
 	return joinURL(app.FrontendURL, path)
 }
 
-// joinURL appends path to base, which publicURL returned. Its errors never quote path,
+// joinURL appends path to base, which publicURL returned. Its error never quotes path,
 // whose query can hold a token.
 func joinURL(base, path string) (string, error) {
 	var b strings.Builder
@@ -60,12 +61,8 @@ func joinURL(base, path string) (string, error) {
 		switch c := path[i]; {
 		case c < ' ' || c == 0x7f:
 			return "", errors.New("origo: the path of a URL has a control character")
-		case c == '%':
-			if len(path) < i+3 || !isHex(path[i+1]) || !isHex(path[i+2]) {
-				return "", errors.New("origo: the path of a URL has a % that is not percent-encoding: use url.PathEscape for its values")
-			}
-			b.WriteByte(c)
-		case c > 0x7f || strings.IndexByte(" \"<>\\^`{|}", c) >= 0:
+		case c > 0x7f || strings.IndexByte(" \"<>\\^`{|}", c) >= 0,
+			c == '%' && (len(path) < i+3 || !isHex(path[i+1]) || !isHex(path[i+2])):
 			fmt.Fprintf(&b, "%%%02X", c)
 		default:
 			b.WriteByte(c)
@@ -102,6 +99,8 @@ func publicURL(name, value string) (string, error) {
 		return value, fmt.Errorf("origo: %s must not have a user name or a password", name)
 	case strings.ContainsAny(value, "?#"):
 		return value, fmt.Errorf("origo: %s must not have a query or a fragment", name)
+	case strings.ContainsFunc(u.Hostname(), func(r rune) bool { return r > unicode.MaxASCII }):
+		return value, fmt.Errorf("origo: %s must have its host in ASCII: write an international name in its xn-- form", name)
 	}
 	return strings.TrimRight(u.String(), "/"), nil
 }

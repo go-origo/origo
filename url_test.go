@@ -104,6 +104,8 @@ func TestAppURLRefusals(t *testing.T) {
 		"https://example.com?key=" + secret:     "must not have a query",
 		"https://example.com?":                  "must not have a query",
 		"https://example.com/#" + secret:        "must not have a query or a fragment",
+		"https://müller.example/" + secret:      "must have its host in ASCII",
+		"https://m%C3%BCller.example":           "must have its host in ASCII",
 	} {
 		for _, name := range []string{"APP_URL", "APP_FRONTEND_URL"} {
 			o := Options[core.App]{Env: NewEnv(map[string]string{"SHOP_" + name: value}), EnvPrefix: "SHOP_"}
@@ -132,6 +134,8 @@ var joinTests = []struct{ base, path, want string }{
 	{"https://x.com", "/a b/é?q=ñ o", "https://x.com/a%20b/%C3%A9?q=%C3%B1%20o"},
 	{"https://x.com", "/a%2Fb c?q=%26+1", "https://x.com/a%2Fb%20c?q=%26+1"},
 	{"https://x.com", `/a"<b>\`, "https://x.com/a%22%3Cb%3E%5C"},
+	{"https://x.com", "/100%", "https://x.com/100%25"},
+	{"https://x.com", "/%2?q=%zz%%41", "https://x.com/%252?q=%25zz%25%41"},
 	// None of these leaves the host.
 	{"https://x.com", "//evil.com/a", "https://x.com/evil.com/a"},
 	{"https://x.com", "https://evil.com", "https://x.com/https://evil.com"},
@@ -146,7 +150,7 @@ func TestJoinURL(t *testing.T) {
 			t.Errorf("joinURL(%q, %q) = %q, %v, want %q", tc.base, tc.path, got, err, tc.want)
 		}
 	}
-	for _, path := range []string{"/hunter2%", "/hunter2%2", "/hunter2%zz", "/?t=hunter2%", "/hunter2\n", "/hunter2\x00", "/hunter2\x7f"} {
+	for _, path := range []string{"/hunter2\n", "/hunter2\x00", "/hunter2\x7f"} {
 		if got, err := joinURL("https://x.com", path); err == nil || got != "" || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("joinURL(%q) = %q, %v, want an error without the path", path, got, err)
 		}
