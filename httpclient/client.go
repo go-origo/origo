@@ -93,14 +93,18 @@ func (c *Client) settings(st *state) (*settings, error) {
 // BaseURL returns a client that resolves relative URLs against base: with
 // "https://api.example.com/v1", both "/users" and "users" request
 // "https://api.example.com/v1/users". The query parameters of base come before those of the
-// URL. A URL that starts with http:// or https:// is used as it is, with the headers of the
-// client, its token among them.
+// URL.
+//
+// A URL that starts with http:// or https:// is used as it is, with the headers of the client,
+// its token among them. So never request a URL or path that a user chose, which could send the
+// token to another host: put the user's value in a placeholder with [Client.URLParameters].
 func (c *Client) BaseURL(base string) *Client {
 	return c.with(func(s *settings) { s.baseURL = base })
 }
 
 // Header returns a client that sets the header name to value, in place of an earlier value. An
 // invalid name or value fails the request, or the app's startup for one of Config.Clients.
+// Host replaces the host of the URL in the request, but not the server it goes to.
 func (c *Client) Header(name, value string) *Client {
 	return c.with(func(s *settings) {
 		switch {
@@ -128,13 +132,16 @@ func (c *Client) Accept(contentType string) *Client { return c.Header("Accept", 
 // AcceptJSON returns a client that sets the Accept header to application/json.
 func (c *Client) AcceptJSON() *Client { return c.Accept("application/json") }
 
-// Token returns a client that sends token as a bearer token in the Authorization header. A
-// redirect to another domain drops the header, as net/http does; a redirect to a subdomain or
-// another port keeps it.
-func (c *Client) Token(token string) *Client { return c.Header("Authorization", "Bearer "+token) }
+// Token returns a client that sends token as a bearer token in the Authorization header. An
+// empty token, such as that of a variable that is not set, fails like an invalid header.
+func (c *Client) Token(token string) *Client {
+	if token == "" {
+		return c.with(func(s *settings) { s.invalid(errors.New("httpclient: Token got an empty token")) })
+	}
+	return c.Header("Authorization", "Bearer "+token)
+}
 
 // BasicAuth returns a client that sends username and password in the Authorization header.
-// Redirects drop it as they do for [Client.Token].
 func (c *Client) BasicAuth(username, password string) *Client {
 	return c.Header("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(username+":"+password)))
 }
@@ -256,7 +263,9 @@ func (c *Client) Transport(transport http.RoundTripper) *Client {
 
 // CheckRedirect returns a client that asks policy before it follows a redirect, as the field of
 // [http.Client] does, in place of the limit of 10 redirects. A policy that returns
-// [http.ErrUseLastResponse] returns the redirect as the response.
+// [http.ErrUseLastResponse] returns the redirect as the response. A request to another origin
+// has already lost the headers that the package documentation names, and policy may set them
+// again for a host it trusts.
 func (c *Client) CheckRedirect(policy func(req *http.Request, via []*http.Request) error) *Client {
 	return c.with(func(s *settings) { s.checkRedirect = policy })
 }
@@ -285,7 +294,13 @@ func (c *Client) Retry(times int, waits ...time.Duration) *Client {
 }
 
 // RetryWhen returns a client whose [Client.Retry] only retries when retry returns true for the
-// error of the attempt, a [*ConnectionError] or a [*StatusError], and its number, from 1.
+// error of the attempt, a [*ConnectionError] or a [*StatusError], and its number, from 1. To
+// give up at once on a status that will not change, such as 401 or 404:
+//
+//	httpclient.Retry(3, 100*time.Millisecond).RetryWhen(func(err error, _ int) bool {
+//		status, ok := errors.AsType[*httpclient.StatusError](err)
+//		return !ok || !status.Permanent()
+//	})
 func (c *Client) RetryWhen(retry func(err error, attempt int) bool) *Client {
 	return c.with(func(s *settings) { s.retryWhen = retry })
 }

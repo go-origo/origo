@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -40,9 +41,16 @@ func (s *settings) resolve(rawURL string) (*url.URL, error) {
 	return u, nil
 }
 
+var placeholders = regexp.MustCompile(`\{\+?[A-Za-z_][A-Za-z0-9_]*\}`)
+
 // expand fills the {name} and {+name} placeholders of rawURL.
 func expand(rawURL string, params map[string]string) (string, error) {
 	if params == nil {
+		// Without parameters only a name in braces is a placeholder, so that a query string may
+		// hold JSON.
+		if missing := placeholders.FindString(rawURL); missing != "" {
+			return "", fmt.Errorf("httpclient: the URL has a %s placeholder without a value: give it one with URLParameters", missing)
+		}
 		return rawURL, nil
 	}
 	var expanded strings.Builder

@@ -19,7 +19,7 @@
 //	Configure: func(cfg *origo.Config, env *origo.Env) {
 //		origo.Section[httpclient.Config](cfg).Clients = map[string]*httpclient.Client{
 //			"github": httpclient.BaseURL("https://api.github.com").
-//				Token(env.String("GITHUB_TOKEN", "")).Retry(3, 200*time.Millisecond),
+//				Token(env.Require("GITHUB_TOKEN")).Retry(3, 200*time.Millisecond),
 //		}
 //	},
 //
@@ -53,10 +53,11 @@
 //
 // # Redirects
 //
-// A redirect to another domain drops only the Authorization and Cookie headers. Any other
-// header, such as X-Api-Key, still reaches the new host, and so does the query string of the
-// first URL, in the Referer header. For an API that takes its key in one of those, return
-// [http.ErrUseLastResponse] from a [Client.CheckRedirect] policy, which follows no redirect.
+// A redirect to another origin, which is another scheme, host or port, keeps only the headers
+// that describe the content, such as Accept and Content-Type, and User-Agent. Authorization,
+// Cookie, X-Api-Key and any other header of the app stay behind. A 307 or 308 still sends the
+// body of the request to the new host. If that holds a secret, return [http.ErrUseLastResponse]
+// from a [Client.CheckRedirect] policy, which follows no redirect.
 //
 // # URLs from users
 //
@@ -219,8 +220,13 @@ func newPool() *http.Transport {
 		dialer := net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 		return dialer.DialContext(ctx, network, address)
 	}
+	// The default of 2 opens a new connection for most of the requests that an app sends to one
+	// API at the same time.
+	pool.MaxIdleConnsPerHost = maxIdleConnsPerHost
 	return pool
 }
+
+const maxIdleConnsPerHost = 64
 
 // Use returns the client that Config.Clients holds under name. Options called on it apply to
 // that request only. An unknown name fails the request with ErrUnknownClient.

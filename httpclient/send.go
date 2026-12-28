@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -46,7 +48,7 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 	if err != nil {
 		return outcome{}, err
 	}
-	client := &http.Client{Transport: s.transport, CheckRedirect: s.checkRedirect}
+	client := &http.Client{Transport: s.transport, CheckRedirect: s.redirect}
 	if st.Fake != nil {
 		client.Transport = st.Fake.Transport(s.transport)
 	}
@@ -77,6 +79,28 @@ func (c *Client) send(ctx context.Context, method, rawURL string, streaming bool
 		case <-timer.C:
 		}
 	}
+}
+
+// maxRedirects is the limit of net/http, which a policy replaces.
+const maxRedirects = 10
+
+// crossOrigin are the headers that a redirect to another origin keeps: the others may hold a
+// secret, whether an option or a BeforeSending hook set them.
+var crossOrigin = []string{"Accept", "Accept-Encoding", "Accept-Language", "Content-Encoding", "Content-Language", "Content-Type", "Range", "User-Agent"}
+
+// redirect is the CheckRedirect of every request.
+func (s *settings) redirect(req *http.Request, via []*http.Request) error {
+	if first := via[0].URL; req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+		// net/http also adds a Referer with the query string of the last URL.
+		maps.DeleteFunc(req.Header, func(name string, _ []string) bool { return !slices.Contains(crossOrigin, name) })
+	}
+	if s.checkRedirect != nil {
+		return s.checkRedirect(req, via)
+	}
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	return nil
 }
 
 // retry reports whether to make another attempt after err, and how long to wait before it.
@@ -189,6 +213,10 @@ func (s *settings) request(ctx context.Context, method string, u *url.URL, body 
 		return nil, fmt.Errorf("httpclient: the request to %s is not valid: %s", s.display(u), reason(err))
 	}
 	req.Header = s.header.Clone()
+	if host := req.Header.Get("Host"); host != "" {
+		req.Host = host // net/http ignores the header
+		req.Header.Del("Host")
+	}
 	req.GetBody = func() (io.ReadCloser, error) { return http.NoBody, nil }
 	if body != nil {
 		contents, err := body.open()

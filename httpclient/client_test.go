@@ -220,6 +220,7 @@ func TestInvalidConfiguration(t *testing.T) {
 		"base URL":        {client: httpclient.BaseURL("api.secret.com"), want: `client "api": its BaseURL`},
 		"token":           {client: httpclient.Token("secret\n"), want: "Authorization"},
 		"negative":        {client: httpclient.Timeout(-1), want: "Timeout must not be negative"},
+		"empty token":     {client: httpclient.Token(""), want: "Token got an empty token"},
 		"use":             {client: httpclient.Use("other"), want: "another function than Use"},
 		"nil transport":   {client: httpclient.Transport(nil), want: "Transport got nil"},
 		"nil":             {want: `client "api": it is nil`},
@@ -256,6 +257,8 @@ func TestInvalidRequests(t *testing.T) {
 			"header":            {httpclient.Header("X Y", "secret"), "GET", "https://h", "not a valid header name"},
 			"json":              {httpclient.JSON(func() {}), "POST", "https://h", "can't be encoded"},
 			"placeholder":       {httpclient.URLParameters(map[string]string{"a": "1"}), "GET", "https://h/{b}", "{b} placeholder without a value"},
+			"no parameters":     {httpclient.AcceptJSON(), "GET", "https://h/{a}?q=secret", "{a} placeholder without a value"},
+			"empty token":       {httpclient.Token(""), "GET", "https://h", "Token got an empty token"},
 			"empty parameter":   {httpclient.URLParameters(map[string]string{"a": ""}), "GET", "https://h/{a}", `can't be ""`},
 			"parent parameter":  {httpclient.URLParameters(map[string]string{"a": ".."}), "GET", "https://h/{a}", `can't be ".."`},
 			"file and JSON":     {httpclient.JSON(1).Attach("f", file), "POST", "https://h", "can't be attached"},
@@ -571,6 +574,8 @@ func TestRedirects(t *testing.T) {
 		switch r.URL.Path {
 		case "/other":
 			http.Redirect(w, r, otherHost+"/landed", http.StatusTemporaryRedirect)
+		case "/port":
+			http.Redirect(w, r, other.URL+"/landed", http.StatusTemporaryRedirect)
 		case "/same":
 			http.Redirect(w, r, "/landed", http.StatusTemporaryRedirect)
 		case "/landed":
@@ -580,10 +585,27 @@ func TestRedirects(t *testing.T) {
 		}
 	})
 	inApp(t, nil, func(ctx context.Context) {
-		c := httpclient.BaseURL(srv.URL).Token("secret").Header("Cookie", "a=b").Header("X-Kept", "1").JSON(1)
-		got := echoOf(ctx, t, c, "POST", "/other")
-		if got.Method != "POST" || got.Body != "1" || got.Header.Get("X-Kept") != "1" || got.Header.Get("Authorization") != "" || got.Header.Get("Cookie") != "" {
-			t.Errorf("another host got %+v", got)
+		c := httpclient.BaseURL(srv.URL).Token("secret").Header("Cookie", "a=b").Header("X-Api-Key", "secret").
+			UserAgent("test/1").JSON(1).BeforeSending(func(r *http.Request) error {
+			r.Header.Set("X-Signature", "secret")
+			return nil
+		})
+		// Another port of the same machine is another origin too.
+		for _, path := range []string{"/other", "/port"} {
+			got := echoOf(ctx, t, c, "POST", path+"?key=secret")
+			if got.Method != "POST" || got.Body != "1" || got.Header.Get("Content-Type") != "application/json" || got.Header.Get("User-Agent") != "test/1" {
+				t.Errorf("%s: another host got %+v", path, got)
+			}
+			if text := fmt.Sprint(got.Header); strings.Contains(text, "secret") || strings.Contains(text, "a=b") {
+				t.Errorf("%s: another host got %s", path, text)
+			}
+		}
+		trusted := c.CheckRedirect(func(r *http.Request, via []*http.Request) error {
+			r.Header.Set("X-Api-Key", via[0].Header.Get("X-Api-Key"))
+			return nil
+		})
+		if got := echoOf(ctx, t, trusted, "POST", "/other"); got.Header.Get("X-Api-Key") != "secret" {
+			t.Errorf("a trusted host got %+v", got)
 		}
 		res, err := c.Post(ctx, "/same")
 		if err != nil || res.Text() != "Bearer secret" || res.URL.Path != "/landed" {
@@ -890,4 +912,41 @@ func FuzzURLParameters(f *testing.F) {
 			}
 		})
 	})
+}
+
+func TestHostHeader(t *testing.T) {
+	srv := serve(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, r.Host) })
+	inApp(t, nil, func(ctx context.Context) {
+		if res, err := httpclient.Header("host", "tenant.example.com").Get(ctx, srv.URL); err != nil || res.Text() != "tenant.example.com" {
+			t.Errorf("got %+v, %v", res, err)
+		}
+	})
+}
+
+func TestConnectionsAreReused(t *testing.T) {
+	var opened atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { time.Sleep(time.Millisecond) }))
+	srv.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	inApp(t, nil, func(ctx context.Context) {
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() {
+				for range 25 {
+					if _, err := httpclient.Get(ctx, srv.URL); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+		}
+		wg.Wait()
+	})
+	if got := opened.Load(); got > 60 {
+		t.Errorf("500 requests, 20 at a time, opened %d connections", got)
+	}
 }
