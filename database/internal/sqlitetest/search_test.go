@@ -183,8 +183,8 @@ func TestSearch(t *testing.T) {
 				app := newSearch(t, target, env, e)
 				app.CLI("search:index").OK()
 				t.Cleanup(func() {
-					app.CLIContext(context.Background(), "search:delete-index", "articles").OK()
-					app.CLIContext(context.Background(), "search:delete-index", "Page").OK()
+					app.CLIContext(context.Background(), "search:delete-index", "articles", "--yes").OK()
+					app.CLIContext(context.Background(), "search:delete-index", "Page", "--yes").OK()
 				})
 				app.run(t, seed)
 				// Meilisearch indexes the writes in the background; an import waits.
@@ -303,7 +303,7 @@ func TestSearchDatabaseEngine(t *testing.T) {
 				}
 				return nil
 			})
-			for _, args := range [][]string{{"search:index"}, {"search:import", "Article", "--fresh"}, {"search:flush", "sqlitetest.Article"}, {"search:delete-index", "articles"}} {
+			for _, args := range [][]string{{"search:index"}, {"search:import", "Article", "--fresh"}, {"search:flush", "sqlitetest.Article", "--yes"}, {"search:delete-index", "articles", "--yes"}} {
 				if out := app.CLI(args...).OK(); !strings.Contains(string(out.Body), "skipped") {
 					t.Errorf("%v printed %s", args, out.Body)
 				}
@@ -391,14 +391,16 @@ func TestSearchKeepsTheIndex(t *testing.T) {
 					return err
 				}
 				// The index is behind, but a search does not show the rows.
-				terms(ctx, "bulk", int64(1), int64(2), int64(4))
+				searchtest.AssertIndexed[Article](t, found, 1, 2, 4)
+				terms(ctx, "bulk")
 				if got, err := search.Query[Article]("bulk").Get(ctx); err != nil || len(got) != 0 {
 					t.Errorf("found deleted rows: %v, %v", got, err)
 				}
 				if err := errors.Join(search.Sync(ctx, gone[:2]), search.Sync(ctx, gone[2]), search.Sync(ctx, &gone[2])); err != nil {
 					return err
 				}
-				terms(ctx, "bulk")
+				searchtest.AssertNotIndexed[Article](t, found, 1)
+				searchtest.AssertNotIndexed[Article](t, found, 4)
 				if err := search.Sync(ctx, Writer{}); !errors.Is(err, search.ErrInvalidQuery) {
 					t.Errorf("Sync of a model that is not searchable: %v", err)
 				}
@@ -541,7 +543,7 @@ func TestSearchEngineFailure(t *testing.T) {
 				}
 				return nil
 			})
-			if out := log.String(); strings.Count(out, "search.Sync") != 2 || strings.Count(out, fmt.Sprintf("index=articles key=%d ", post.ID)) != 2 || strings.Contains(out, "Private") {
+			if out := log.String(); strings.Count(out, "search.Sync") != 2 || strings.Count(out, fmt.Sprintf("index=articles keys=[%d] ", post.ID)) != 2 || strings.Contains(out, "Private") {
 				t.Errorf("logged %s", out)
 			}
 			app.HTTP("GET /posts?q=tea&author=1&page=1").Status(503).Code("search_unavailable")
@@ -552,57 +554,174 @@ func TestSearchEngineFailure(t *testing.T) {
 	}
 }
 
-// hanging never answers in time, and keeps the deadline of each Upsert.
+// hanging never answers, and counts the calls.
 type hanging struct {
 	search.Engine
-	deadlines []time.Time
+	calls int
+}
+
+func (h *hanging) wait(ctx context.Context) error {
+	h.calls++
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 func (h *hanging) Upsert(ctx context.Context, _ *search.Index, _ []search.Document) error {
-	deadline, _ := ctx.Deadline()
-	h.deadlines = append(h.deadlines, deadline)
-	return errors.Join(context.DeadlineExceeded, ctx.Err())
+	return h.wait(ctx)
 }
 
-// A CreateMany, and all the writes of a transaction, share one deadline for the
-// index, which the end of the caller does not cut short.
+func (h *hanging) Search(ctx context.Context, _ *search.Index, _ search.Request) (search.Hits, error) {
+	return search.Hits{}, h.wait(ctx)
+}
+
+// An engine that hangs holds up a write or a search for SEARCH_TIMEOUT, whatever the
+// number of rows, and the end of the caller does not cut the write short.
 func TestSearchHangingEngine(t *testing.T) {
+	var log bytes.Buffer
 	old := slog.Default()
-	slog.SetDefault(slog.New(slog.DiscardHandler))
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
 	for name, target := range sessionTargets(t) {
 		t.Run(name, func(t *testing.T) {
+			log.Reset()
 			e := &hanging{Engine: searchtest.New()}
-			app := newSearch(t, target, nil, e)
-			many := func(ctx context.Context) error {
-				return model.CreateMany(ctx, []Article{{Title: "One", PostedAt: posted}, {Title: "Two", PostedAt: posted}, {Title: "Three", PostedAt: posted}})
-			}
+			app := newSearch(t, target, map[string]string{"SEARCH_TIMEOUT": "50ms"}, e)
 			app.run(t, func(ctx context.Context) error {
-				for what, write := range map[string]func(ctx context.Context) error{
-					"CreateMany": many,
-					"transaction": func(ctx context.Context) error {
-						return db.Transaction(ctx, func(ctx context.Context) error {
-							return errors.Join(many(ctx), model.Create(ctx, &Article{Title: "Four", PostedAt: posted}))
-						})
-					},
-				} {
-					e.deadlines = nil
-					ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-					callers, _ := ctx.Deadline()
-					err := write(ctx)
-					cancel()
-					if err != nil {
-						return err
-					}
-					if len(e.deadlines) < 3 || !e.deadlines[0].After(callers) || time.Until(e.deadlines[0]) > 30*time.Second {
-						t.Fatalf("%s: the deadlines of the engine are %v, that of the caller %v", what, e.deadlines, callers)
-					}
-					if slices.ContainsFunc(e.deadlines, func(d time.Time) bool { return !d.Equal(e.deadlines[0]) }) {
-						t.Errorf("%s: each row has its own deadline: %v", what, e.deadlines)
-					}
+				posts := make([]Article, 1100)
+				for i := range posts {
+					posts[i] = Article{Title: "Tea", PostedAt: posted}
+				}
+				if err := model.CreateMany(ctx, posts); err != nil {
+					return err
+				}
+				if e.calls != 1 || strings.Count(log.String(), "SEARCH_TIMEOUT") != 1 || !strings.Contains(log.String(), " 1100]") {
+					t.Errorf("%d calls, logged %.300s", e.calls, log.String())
+				}
+				if _, err := search.Query[Article]("tea").Get(ctx); !errors.Is(err, search.ErrUnavailable) {
+					t.Errorf("Get = %v", err)
+				}
+				ctx, cancel := context.WithTimeout(ctx, 10*time.Millisecond)
+				defer cancel()
+				if _, err := search.Query[Article]("tea").Get(ctx); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, search.ErrUnavailable) {
+					t.Errorf("Get past the deadline of the caller = %v", err)
 				}
 				return nil
 			})
+		})
+	}
+}
+
+// Where holds for the rows that a search returns, also when the index is behind.
+func TestSearchWhereOnAStaleIndex(t *testing.T) {
+	for name, target := range sessionTargets(t) {
+		t.Run(name, func(t *testing.T) {
+			app := newSearch(t, target, nil, searchtest.New())
+			app.run(t, seed)
+			app.run(t, func(ctx context.Context) error {
+				if _, err := model.Query[Article]().Where(db.Eq("id", 1)).Update(ctx, db.Values{"writer_id": 2}); err != nil {
+					return err
+				}
+				q := search.Query[Article]("mountain").Where(db.Eq("writer_id", 1))
+				if got, err := q.Get(ctx); err != nil || !slices.Equal(ids(got), []int64{2}) {
+					t.Errorf("Get = %v, %v", ids(got), err)
+				}
+				if keys, err := q.Keys(ctx); err != nil || !slices.Equal(keys, []any{int64(2)}) {
+					t.Errorf("Keys = %v, %v", keys, err)
+				}
+				page, err := q.Paginate(ctx, db.Page(1, 10))
+				if err != nil || !slices.Equal(ids(page.Data), []int64{2}) || page.Total != 2 {
+					t.Errorf("Paginate = %+v, %v", page, err)
+				}
+				return nil
+			})
+		})
+	}
+}
+
+// changing changes the first row between the read of a batch and its arrival.
+type changing struct {
+	*searchtest.Fake
+	change func()
+}
+
+func (c *changing) Upsert(ctx context.Context, ix *search.Index, docs []search.Document) error {
+	if change := c.change; change != nil && len(docs) > 1 {
+		c.change = nil
+		change()
+	}
+	return c.Fake.Upsert(ctx, ix, docs)
+}
+
+// A CreateMany goes to the engine as one batch, which does not undo a newer write.
+func TestSearchBatch(t *testing.T) {
+	for name, target := range sessionTargets(t) {
+		t.Run(name, func(t *testing.T) {
+			e := &changing{Fake: searchtest.New()}
+			app := newSearch(t, target, nil, e)
+			app.run(t, func(ctx context.Context) error {
+				e.change = func() {
+					if err := model.Update(ctx, &Article{ID: 1}, db.Values{"title": "Newer"}); err != nil {
+						t.Error(err)
+					}
+					if err := model.Delete(ctx, &Article{ID: 3}); err != nil {
+						t.Error(err)
+					}
+				}
+				if err := seed(ctx); err != nil {
+					return err
+				}
+				if keys, err := search.Query[Article]("newer").Keys(ctx); err != nil || e.change != nil || !slices.Equal(keys, []any{int64(1)}) {
+					t.Errorf("the index holds %v, %v for the newer title", keys, err)
+				}
+				searchtest.AssertIndexed[Article](t, e.Fake, 1, 2, 4)
+				searchtest.AssertNotIndexed[Article](t, e.Fake, 3)
+				return nil
+			})
+		})
+	}
+}
+
+// picky refuses the keys with an @.
+type picky struct{ *searchtest.Fake }
+
+func (p picky) Upsert(ctx context.Context, ix *search.Index, docs []search.Document) error {
+	var refused []any
+	docs = slices.DeleteFunc(docs, func(d search.Document) bool {
+		bad := strings.Contains(fmt.Sprint(d.Key), "@")
+		if bad {
+			refused = append(refused, d.Key)
+		}
+		return bad
+	})
+	if err := p.Fake.Upsert(ctx, ix, docs); err != nil || refused == nil {
+		return err
+	}
+	return &search.KeyError{Keys: refused, Rule: "no @"}
+}
+
+// A key that the engine refuses is named, and the other rows are indexed.
+func TestSearchRefusedKey(t *testing.T) {
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	for name, target := range sessionTargets(t) {
+		t.Run(name, func(t *testing.T) {
+			log.Reset()
+			e := picky{searchtest.New()}
+			app := newSearch(t, target, nil, e)
+			app.run(t, func(ctx context.Context) error {
+				return model.CreateMany(ctx, []Page{{ID: "a@b.c", Name: "One", Published: true}, {ID: "good-page", Name: "Two", Published: true}})
+			})
+			searchtest.AssertIndexed[Page](t, e.Fake, "good-page")
+			if out := log.String(); !strings.Contains(out, "keys=[a@b.c]") {
+				t.Errorf("logged %s", out)
+			}
+			out := app.CLI("search:import", "pages", "--fresh")
+			if out.Err == nil || !strings.Contains(out.Err.Error(), `"a@b.c": no @; the other 1 rows are imported`) {
+				t.Errorf("search:import = %v", out.Err)
+			}
+			searchtest.AssertIndexed[Page](t, e.Fake, "good-page")
 		})
 	}
 }
@@ -653,7 +772,11 @@ func TestSearchImport(t *testing.T) {
 			app.CLI("search:import", "articles", "--fresh").OK()
 			searchtest.AssertIndexed[Article](t, f, 1, 10)
 			searchtest.AssertNotIndexed[Article](t, f, 11)
-			app.CLI("search:flush", "Article").OK()
+			if out := app.CLI("search:flush", "Article"); out.Err == nil {
+				t.Error("search:flush did not ask to confirm")
+			}
+			searchtest.AssertIndexed[Article](t, f, 1)
+			app.CLI("search:flush", "Article", "--yes").OK()
 			searchtest.AssertNotIndexed[Article](t, f, 1)
 		})
 	}

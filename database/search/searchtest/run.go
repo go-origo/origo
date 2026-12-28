@@ -144,6 +144,8 @@ func Run(t *testing.T, open func(t testing.TB) search.Engine) {
 			{"not null", []search.Filter{{Column: "author_id", Op: search.NotEqual}}, []string{"1", "2", "3"}},
 			{"in", []search.Filter{{Column: "id", Op: search.In, Values: []any{int64(2), int64(4)}}}, []string{"2", "4"}},
 			{"not in", []search.Filter{{Column: "id", Op: search.NotIn, Values: []any{int64(2), int64(4)}}}, []string{"1", "3"}},
+			{"not equal, without null", []search.Filter{{Column: "author_id", Op: search.NotEqual, Value: int64(7)}}, []string{"3"}},
+			{"not in, without null", []search.Filter{{Column: "author_id", Op: search.NotIn, Values: []any{int64(8)}}}, []string{"1", "2"}},
 			{"bool", []search.Filter{{Column: "hidden", Value: true}}, []string{"3"}},
 			{"quotes", []search.Filter{{Column: "title", Value: `Say "when" \ stop`}}, []string{"4"}},
 			{"injection", []search.Filter{{Column: "title", Value: `x" OR "id" > "0`}}, nil},

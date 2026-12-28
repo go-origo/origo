@@ -2,9 +2,12 @@ package search
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 
+	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 )
 
@@ -95,9 +98,11 @@ func (*Console[S]) Setup(app *core.App) error { Register(app); return nil }
 //     a time. --fresh empties the index first, and so removes what it holds of rows
 //     that are gone, but searches find less until it ends. It locks no row: when
 //     the app saves one that it has read but not sent yet, the index keeps the old
-//     one until its next write or import;
+//     one until its next write or import. A row whose key the engine does not
+//     accept fails the import, which names it, after all the others are sent;
 //   - search:flush MODEL empties the index;
-//   - search:delete-index NAME deletes it, or one that no model has any more.
+//   - search:delete-index NAME deletes it, or one that no model has any more. Both
+//     ask to confirm, unless --yes says so.
 //
 // They wait until the engine has applied the change. On the database and discard
 // engines they do nothing.
@@ -114,7 +119,7 @@ func Register(app *core.App) {
 			out, err := importCmd(WithWait(ctx), in)
 			return out, err
 		})
-	app.CLI("search:flush").
+	app.CLI("search:flush", cli.Confirm("Remove every document of the search index?")).
 		Doc(core.Doc{Summary: "Remove every document of a model's search index"}).
 		Command(func(ctx context.Context, in FlushInput) (IndexOutput, core.Err2[UnknownModel, EngineFailed]) {
 			out, err := change(WithWait(ctx), in.Model, "flushed", func(ctx context.Context, s *state, ix *index) error {
@@ -122,7 +127,7 @@ func Register(app *core.App) {
 			})
 			return out, err
 		})
-	app.CLI("search:delete-index").
+	app.CLI("search:delete-index", cli.Confirm("Delete the search index?")).
 		Doc(core.Doc{Summary: "Delete a search index"}).
 		Command(func(ctx context.Context, in DeleteIndexInput) (IndexOutput, core.Err[EngineFailed]) {
 			out, err := deleteCmd(WithWait(ctx), in)
@@ -185,6 +190,7 @@ func indexCmd(ctx context.Context, in IndexInput) (IndexesOutput, error) {
 
 func importCmd(ctx context.Context, in ImportInput) (IndexOutput, error) {
 	sent := 0
+	refused := &KeyError{}
 	out, err := change(ctx, in.Model, "imported", func(ctx context.Context, s *state, ix *index) error {
 		if in.Fresh {
 			if err := s.engine.Flush(ctx, &ix.Index); err != nil {
@@ -199,10 +205,20 @@ func importCmd(ctx context.Context, in ImportInput) (IndexOutput, error) {
 					return err
 				}
 			}
+			err := s.engine.Upsert(ctx, &ix.Index, docs)
+			if e, ok := errors.AsType[*KeyError](err); ok {
+				refused.Keys, refused.Rule = append(refused.Keys, e.Keys...), e.Rule
+				sent -= len(e.Keys)
+			} else if err != nil {
+				return failed(err)
+			}
 			sent += len(rows)
-			return failed(s.engine.Upsert(ctx, &ix.Index, docs))
+			return nil
 		})
 	})
+	if err == nil && len(refused.Keys) > 0 {
+		return IndexOutput{}, EngineFailed{reason: fmt.Sprintf("%v; the other %d rows are imported", refused, sent)}
+	}
 	out.Rows = sent
 	return out, err
 }

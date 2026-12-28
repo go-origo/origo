@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-origo/origo/core"
@@ -43,7 +45,8 @@ func invalid(format string, args ...any) error {
 // the change, except when Waits(ctx) is true.
 type Engine interface {
 	// Upsert stores documents, replacing those with their keys. It creates a
-	// missing index.
+	// missing index. When the engine accepts no such key for some of them, it
+	// stores the others and returns a *KeyError.
 	Upsert(ctx context.Context, index *Index, documents []Document) error
 	// Delete removes the documents with keys, each as Document.Key holds it. Keys
 	// the index does not hold, and a missing index, are not an error.
@@ -58,6 +61,65 @@ type Engine interface {
 	SyncIndex(ctx context.Context, index *Index) error
 	// DeleteIndex deletes the index called name and reports whether it existed.
 	DeleteIndex(ctx context.Context, name string) (bool, error)
+}
+
+// KeyError is the error of an Engine.Upsert that stored the documents, except
+// those whose key the engine does not accept.
+type KeyError struct {
+	Keys []any
+	// Rule says which keys the engine accepts.
+	Rule string
+}
+
+// Error names the first keys.
+func (e *KeyError) Error() string {
+	const most = 5
+	names := make([]string, 0, most)
+	for _, key := range e.Keys[:min(len(e.Keys), most)] {
+		names = append(names, fmt.Sprintf("%.80q", fmt.Sprint(key)))
+	}
+	msg := strings.Join(names, ", ")
+	if more := len(e.Keys) - most; more > 0 {
+		msg += fmt.Sprintf(" and %d more", more)
+	}
+	return "search: the engine does not accept the key of " + strconv.Itoa(len(e.Keys)) + " rows, which are not indexed: " + msg + ": " + e.Rule
+}
+
+// bounded is an Engine whose calls end after timeout, except those that wait for
+// the engine, so that one that hangs does not hold up a request.
+type bounded struct {
+	Engine
+	timeout time.Duration
+}
+
+func (b bounded) do(ctx context.Context, call func(context.Context) error) error {
+	if Waits(ctx) {
+		return call(ctx)
+	}
+	limited, cancel := context.WithTimeout(ctx, b.timeout)
+	defer cancel()
+	err := call(limited)
+	if err != nil && ctx.Err() == nil && limited.Err() != nil {
+		return fmt.Errorf("%w: no answer in %s, see SEARCH_TIMEOUT", ErrUnavailable, b.timeout)
+	}
+	return err
+}
+
+func (b bounded) Upsert(ctx context.Context, index *Index, documents []Document) error {
+	return b.do(ctx, func(ctx context.Context) error { return b.Engine.Upsert(ctx, index, documents) })
+}
+
+func (b bounded) Delete(ctx context.Context, index *Index, keys []any) error {
+	return b.do(ctx, func(ctx context.Context) error { return b.Engine.Delete(ctx, index, keys) })
+}
+
+func (b bounded) Search(ctx context.Context, index *Index, request Request) (Hits, error) {
+	var hits Hits
+	err := b.do(ctx, func(ctx context.Context) (err error) {
+		hits, err = b.Engine.Search(ctx, index, request)
+		return err
+	})
+	return hits, err
 }
 
 type waitKey struct{}
@@ -152,7 +214,8 @@ type Filter struct {
 	Column string
 	Op     Op
 	// Value is what the column is compared with. Equal and NotEqual with nil mean
-	// that the column is null, or is not.
+	// that the column is null, or is not. As in SQL, NotEqual with a value and NotIn
+	// leave out the documents where the column is null.
 	Value any
 	// Values are the values of In and NotIn, at least one and none of them nil.
 	Values []any
@@ -185,6 +248,8 @@ type Hits struct {
 	Keys []string
 	// Total is the number of matches in all, when Request.Count is set.
 	Total int64
+	// Missing reports that the index does not exist, which the app logs once.
+	Missing bool
 }
 
 type discard struct{}

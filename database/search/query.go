@@ -5,6 +5,7 @@ import (
 	"encoding"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strconv"
@@ -50,7 +51,8 @@ func Query[T any](terms string) Builder[T] {
 // ErrInvalidQuery on every engine, before any query.
 //
 // An engine that keeps an index compares the conditions with what the index holds,
-// which may be behind the database: they are no access check.
+// and the database checks them again on the rows found: a row that changed since
+// is not returned, but Paginator.Total may count it.
 func (b Builder[T]) Where(conditions ...db.Predicate) Builder[T] {
 	b.where = slices.Concat(b.where, conditions)
 	return b
@@ -113,29 +115,35 @@ func (b Builder[T]) First(ctx context.Context) (T, error) {
 	return found[0], nil
 }
 
-// Keys returns the keys of the models found, in the type of the model's key. An
-// index that is behind may hold a key whose row is gone.
+// Keys returns the keys of the models found, in the type of the model's key.
 func (b Builder[T]) Keys(ctx context.Context) ([]any, error) {
 	r, err := b.prepare(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if r.engine != nil {
-		hits, err := r.search(ctx, 0, r.limit, false)
-		if err != nil {
-			return nil, err
+	b.with = nil
+	var rows []T
+	if r.engine == nil {
+		rows, err = b.database(r.index).Get(ctx)
+	} else {
+		var hits Hits
+		if hits, err = r.search(ctx, 0, r.limit, false); err == nil {
+			rows, err = b.load(ctx, r, hits.Keys)
 		}
-		return r.index.keys(hits.Keys)
 	}
-	rows, err := r.query.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
 	keys := make([]any, len(rows))
 	for i, row := range reflected(rows) {
 		keys[i] = row.FieldByIndex(r.index.Key.path).Interface()
 	}
-	return keys, err
+	return keys, nil
 }
 
-// Paginate returns page p of the models found, with their total. Meilisearch
+// Paginate returns page p of the models found, with their total. An engine that
+// keeps an index counts what the index holds, so while it is behind, the total may
+// include rows that the pages leave out. Meilisearch
 // counts and pages through at most 1,000 matches unless the index's
 // pagination.maxTotalHits setting says otherwise. Limit does not apply.
 func (b Builder[T]) Paginate(ctx context.Context, p db.PageRequest) (db.Paginator[T], error) {
@@ -286,10 +294,17 @@ func filter(filters []Filter, c plan.Comparison) ([]Filter, error) {
 
 func (r run[T]) search(ctx context.Context, offset, limit int, count bool) (Hits, error) {
 	r.request.Offset, r.request.Limit, r.request.Count = offset, limit, count
-	return r.engine.Search(ctx, &r.index.Index, r.request)
+	hits, err := r.engine.Search(ctx, &r.index.Index, r.request)
+	if hits.Missing {
+		r.index.missing.Do(func() {
+			slog.WarnContext(ctx, "search: the index does not exist, so searches find nothing: run search:index and search:import", "index", r.index.Name)
+		})
+	}
+	return hits, err
 }
 
-// load returns the models with keys, in that order, without those that are gone.
+// load returns the models with keys, in that order, without those that are gone or
+// no longer satisfy the conditions: the index may be behind.
 func (b Builder[T]) load(ctx context.Context, r run[T], texts []string) ([]T, error) {
 	keys, err := r.index.keys(texts)
 	if err != nil {
@@ -297,7 +312,7 @@ func (b Builder[T]) load(ctx context.Context, r run[T], texts []string) ([]T, er
 	}
 	found := make(map[string]reflect.Value, len(keys))
 	for some := range slices.Chunk(keys, chunkSize) {
-		rows, err := indexed[T]().Where(db.In(r.index.Key.Column, some...)).With(b.with...).Get(ctx)
+		rows, err := indexed[T]().Where(append([]db.Predicate{db.In(r.index.Key.Column, some...)}, b.where...)...).With(b.with...).Get(ctx)
 		if err != nil {
 			return nil, err
 		}

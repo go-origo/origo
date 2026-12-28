@@ -131,7 +131,7 @@ func TestSearch(t *testing.T) {
 	if want := (search.Hits{Keys: []string{"9007199254740993", "b-2"}, Total: 12}); err != nil || !reflect.DeepEqual(hits, want) {
 		t.Errorf("Search = %+v, %v", hits, err)
 	}
-	same(t, (*got)[0].body, `{"q":"tea","attributesToRetrieve":["id"],"filter":"\"author_id\" = 3 AND \"likes\" NOT IN [1, 2.5, \"x\"]","sort":["likes:asc","id:desc"],"page":3,"hitsPerPage":10}`)
+	same(t, (*got)[0].body, `{"q":"tea","attributesToRetrieve":["id"],"filter":"\"author_id\" = 3 AND \"likes\" NOT IN [1, 2.5, \"x\"] AND \"likes\" IS NOT NULL","sort":["likes:asc","id:desc"],"page":3,"hitsPerPage":10}`)
 }
 
 func same(t *testing.T, got, want string) {
@@ -190,6 +190,29 @@ func TestWait(t *testing.T) {
 	}
 }
 
+// A key that Meilisearch refuses does not keep the other documents out.
+func TestKeys(t *testing.T) {
+	const upsert, remove = "POST /ms/indexes/shop_posts/documents?primaryKey=id", "POST /ms/indexes/shop_posts/documents/delete-batch"
+	e, got := serve(t, map[string]func(http.ResponseWriter){upsert: answer(202, `{"taskUid":5}`), remove: answer(202, `{"taskUid":6}`)})
+	var docs []search.Document
+	for _, key := range []any{"a@b.c", "good-Page_1", "", strings.Repeat("x", 512), int64(-3)} {
+		docs = append(docs, search.Document{Key: key, Values: map[string]any{"id": key}})
+	}
+	err := e.Upsert(t.Context(), index, docs)
+	refused, ok := errors.AsType[*search.KeyError](err)
+	if !ok || len(refused.Keys) != 3 || !strings.Contains(err.Error(), `3 rows, which are not indexed: "a@b.c", ""`) || len(err.Error()) > 400 {
+		t.Errorf("Upsert = %v", err)
+	}
+	same(t, (*got)[0].body, `[{"id":"good-Page_1"},{"id":-3}]`)
+	if err := e.Delete(t.Context(), index, []any{"a@b.c", "b"}); err != nil {
+		t.Error(err)
+	}
+	same(t, (*got)[1].body, `["b"]`)
+	if err := errors.Join(e.Delete(t.Context(), index, []any{"a@b.c"}), nil); err != nil || len(*got) != 2 {
+		t.Errorf("Delete of a refused key = %v after %d requests", err, len(*got))
+	}
+}
+
 func TestErrors(t *testing.T) {
 	const route = "POST /ms/indexes/shop_posts/search"
 	message := `"message":"key ` + key + ` and private title"`
@@ -228,7 +251,7 @@ func TestErrors(t *testing.T) {
 		})
 	}
 	e, _ := serve(t, map[string]func(http.ResponseWriter){route: answer(404, `{"code":"index_not_found"}`)})
-	if hits, err := e.Search(t.Context(), index, search.Request{Limit: 10}); err != nil || len(hits.Keys) != 0 {
+	if hits, err := e.Search(t.Context(), index, search.Request{Limit: 10}); err != nil || len(hits.Keys) != 0 || !hits.Missing {
 		t.Errorf("a missing index: %v, %v", hits, err)
 	}
 	// A 404 that is not Meilisearch's is a wrong address, not a missing index.

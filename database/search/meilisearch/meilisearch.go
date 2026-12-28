@@ -17,11 +17,11 @@
 //
 // Meilisearch applies changes in the background, in order: a search may miss a
 // write for a moment. Only the commands wait. It matches words by their start,
-// and with typos, whether a field is tagged text or prefix. Unlike SQL, a filter
-// of a column that differs from a value keeps the rows where it is null. Filters
+// and with typos, whether a field is tagged text or prefix. Filters
 // and orders do not tell all integers above 2^53 apart, such as snowflake IDs: give
 // those a type with MarshalText, which the index holds as text, to filter by them.
-// A string key may hold only letters, digits, - and _.
+// A string key may hold only letters, digits, - and _: a row with another key is
+// saved but not indexed, and the log and search:import name it.
 //
 // Errors hold the status and the error code of Meilisearch, never its message,
 // which may quote a document, or the URL.
@@ -51,7 +51,10 @@ import (
 var Driver = search.Driver{Name: "meilisearch", Open: open, Validate: validate, Deploy: deploy}
 
 const (
+	// timeout bounds each request of a command. Those of the app end after
+	// search.Config.Timeout.
 	timeout = 30 * time.Second
+	keyRule = "Meilisearch accepts 1 to 511 letters, digits, - and _"
 	// maxAnswer bounds an answer: a page of keys or the settings of an index.
 	maxAnswer = 16 << 20
 	pollEvery = 50 * time.Millisecond
@@ -259,14 +262,43 @@ func (e *engine) change(ctx context.Context, what, method, path string, body any
 func path(name, rest string) string { return "/indexes/" + url.PathEscape(name) + rest }
 
 func (e *engine) Upsert(ctx context.Context, index *search.Index, documents []search.Document) error {
-	body := make([]map[string]any, len(documents))
-	for i, d := range documents {
-		body[i] = d.Values
+	body := make([]map[string]any, 0, len(documents))
+	var refused []any
+	for _, d := range documents {
+		if accepts(d.Key) {
+			body = append(body, d.Values)
+		} else {
+			refused = append(refused, d.Key)
+		}
 	}
+	if len(body) > 0 {
+		if err := e.add(ctx, index, body); err != nil {
+			return err
+		}
+	}
+	if len(refused) > 0 {
+		return &search.KeyError{Keys: refused, Rule: keyRule}
+	}
+	return nil
+}
+
+// accepts reports whether Meilisearch takes key as the ID of a document. One that
+// it does not take fails the documents sent with it.
+func accepts(key any) bool {
+	s, ok := key.(string)
+	return !ok || s != "" && len(s) <= 511 &&
+		strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == ""
+}
+
+func (e *engine) add(ctx context.Context, index *search.Index, body []map[string]any) error {
 	return e.change(ctx, "add documents", http.MethodPost, path(index.Name, "/documents?primaryKey="+url.QueryEscape(index.Key.Column)), body, "")
 }
 
 func (e *engine) Delete(ctx context.Context, index *search.Index, keys []any) error {
+	keys = slices.DeleteFunc(slices.Clone(keys), func(key any) bool { return !accepts(key) })
+	if len(keys) == 0 {
+		return nil
+	}
 	return e.change(ctx, "delete documents", http.MethodPost, path(index.Name, "/documents/delete-batch"), keys, indexNotFound)
 }
 
@@ -371,7 +403,7 @@ func (e *engine) Search(ctx context.Context, index *search.Index, request search
 	}
 	if err := e.call(ctx, "search", http.MethodPost, path(index.Name, "/search"), body, &found); err != nil {
 		if hasCode(err, indexNotFound) {
-			return search.Hits{}, nil
+			return search.Hits{Missing: true}, nil
 		}
 		return search.Hits{}, err
 	}
@@ -413,6 +445,10 @@ func filters(filters []search.Filter) string {
 			value = "IS NULL"
 		}
 		conditions[i] = quote(f.Column) + " " + value
+		if f.Op == search.NotIn || f.Op == search.NotEqual && f.Value != nil {
+			// As in SQL, null does not differ from a value.
+			conditions[i] += " AND " + quote(f.Column) + " IS NOT NULL"
+		}
 	}
 	return strings.Join(conditions, " AND ")
 }

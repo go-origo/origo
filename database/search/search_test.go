@@ -198,6 +198,7 @@ func TestConfig(t *testing.T) {
 		"unknown driver":      {env: map[string]string{"SEARCH_DRIVER": url}, want: "SEARCH_DRIVER must be one of database, discard, custom"},
 		"driver without URL":  {env: map[string]string{"SEARCH_DRIVER": "custom"}, want: "SEARCH_URL is empty"},
 		"prefix":              {env: map[string]string{"SEARCH_PREFIX": "a/b"}, want: "SEARCH_PREFIX must be"},
+		"timeout":             {env: map[string]string{"SEARCH_TIMEOUT": "0s"}, want: "SEARCH_TIMEOUT must be positive"},
 		"nil Open":            {env: map[string]string{"SEARCH_DRIVER": "x"}, set: func(c *Config) { c.Drivers = []Driver{{Name: "x"}} }, want: "nil Open"},
 		"model":               {set: func(c *Config) { c.Models = []Model{Of[NoText]()} }, want: "nothing to search"},
 	} {

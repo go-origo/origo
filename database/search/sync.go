@@ -37,18 +37,26 @@ func written(ctx context.Context, d *plan.Desc, keys []any, columns []string) {
 	if !ok || !s.keeps() || !ix.affected(columns) {
 		return
 	}
-	failed := func(ctx context.Context, key any, err error) {
-		slog.ErrorContext(ctx, "search: a row is saved but its index is not up to date: call search.Sync or run search:import", "index", ix.Name, "key", key, "error", err)
+	failed := func(ctx context.Context, keys []any, err error) {
+		slog.ErrorContext(ctx, "search: rows are saved but their index is not up to date: call search.Sync or run search:import", "index", ix.Name, "keys", keys, "error", err)
 	}
 	// The caller may give up, but the deadline of a transaction's after-commit work
-	// holds, so that an engine that hangs does not hold up the request per row.
+	// holds, so that an engine that hangs does not hold up the request per write.
 	err = db.AfterCommit(context.WithoutCancel(ctx), func(ctx context.Context) error {
 		ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 		defer cancel()
-		for _, key := range keys {
-			if err := s.syncRow(ctx, ix, key); err != nil {
-				failed(ctx, key, err)
+		for left := keys; len(left) > 0; {
+			n := min(len(left), chunkSize)
+			err := s.syncRows(ctx, ix, left[:n])
+			if errors.Is(err, ErrUnavailable) {
+				n = len(left) // the rest would wait for it too
 			}
+			if refused, ok := err.(*KeyError); ok { // not one joined with another error, which is about all of them
+				failed(ctx, refused.Keys, err)
+			} else if err != nil {
+				failed(ctx, left[:n], err)
+			}
+			left = left[n:]
 		}
 		return nil
 	})
@@ -76,9 +84,6 @@ func (ix *index) affected(columns []string) bool {
 // It reads the rows again, 500 at a time, and removes those that are gone or
 // that SearchIndexed leaves out. A query finds no deleted rows: read them before
 // a bulk delete and pass them after it. A query must have no order or limit.
-// Sync locks no row unless it is the only one: when one of several is saved
-// meanwhile, the index may keep what Sync read before, until the next write or
-// Sync of the row.
 //
 // In a transaction Sync runs after the commit, with the 30 seconds that all the
 // work after a commit shares, and its error goes to db.Config.AfterCommitError.
@@ -102,12 +107,33 @@ func Sync(ctx context.Context, models any) error {
 			for i, row := range rows {
 				keys[i] = row.FieldByIndex(ix.Key.path).Interface()
 			}
-			if len(keys) == 1 {
-				return s.syncRow(ctx, ix, keys[0])
-			}
-			return s.sync(ctx, ix, keys)
+			return s.syncRows(ctx, ix, keys)
 		})
 	})
+}
+
+// syncRows is sync for up to chunkSize rows, without a lock for each. It reads
+// them again afterwards: one that changed meanwhile may have reached the engine
+// before the old row did, so syncRow sends it once more.
+func (s *state) syncRows(ctx context.Context, ix *index, keys []any) error {
+	if len(keys) == 1 {
+		return s.syncRow(ctx, ix, keys[0])
+	}
+	sent, err := s.sync(ctx, ix, keys)
+	if sent == nil {
+		return err
+	}
+	now, rerr := s.documents(ctx, ix, keys)
+	if rerr != nil {
+		return errors.Join(err, rerr)
+	}
+	for _, key := range keys {
+		k, _ := value(key) // sync has converted it
+		if !reflect.DeepEqual(sent[k], now[k]) {
+			err = errors.Join(err, s.syncRow(ctx, ix, key))
+		}
+	}
+	return err
 }
 
 // syncRow is sync for one row, under its lock: of two concurrent writes, the
@@ -124,7 +150,7 @@ func (s *state) syncRow(ctx context.Context, ix *index, key any) error {
 	if lock == nil {
 		return errors.New("search: another sync of the row did not end in time")
 	}
-	err = s.sync(ctx, ix, []any{key})
+	_, err = s.sync(ctx, ix, []any{key})
 	// A lost lock means that this sync outlived it and says nothing to the caller.
 	if rerr := lock.Release(ctx); !errors.Is(rerr, cache.ErrLockLost) {
 		err = errors.Join(err, rerr)
@@ -132,39 +158,59 @@ func (s *state) syncRow(ctx context.Context, ix *index, key any) error {
 	return err
 }
 
-// sync makes the index hold the rows with keys as the database has them.
-func (s *state) sync(ctx context.Context, ix *index, keys []any) error {
+// documents returns the documents of the rows with keys by their key, as the
+// database has them now.
+func (s *state) documents(ctx context.Context, ix *index, keys []any) (map[any]Document, error) {
 	rows, err := ix.read(ctx, ix.Key.Column, keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	docs := make([]Document, len(rows))
-	found := make(map[any]bool, len(rows))
-	for i, row := range rows {
-		if docs[i], err = ix.document(row); err != nil {
-			return err
+	docs := make(map[any]Document, len(rows))
+	for _, row := range rows {
+		doc, err := ix.document(row)
+		if err != nil {
+			return nil, err
 		}
-		found[docs[i].Key] = true
+		docs[doc.Key] = doc
 	}
+	return docs, nil
+}
+
+// sync makes the index hold the rows with keys as the database has them, and
+// returns the documents it sent. A *KeyError is the only error with documents.
+func (s *state) sync(ctx context.Context, ix *index, keys []any) (map[any]Document, error) {
+	found, err := s.documents(ctx, ix, keys)
+	if err != nil {
+		return nil, err
+	}
+	docs := make([]Document, 0, len(found))
 	var missing []any
 	for _, key := range keys {
 		k, err := value(key)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !found[k] {
+		if doc, ok := found[k]; ok {
+			docs = append(docs, doc)
+		} else {
 			missing = append(missing, k)
 		}
 	}
+	var refused error
 	if len(docs) > 0 {
-		if err := s.engine.Upsert(ctx, &ix.Index, docs); err != nil {
-			return err
+		err := s.engine.Upsert(ctx, &ix.Index, docs)
+		if _, ok := errors.AsType[*KeyError](err); ok {
+			refused = err
+		} else if err != nil {
+			return nil, err
 		}
 	}
-	if len(missing) == 0 {
-		return nil
+	if len(missing) > 0 {
+		if err := s.engine.Delete(ctx, &ix.Index, missing); err != nil {
+			return nil, errors.Join(refused, err)
+		}
 	}
-	return s.engine.Delete(ctx, &ix.Index, missing)
+	return found, refused
 }
 
 // lookup returns the index of the model called name, such as Post or

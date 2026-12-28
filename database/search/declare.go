@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/internal/plan"
@@ -125,6 +126,8 @@ type index struct {
 	*source
 	// desc describes the model to name the columns it has without a tag.
 	desc *plan.Desc
+	// missing logs once that the engine has no such index.
+	missing sync.Once
 }
 
 // declare reads the search tags of c.Models.
