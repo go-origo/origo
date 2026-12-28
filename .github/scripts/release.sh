@@ -36,7 +36,7 @@ fi
 
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
-# billing joins this list once a real provider proves its Provider interface.
+# billing joins this list once TestLive of billing/stripe passed with a test account.
 nested=(grpc hash cache mail drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
 drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth)
