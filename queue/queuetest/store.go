@@ -15,6 +15,8 @@ import (
 const (
 	long  = time.Hour
 	short = 200 * time.Millisecond
+	// margin is how far the clock of the store may be behind that of the test.
+	margin = 300 * time.Millisecond
 )
 
 // Run checks that a queue.Store keeps the contract the worker relies on. open returns an
@@ -175,7 +177,7 @@ func delays(s store) {
 	s.push(record("later", at(long)), record("soon", at(short)), record("past", at(-long)))
 	s.size(queue.Size{Queue: "a", Waiting: 1, Delayed: 2})
 	s.want("past")
-	time.Sleep(short + 50*time.Millisecond)
+	time.Sleep(short + margin)
 	s.size(queue.Size{Queue: "a", Waiting: 1, Delayed: 1, Running: 1})
 	s.want("soon")
 	s.want()
@@ -229,7 +231,7 @@ func leases(s store) {
 	if held, err := s.s.Renew(s.t.Context(), first[1], long); !held || err != nil {
 		s.t.Fatalf("Renew = %v, %v", held, err)
 	}
-	time.Sleep(short + 50*time.Millisecond)
+	time.Sleep(short + margin)
 	s.size(queue.Size{Queue: "a", Waiting: 2, Running: 1})
 	jobs := s.want("dead", "new")
 	if j := jobs[0]; j.ID != first[0].ID || j.Attempt != 2 || j.Lease == first[0].Lease {
@@ -267,7 +269,7 @@ func snoozes(s store) {
 	s.settle(third, queue.End{Outcome: queue.Retrying, At: time.Now().Add(short), Error: "broken"}, true)
 	s.size(queue.Size{Queue: "a", Delayed: 1})
 	s.want()
-	time.Sleep(short + 50*time.Millisecond)
+	time.Sleep(short + margin)
 	if j := s.one(); j.Attempt != 3 || string(j.Payload) != "job" {
 		s.t.Errorf("after two retries %+v", j)
 	}
@@ -349,7 +351,7 @@ func uniqueUntil(s store) {
 	}
 	s.push(record("third", key), record("early", func(r *queue.Record) { r.UniqueKey = "e" }))
 	s.want()
-	time.Sleep(2*short + 50*time.Millisecond)
+	time.Sleep(2*short + margin)
 	s.push(record("fourth", key), record("late", func(r *queue.Record) { r.UniqueKey = "e" }))
 	s.want("late")
 }
@@ -367,7 +369,7 @@ func debounce(s store) {
 	s.push(record("b2", wait("b", long, short))) // no later than short after b1
 	s.size(queue.Size{Queue: "a", Delayed: 2})
 	s.want()
-	time.Sleep(short + 50*time.Millisecond)
+	time.Sleep(short + margin)
 	jobs := s.want("a2", "b2")
 	s.push(record("a3", wait("a", 0, 0))) // the one before it runs already
 	s.end(jobs[0], queue.Succeeded)
