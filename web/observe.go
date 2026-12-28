@@ -59,7 +59,7 @@ func (s *Server) requestName(r *http.Request) string {
 	if methodIndex(method) < 0 {
 		method = "HTTP"
 	}
-	h, pattern := s.mux.Handler(r)
+	h, pattern := s.muxFor(r).Handler(r)
 	// Each route is a HandlerFunc of markHandled. For the mux's own redirects the
 	// pattern can be the path.
 	if _, ok := h.(http.HandlerFunc); !ok || pattern == "" {

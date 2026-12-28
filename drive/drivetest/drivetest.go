@@ -4,10 +4,13 @@ package drivetest
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"io/fs"
 	"maps"
+	"net/url"
+	"strings"
 	"sync"
 	"testing"
 
@@ -48,7 +51,15 @@ func (f *Fake) Reset() {
 	}
 }
 
-// Isolate replaces configured stores after the caller's configuration.
+// signingKey signs the URLs of an app that has no DRIVE_SIGNING_KEY, such as one
+// whose disks are on S3.
+var signingKey = base64.StdEncoding.EncodeToString(make([]byte, 32))
+
+// Isolate replaces configured stores after the caller's configuration. The app
+// serves the fake disks, those of a remote driver or with DRIVE_SERVE=false too, so
+// the URLs of drive.TemporaryURL and drive.TemporaryUploadURL work in the test with
+// origotest's Client.HTTP. It signs them with a key of its own when none is set, and
+// drops a BaseURL without a path, such as that of a CDN, where no app serves files.
 func Isolate[S any](o origo.Options[S]) (origo.Options[S], *Fake) {
 	f := New()
 	configure := o.Configure
@@ -57,14 +68,24 @@ func Isolate[S any](o origo.Options[S]) (origo.Options[S], *Fake) {
 			configure(cfg, env)
 		}
 		c := origo.Section[drive.Config](cfg)
-		c.Store = f
+		c.Store, c.BaseURL, c.DisableServe = f, servedURL(c.BaseURL), false
+		if c.SigningKey == "" {
+			c.SigningKey = signingKey
+		}
 		c.Disks = maps.Clone(c.Disks)
 		for name, dc := range c.Disks {
-			dc.Store = f.Disk(name)
+			dc.Store, dc.BaseURL, dc.DisableServe = f.Disk(name), servedURL(dc.BaseURL), false
 			c.Disks[name] = dc
 		}
 	}
 	return o, f
+}
+
+func servedURL(baseURL string) string {
+	if u, err := url.Parse(baseURL); err == nil && strings.Trim(u.Path, "/") == "" {
+		return ""
+	}
+	return baseURL
 }
 
 // AssertExists requires path to exist.

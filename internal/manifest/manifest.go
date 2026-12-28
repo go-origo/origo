@@ -47,6 +47,7 @@ type Manifest struct {
 	Channels      []string                `json:"channels"`
 	Modules       []string                `json:"modules"`
 	Commands      []*Command              `json:"commands"`
+	Mounts        []*Mount                `json:"mounts,omitzero"`
 	Events        []*Event                `json:"events"`
 	Defs          map[string]*core.Schema `json:"$defs,omitzero"`
 	// Shared is the package of each $def whose name other packages use too. Their
@@ -58,6 +59,13 @@ type Manifest struct {
 type App struct {
 	Name    string `json:"name,omitzero"`
 	Version string `json:"version,omitzero"`
+}
+
+// Mount is an HTTP handler that is no command: one of web.Config.Mounts, or one a
+// module adds.
+type Mount struct {
+	Path   string `json:"path"`
+	Module string `json:"module,omitzero"`
 }
 
 // Command is one registered command, or the authorizer of a subscription.
@@ -158,6 +166,7 @@ type Schema = core.Schema
 type Source struct {
 	App     App
 	Modules []string
+	Mounts  []*Mount
 	Built   *core.Built
 }
 
@@ -174,6 +183,7 @@ func Build(src Source) *Manifest {
 		Modules:       slices.Sorted(slices.Values(src.Modules)),
 		Channels:      []string{},
 		Commands:      []*Command{},
+		Mounts:        src.Mounts,
 		Events:        []*Event{},
 	}
 	for _, ch := range channel.Names {
@@ -436,8 +446,8 @@ func Decode(r io.Reader) (*Manifest, error) {
 	if err := channel.UnmarshalJSON(data, m); err != nil {
 		return nil, fmt.Errorf("manifest: %w", err)
 	}
-	if slices.Contains(m.Commands, nil) || slices.Contains(m.Events, nil) {
-		return nil, errors.New("manifest: a command or event is null: regenerate it with manifest:dump")
+	if slices.Contains(m.Commands, nil) || slices.Contains(m.Events, nil) || slices.Contains(m.Mounts, nil) {
+		return nil, errors.New("manifest: a command, event or mount is null: regenerate it with manifest:dump")
 	}
 	return m, nil
 }

@@ -309,7 +309,8 @@ func (c *Client) indexErrors() {
 	}
 }
 
-// HTTP invokes an HTTP route ("METHOD /path") through web.Handler without opening a port.
+// HTTP invokes an HTTP route ("METHOD /path") through web.Handler without opening a
+// port. The path may be a whole URL of the app, such as one of drive.TemporaryURL.
 func (c *Client) HTTP(target string, opts ...RequestOption) *Result {
 	c.t.Helper()
 	if c.httpHandler == nil {
@@ -331,8 +332,12 @@ func (c *Client) HTTP(target string, opts ...RequestOption) *Result {
 		c.t.Fatalf("origotest.HTTP: %v", rc.marshalErr)
 	}
 
-	rawURL := "http://localhost" + path
-	if !strings.HasPrefix(path, "/") {
+	rawURL := path
+	switch {
+	case strings.HasPrefix(path, "http://"), strings.HasPrefix(path, "https://"):
+	case strings.HasPrefix(path, "/"):
+		rawURL = "http://localhost" + path
+	default:
 		rawURL = "http://localhost/" + path
 	}
 	u, err := url.Parse(rawURL)

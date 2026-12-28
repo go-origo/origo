@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // LocalStore is a local filesystem Store sandboxed to rootDir via os.Root
@@ -151,6 +152,18 @@ func (l *LocalStore) Put(ctx context.Context, p string, r io.Reader, opts PutOpt
 	return nil
 }
 
+// missing reports whether err, from opening a file of an os.Root, means that the
+// disk has no such file: nothing is there, a parent of it is a file, the system
+// cannot have the name, or a symbolic link leaves the root. The last is the only
+// error that carries no errno.
+func missing(err error) bool {
+	errno, ok := errors.AsType[syscall.Errno](err)
+	if !ok {
+		return !errors.Is(err, fs.ErrClosed)
+	}
+	return errors.Is(err, fs.ErrNotExist) || errno == syscall.ENOTDIR || errno == syscall.ENAMETOOLONG || errno == syscall.EILSEQ
+}
+
 // Open implements Store.
 func (l *LocalStore) Open(ctx context.Context, p string) (io.ReadCloser, FileInfo, error) {
 	if err := ctx.Err(); err != nil {
@@ -162,7 +175,7 @@ func (l *LocalStore) Open(ctx context.Context, p string) (io.ReadCloser, FileInf
 	}
 	f, err := root.Open(p)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if missing(err) {
 			return nil, FileInfo{}, fail(ErrNotFound, "", "open", p, "", err)
 		}
 		return nil, FileInfo{}, fail(nil, "", "open", p, "open file", err)
@@ -172,9 +185,9 @@ func (l *LocalStore) Open(ctx context.Context, p string) (io.ReadCloser, FileInf
 		_ = f.Close()
 		return nil, FileInfo{}, fail(nil, "", "open", p, "stat file", err)
 	}
-	if fi.IsDir() {
+	if !fi.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, FileInfo{}, fail(ErrNotFound, "", "open", p, "path is a directory", nil)
+		return nil, FileInfo{}, fail(ErrNotFound, "", "open", p, "path is not a regular file", nil)
 	}
 	var sample [512]byte
 	n, readErr := f.Read(sample[:])
@@ -207,7 +220,7 @@ func (l *LocalStore) Stat(ctx context.Context, p string) (FileInfo, error) {
 	}
 	f, err := root.Open(p)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
+		if missing(err) {
 			return FileInfo{}, fail(ErrNotFound, "", "stat", p, "", err)
 		}
 		return FileInfo{}, fail(nil, "", "stat", p, "stat file", err)
@@ -217,8 +230,8 @@ func (l *LocalStore) Stat(ctx context.Context, p string) (FileInfo, error) {
 	if err != nil {
 		return FileInfo{}, fail(nil, "", "stat", p, "stat file", err)
 	}
-	if fi.IsDir() {
-		return FileInfo{}, fail(ErrNotFound, "", "stat", p, "path is a directory", nil)
+	if !fi.Mode().IsRegular() {
+		return FileInfo{}, fail(ErrNotFound, "", "stat", p, "path is not a regular file", nil)
 	}
 	var sample [512]byte
 	n, readErr := f.Read(sample[:])

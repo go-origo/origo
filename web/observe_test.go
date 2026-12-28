@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/boot"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/observe"
 	"github.com/go-origo/origo/internal/observetest"
 	"github.com/go-origo/origo/web"
@@ -50,6 +51,7 @@ func TestObserveRequests(t *testing.T) {
 		Mounts: []web.Mount{
 			mount("/files/{owner}/", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "x") }),
 			mount("/flush", func(w http.ResponseWriter, _ *http.Request) { w.(http.Flusher).Flush() }),
+			{Path: "/storage/", Handler: channel.ModuleHandler{Module: "drive", Handler: http.NotFoundHandler()}},
 			mount("/early", func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusEarlyHints)
 				w.WriteHeader(http.StatusAccepted)
@@ -78,6 +80,7 @@ func TestObserveRequests(t *testing.T) {
 		{"GET", "/files/secret/a", "GET /files/{owner}/ status=200"},
 		{"GET", "/flush", "GET /flush status=200"},
 		{"GET", "/early", "GET /early status=202"},
+		{"GET", "/storage/secret.png?sig=secret", "GET /storage/ status=404"},
 		// Without a route, no name comes from the client.
 		{"GET", "/secret", "GET status=404"},
 		{"DELETE", "/orders/7", "DELETE status=405"},
