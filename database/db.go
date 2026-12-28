@@ -138,6 +138,14 @@ type Config struct {
 	// app's clock, core.Now, which is time.Now unless origo.Config.Clock or
 	// origotest.FreezeTime sets one.
 	Now func() time.Time
+	// QueryListener runs after each successful statement of every connection,
+	// for example to report slow ones; see Listener. Nil listens to nothing.
+	//
+	// While log/slog's default logger has the debug level, each statement is also
+	// logged with its SQL and duration, without the bound values. With origo/log,
+	// LOG_LEVEL=debug turns that on. The statements that origo/queue,
+	// cache/database and session/database run for themselves reach neither.
+	QueryListener Listener
 
 	emptyURL bool
 }
@@ -222,6 +230,8 @@ type state struct {
 	pool   *sql.DB // nil when dormant
 	conn   driver.Connector
 	driver Driver
+	// reporter reports the statements; open sets its dialect.
+	reporter plan.Reporter
 	// maxPage caps the page size of pagination.
 	maxPage int
 	now     func() time.Time
@@ -374,13 +384,13 @@ func start(cfg Config) (*state, error) {
 	if err := validate(cfg); err != nil {
 		return nil, err
 	}
-	st := &state{report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now, memoryLock: make(chan struct{}, 1)}
+	st := &state{reporter: newReporter("default", cfg), report: cfg.AfterCommitError, maxPage: cmp.Or(cfg.MaxPageSize, MaxPageSize), now: cfg.Now, memoryLock: make(chan struct{}, 1)}
 	st.app = st
 	if err := st.open(cfg, cfg.URL); err != nil {
 		return nil, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Connections)) {
-		n := &state{app: st, report: st.report, maxPage: st.maxPage, now: st.now, memoryLock: make(chan struct{}, 1)}
+		n := &state{app: st, reporter: newReporter(name, cfg), report: st.report, maxPage: st.maxPage, now: st.now, memoryLock: make(chan struct{}, 1)}
 		if err := n.open(effectivePool(cfg, name), cfg.Connections[name]); err != nil {
 			_ = st.close()
 			return nil, fmt.Errorf("connection %s: %w", name, err)
@@ -391,6 +401,10 @@ func start(cfg Config) (*state, error) {
 		st.named[name] = n
 	}
 	return st, nil
+}
+
+func newReporter(connection string, cfg Config) plan.Reporter {
+	return plan.Reporter{Connection: connection, Listener: cfg.QueryListener, Log: logQuery}
 }
 
 // open opens the pool of rawURL, which connects lazily, and leaves st
@@ -409,6 +423,7 @@ func (st *state) open(cfg Config, rawURL string) error {
 		return fmt.Errorf("invalid URL for driver %s", drv.Name)
 	}
 	st.driver, st.conn, st.target = *drv, conn, redact(rawURL)
+	st.reporter.Dialect = drv.Dialect
 	st.pool = sql.OpenDB(conn)
 	st.pool.SetMaxOpenConns(cfg.MaxConnections)
 	st.pool.SetMaxIdleConns(cfg.MaxIdleConnections)
@@ -618,12 +633,12 @@ func acquire(ctx context.Context) (plan.Session, error) {
 		return plan.Session{}, err
 	}
 	if f == nil {
-		return plan.Session{Ex: st.poolFor(ctx), Dialect: st.driver.Dialect, Fail: st.fail, Release: noop}, nil
+		return plan.Session{Ex: st.poolFor(ctx), Dialect: st.driver.Dialect, Reporter: &st.reporter, Fail: st.fail, Release: noop}, nil
 	}
 	if err := f.enter(); err != nil {
 		return plan.Session{}, err
 	}
-	return plan.Session{Ex: f.root.tx, InTx: true, Dialect: st.driver.Dialect, Fail: f.fail, Release: f.leave}, nil
+	return plan.Session{Ex: f.root.tx, InTx: true, Dialect: st.driver.Dialect, Reporter: &st.reporter, Fail: f.fail, Release: f.leave}, nil
 }
 
 // acquireSQL is acquire for modules outside database.

@@ -172,6 +172,27 @@ sql, args, err := q.ToSQL()
 
 `db.Cond(e)` turns a fragment into a `Predicate` for `Or`, `Not` and `Having`. Every fragment is written in parentheses, so `OrderByRawDesc` gives the direction. Model queries offer `WhereRaw`, `OrderByRaw` and `ToSQL` too. A fragment is trusted text, like the SQL passed to `db.Select`. It is rejected when it contains `;`, a comment, `$`, a backslash in a string literal, unbalanced quotes or parentheses, a backtick, nested or unbalanced brackets, a quoted `]` or unbalanced parentheses inside brackets (SQLite quotes identifiers with both), invalid UTF-8, or a `?` touching a letter, digit or `_`. A differential fuzz test checks these rules against PostgreSQL's own parser. `origo check` reports a `db.Raw` call whose SQL is not a constant (code `raw-sql`). Column names in a fragment are written as is: they are not checked against the model or qualified inside subqueries. Cursor pagination, unions and `WithQuery` loads reject a raw order. `ToSQL` returns placeholders and arguments separately. Never interpolate the arguments into the text.
 
+## See the queries
+
+At the debug level, `log/slog` gets a line for each statement: its SQL with placeholders, how long it took (for a query, until its rows closed) and the dialect. A failed statement also has the class of its error, such as `SQLSTATE 23505`. Bound values are never logged, but a literal written into raw SQL is part of the SQL: bind it instead. origo leaves the level to your logger; with `origo/log` it is one line in `.env`:
+
+```sh
+LOG_LEVEL=debug
+# level=DEBUG msg=query sql="SELECT * FROM \"posts\" WHERE \"user_id\" = $1" duration_ms=0.4 dialect=postgres
+```
+
+To report only the slow ones in production, set a listener in `Configure`:
+
+```go
+origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.ExecutedQuery) {
+	if q.Duration > 200*time.Millisecond {
+		slog.WarnContext(ctx, "slow query", "connection", q.Connection, "sql", q.SQL, "took", q.Duration)
+	}
+}
+```
+
+It runs after each successful statement of every connection, including the begin, commit, rollback and savepoints of transactions, and before the call returns, so keep it fast. A query it runs with its `ctx` does not call it again. The statements that `origo/queue`, `cache/database` and `session/database` run for themselves, such as polling, reach neither the log nor the listener.
+
 ## Keep related writes together
 
 Pass the callback context to every write and nested `Call`. A nested `db.Transaction` uses a savepoint. A failed outer transaction discards pending callbacks and events.
