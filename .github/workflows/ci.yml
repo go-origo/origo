@@ -46,6 +46,12 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Stripe's own emulator, which checks the parameters of the calls of billing/stripe. The
+      # test reads only ORIGO_TEST_STRIPE_MOCK_URL.
+      stripe:
+        image: stripe/stripe-mock:v0.208.0
+        ports:
+          - 12111:12111
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -258,6 +264,8 @@ jobs:
       # Its tests on a database are in billing/internal/billinge2e, which test-workspace.sh runs.
       - name: Test billing
         working-directory: billing
+        env:
+          ORIGO_TEST_STRIPE_MOCK_URL: http://127.0.0.1:12111
         run: |
           staticcheck ./...
           govulncheck ./...
