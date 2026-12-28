@@ -355,6 +355,12 @@ func TestDiscard(t *testing.T) {
 		if id == "" {
 			t.Error("a batch without an ID")
 		}
+		if _, err := queue.FindBatch(ctx, id); !errors.Is(err, queue.ErrNoBatch) {
+			t.Errorf("FindBatch = %v", err)
+		}
+		if err := queue.CancelBatch(ctx, id); !errors.Is(err, queue.ErrNoBatch) {
+			t.Errorf("CancelBatch = %v", err)
+		}
 		return errors.Join(err, stepJob.Dispatch(ctx, step{Name: "dropped"}))
 	}); err != nil {
 		t.Fatal(err)
@@ -383,11 +389,14 @@ func TestStartWarning(t *testing.T) {
 }
 
 func TestDeploy(t *testing.T) {
-	for driver, want := range map[string]string{"sync": "QUEUE_DRIVER is sync", "discard": "QUEUE_DRIVER is discard"} {
+	for driver, want := range map[string]string{
+		"": "QUEUE_DRIVER is not set", "sync": "QUEUE_DRIVER is sync", "discard": "QUEUE_DRIVER is discard", "database": "",
+	} {
 		var stdout, stderr strings.Builder
 		origo.Builtin(options(map[string]string{"QUEUE_DRIVER": driver}, nil), []string{"deploy:check"}, &stdout, &stderr)
-		if !strings.Contains(stdout.String(), want) {
-			t.Errorf("deploy:check lacks %q:\n%s%s", want, &stdout, &stderr)
+		out := stdout.String()
+		if !strings.Contains(out, "deploy-env") || !strings.Contains(out, want) || strings.Contains(out, "deploy-module") != (want != "") {
+			t.Errorf("QUEUE_DRIVER=%q: want %q in\n%s%s", driver, want, out, &stderr)
 		}
 	}
 }
