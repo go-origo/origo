@@ -9,8 +9,8 @@ github.com/go-origo/origo/database/postgres v0.4.0 h1:YC0Qx16ATKcJ686kOSbD9gF+CV
 github.com/go-origo/origo/database/postgres v0.4.0/go.mod h1:UryucG7PpzuKi+mRyuFM5IdTh8Wul71WqAIch1ts9+A=
 github.com/go-origo/origo/database/sqlite v0.4.0 h1:6OfTM/zNfNzQSjuAs08W3PnCUHMJ88oW74EUoDl7FhM=
 github.com/go-origo/origo/database/sqlite v0.4.0/go.mod h1:DNRs1K5r7bR6uxmVmBfRcXF1PaH6sTms25vlGYN5Ksc=
-github.com/go-origo/origo/mail v0.4.1-0.20261228131012-714d6ec67de4 h1:on+O0fGtA3V6YsiibzZo2j8XEzKf8bF62mkH0RAwWj4=
-github.com/go-origo/origo/mail v0.4.1-0.20261228131012-714d6ec67de4/go.mod h1:eHNEZP2yFmV6rvWs0y3Kr2DoZNig/FrTyjjM/cK4RcI=
+github.com/go-origo/origo/mail v0.4.1-0.20261228132229-4d56182f2863 h1:Ph1o/z+Eee8+G8i3DmBgyuGLDlM0JSx1xqBCxIw/wkI=
+github.com/go-origo/origo/mail v0.4.1-0.20261228132229-4d56182f2863/go.mod h1:eHNEZP2yFmV6rvWs0y3Kr2DoZNig/FrTyjjM/cK4RcI=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50 h1:PlNWJRxu5APSV0pWqfIsZ0qt9OOGHSWfZQ4zvx+WgWs=
 github.com/google/pprof v0.0.0-20261016150608-1facf8f91b50/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
