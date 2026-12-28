@@ -59,6 +59,8 @@ type env struct {
 	start func(ctx context.Context, dir, bin string, args []string, e env) int
 	// clock is the time generators use, time.Now when nil.
 	clock func() time.Time
+	// goTool replaces the go command that origo add runs in dir, when set.
+	goTool func(ctx context.Context, dir string, args []string, e env) error
 	// dev replaces what origo dev watches and runs, when set.
 	dev *devHooks
 	// cacheDir returns the directory where origo keeps the app's binary and the
@@ -84,6 +86,15 @@ func (e env) now() time.Time {
 		return e.clock()
 	}
 	return time.Now()
+}
+
+func (e env) runGo(ctx context.Context, dir string, args []string) error {
+	if e.goTool != nil {
+		return e.goTool(ctx, dir, args, e)
+	}
+	cmd := exec.CommandContext(ctx, "go", args...) //nolint:gosec // G204: the go commands of a recipe
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, e.stderr, e.stderr
+	return cmd.Run()
 }
 
 const usage = `usage: origo [-C dir] [-p package] <command> [arguments]
@@ -129,9 +140,8 @@ Commands of origo itself:
   make:module    write a package that registers an origo module
   make:resource  write a model and its CRUD commands with their test
   make:test      write a parity test for an existing command (--channels)
-  add            add channels or features to an app: http, cli, mcp, ws, cron,
-                 db, grpc, hash, cache, mail, drive, session,
-                 queue, auth
+  add            add a feature or driver to an app, such as auth, queue or
+                 mail/resend: files, wiring, variables and modules
                  (see "origo add -h")
   model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and
@@ -166,7 +176,7 @@ var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []s
 	"make:resource": func(_ context.Context, dir, _ string, args []string, e env) int { return makeResourceCmd(dir, args, e) },
 	"make:module":   func(_ context.Context, dir, _ string, args []string, e env) int { return makeModuleCmd(dir, args, e) },
 	"make:test":     func(_ context.Context, dir, _ string, args []string, e env) int { return makeTestCmd(dir, args, e) },
-	"add":           func(_ context.Context, dir, _ string, args []string, e env) int { return addCmd(dir, args, e) },
+	"add":           func(ctx context.Context, dir, _ string, args []string, e env) int { return addCmd(ctx, dir, args, e) },
 	"model:show": func(ctx context.Context, dir, _ string, args []string, e env) int {
 		return modelShowCmd(ctx, dir, args, e)
 	},

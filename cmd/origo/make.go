@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"strings"
@@ -365,26 +366,30 @@ func makeTestCmd(dir string, args []string, e env) int {
 	})
 }
 
-var addUsage = `usage: origo add [flags] <feature>...
+const addUsage = `usage: origo add [flags] <feature>...
 
-add adds features to an app laid out by origo new: a channel (http, cli, mcp,
-ws, cron, grpc) becomes a field of origo.Config in config/origo.go, with its
-import; db writes database/migrations; hash, cache, mail, drive, session, queue and
-auth are modules a command uses by importing them. It then prints what is left, such as the
-go get of a module or the code to paste in bootstrap. A feature the app already has
-is skipped, so running it twice changes nothing; it never overwrites a file.
+add adds features and drivers to an app laid out by origo new, such as
 
-Features: ` + strings.Join(scaffold.Features, ", ") + `
+  origo add auth
+  origo add mail/resend session/redis drive/s3
 
-Flags:
+It adds what they need too, writes the files the app lacks, edits app, bootstrap,
+config, routes and migrations.All, documents their variables in .env.example, sets
+them in .env with generated keys, and runs go get and go mod tidy. What the app
+already has is skipped, so running it twice changes nothing. An edit for which it does
+not find the place, in an app that differs from what origo new writes, is not made: it
+does the rest, prints the lines to add by hand and exits with status 1.
+
+Features:
 `
 
-func addCmd(dir string, args []string, e env) int {
+func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	set := flag.NewFlagSet("origo add", flag.ContinueOnError)
 	set.SetOutput(e.stderr)
-	dryRun := set.Bool("dry-run", false, "list the files and changes without writing them")
+	dryRun := set.Bool("dry-run", false, "print the files, changes and go commands without writing or running them")
+	noInstall := set.Bool("no-install", false, "print the go commands instead of running them")
 	set.Usage = func() {
-		writeUsage(e.stderr, addUsage, set)
+		writeUsage(e.stderr, addUsage+featureList()+"\nFlags:\n", set)
 	}
 	if probed(set, e) {
 		return 0
@@ -401,9 +406,64 @@ func addCmd(dir string, args []string, e env) int {
 	if err != nil {
 		return failMake(e, "add", err)
 	}
-	plan, err := scaffold.NewAdd(m, rest)
+	plan, err := scaffold.NewAdd(m, rest, e.now())
 	if err != nil {
 		return failMake(e, "add", err)
 	}
-	return writePlan(e, "add", plan, m.Root, *dryRun, true)
+	if err := plan.Check(m.Root); err != nil {
+		return failMake(e, "add", err)
+	}
+	if !*dryRun {
+		if err := plan.Write(m.Root); err != nil {
+			return failMake(e, "add", err)
+		}
+	}
+	printPlan(e.stdout, plan)
+	s := styleFor(e.stdout)
+	var commands string
+	for _, args := range plan.Run {
+		commands += "go " + strings.Join(args, " ") + "\n"
+	}
+	switch {
+	case commands == "":
+	case *dryRun:
+		for line := range strings.Lines(commands) {
+			_, _ = fmt.Fprint(e.stdout, "run ", line)
+		}
+	case *noInstall:
+		_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(commands)))
+	default:
+		for _, args := range plan.Run {
+			_, _ = fmt.Fprintf(e.stdout, "run go %s\n", strings.Join(args, " "))
+			if err := e.runGo(ctx, m.Root, args); err != nil {
+				_, _ = fmt.Fprintf(e.stderr, "origo add: go %s: %v\nThe files are written: fix the cause and run that command again, then go mod tidy.\n", args[0], err)
+				code = 1
+				break
+			}
+		}
+	}
+	if !*dryRun {
+		_, _ = fmt.Fprintf(e.stdout, "\n%s", s.next(plan.Next))
+	}
+	for _, text := range plan.Manual {
+		_, _ = fmt.Fprintf(e.stdout, "\n%s %s", s.bold(s.required, "By hand:"), text)
+	}
+	if len(plan.Manual) > 0 {
+		_, _ = fmt.Fprintf(e.stderr, "origo add: %d left to do by hand\n", len(plan.Manual))
+		code = 1
+	}
+	return max(code, 0)
+}
+
+// featureList is the values of origo add, a line for the features and one for the drivers.
+func featureList() string {
+	var features, drivers []string
+	for _, f := range scaffold.Features {
+		if strings.Contains(f, "/") {
+			drivers = append(drivers, f)
+		} else {
+			features = append(features, f)
+		}
+	}
+	return "  " + strings.Join(features, ", ") + "\n\nDrivers:\n  " + strings.Join(drivers, ", ") + "\n"
 }
