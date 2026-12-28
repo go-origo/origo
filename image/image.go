@@ -48,17 +48,18 @@
 // # Limits
 //
 // The size in the header is checked against IMAGE_MAX_PIXELS before anything is
-// decoded, so a small file that declares a huge picture costs nothing.
+// decoded, so a small file that declares a huge picture costs nothing. The default
+// accepts photos of 12 megapixels. Many phones take 24 or 48: raise it to accept those.
 // IMAGE_CONCURRENCY images are processed at once and the others wait, until their
 // ctx ends. An image holds its place while its reader is read: pass a stored or
 // already received file, not the body of a slow client.
 //
 // An avatar from a phone photo of 12 megapixels takes about 35 MB while it is made, and
 // from one of 48 about 120 MB; a result of 2048 x 2048 takes 220 and 460 MB. The worst
-// files take more: up to 30 bytes for each pixel of IMAGE_MAX_PIXELS, which is 1.5 GB at
-// the default, for a file of less than 1 MB, and IMAGE_CONCURRENCY of them may run at
-// once. Set both to fit the server when strangers upload: IMAGE_MAX_PIXELS=15000000 and
-// IMAGE_CONCURRENCY=1 need 450 MB at most and accept photos of 12 megapixels.
+// files take more, also one of less than 1 MB: up to 30 bytes for each pixel of
+// IMAGE_MAX_PIXELS, times IMAGE_CONCURRENCY. That is 900 MB at the defaults, and 3 GB with
+// IMAGE_MAX_PIXELS=50000000. Raise them only as far as the memory of the server allows:
+// deploy:check warns above 1 GB.
 //
 // Reading stops when ctx ends, but decoding, resizing and encoding do not: ctx is
 // checked between them. An avatar takes one CPU for 0.1 to 0.2 seconds from a photo of
@@ -67,19 +68,19 @@
 // command to a queue.
 //
 //	IMAGE_DRIVER=go             # the default, or the name of one of Config.Drivers
-//	IMAGE_MAX_PIXELS=50000000
-//	IMAGE_CONCURRENCY=4         # the number of CPUs by default
+//	IMAGE_MAX_PIXELS=15000000   # the default
+//	IMAGE_CONCURRENCY=2         # the default
 //
 // Tests make pictures with origo/image/imagetest.
 package image
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -94,8 +95,16 @@ const Go = "go"
 
 // Defaults of Config and Pending.
 const (
-	DefaultMaxPixels = 50_000_000
-	DefaultQuality   = 80
+	DefaultMaxPixels   = 15_000_000
+	DefaultConcurrency = 2
+	DefaultQuality     = 80
+)
+
+// The go driver takes up to worstBytes for a pixel of a crafted file, and deploy warns when
+// the limits allow more than deployMemory.
+const (
+	worstBytes   = 30
+	deployMemory = 1_000_000_000
 )
 
 // Invalid is the failure of a file that is no image, has an unsupported format, is
@@ -116,7 +125,7 @@ type Config struct {
 	// math.MaxInt32 is the most.
 	MaxPixels int
 	// Concurrency is how many images are processed at once (IMAGE_CONCURRENCY).
-	// 0 selects the number of CPUs the app may use.
+	// 0 selects DefaultConcurrency.
 	Concurrency int
 	// Drivers are additional drivers besides Go.
 	Drivers []Driver
@@ -133,8 +142,18 @@ var module = origo.Register(origo.Module[Config, *state]{
 	},
 	Validate: validate,
 	Start:    start,
+	Deploy:   deploy,
 	Describe: func(s *state) string { return s.name },
 })
+
+// deploy reports limits that let a few crafted files use up the memory of the server.
+func deploy(cfg Config) []string {
+	pixels, n := cmp.Or(cfg.MaxPixels, DefaultMaxPixels), cmp.Or(cfg.Concurrency, DefaultConcurrency)
+	if cfg.Driver != Go || float64(pixels)*float64(n)*worstBytes <= deployMemory {
+		return nil
+	}
+	return []string{"IMAGE_MAX_PIXELS and IMAGE_CONCURRENCY together let crafted files take more than 1 GB of memory (30 bytes for each pixel of each image): lower one, unless the server has it"}
+}
 
 type state struct {
 	name      string
@@ -185,13 +204,12 @@ func start(cfg Config) (*state, error) {
 	if err != nil {
 		return nil, err
 	}
-	if cfg.MaxPixels == 0 {
-		cfg.MaxPixels = DefaultMaxPixels
-	}
-	if cfg.Concurrency == 0 {
-		cfg.Concurrency = runtime.GOMAXPROCS(0)
-	}
-	return &state{name: d.Name, processor: p, maxPixels: cfg.MaxPixels, slots: make(chan struct{}, cfg.Concurrency)}, nil
+	return &state{
+		name:      d.Name,
+		processor: p,
+		maxPixels: cmp.Or(cfg.MaxPixels, DefaultMaxPixels),
+		slots:     make(chan struct{}, cmp.Or(cfg.Concurrency, DefaultConcurrency)),
+	}, nil
 }
 
 // Pending is a picture and what to do with it. Its methods return a changed copy, and
