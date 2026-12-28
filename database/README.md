@@ -172,6 +172,37 @@ sql, args, err := q.ToSQL()
 
 `db.Cond(e)` turns a fragment into a `Predicate` for `Or`, `Not` and `Having`. Every fragment is written in parentheses, so `OrderByRawDesc` gives the direction. Model queries offer `WhereRaw`, `OrderByRaw` and `ToSQL` too. A fragment is trusted text, like the SQL passed to `db.Select`. It is rejected when it contains `;`, a comment, `$`, a backslash in a string literal, unbalanced quotes or parentheses, a backtick, nested or unbalanced brackets, a quoted `]` or unbalanced parentheses inside brackets (SQLite quotes identifiers with both), invalid UTF-8, or a `?` touching a letter, digit or `_`. A differential fuzz test checks these rules against PostgreSQL's own parser. `origo check` reports a `db.Raw` call whose SQL is not a constant (code `raw-sql`). Column names in a fragment are written as is: they are not checked against the model or qualified inside subqueries. Cursor pagination, unions and `WithQuery` loads reject a raw order. `ToSQL` returns placeholders and arguments separately. Never interpolate the arguments into the text.
 
+## See the queries
+
+At the debug level, `log/slog` gets a line for each statement: its SQL with placeholders, how long it took (for a query, until its rows closed) and the dialect. A failed statement also has the class of its error, such as `SQLSTATE 23505`. Bound values are never logged, but a literal written into raw SQL is part of the SQL: bind it instead. The level is that of slog's default logger. With `origo/log`, set it in `.env`:
+
+```sh
+LOG_LEVEL=debug
+# level=DEBUG msg=query sql="SELECT * FROM \"posts\" WHERE \"user_id\" = $1" duration_ms=0.4 dialect=postgres
+```
+
+Without it, set the level of the standard logger in `Configure`:
+
+```go
+slog.SetLogLoggerLevel(slog.LevelDebug)
+```
+
+To report only the slow ones in production, set a listener in `Configure`:
+
+```go
+origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.ExecutedQuery) {
+	if q.Duration > 200*time.Millisecond {
+		slog.WarnContext(ctx, "slow query", "connection", q.Connection, "sql", q.SQL, "took", q.Duration)
+	}
+}
+```
+
+It runs after each successful statement of every connection, including the begin, commit, rollback and savepoints of transactions, and before the call returns, so keep it fast.
+
+Do not query the app's database in the listener: log, or hand the data to a goroutine. After a `begin` the transaction already holds a connection. A query of the listener then waits for another one, which can last forever when the pool is full, and on SQLite a write waits for the transaction's lock until the busy timeout and fails.
+
+Some statements reach neither the log nor the listener: those that `origo/queue`, `cache/database` and `session/database` run for themselves, such as polling, and the begin, the commit and the version table of `database/migrate`. The statements inside a migration are reported.
+
 ## Keep related writes together
 
 Pass the callback context to every write and nested `Call`. A nested `db.Transaction` uses a savepoint. A failed outer transaction discards pending callbacks and events.

@@ -53,6 +53,8 @@ func Run(t *testing.T, tg Target) {
 		"SchemaTypes":               testSchemaTypes,
 		"DefaultNowRoundTrip":       testDefaultNowRoundTrip,
 		"NamedConnections":          testNamedConnections,
+		"QueryListenerAndObserver":  testQueryListenerAndObserver,
+		"QueryLog":                  testQueryLog,
 	} {
 		t.Run(name, func(t *testing.T) { test(t, tg) })
 	}
@@ -95,8 +97,9 @@ type App struct {
 }
 
 // NewApp returns an app on an isolated part of tg's database, with a pool of
-// maxConns connections, closed when the test ends.
-func NewApp(t *testing.T, tg Target, maxConns int) *App {
+// maxConns connections, closed when the test ends. configure changes the
+// configuration further.
+func NewApp(t *testing.T, tg Target, maxConns int, configure ...func(*origo.Config)) *App {
 	t.Helper()
 	p := &App{t: t}
 	opts, d := dbtest.Isolate(t, origo.Options[core.App]{
@@ -106,6 +109,9 @@ func NewApp(t *testing.T, tg Target, maxConns int) *App {
 			c.Drivers = []db.Driver{tg.Driver}
 			c.MaxConnections, c.MaxIdleConnections = maxConns, maxConns
 			c.Models = []db.Model{model.Of[Post]()}
+			for _, f := range configure {
+				f(cfg)
+			}
 		},
 		Routes: func(a *core.App) {
 			a.On(postCreated).Command(func(ctx context.Context, in PostCreatedData) (core.NoOutput, core.NoErrors) {
