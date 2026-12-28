@@ -7,7 +7,9 @@ import (
 {{- if .DB}}
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/migrate"
-	"github.com/go-origo/origo/database/{{.Driver}}"
+{{- end}}
+{{- range .Drivers}}
+	"github.com/go-origo/origo/database/{{.}}"
 {{- end}}
 
 	"{{.Module}}/app"

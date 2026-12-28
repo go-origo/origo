@@ -2,6 +2,9 @@ package accounts_test
 
 import (
 	"net/http"
+{{- if and .SQLite .PostgreSQL}}
+	"os"
+{{- end}}
 	"testing"
 {{if .SQLite}}
 	"github.com/go-origo/origo"
@@ -16,7 +19,9 @@ import (
 )
 
 // TestAccounts registers an account, logs it out and logs it in again, over HTTP
-{{- if .SQLite}} and
+{{- if and .SQLite .PostgreSQL}}, on
+// a database in memory or, in a schema of its own, on that of DATABASE_URL.
+{{- else if .SQLite}} and
 // on a database in memory.
 {{- else}}, in a
 // schema of its own in the database of DATABASE_URL. Without DATABASE_URL it is skipped.
@@ -24,7 +29,13 @@ import (
 func TestAccounts(t *testing.T) {
 {{- if .SQLite}}
 	opts := bootstrap.Options()
+{{- if .PostgreSQL}}
+	if os.Getenv("DATABASE_URL") == "" {
+		opts.Env = origo.NewEnv(map[string]string{"DATABASE_URL": "sqlite://:memory:"})
+	}
+{{- else}}
 	opts.Env = origo.NewEnv(map[string]string{"DATABASE_URL": "sqlite://:memory:"})
+{{- end}}
 	opts, _ = dbtest.Isolate(t, opts)
 {{- else}}
 	opts, _ := dbtest.Isolate(t, bootstrap.Options())

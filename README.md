@@ -45,29 +45,31 @@ Requires Go 1.27 or later.
 
 ```sh
 go install github.com/go-origo/origo/cmd/origo@latest
-origo new hello
-cd hello
-go mod tidy
-origo hello --name Ada
+origo new shop
+cd shop
+origo dev --migrate
 ```
 
-```json
-{"message":"Hello, Ada!"}
-```
-
-`origo add` installs and wires the rest, such as `origo add auth` or
-`origo add mail/resend session/redis`; `origo add -h` lists what there is.
-`origo add docker` writes the Dockerfile to deploy the app.
-
-Run `origo dev`, then try the same command from another terminal.
+The new app is a complete API with accounts, a database, sessions, cache, mail and files.
+It needs no server and no account: the database is a SQLite file and mail goes to the log.
+From another terminal:
 
 ```sh
-curl http://127.0.0.1:8080/api/hello --json '{"name":"Ada"}'
+curl http://127.0.0.1:8080/api/register \
+  --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}'
 ```
+
+Production changes only the environment, such as `DATABASE_URL=postgres://...`.
+
+`origo new greeter --minimal` writes one example command instead, and
+`origo new api --with=sqlite,auth,mail` only what you list and what that needs. `origo add`
+installs and wires the rest later, such as `origo add mail/resend session/redis`;
+`origo add -h` lists what there is. `origo add docker` writes the Dockerfile to deploy the
+app.
 
 ## How it works
 
-The generated app binds one Go function to three channels in `routes/routes.go`.
+A minimal app binds one Go function to three channels in `routes/routes.go`.
 
 ```go
 api := a.HTTP("/api").Branch()
@@ -79,6 +81,15 @@ api.HTTP("POST /hello").CLI("hello").MCP("hello").
 
 The `json:"name"` tag gives the HTTP field, CLI flag and MCP argument the same name.
 Origo validates the input before calling `hello.Greet` on any of them.
+
+```sh
+origo hello --name Ada
+curl http://127.0.0.1:8080/api/hello --json '{"name":"Ada"}'
+```
+
+```json
+{"message":"Hello, Ada!"}
+```
 
 ## Channels
 

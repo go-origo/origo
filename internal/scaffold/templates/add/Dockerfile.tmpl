@@ -3,11 +3,19 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /app .
+{{- if .SQLite}}
+RUN mkdir /storage
+{{- end}}
 
 # This image has no shell: run the app's own commands in it, such as
 #   docker run --rm --env-file .env.production {{.Snake}} about
 FROM gcr.io/distroless/static-debian13:nonroot
 COPY --from=build /app /app
+{{- if .SQLite}}
+# For the file of DATABASE_URL=sqlite://storage/app.db. A new volume on /home/nonroot starts
+# with this directory.
+COPY --from=build --chown=nonroot:nonroot /storage /home/nonroot/storage
+{{- end}}
 {{- if .HTTP}}
 # Without HTTP_ADDR the app listens on 0.0.0.0:$PORT. A platform that sets PORT replaces it.
 ENV APP_ENV=production PORT=8080

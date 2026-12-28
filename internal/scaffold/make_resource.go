@@ -93,6 +93,8 @@ type resource struct {
 	Check *field
 	// TestTime is set when the test's samples use package time.
 	TestTime bool
+	// SQLite is set in an app with the SQLite driver, whose test needs no DATABASE_URL.
+	SQLite bool
 }
 
 // NewResource plans a model, its migration and factory as With asks, and a
@@ -141,6 +143,10 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		return nil, err
 	} else if pkg != "" {
 		return nil, fmt.Errorf("%s/ already holds package %s: the commands of a resource get a package of their own", r.Package, pkg)
+	}
+
+	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil {
+		r.SQLite = requires(mod, origoPath+"/database/sqlite")
 	}
 
 	p := &Plan{}
@@ -212,7 +218,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 
 	route, cli, mcp, ws := "/"+Kebab(r.Plural), Kebab(r.Plural), Snake(r.Plural), Camel(r.Plural)
 	var binds []string
-	group := findGroup(m.Root)
+	group, auth, note := findGroup(m.Root), hasAuth(m.Root), ""
 	for _, c := range []struct {
 		fn, summary, method, path, verb string
 	}{
@@ -222,7 +228,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		{"Update", "updates " + r.A + " " + words1(mr.Name), "PATCH", route + "/{id}", "update"},
 		{"Delete", "deletes " + r.A + " " + words1(mr.Name), "DELETE", route + "/{id}", "delete"},
 	} {
-		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary, Group: group}
+		cmd := Command{Package: r.Package, Func: c.fn, Summary: c.summary, Group: group, Auth: auth}
 		for _, ch := range mr.Channels {
 			switch ch {
 			case "http":
@@ -236,6 +242,7 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 			}
 		}
 		binds = append(binds, cmd.Bind())
+		note = cmd.authNote()
 		cmd.Import = r.Import
 		p.Registrations = append(p.Registrations, cmd.registration())
 	}
@@ -244,11 +251,14 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 	if len(mr.Channels) == 0 {
 		fmt.Fprintf(&after, "\nThey are bound to no channel yet: --channels=%s adds the bindings.\n", strings.Join(ResourceChannels, ","))
 	}
-	where, url := "a schema", "postgres://..."
-	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil && requires(mod, "github.com/go-origo/origo/database/sqlite") && !requires(mod, "github.com/go-origo/origo/database/postgres") {
-		where, url = "a file", "sqlite://test.db"
+	if note != "" {
+		after.WriteString("\n" + note)
 	}
-	fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in %s of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=%s go test ./%s\n", where, url, r.Package)
+	if r.SQLite {
+		fmt.Fprintf(&after, "\nIts test runs on a database in memory or, with DATABASE_URL set, on that one in a schema (a file on SQLite) of its own, once the migration is in migrations.All:\n\n\tgo test ./%s\n", r.Package)
+	} else {
+		fmt.Fprintf(&after, "\nIts test runs against DATABASE_URL, in a schema of its own, once the migration is in migrations.All:\n\n\tDATABASE_URL=postgres://... go test ./%s\n", r.Package)
+	}
 	p.Next = next.String() + after.String()
 	p.After = strings.TrimPrefix(after.String(), "\n")
 	return p, nil

@@ -51,6 +51,9 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 	have := map[string]presence{}
 	for _, r := range recipes {
 		if r.PostgreSQL && a.data.SQLite {
+			if postgres, _ := a.database(); postgres {
+				return nil, fmt.Errorf("%s needs PostgreSQL, and DATABASE_URL is SQLite: set it to postgres://... in .env first", r.Name)
+			}
 			return nil, fmt.Errorf("%s needs PostgreSQL, and this app is on SQLite", r.Name)
 		}
 		if r.check != nil {
@@ -109,41 +112,28 @@ type adder struct {
 
 // appData is what the templates of a Recipe see.
 type appData struct {
-	Module    string
-	Snake     string // the last element of the module path, for names on shared servers
-	HTTP      bool   // the app has the HTTP channel
-	SQLite    bool   // its database is SQLite, not PostgreSQL
-	Auth      bool   // auth is being added
-	NewModels bool   // it has no models package
+	Module string
+	Snake  string // the last element of the module path, for names on shared servers
+	HTTP   bool   // the app has the HTTP channel
+	SQLite bool   // its database is SQLite
+	// PostgreSQL is set when it is PostgreSQL or, with SQLite, when the app has both drivers.
+	PostgreSQL bool
+	Auth       bool // auth is being added
+	NewModels  bool // it has no models package
 	// Prefix comes before the HTTP paths of the generated commands.
 	Prefix string
 }
 
-// Driver is the package of database/ with the app's driver.
-func (d appData) Driver() string { return projectData{SQLite: d.SQLite}.Driver() }
+// Drivers are the packages of database/ with the app's drivers.
+func (d appData) Drivers() []string {
+	return projectData{SQLite: d.SQLite, PostgreSQL: d.PostgreSQL}.Drivers()
+}
 
 // resolve returns the recipes of features and those they need, in the order of Recipes,
 // and sets a.data.
 func (a *adder) resolve(features []string) ([]Recipe, error) {
-	want := map[string]bool{}
-	var need func(name string)
-	need = func(name string) {
-		if want[name] {
-			return
-		}
-		want[name] = true
-		for _, r := range Recipes {
-			if r.Name == name {
-				for _, n := range r.Needs {
-					need(n)
-				}
-			}
-		}
-	}
-	for _, f := range features {
-		need(f)
-	}
-	// An app has one database, on either driver.
+	want := withNeeds(features)
+	// An app has one database. Where it lists both drivers, DATABASE_URL picks one.
 	postgres, sqlite := a.database()
 	switch {
 	case slices.Contains(features, "sqlite") && postgres && !sqlite:
@@ -174,15 +164,32 @@ func (a *adder) resolve(features []string) ([]Recipe, error) {
 			return r
 		}, Snake(base)),
 	}
-	if !want["db"] && !want["sqlite"] {
-		a.data.SQLite = sqlite && !postgres
+	if postgres && sqlite {
+		a.data.SQLite = a.scheme() == "sqlite"
+	} else if !want["db"] && !want["sqlite"] {
+		a.data.SQLite = sqlite
 	}
+	a.data.PostgreSQL = postgres || !a.data.SQLite
 	if group := findGroup(a.m.Root); group.Name != "" {
 		a.data.Prefix = group.Prefix
 	} else if !a.hasHTTPRoutes() {
 		a.data.Prefix = apiGroup.Prefix
 	}
 	return slices.DeleteFunc(slices.Clone(Recipes), func(r Recipe) bool { return !want[r.Name] }), nil
+}
+
+// withNeeds returns the names of features and of the recipes they need.
+func withNeeds(features []string) map[string]bool {
+	want := map[string]bool{}
+	for _, f := range features {
+		want[f] = true
+	}
+	for _, r := range slices.Backward(Recipes) { // a recipe comes after those it needs
+		for _, n := range r.Needs {
+			want[n] = want[n] || want[r.Name]
+		}
+	}
+	return want
 }
 
 // configKeys lists the fields the origo.Config literal of src sets.

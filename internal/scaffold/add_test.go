@@ -23,10 +23,11 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 
 var addNow = time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
 
-// newApp writes an app of origo new, on the checkout, without building it.
+// newApp writes an app of origo new, on the checkout, without building it. Without features
+// it is the minimal one.
 func newApp(t *testing.T, with ...string) (string, Module) {
 	t.Helper()
-	return newAppFrom(t, Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: with})
+	return newAppFrom(t, Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: with, Minimal: with == nil, Now: addNow})
 }
 
 func newAppFrom(t *testing.T, p Project) (string, Module) {
@@ -39,10 +40,25 @@ func newAppFrom(t *testing.T, p Project) (string, Module) {
 	if err := plan.Write(dir); err != nil {
 		t.Fatal(err)
 	}
+	require(t, dir, plan)
 	return dir, Module{Root: dir, Path: "example.com/demo"}
 }
 
-// add writes what origo add would, and requires its modules in go.mod as go get does.
+// require adds the modules p fetches to go.mod, as go get does.
+func require(t *testing.T, dir string, p *Plan) {
+	t.Helper()
+	mod := readFile(t, dir, "go.mod")
+	for _, args := range p.Run {
+		for _, arg := range args {
+			if dep, version, ok := strings.Cut(strings.TrimPrefix(arg, "-require="), "@"); ok {
+				mod += "\nrequire " + dep + " " + version + "\n"
+			}
+		}
+	}
+	writeTestFile(t, dir, "go.mod", mod)
+}
+
+// add writes what origo add would, without running its go commands.
 func add(t *testing.T, m Module, features ...string) *Plan {
 	t.Helper()
 	p, err := NewAdd(m, features, addNow)
@@ -52,15 +68,7 @@ func add(t *testing.T, m Module, features ...string) *Plan {
 	if err := p.Write(m.Root); err != nil {
 		t.Fatalf("add %v: %v", features, err)
 	}
-	mod := readFile(t, m.Root, "go.mod")
-	for _, args := range p.Run {
-		for _, arg := range args {
-			if dep, version, ok := strings.Cut(strings.TrimPrefix(arg, "-require="), "@"); ok {
-				mod += "\nrequire " + dep + " " + version + "\n"
-			}
-		}
-	}
-	writeTestFile(t, m.Root, "go.mod", mod)
+	require(t, m.Root, p)
 	return p
 }
 
@@ -89,6 +97,7 @@ func TestNewAddRejects(t *testing.T) {
 	_, m := newApp(t, "cli")
 	_, lite := newApp(t, "cli", "sqlite")
 	_, pg := newApp(t, "cli", "db")
+	_, both := newApp(t, "cli", "db", "sqlite")
 	for _, c := range []struct {
 		m        Module
 		features []string
@@ -100,6 +109,7 @@ func TestNewAddRejects(t *testing.T) {
 		{lite, []string{"queue"}, "queue needs PostgreSQL, and this app is on SQLite"},
 		{m, []string{"sqlite", "cache/database"}, "cache/database needs PostgreSQL"},
 		{pg, []string{"sqlite"}, "already has a PostgreSQL database"},
+		{both, []string{"queue"}, "queue needs PostgreSQL, and DATABASE_URL is SQLite: set it"},
 		{m, []string{"broker/redis", "broker/postgres"}, "an app has one broker"},
 	} {
 		if _, err := NewAdd(c.m, c.features, addNow); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -407,6 +417,16 @@ func unused() {`}},
 	})
 }
 
+// DATABASE_URL says which of its two drivers an app is on.
+func TestAddTwoDrivers(t *testing.T) {
+	dir, m := newApp(t, Preset...)
+	nothing(t, m, slices.DeleteFunc(slices.Clone(Preset), func(f string) bool { return f == "db" })...)
+	rewrite(t, dir, ".env", "DATABASE_URL=sqlite://storage/app.db", "DATABASE_URL=postgres://localhost/demo")
+	if p := add(t, m, "queue"); len(p.Manual) > 0 || !strings.Contains(readFile(t, dir, "config/origo.go"), "queue.New()") {
+		t.Errorf("queue: %s", p.Manual)
+	}
+}
+
 // A line in a comment is not there.
 func TestAddCommentedOut(t *testing.T) {
 	dir, m := newApp(t, "http", "db")
@@ -527,7 +547,7 @@ func TestAddDocker(t *testing.T) {
 	if got := readFile(t, dir, "Dockerfile"); got != "FROM scratch\n" {
 		t.Errorf("the Dockerfile was overwritten:\n%s", got)
 	}
-	if got := readFile(t, dir, ".dockerignore"); got != ".env*\n.git\nstorage\ndemo.db*\n" {
+	if got := readFile(t, dir, ".dockerignore"); got != ".env*\n.git\nstorage\n" {
 		t.Errorf(".dockerignore:\n%s", got)
 	}
 	// The database file outlives its container, for the release step and for the app.

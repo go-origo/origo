@@ -26,7 +26,7 @@ Flags:
 func makeCommandCmd(dir string, args []string, e env) int {
 	set := flag.NewFlagSet("origo make:command", flag.ContinueOnError)
 	set.SetOutput(e.stderr)
-	with := set.String("with", strings.Join(scaffold.DefaultChannels, ","), "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ","))
+	with := set.String("with", "", "the channels to bind it to, some of "+strings.Join(scaffold.CommandChannels, ",")+" (default: those of "+strings.Join(scaffold.DefaultChannels, ",")+" the app has, without cli in one with auth)")
 	summary := set.String("summary", "", `what it does, completing "<Name> ...", such as "marks a todo as done"`)
 	dryRun := set.Bool("dry-run", false, "list the files without writing them")
 	register := set.Bool("register", false, "also add the registration it prints to the app's files, such as routes.Register")
@@ -297,7 +297,8 @@ const makeResourceUsage = `usage: origo make:resource [flags] <Name>
 make:resource writes the model Name with its migration and factory (as
 --with asks), and a package of commands that create, read, list, change and
 delete its records (Post writes posts/posts.go), with a test that runs them
-against DATABASE_URL in a schema, or SQLite file, of its own. It then prints their
+against DATABASE_URL in a schema, or SQLite file, of its own; without DATABASE_URL, in
+memory in an app with the SQLite driver. It then prints their
 registration, bound only to the channels --channels selects; --register adds
 it, with the model and the migration, to routes, bootstrap and migrations.All
 instead. It works in an app that "origo new --with=db" or "--with=sqlite" created, and never
@@ -420,10 +421,7 @@ func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	}
 	printPlan(e.stdout, plan)
 	s := styleFor(e.stdout)
-	var commands string
-	for _, args := range plan.Run {
-		commands += "go " + strings.Join(args, " ") + "\n"
-	}
+	commands := goCommands(plan.Run)
 	switch {
 	case commands == "":
 	case *dryRun:
@@ -433,13 +431,9 @@ func addCmd(ctx context.Context, dir string, args []string, e env) int {
 	case *noInstall:
 		_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(commands)))
 	default:
-		for _, args := range plan.Run {
-			_, _ = fmt.Fprintf(e.stdout, "run go %s\n", strings.Join(args, " "))
-			if err := e.runGo(ctx, m.Root, args); err != nil {
-				_, _ = fmt.Fprintf(e.stderr, "origo add: go %s: %v\nThe files are written: fix the cause and run that command again, then go mod tidy.\n", args[0], err)
-				code = 1
-				break
-			}
+		if left := e.install(ctx, "add", m.Root, plan); left != nil {
+			_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(goCommands(left))))
+			code = 1
 		}
 	}
 	if !*dryRun && plan.Next != "" {
