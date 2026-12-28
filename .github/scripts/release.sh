@@ -10,7 +10,9 @@
 #      cache/database, mail/ses, drive/s3, session/database, session/redis,
 #      queue and auth) and examples require the new versions, merged once its
 #      checks and their Release runs pass;
-#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit.
+#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit;
+#   6. PR making auth/passkeys, which also requires auth, require the new versions, merged
+#      as in step 4, and its tag.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -39,6 +41,8 @@ root=github.com/go-origo/origo
 nested=(grpc hash cache mail sms drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
 drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth)
+# These also require a module of drivers.
+last=(auth/passkeys)
 
 # siblings DIR: the nested modules that DIR requires besides the root.
 siblings() {
@@ -50,6 +54,7 @@ siblings() {
 	session/database | session/redis) echo session ;;
 	queue) echo mail database/postgres database/migrate ;;
 	auth) echo hash cache session ;;
+	auth/passkeys) echo hash cache session auth ;;
 	examples) echo grpc database/postgres database/migrate ;;
 	esac
 }
@@ -278,6 +283,27 @@ fi
 
 # 5. Driver tags, on the main commit that has their bump.
 tag_modules "${drivers[@]}"
+
+# 6. The modules that require a driver; prepared while the driver Release runs go.
+pending=()
+for dir in "${last[@]}"; do
+	bumped "$dir" || pending+=("$dir")
+done
+if ((${#pending[@]} > 0)); then
+	# shellcheck disable=SC2046 # one module per word
+	for module in $(for dir in "${pending[@]}"; do siblings "$dir"; done | tr ' ' '\n' | sort -u); do
+		wait_proxy "$root/$module" "$version"
+	done
+	url=$(open_bump "release/$version-last" "require the $version modules in ${pending[*]}" "${pending[@]}")
+	echo "PR: $url"
+	wait_checks "$url"
+	join
+	land "$url"
+else
+	join
+	echo "${last[*]} require the $version modules."
+fi
+tag_modules "${last[@]}"
 join
 
 git switch -q "${start:-main}" 2>/dev/null || git switch -q main
