@@ -1,0 +1,336 @@
+package queue_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/queue"
+)
+
+var errMail = errors.New("smtp is down")
+
+// logged binds the steps with their OnFailure, and logs the outcome of each.
+func logged(l *trace) func(*core.App) {
+	return func(a *core.App) {
+		a.Queue("step", queue.Attempts(5), queue.OnFailure(func(_ context.Context, in step, err error) error {
+			l.add("gave up " + in.Name + ": " + err.Error())
+			return nil
+		})).Command(func(ctx context.Context, in step) (core.NoOutput, core.NoErrors) {
+			if at, _ := queue.AttemptOf(ctx); core.Current(ctx).Channel != "queue" || at.ID == 0 || at.Number != 1 || at.Max != 1 {
+				l.add("a wrong attempt")
+			}
+			l.add(in.Name)
+			if in.Fail {
+				return core.NoOutput{}, errMail
+			}
+			return core.NoOutput{}, nil
+		})
+		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+			l.add(string(r.Outcome))
+			return core.NoOutput{}, nil
+		})
+	}
+}
+
+func (l *trace) want(t *testing.T, want ...string) {
+	t.Helper()
+	if got := l.all(); !slices.Equal(got, want) {
+		t.Errorf("ran  %q\nwant %q", got, want)
+	}
+}
+
+// TestSync has no database: the driver is sync by default.
+func TestSync(t *testing.T) {
+	var l trace
+	if err := call(t, options(nil, logged(&l)), func(ctx context.Context) error {
+		if err := stepJob.Dispatch(ctx, step{Name: "b", Fail: true}, queue.Debounce("b", time.Hour, 0)); !errors.Is(err, errMail) {
+			t.Errorf("Dispatch of a failing job = %v", err)
+		}
+		return stepJob.Dispatch(ctx, step{Name: "a"}, queue.Delay(time.Hour), queue.Unique())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	l.want(t, "b", "gave up b: smtp is down", "failed", "a", "succeeded")
+}
+
+func TestSyncReturnsEachError(t *testing.T) {
+	var l trace
+	if err := call(t, options(nil, logged(&l)), func(ctx context.Context) error {
+		err := stepJob.DispatchMany(ctx, []step{{Name: "a", Fail: true}, {Name: "b"}, {Name: "c", Fail: true}})
+		if !errors.Is(err, errMail) || strings.Count(err.Error(), `queue: job "step": smtp is down`) != 2 {
+			t.Errorf("DispatchMany = %v", err)
+		}
+		if err := welcomeJob.Dispatch(ctx, welcome{}); err == nil {
+			t.Error("Dispatch accepted an unknown job")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	l.want(t, "a", "gave up a: smtp is down", "failed", "b", "succeeded", "c", "gave up c: smtp is down", "failed")
+}
+
+func TestSyncRunsAsOnAWorker(t *testing.T) {
+	type key struct{}
+	var runs atomic.Int64
+	job := func(name string) queue.Job[core.NoInput] { return queue.Job[core.NoInput](name) }
+	o := options(nil, func(a *core.App) {
+		a.Queue("checked").Command(func(context.Context, strict) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.Queue("alone").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			if ctx.Value(key{}) != nil {
+				t.Error("the job sees the values of its caller, which a worker does not have")
+			}
+			return core.NoOutput{}, nil
+		})
+		a.Queue("slow", queue.Timeout(20*time.Millisecond)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			<-ctx.Done()
+			return core.NoOutput{}, ctx.Err()
+		})
+		a.Queue("endless", queue.Timeout(queue.NoTimeout)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			<-ctx.Done()
+			return core.NoOutput{}, ctx.Err()
+		})
+		a.Queue("panics").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { panic("boom") })
+		a.Queue("later").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, queue.Snooze(time.Minute)
+		})
+		a.Queue("limited").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[tooMany]) {
+			return core.NoOutput{}, tooMany{After: 60}
+		})
+		a.Queue("itself").Command(func(ctx context.Context, in core.NoInput) (core.NoOutput, core.NoErrors) {
+			runs.Add(1)
+			return core.NoOutput{}, job("itself").Dispatch(ctx, in, queue.Delay(time.Minute))
+		})
+	})
+	if err := call(t, o, func(ctx context.Context) error {
+		if err := job("alone").Dispatch(context.WithValue(ctx, key{}, "user"), core.NoInput{}); err != nil {
+			t.Error(err)
+		}
+		if err := queue.Job[strict]("checked").Dispatch(ctx, strict{}); err == nil || !strings.Contains(err.Error(), "never valid") {
+			t.Errorf("Validate = %v", err)
+		}
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := job("endless").Dispatch(canceled, core.NoInput{}); !errors.Is(err, context.Canceled) {
+			t.Errorf("a canceled caller = %v", err)
+		}
+		for name, want := range map[string]string{
+			"slow": "deadline exceeded", "panics": "panic: boom", "later": "asked to run again in 1m0s",
+			"limited": "asked to run again in 1m0s", "itself": "never ends",
+		} {
+			if err := job(name).Dispatch(ctx, core.NoInput{}); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("%s = %v, want %q", name, err, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := runs.Load(); n != 100 {
+		t.Errorf("a job that dispatches itself ran %d times", n)
+	}
+}
+
+func TestSyncChainsAndBatches(t *testing.T) {
+	var l trace
+	if err := call(t, options(nil, logged(&l)), func(ctx context.Context) error {
+		s := func(name string, fail bool) queue.Pending { return stepJob.With(step{Name: name, Fail: fail}) }
+		err := queue.Chain(s("one", false), s("two", true), s("never", false)).Dispatch(ctx)
+		if !errors.Is(err, errMail) {
+			t.Errorf("chain = %v", err)
+		}
+		l.want(t, "one", "succeeded", "two", "gave up two: smtp is down", "failed")
+
+		batch := func(jobs ...queue.Pending) (queue.BatchStatus, error) {
+			l.mu.Lock()
+			l.log = nil
+			l.mu.Unlock()
+			id, err := queue.Batch{
+				Name: "import", Jobs: jobs,
+				Then: []queue.Pending{s("then", false)}, Catch: []queue.Pending{s("catch", false)}, Finally: []queue.Pending{s("finally", false)},
+			}.Dispatch(ctx)
+			b, ferr := queue.FindBatch(ctx, id)
+			if ferr != nil || b.Name != "import" || b.CreatedAt.IsZero() || b.FinishedAt.IsZero() {
+				t.Errorf("FindBatch = %+v, %v", b, ferr)
+			}
+			return b, err
+		}
+		b, err := batch(queue.Chain(s("one", false), s("two", false)), s("three", false))
+		if err != nil || b.Total != 2 || b.Pending != 0 || b.Failed != 0 {
+			t.Errorf("batch = %+v, %v", b, err)
+		}
+		l.want(t, "one", "succeeded", "two", "succeeded", "three", "succeeded", "then", "succeeded", "finally", "succeeded")
+
+		b, err = batch(s("one", true), s("two", true), s("three", false))
+		if !errors.Is(err, errMail) || b.Total != 3 || b.Pending != 0 || b.Failed != 2 {
+			t.Errorf("failed batch = %+v, %v", b, err)
+		}
+		if l.count("three") != 1 || l.count("then") != 0 || l.count("catch") != 1 || l.count("finally") != 1 {
+			t.Errorf("ran %q", l.all())
+		}
+
+		if n, err := queue.PruneBatches(ctx, time.Hour); n != 0 || err != nil {
+			t.Errorf("PruneBatches = %d, %v", n, err)
+		}
+		if n, err := queue.PruneBatches(ctx, 0); n != 2 || err != nil {
+			t.Errorf("PruneBatches = %d, %v", n, err)
+		}
+		if _, err := queue.FindBatch(ctx, b.ID); !errors.Is(err, queue.ErrNoBatch) {
+			t.Errorf("a pruned batch = %v", err)
+		}
+		if err := queue.CancelBatch(ctx, b.ID); !errors.Is(err, queue.ErrNoBatch) {
+			t.Errorf("CancelBatch = %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// onSync is an app on SQLite with QUEUE_DRIVER=sync.
+func onSync(t *testing.T, routes func(*core.App)) *harness {
+	on := onSQLite(t)
+	on.queue = "sync"
+	return start(t, on, true, routes)
+}
+
+func TestSyncWaitsForTheCommit(t *testing.T) {
+	var l trace
+	h := onSync(t, logged(&l))
+	boom := errors.New("boom")
+	h.must(func(ctx context.Context) error {
+		if err := db.Transaction(ctx, func(ctx context.Context) error {
+			return errors.Join(stepJob.Dispatch(ctx, step{Name: "rolled back"}), boom)
+		}); !errors.Is(err, boom) {
+			t.Errorf("rollback = %v", err)
+		}
+		// The write is done, so what fails after it is not the error of the transaction.
+		return db.Transaction(ctx, func(ctx context.Context) error {
+			err := db.Transaction(ctx, func(ctx context.Context) error {
+				return stepJob.DispatchMany(ctx, []step{{Name: "a", Fail: true}, {Name: "b"}})
+			})
+			l.add("commit")
+			return err
+		})
+	})
+	l.want(t, "commit", "a", "gave up a: smtp is down", "failed", "b", "succeeded")
+	// The migration made the tables, for the day the driver is database.
+	h.must(func(ctx context.Context) error {
+		n, err := db.Table("river_job").Count(ctx)
+		if n != 0 {
+			t.Errorf("%d stored jobs", n)
+		}
+		return err
+	})
+}
+
+// TestSyncCancelBatch: a job stops its batch, whose ID was saved in the transaction that
+// dispatched it.
+func TestSyncCancelBatch(t *testing.T) {
+	var l trace
+	var id atomic.Value
+	h := onSync(t, func(a *core.App) {
+		logged(&l)(a)
+		a.Queue("stop").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, queue.CancelBatch(ctx, id.Load().(string))
+		})
+	})
+	h.must(func(ctx context.Context) error {
+		return db.Transaction(ctx, func(ctx context.Context) error {
+			made, err := queue.Batch{
+				Jobs:    []queue.Pending{queue.Job[core.NoInput]("stop").With(core.NoInput{}), stepJob.With(step{Name: "skipped"})},
+				Then:    []queue.Pending{stepJob.With(step{Name: "then"})},
+				Finally: []queue.Pending{stepJob.With(step{Name: "finally"})},
+			}.Dispatch(ctx)
+			id.Store(made)
+			return err
+		})
+	})
+	l.want(t, "succeeded", "skipped", "finally", "succeeded")
+	if b, err := h.find(id.Load().(string)); err != nil || b.CanceledAt.IsZero() || b.Pending != 0 {
+		t.Errorf("batch = %+v, %v", b, err)
+	}
+}
+
+func TestSyncConsole(t *testing.T) {
+	h := onSync(t, logged(&trace{}))
+	for want, args := range map[string][]string{
+		"QUEUE_DRIVER=sync and discard keep no jobs": {"queue:work"},
+		"no failed job":      {"queue:retry", "--id=1"},
+		"no worker has ever": {"queue:pause", "--queue=default"},
+	} {
+		if _, err := h.cli(args...); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q = %v, want %q", args, err, want)
+		}
+	}
+	for want, args := range map[string][]string{
+		`"queues": []`: {"queue:stats"},
+		`"jobs": []`:   {"queue:failed"},
+		`"retried": 0`: {"queue:retry", "--all"},
+		`"deleted": 0`: {"queue:flush", "--yes"},
+	} {
+		if out, err := h.cli(args...); err != nil || !strings.Contains(out, want) {
+			t.Errorf("%q = %s, %v, want %q", args, out, err, want)
+		}
+	}
+}
+
+func TestDiscard(t *testing.T) {
+	var l trace
+	if err := call(t, options(map[string]string{"QUEUE_DRIVER": "discard"}, func(a *core.App) {
+		logged(&l)(a)
+		a.Queue("emails.welcome").Command(nop)
+	}), func(ctx context.Context) error {
+		if err := welcomeJob.Dispatch(ctx, welcome{}); err == nil {
+			t.Error("an invalid input was accepted")
+		}
+		id, err := queue.Batch{Jobs: []queue.Pending{stepJob.With(step{Name: "batch"})}}.Dispatch(ctx)
+		if id == "" {
+			t.Error("a batch without an ID")
+		}
+		return errors.Join(err, stepJob.Dispatch(ctx, step{Name: "dropped"}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	l.want(t)
+}
+
+// TestStartWarning: only a driver nobody chose is worth a warning.
+func TestStartWarning(t *testing.T) {
+	old := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(old) })
+	for driver, want := range map[string]int{"": 1, "sync": 0} {
+		var out bytes.Buffer
+		slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
+		app, err := origo.New(options(map[string]string{"QUEUE_DRIVER": driver}, func(a *core.App) { a.Queue("emails.welcome").Command(nop) }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		err = app.Exec(ctx)
+		cancel()
+		if n := strings.Count(out.String(), "no database is configured"); err != nil || n != want {
+			t.Errorf("QUEUE_DRIVER=%q: %d warnings, %v\n%s", driver, n, err, &out)
+		}
+	}
+}
+
+func TestDeploy(t *testing.T) {
+	for driver, want := range map[string]string{"sync": "QUEUE_DRIVER is sync", "discard": "QUEUE_DRIVER is discard"} {
+		var stdout, stderr strings.Builder
+		origo.Builtin(options(map[string]string{"QUEUE_DRIVER": driver}, nil), []string{"deploy:check"}, &stdout, &stderr)
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("deploy:check lacks %q:\n%s%s", want, &stdout, &stderr)
+		}
+	}
+}

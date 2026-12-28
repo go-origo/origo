@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/riverqueue/river"
@@ -34,8 +37,17 @@ type callbacks struct {
 	Finally []link `json:"finally,omitzero"`
 }
 
+// batch is a checked Batch.
+type batch struct {
+	id, name string
+	jobs     []ready
+	after    callbacks
+}
+
 // Dispatch queues the jobs, all or none, and returns the ID of the batch, for FindBatch
-// and CancelBatch. Its tables come from Migrate. A job whose worker dies during its last
+// and CancelBatch. Its tables come from Migrate. With QUEUE_DRIVER=sync it runs the jobs
+// and the callbacks and returns the ID with their errors; the process keeps the batch in
+// memory for a day. A job whose worker dies during its last
 // attempt is never counted, so its batch stays unfinished until queue:retry reruns it, or
 // queue:forget or queue:flush deletes it.
 func (b Batch) Dispatch(ctx context.Context) (string, error) {
@@ -76,24 +88,24 @@ func (b Batch) Dispatch(ctx context.Context) (string, error) {
 	if fake {
 		return id, st.insert(ctx, jobs)
 	}
-	data, err := channel.MarshalJSON(after)
+	return id, st.engine.startBatch(ctx, batch{id: id, name: b.Name, jobs: jobs, after: after})
+}
+
+func (e *stored) startBatch(ctx context.Context, b batch) error {
+	data, err := channel.MarshalJSON(b.after)
 	if err != nil {
-		return "", fmt.Errorf("queue: %w", err)
+		return fmt.Errorf("queue: %w", err)
 	}
-	err = inTx(ctx, func(ctx context.Context) error {
+	return inTx(ctx, func(ctx context.Context) error {
 		err := use(ctx, func(c commit.SQL) error {
-			_, err := c.Tx.ExecContext(ctx, "INSERT INTO queue_batches (id, name, total, pending, callbacks) VALUES ($1, $2, $3, $3, $4::jsonb)", id, b.Name, len(jobs), string(data))
+			_, err := c.Tx.ExecContext(ctx, "INSERT INTO queue_batches (id, name, total, pending, callbacks) VALUES ($1, $2, $3, $3, $4)", b.id, b.name, len(b.jobs), string(data))
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		return st.insert(ctx, jobs)
+		return e.st.insert(ctx, b.jobs)
 	})
-	if err != nil {
-		return "", err
-	}
-	return id, nil
 }
 
 // inTx runs f in the transaction of ctx on the default connection, or in one of its own.
@@ -118,7 +130,7 @@ func use(ctx context.Context, f func(commit.SQL) error) error {
 	}
 	defer c.Release()
 	if err := f(c); err != nil {
-		return hint(c.Fail(ctx, err))
+		return fail(ctx, c, err)
 	}
 	return nil
 }
@@ -142,6 +154,19 @@ var ErrNoBatch = errors.New("queue: no batch has this ID")
 
 // FindBatch returns the progress of a batch.
 func FindBatch(ctx context.Context, id string) (BatchStatus, error) {
+	st, err := module.From(ctx)
+	if err != nil {
+		return BatchStatus{ID: id}, err
+	}
+	return st.engine.findBatch(ctx, id)
+}
+
+var batchStatus = query{
+	postgres: "SELECT name, total, pending - cardinality(failed), cardinality(failed), created_at, canceled_at, finished_at FROM queue_batches WHERE id = $1",
+	sqlite:   "SELECT name, total, pending - json_array_length(failed), json_array_length(failed), created_at, canceled_at, finished_at FROM queue_batches WHERE id = $1",
+}
+
+func (*stored) findBatch(ctx context.Context, id string) (BatchStatus, error) {
 	b := BatchStatus{ID: id}
 	c, err := database(ctx)
 	if err != nil {
@@ -149,13 +174,13 @@ func FindBatch(ctx context.Context, id string) (BatchStatus, error) {
 	}
 	defer c.Release()
 	var canceled, finished sql.NullTime
-	err = c.QueryRow(ctx, "SELECT name, total, pending - cardinality(failed), cardinality(failed), created_at, canceled_at, finished_at FROM queue_batches WHERE id = $1", id).
+	err = c.QueryRow(ctx, batchStatus.of(c), id).
 		Scan(&b.Name, &b.Total, &b.Pending, &b.Failed, &b.CreatedAt, &canceled, &finished)
 	if errors.Is(err, sql.ErrNoRows) {
 		return b, ErrNoBatch
 	}
 	if err != nil {
-		return b, hint(c.Fail(ctx, err))
+		return b, fail(ctx, c, err)
 	}
 	b.CanceledAt, b.FinishedAt = canceled.Time, finished.Time
 	return b, nil
@@ -164,14 +189,22 @@ func FindBatch(ctx context.Context, id string) (BatchStatus, error) {
 // CancelBatch skips the jobs of a batch that have not started, and the rest of its
 // chains. Then does not run any more; Finally does, once every job is skipped or ended.
 func CancelBatch(ctx context.Context, id string) error {
+	st, err := module.From(ctx)
+	if err != nil {
+		return err
+	}
+	return st.engine.cancelBatch(ctx, id)
+}
+
+func (*stored) cancelBatch(ctx context.Context, id string) error {
 	c, err := database(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.Release()
-	res, err := c.Exec(ctx, "UPDATE queue_batches SET canceled_at = COALESCE(canceled_at, now()) WHERE id = $1", id)
+	res, err := c.Exec(ctx, "UPDATE queue_batches SET canceled_at = COALESCE(canceled_at, "+now.of(c)+") WHERE id = $1", id)
 	if err != nil {
-		return hint(c.Fail(ctx, err))
+		return fail(ctx, c, err)
 	}
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrNoBatch
@@ -179,17 +212,38 @@ func CancelBatch(ctx context.Context, id string) error {
 	return nil
 }
 
-func batchCanceled(ctx context.Context, id string) (bool, error) {
-	b, err := FindBatch(ctx, id)
+func (e *stored) canceled(ctx context.Context, id string) (bool, error) {
+	b, err := e.findBatch(ctx, id)
 	if errors.Is(err, ErrNoBatch) {
 		return false, nil
 	}
 	return !b.CanceledAt.IsZero(), err
 }
 
+var (
+	countSucceeded = query{
+		postgres: "UPDATE queue_batches SET failed = array_remove(failed, $2), pending = pending - $3 WHERE id = $1",
+		sqlite:   "UPDATE queue_batches SET failed = (SELECT json_group_array(value) FROM json_each(failed) WHERE value <> $2), pending = pending - $3 WHERE id = $1",
+	}
+	countFailed = query{
+		postgres: "UPDATE queue_batches SET failed = array_append(failed, $2) WHERE id = $1 AND NOT $2 = ANY(failed)",
+		sqlite:   "UPDATE queue_batches SET failed = json_insert(failed, '$[#]', $2) WHERE id = $1 AND $2 NOT IN (SELECT value FROM json_each(failed))",
+	}
+	// $2 lists the IDs, separated by commas.
+	countDeleted = query{
+		postgres: "UPDATE queue_batches SET failed = ARRAY(SELECT DISTINCT unnest(failed || string_to_array($2, ',')::bigint[])) WHERE id = $1",
+		sqlite: "UPDATE queue_batches SET failed = (SELECT json_group_array(value) FROM (SELECT value FROM json_each(failed) " +
+			"UNION SELECT value FROM json_each('[' || $2 || ']'))) WHERE id = $1",
+	}
+	counted = query{
+		postgres: " RETURNING pending, cardinality(failed), canceled_at IS NOT NULL, caught, finished_at IS NOT NULL, callbacks",
+		sqlite:   " RETURNING pending, json_array_length(failed), canceled_at IS NOT NULL, caught, finished_at IS NOT NULL, callbacks",
+	}
+)
+
 // complete marks a job that ran, or was skipped, as completed, and in the same
 // transaction queues what comes after it.
-func (st *state) complete(ctx context.Context, rj *river.Job[payload], m meta, skipped bool) error {
+func (e *stored) complete(ctx context.Context, rj *river.Job[payload], m meta, skipped bool) error {
 	return inTx(ctx, func(ctx context.Context) error {
 		if err := own(ctx, rj); err != nil {
 			return err
@@ -202,11 +256,11 @@ func (st *state) complete(ctx context.Context, rj *river.Job[payload], m meta, s
 		}
 		last := skipped || len(m.Chain) == 0
 		if !last {
-			next, err := st.follow(m.Chain, m.Batch)
+			next, err := e.st.follow(m.Chain, m.Batch)
 			if err != nil {
 				return err
 			}
-			if err := st.insert(ctx, []ready{next}); err != nil {
+			if err := e.st.insert(ctx, []ready{next}); err != nil {
 				return err
 			}
 		}
@@ -217,7 +271,7 @@ func (st *state) complete(ctx context.Context, rj *river.Job[payload], m meta, s
 		if last {
 			done = 1
 		}
-		return st.settle(ctx, m.Batch, "UPDATE queue_batches SET failed = array_remove(failed, $2), pending = pending - $3 WHERE id = $1", rj.ID, done)
+		return e.settle(ctx, m.Batch, countSucceeded, rj.ID, done)
 	})
 }
 
@@ -230,9 +284,13 @@ var errStale = errors.New("queue: another attempt took over this job, so the out
 func own(ctx context.Context, rj *river.Job[payload]) error {
 	stale := false
 	err := use(ctx, func(c commit.SQL) error {
+		var at any = rj.AttemptedAt
+		if !c.Postgres && rj.AttemptedAt != nil {
+			at = rj.AttemptedAt.UTC().Format("2006-01-02 15:04:05.000") // as River writes it
+		}
 		var one int
-		err := c.Tx.QueryRowContext(ctx, "SELECT 1 FROM river_job WHERE id = $1 AND state = 'running' AND attempt = $2 AND attempted_at = $3 FOR UPDATE",
-			rj.ID, rj.Attempt, rj.AttemptedAt).Scan(&one)
+		err := c.Tx.QueryRowContext(ctx, "SELECT 1 FROM river_job WHERE id = $1 AND state = 'running' AND attempt = $2 AND attempted_at = $3"+forUpdate.of(c),
+			rj.ID, rj.Attempt, at).Scan(&one)
 		if errors.Is(err, sql.ErrNoRows) {
 			stale, err = true, nil
 		}
@@ -245,55 +303,63 @@ func own(ctx context.Context, rj *river.Job[payload]) error {
 }
 
 // giveUp counts a job of a batch that failed for good, once.
-func (st *state) giveUp(ctx context.Context, rj *river.Job[payload], batch string) error {
+func (e *stored) giveUp(ctx context.Context, rj *river.Job[payload], batch string) error {
 	return inTx(ctx, func(ctx context.Context) error {
 		if err := own(ctx, rj); err != nil {
 			return err
 		}
-		return st.settle(ctx, batch, "UPDATE queue_batches SET failed = array_append(failed, $2) WHERE id = $1 AND NOT $2 = ANY(failed)", rj.ID)
+		return e.settle(ctx, batch, countFailed, rj.ID)
 	})
 }
 
-// discard deletes the jobs that match where. Those of a batch count as given up, unless
-// they were already.
-func discard(ctx context.Context, where string, arg any) (int64, error) {
-	st, err := attached(ctx)
-	if err != nil {
-		return 0, err
+// selection says which jobs to delete.
+type selection struct {
+	queue string        // the jobs waiting in it
+	id    int64         // or a failed job
+	older time.Duration // or the failed jobs that ended this long ago
+}
+
+func (w selection) where(c commit.SQL) (string, any) {
+	switch {
+	case w.queue != "":
+		return "queue = $1 AND state IN ('available', 'pending', 'retryable', 'scheduled')", w.queue
+	case w.id != 0:
+		return "id = $1 AND state IN ('discarded', 'cancelled')", w.id
 	}
+	return "state IN ('discarded', 'cancelled') AND finalized_at <= " + secondsAgo.of(c), w.older.Seconds()
+}
+
+// delete deletes jobs. Those of a batch count as given up, unless they were already.
+func (e *stored) delete(ctx context.Context, which selection) (int64, error) {
 	var deleted int64
-	err = inTx(ctx, func(ctx context.Context) error {
-		type group struct {
-			batch, ids string
-			n          int64
-		}
-		var groups []group
+	err := inTx(ctx, func(ctx context.Context) error {
+		batches := map[string][]string{}
 		if err := use(ctx, func(c commit.SQL) error {
-			rows, err := c.Tx.QueryContext(ctx, "WITH d AS (DELETE FROM river_job WHERE "+where+" RETURNING id, metadata->'origo'->>'batch' AS batch) "+ //nolint:gosec // where is a constant of this package
-				"SELECT COALESCE(batch, ''), string_agg(id::text, ','), count(*) FROM d GROUP BY 1 ORDER BY 1", arg)
+			where, arg := which.where(c)
+			rows, err := c.Tx.QueryContext(ctx, "DELETE FROM river_job WHERE "+where+" RETURNING id, COALESCE(metadata->'origo'->>'batch', '')", arg) //nolint:gosec // where is a constant of this package
 			if err != nil {
 				return err
 			}
 			defer func() { _ = rows.Close() }()
 			for rows.Next() {
-				var g group
-				if err := rows.Scan(&g.batch, &g.ids, &g.n); err != nil {
+				var id, batch string
+				if err := rows.Scan(&id, &batch); err != nil {
 					return err
 				}
-				groups = append(groups, g)
+				deleted++
+				if batch != "" {
+					batches[batch] = append(batches[batch], id)
+				}
 			}
 			return rows.Err()
 		}); err != nil {
 			return err
 		}
-		// After every delete, so that none takes a callback queued here.
-		for _, g := range groups {
-			deleted += g.n
-			if g.batch == "" {
-				continue
-			}
+		// After every delete, so that none takes a callback queued here, and in one order,
+		// so that two of these don't wait for each other.
+		for _, batch := range slices.Sorted(maps.Keys(batches)) {
 			// A job that failed and was retried is in failed already.
-			if err := st.settle(ctx, g.batch, "UPDATE queue_batches SET failed = ARRAY(SELECT DISTINCT unnest(failed || string_to_array($2, ',')::bigint[])) WHERE id = $1", g.ids); err != nil {
+			if err := e.settle(ctx, batch, countDeleted, strings.Join(batches[batch], ",")); err != nil {
 				return err
 			}
 		}
@@ -313,14 +379,24 @@ func PruneBatches(ctx context.Context, olderThan time.Duration) (int64, error) {
 	if olderThan < 0 {
 		return 0, errors.New("queue: PruneBatches needs a duration of zero or more")
 	}
-	const ended = " FROM queue_batches WHERE finished_at <= now() - $1 * interval '1 second'"
+	st, err := module.From(ctx)
+	if err != nil {
+		return 0, err
+	}
+	return st.engine.pruneBatches(ctx, olderThan)
+}
+
+func (*stored) pruneBatches(ctx context.Context, olderThan time.Duration) (int64, error) {
 	var n int64
 	err := inTx(ctx, func(ctx context.Context) error {
 		return use(ctx, func(c commit.SQL) error {
+			ended := " FROM queue_batches WHERE finished_at <= " + secondsAgo.of(c)
 			// Locked first: queue:retry holds the row of its batch, so the DELETE, a later
-			// statement, sees the job it queued.
-			if _, err := c.Tx.ExecContext(ctx, "SELECT"+ended+" ORDER BY id FOR UPDATE", olderThan.Seconds()); err != nil {
-				return err
+			// statement, sees the job it queued. The transaction of SQLite locks them all.
+			if c.Postgres {
+				if _, err := c.Tx.ExecContext(ctx, "SELECT"+ended+" ORDER BY id FOR UPDATE", olderThan.Seconds()); err != nil {
+					return err
+				}
 			}
 			res, err := c.Tx.ExecContext(ctx, "DELETE"+ended+` AND id NOT IN (SELECT metadata->'origo'->>'batch' FROM river_job
 				WHERE state NOT IN ('completed', 'discarded', 'cancelled') AND metadata->'origo'->>'batch' IS NOT NULL)`, olderThan.Seconds())
@@ -334,16 +410,36 @@ func PruneBatches(ctx context.Context, olderThan time.Duration) (int64, error) {
 	return n, err
 }
 
+// progress is what decides which callbacks of a batch are due.
+type progress struct {
+	pending, failed            int // pending counts the failed ones too
+	canceled, caught, finished bool
+}
+
+// due returns the callbacks it is time for, each once.
+func (p *progress) due(after callbacks) []link {
+	var run []link
+	if p.failed > 0 && !p.caught {
+		run, p.caught = append(run, after.Catch...), true
+	}
+	if p.pending == 0 && !p.canceled {
+		run = append(run, after.Then...)
+	}
+	if p.pending == p.failed && !p.finished {
+		run, p.finished = append(run, after.Finally...), true
+	}
+	return run
+}
+
 // settle applies update to a batch and queues the callbacks it is time for. The row
 // stays locked until the commit, so each runs once.
-func (st *state) settle(ctx context.Context, batch, update string, args ...any) error {
-	var pending, failed int
-	var canceled, caught, finished bool
+func (e *stored) settle(ctx context.Context, batch string, update query, args ...any) error {
+	var p progress
 	var data []byte
 	found := true
 	if err := use(ctx, func(c commit.SQL) error {
-		err := c.Tx.QueryRowContext(ctx, update+" RETURNING pending, cardinality(failed), canceled_at IS NOT NULL, caught, finished_at IS NOT NULL, callbacks", append([]any{batch}, args...)...).
-			Scan(&pending, &failed, &canceled, &caught, &finished, &data)
+		err := c.Tx.QueryRowContext(ctx, update.of(c)+counted.of(c), append([]any{batch}, args...)...).
+			Scan(&p.pending, &p.failed, &p.canceled, &p.caught, &p.finished, &data)
 		if errors.Is(err, sql.ErrNoRows) {
 			found, err = false, nil
 		}
@@ -355,37 +451,29 @@ func (st *state) settle(ctx context.Context, batch, update string, args ...any) 
 	if err := channel.UnmarshalJSON(data, &after); err != nil {
 		return err
 	}
-	var run []link
-	if failed > 0 && !caught {
-		run, caught = append(run, after.Catch...), true
-	}
-	if pending == 0 && !canceled {
-		run = append(run, after.Then...)
-	}
-	if pending == failed && !finished {
-		run, finished = append(run, after.Finally...), true
-	}
+	run := p.due(after)
 	if err := use(ctx, func(c commit.SQL) error {
-		_, err := c.Tx.ExecContext(ctx, "UPDATE queue_batches SET caught = $2, finished_at = CASE WHEN $3 THEN COALESCE(finished_at, now()) END WHERE id = $1", batch, caught, finished)
+		_, err := c.Tx.ExecContext(ctx, "UPDATE queue_batches SET caught = $2, finished_at = CASE WHEN $3 THEN COALESCE(finished_at, "+now.of(c)+") END WHERE id = $1", batch, p.caught, p.finished) //nolint:gosec // now is a constant of this package
 		return err
 	}); err != nil {
 		return err
 	}
 	for _, l := range run {
-		r, err := st.follow([]link{l}, "")
+		r, err := e.st.follow([]link{l}, "")
 		if err != nil {
 			// The job is done: failing here would run it again for a callback nobody can.
 			slog.ErrorContext(ctx, "queue: batch callback dropped", "batch", batch, "error", err)
 			continue
 		}
-		if err := st.insert(ctx, []ready{r}); err != nil {
+		if err := e.st.insert(ctx, []ready{r}); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-const batchTable = `CREATE TABLE IF NOT EXISTS queue_batches (
+var batchTable = query{
+	postgres: `CREATE TABLE IF NOT EXISTS queue_batches (
 	id text PRIMARY KEY,
 	name text NOT NULL,
 	total bigint NOT NULL,
@@ -396,4 +484,17 @@ const batchTable = `CREATE TABLE IF NOT EXISTS queue_batches (
 	created_at timestamptz NOT NULL DEFAULT now(),
 	canceled_at timestamptz,
 	finished_at timestamptz
-)`
+)`,
+	sqlite: `CREATE TABLE IF NOT EXISTS queue_batches (
+	id text PRIMARY KEY NOT NULL,
+	name text NOT NULL,
+	total integer NOT NULL,
+	pending integer NOT NULL,
+	failed text NOT NULL DEFAULT '[]',
+	caught boolean NOT NULL DEFAULT false,
+	callbacks text NOT NULL,
+	created_at timestamp NOT NULL DEFAULT (datetime('now', 'subsec')),
+	canceled_at timestamp,
+	finished_at timestamp
+)`,
+}

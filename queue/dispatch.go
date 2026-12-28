@@ -269,7 +269,7 @@ var errForeign = errors.New("queue: Dispatch inside a transaction of another con
 // faked reports whether tests record the job instead of storing it.
 func (st *state) faked(name string) bool { return st.cfg.fake != nil && st.cfg.fake.Fakes(name) }
 
-// insert stores rs, all or none.
+// insert gives rs to the engine, or to the fake of a test.
 func (st *state) insert(ctx context.Context, rs []ready) error {
 	for i := range rs {
 		if d := &rs[i].d; d.delay != 0 {
@@ -296,19 +296,7 @@ func (st *state) insert(ctx context.Context, rs []ready) error {
 	if len(stored) == 0 {
 		return nil
 	}
-	c, err := database(ctx)
-	if err != nil {
-		return err
-	}
-	c.Release() // store takes it again: a transaction has one user at a time
-	if c.Foreign {
-		return errForeign
-	}
-	oneByOne := slices.ContainsFunc(stored, func(r ready) bool { return r.d.debounced || r.d.Unique && len(stored) > 1 })
-	if oneByOne && c.Tx == nil {
-		return db.Transaction(db.Connection(ctx, ""), func(ctx context.Context) error { return st.store(ctx, stored) })
-	}
-	return st.store(ctx, stored)
+	return st.engine.insert(ctx, stored)
 }
 
 func (st *state) insertFake(ctx context.Context, rs []ready) error {
@@ -329,15 +317,31 @@ func (st *state) insertFake(ctx context.Context, rs []ready) error {
 	})
 }
 
+func (e *stored) insert(ctx context.Context, rs []ready) error {
+	c, err := database(ctx)
+	if err != nil {
+		return err
+	}
+	c.Release() // store takes it again: a transaction has one user at a time
+	if c.Foreign {
+		return errForeign
+	}
+	oneByOne := slices.ContainsFunc(rs, func(r ready) bool { return r.d.debounced || r.d.Unique && len(rs) > 1 })
+	if oneByOne && c.Tx == nil {
+		return db.Transaction(db.Connection(ctx, ""), func(ctx context.Context) error { return e.store(ctx, rs) })
+	}
+	return e.store(ctx, rs)
+}
+
 // store writes rs through River. Unique or debounced jobs need the transaction of ctx
 // unless there is only a unique one: River can't store two that are the same at once.
-func (st *state) store(ctx context.Context, rs []ready) error {
+func (e *stored) store(ctx context.Context, rs []ready) error {
 	c, err := database(ctx)
 	if err != nil {
 		return err
 	}
 	defer c.Release()
-	client, err := st.river(c.Pool)
+	client, err := e.river(c)
 	if err != nil {
 		return err
 	}
@@ -354,14 +358,14 @@ func (st *state) store(ctx context.Context, rs []ready) error {
 		}
 		many = nil
 		if err != nil {
-			return hint(c.Fail(ctx, err))
+			return fail(ctx, c, err)
 		}
 		return nil
 	}
 	for _, r := range rs {
 		if r.d.debounced {
 			if err := debounce(ctx, c, &r); err != nil {
-				return hint(c.Fail(ctx, err))
+				return fail(ctx, c, err)
 			}
 		}
 		params, err := r.params()
@@ -378,19 +382,22 @@ func (st *state) store(ctx context.Context, rs []ready) error {
 	return flush()
 }
 
+var takeDebounced = query{
+	postgres: "DELETE FROM river_job WHERE kind = $1 AND state IN ('available', 'scheduled') AND metadata @> jsonb_build_object('origo', jsonb_build_object('debounce', $2::text)) RETURNING metadata",
+	sqlite:   "DELETE FROM river_job WHERE kind = $1 AND state IN ('available', 'scheduled') AND metadata->'origo'->>'debounce' = $2 RETURNING json(metadata)",
+}
+
 // debounce deletes the job that r replaces, and keeps r within the limit of the first.
 func debounce(ctx context.Context, c commit.SQL, r *ready) error {
 	r.meta.Debounce, r.meta.Since = &r.d.Debounce, core.Now(ctx)
-	if _, err := c.Tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "origo/queue:"+r.job.name+":"+r.d.Debounce); err != nil {
-		return err
-	}
-	match, err := channel.MarshalJSON(metadata{meta{Debounce: &r.d.Debounce}})
-	if err != nil {
-		return err
+	if c.Postgres { // on SQLite the transaction is the only writer
+		if _, err := c.Tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "origo/queue:"+r.job.name+":"+r.d.Debounce); err != nil {
+			return err
+		}
 	}
 	var old metadata
 	var data []byte
-	err = c.Tx.QueryRowContext(ctx, "DELETE FROM river_job WHERE kind = $1 AND state IN ('available', 'scheduled') AND metadata @> $2::jsonb RETURNING metadata", r.job.name, string(match)).Scan(&data)
+	err := c.Tx.QueryRowContext(ctx, takeDebounced.of(c), r.job.name, r.d.Debounce).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}

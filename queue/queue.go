@@ -1,5 +1,5 @@
 // Package queue runs origo commands as background jobs, stored by River
-// (https://riverqueue.com) in the PostgreSQL database of the app's origo/database.
+// (https://riverqueue.com) in the app's origo/database, on PostgreSQL or SQLite.
 //
 // A job is a command bound to the queue channel, with a typed name:
 //
@@ -17,12 +17,32 @@
 //	// any command
 //	err := emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: id}, queue.Delay(time.Minute))
 //
-// Dispatch checks the input's validation rules, so a bad one fails the caller and
-// never reaches a worker. Inside db.Transaction the job joins the transaction: a
-// rollback drops it, and no worker sees it before the commit. The worker runs the
-// command through its queue view: Before hooks, middleware (With and WithQueue),
-// resolvers and validation. An InTransform or Validate method runs only there. The input is stored as plain JSON: dispatch the ID of a
-// record, never a secret.
+// Dispatch checks the input's validation rules, so a bad one fails the caller and never
+// reaches a worker. Inside db.Transaction the job joins the transaction: a rollback drops
+// it, and no worker sees it before the commit. The worker runs the command through its
+// queue view: Before hooks, middleware (With and WithQueue), resolvers and validation. An
+// InTransform or Validate method runs only there. The input is stored as plain JSON:
+// dispatch the ID of a record, never a secret.
+//
+// # Drivers
+//
+// QUEUE_DRIVER says what Dispatch does with a job. Without it, it is database when the app
+// has a default database, else sync:
+//
+//   - database stores it for a worker, with everything below. A local app needs no server:
+//     DATABASE_URL=sqlite://storage/app.db, and production changes only the URL.
+//   - sync runs it inside Dispatch, or after the commit in a transaction, where its error is
+//     logged as that of db.AfterCommit. It runs once, as on a worker, and Dispatch returns
+//     its error. Delay, At, Unique and Debounce are ignored and nothing is stored, so
+//     the commands of Console find no job. Chains, batches, OnFailure and Processed work, and a
+//     job that asks to run again, as with Snooze, has failed.
+//   - discard checks the input and drops the job.
+//
+// SQLite is for one machine: a second process, such as one with queue:work, must open the
+// same file, on a local disk. One process writes at a time, so a job that stays long in a
+// db.Transaction holds up every dispatch and worker, which fail after the busy_timeout of
+// the URL. River's driver for SQLite is also younger than the one for PostgreSQL: prefer
+// PostgreSQL in production.
 //
 // # Tables
 //
@@ -35,14 +55,14 @@
 // # Workers
 //
 // The app works its queues whenever it serves, next to HTTP and the other channels.
-// QUEUE_QUEUES names them with the jobs each runs at once: "default=5,mail=2". A
-// queue with 0 is only dispatched to, for another process to work: serve HTTP with
-// QUEUE_QUEUES=default=0 and run workers apart, with the queue:work command that
-// Console adds: embed queue.Console[App] in the app type. Every queue a job uses must be named, so that none is forgotten.
-// Workers and jobs share the pool of origo/database: keep DATABASE_MAX_CONNECTIONS above
-// the number of jobs that run at once, or jobs that need a second connection inside a
-// transaction can wait for each other. On shutdown running jobs get QUEUE_SHUTDOWN_TIMEOUT to finish before
-// their context is canceled.
+// QUEUE_QUEUES names them with the jobs each runs at once: "default=5,mail=2". A queue
+// with 0 is only dispatched to, for another process to work: serve HTTP with
+// QUEUE_QUEUES=default=0 and run workers apart, with the queue:work command that Console
+// adds: embed queue.Console[App] in the app type. Every queue a job uses must be named,
+// so that none is forgotten. Workers and jobs share the pool of origo/database: keep
+// DATABASE_MAX_CONNECTIONS above the number of jobs that run at once, or jobs that need a
+// second connection inside a transaction can wait for each other. On shutdown running
+// jobs get QUEUE_SHUTDOWN_TIMEOUT to finish before their context is canceled.
 //
 // A worker only takes the jobs whose names its app binds, so one of a newer release
 // waits for a worker that has it, without using up an attempt. River's rescuer is the
@@ -99,6 +119,10 @@ const DefaultQueue = "default"
 // Config configures the queue module, from QUEUE_* variables and
 // origo.Section[queue.Config].
 type Config struct {
+	// Driver is where jobs go: "database", "sync" or "discard", as the package says.
+	// Empty is database when origo/database has a default connection, else sync.
+	// QUEUE_DRIVER.
+	Driver string
 	// Queues maps each queue to the number of its jobs this process runs at once;
 	// with 0 it only dispatches to it. Nil is 5 on DefaultQueue. QUEUE_QUEUES,
 	// such as "default=5,mail=2".
@@ -109,8 +133,8 @@ type Config struct {
 	// Timeout cancels the ctx of a job that runs longer, 1 minute by default;
 	// NoTimeout disables it. QUEUE_TIMEOUT. Timeout on a job overrides it.
 	Timeout time.Duration
-	// PollInterval is how often idle workers look for jobs, 1 second by default.
-	// QUEUE_POLL_INTERVAL.
+	// PollInterval is how often idle workers look for jobs, 1 second by default. On
+	// SQLite a new job also wakes them. QUEUE_POLL_INTERVAL.
 	PollInterval time.Duration
 	// ShutdownTimeout is how long running jobs may take to finish on shutdown, 30
 	// seconds by default. QUEUE_SHUTDOWN_TIMEOUT.
@@ -134,6 +158,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 		if list := env.List("QUEUES"); list != nil {
 			c.Queues, c.envErr = parseQueues(list)
 		}
+		c.Driver = env.String("DRIVER", c.Driver)
 		c.Attempts = env.Int("ATTEMPTS", c.Attempts)
 		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
 		c.PollInterval = env.Duration("POLL_INTERVAL", c.PollInterval)
@@ -148,19 +173,33 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.Queues = map[string]int{DefaultQueue: 5}
 		}
 		c.Queues = maps.Clone(c.Queues)
-		return &state{cfg: c}, nil
+		return newState(c), nil
 	},
-	Describe: func(st *state) string {
-		if st.jobs == nil {
-			return "no queue channel"
+	Deploy: func(c Config) []string {
+		switch c.Driver {
+		case driverSync:
+			return []string{"QUEUE_DRIVER is sync: jobs run inside the request that dispatches them, once: use database"}
+		case driverDiscard:
+			return []string{"QUEUE_DRIVER is discard: no job ever runs: use database"}
 		}
-		parts := make([]string, 0, len(st.cfg.Queues))
-		for _, q := range slices.Sorted(maps.Keys(st.cfg.Queues)) {
-			parts = append(parts, q+"="+strconv.Itoa(st.cfg.Queues[q]))
-		}
-		return "river, workers " + strings.Join(parts, ", ")
+		return nil
 	},
+	Describe: describe,
 })
+
+func describe(st *state) string {
+	if st.jobs == nil {
+		return "no queue channel"
+	}
+	if _, ok := st.engine.(*inline); ok {
+		return st.about
+	}
+	parts := make([]string, 0, len(st.cfg.Queues))
+	for _, q := range slices.Sorted(maps.Keys(st.cfg.Queues)) {
+		parts = append(parts, q+"="+strconv.Itoa(st.cfg.Queues[q]))
+	}
+	return st.about + ", workers " + strings.Join(parts, ", ")
+}
 
 func parseQueues(list []string) (map[string]int, error) {
 	queues := make(map[string]int, len(list))
@@ -181,6 +220,11 @@ func parseQueues(list []string) (map[string]int, error) {
 
 func validate(c Config) error {
 	var errs []error
+	switch c.Driver {
+	case "", driverDatabase, driverSync, driverDiscard:
+	default:
+		errs = append(errs, errors.New("QUEUE_DRIVER must be database, sync or discard"))
+	}
 	if c.Queues == nil { // else Configure replaced QUEUE_QUEUES
 		errs = append(errs, c.envErr)
 	}
@@ -282,7 +326,7 @@ func OnFailure[T any](f func(ctx context.Context, in T, err error) error) core.Q
 
 // Attempt is the current run of a job.
 type Attempt struct {
-	// ID is the job's ID, as queue:failed shows it.
+	// ID is the job's ID, as queue:failed shows it, or a random one with QUEUE_DRIVER=sync.
 	ID    int64  `json:"id"`
 	Job   string `json:"job"`
 	Queue string `json:"queue"`
