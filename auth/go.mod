@@ -3,10 +3,10 @@ module github.com/go-origo/origo/auth
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228113157-ae006dc16182
+	github.com/go-origo/origo v0.4.1-0.20261228125456-7891e998e2c9
 	github.com/go-origo/origo/cache v0.4.0
 	github.com/go-origo/origo/hash v0.4.0
-	github.com/go-origo/origo/session v0.4.1-0.20261226184323-1ba83b6f797b
+	github.com/go-origo/origo/session v0.4.1-0.20261228125456-7891e998e2c9
 	golang.org/x/text v0.45.0
 	rsc.io/qr v0.2.0
 )
