@@ -51,6 +51,35 @@ func TestNewMigration(t *testing.T) {
 	}
 }
 
+// A migration is empty as make:migration writes it, until it does something.
+func TestMigrationFiles(t *testing.T) {
+	m := Module{Root: t.TempDir(), Path: "example.com/x"}
+	for _, name := range []string{"create_posts_table", "add_title_to_posts_table", "seed_admin"} {
+		p, err := NewMigration(m, MakeMigration{Name: name, Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Write(m.Root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const title, admin = "2026_12_14_091501_add_title_to_posts_table", "2026_12_14_091502_seed_admin"
+	files := MigrationFiles(m.Root)
+	if len(files) != 3 || files[0].Empty || files[1].Name != title || !files[1].Empty || files[2].Name != admin || !files[2].Empty {
+		t.Fatalf("%+v", files)
+	}
+	// The comments of the template may stay.
+	rewrite(t, m.Root, "database/migrations/"+title+".go", "Nullable().\n", "Nullable().\n\t\tt.String(\"title\")\n")
+	rewrite(t, m.Root, "database/migrations/"+admin+".go", "\treturn nil", "\tprintln()\n\treturn nil")
+	after := MigrationFiles(m.Root)
+	if after[1].Empty || after[2].Empty || after[0] != files[0] || after[1].Sum == files[1].Sum {
+		t.Errorf("filled in: %+v", after)
+	}
+	if got := MigrationFiles(t.TempDir()); len(got) != 0 {
+		t.Errorf("no migrations: %+v", got)
+	}
+}
+
 func TestNewModelRejects(t *testing.T) {
 	root := t.TempDir()
 	m := Module{Root: root, Path: "example.com/x"}

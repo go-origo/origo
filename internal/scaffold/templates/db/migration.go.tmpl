@@ -3,12 +3,19 @@
 
 import (
 	"context"
-{{- if .Table}}
+{{- if .Call}}
+{{range .Imports}}
+	{{.}}
+{{- end}}
+{{- else if .Table}}
 
 	"github.com/go-origo/origo/database/schema"
 {{- end}}
 )
-
+{{if .Call}}
+// {{.Func}} {{.Doc}}.
+func {{.Func}}(ctx context.Context) error { return {{.Call}} }
+{{- else}}
 // {{.Func}} {{if .Create}}creates the {{.Table}} table{{else if .Table}}changes the {{.Table}} table{{else}}is the migration {{.Name}}{{end}}.
 func {{.Func}}({{if .Table}}ctx{{else}}_{{end}} context.Context) error {
 {{- if .Create}}
@@ -28,3 +35,4 @@ func {{.Func}}({{if .Table}}ctx{{else}}_{{end}} context.Context) error {
 	return nil
 {{- end}}
 }
+{{- end}}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"slices"
@@ -13,6 +14,9 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/manifest"
+	"github.com/go-origo/origo/internal/observe"
+	"github.com/go-origo/origo/web"
 )
 
 // Module describes a package that origo configures and starts for every app, such
@@ -72,8 +76,16 @@ type Module[C, T any] struct {
 	Stop func(ctx context.Context, state T) error
 	// Middleware returns HTTP middleware the module needs on every request, such as
 	// origo/session's: it runs inside web.Config.Middleware, around the routes and
-	// the mounted handlers, on apps with an HTTP channel. It may be nil.
+	// the mounted handlers, on apps with an HTTP channel. That of a module with a
+	// Logger runs outside web.Config.Middleware instead, so that it also sees the
+	// requests the app's own middleware answers. It may be nil.
 	Middleware func(state T) func(http.Handler) http.Handler
+	// Mounts returns handlers the module serves on apps with an HTTP channel, such as
+	// the files of origo/drive's local disks. A route or mount of the app on the same
+	// path, or on one beneath it, wins over one. Build fails for a route such as
+	// GET /{a}/{b}, which would hide some of its paths, and for two modules on one
+	// path. It may be nil.
+	Mounts func(state T) []web.Mount
 	// Deploy reports what the final configuration lacks for production, one
 	// message each, for deploy:check: such as a database URL without TLS. It
 	// runs without Start, and its messages must never quote a value. It may be nil.
@@ -86,6 +98,21 @@ type Module[C, T any] struct {
 	// the database driver and host. about calls it once the app is built. It must
 	// never include a secret: no password, key or token. It may be nil.
 	Describe func(state T) string
+	// Report returns a function that receives every error the app reports, after the log
+	// line and Config.Errors.Report, such as the one of an error tracker. ctx is that of
+	// Errors.Report. Both functions may be nil.
+	Report func(state T) func(ctx context.Context, err error)
+	// Observe returns an observer of the app's HTTP requests, commands and SQL
+	// statements, such as one that traces them. The observers of several modules
+	// nest in module order. Its type is internal, so only origo's own modules can
+	// set it. It may be nil, and so may the observer.
+	Observe func(state T) observe.Observer
+	// Logger returns the logger that Run passes to slog.SetDefault once every
+	// module started, as origo/log's. New never changes the default. A logger that
+	// Configure or a Start took from slog before, with slog.Default or slog.With,
+	// does not use it. A module with a Logger stops after the others, so that
+	// their last lines are not lost, and two of them fail New and Run. It may be nil.
+	Logger func(state T) *slog.Logger
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -161,11 +188,39 @@ func (r *Registered[C, T]) middleware(state any) func(http.Handler) http.Handler
 	return r.m.Middleware(state.(T))
 }
 
+func (r *Registered[C, T]) mounts(state any) []web.Mount {
+	if r.m.Mounts == nil {
+		return nil
+	}
+	return r.m.Mounts(state.(T))
+}
+
 func (r *Registered[C, T]) describe(state any) string {
 	if r.m.Describe == nil {
 		return ""
 	}
 	return r.m.Describe(state.(T))
+}
+
+func (r *Registered[C, T]) report(state any) func(context.Context, error) {
+	if r.m.Report == nil {
+		return nil
+	}
+	return r.m.Report(state.(T))
+}
+
+func (r *Registered[C, T]) observer(state any) observe.Observer {
+	if r.m.Observe == nil {
+		return nil
+	}
+	return r.m.Observe(state.(T))
+}
+
+func (r *Registered[C, T]) logger(state any) *slog.Logger {
+	if r.m.Logger == nil {
+		return nil
+	}
+	return r.m.Logger(state.(T))
 }
 
 func (r *Registered[C, T]) deploy(cfg any) []string {
@@ -204,6 +259,10 @@ type module interface {
 	uses(cfg any) string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
+	report(state any) func(context.Context, error)
+	mounts(state any) []web.Mount
+	observer(state any) observe.Observer
+	logger(state any) *slog.Logger
 }
 
 var registry struct {
@@ -290,8 +349,14 @@ func deriveModules(cfg *Config) {
 	}
 }
 
-// validateModules runs every module's Validate on its final configuration.
+// validateModules runs every module's Validate on its final configuration, after those
+// that depend on another module's have read it.
 func validateModules(cfg *Config) error {
+	for _, c := range cfg.sections {
+		if r, ok := c.(channel.ConfigReader); ok {
+			r.ReadConfig(channel.Key{}, func(t reflect.Type) any { return cfg.sections[t] })
+		}
+	}
 	var errs []error
 	for _, m := range registered() {
 		if c, ok := cfg.sections[m.config()]; ok {
@@ -338,11 +403,11 @@ func unreadModuleVars(env *Env) error {
 // startModules starts every module with its final configuration. The values are
 // keyed by module, for Registered.From, plus the app's close function under
 // channel.CloseKey. When a Start fails, the modules that did start are stopped
-// again and their errors are joined after the start failures. It appends the
-// modules' HTTP middleware to cfg.HTTP.
+// again and their errors are joined after the start failures. It adds the modules'
+// HTTP middleware and mounts to cfg.HTTP, and their Report hooks to that of cfg.Errors.
 func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
-	values := make(map[any]any, len(mods)+2)
+	values := make(map[any]any, len(mods)+3)
 	c := &closer{}
 	// A panic in a Start keeps its identity; the modules already started
 	// are stopped first.
@@ -353,7 +418,14 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		}
 	}()
 	var errs []error
-	var middleware []func(http.Handler) http.Handler
+	var outer, middleware []func(http.Handler) http.Handler
+	var mounts []web.Mount
+	var observers []observe.Observer
+	var loggerOf string
+	reporters := channel.Reporters{Ignore: cfg.Errors.Ignore}
+	if cfg.Errors.Report != nil {
+		reporters.Report = append(reporters.Report, cfg.Errors.Report)
+	}
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
 		if err != nil {
@@ -361,13 +433,38 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			continue
 		}
 		values[m] = v
+		if o := m.observer(v); o != nil {
+			observers = append(observers, o)
+		}
 		c.modules = append(c.modules, func() moduleAbout { return moduleAbout{Name: m.name(), About: m.describe(v)} })
-		if stop := m.stopper(v); stop != nil {
+		stop, logger := m.stopper(v), m.logger(v)
+		if logger != nil {
+			if c.logger != nil {
+				errs = append(errs, fmt.Errorf("origo: %s: %s already sets the default logger", m.name(), loggerOf))
+			}
+			c.logger, loggerOf = logger, m.name()
+			if stop != nil {
+				c.stops = slices.Insert(c.stops, 0, stop) // the first one stops last
+			}
+		} else if stop != nil {
 			c.stops = append(c.stops, stop)
 		}
+		if report := m.report(v); report != nil {
+			reporters.Report = append(reporters.Report, report)
+		}
 		if cfg.HTTP != nil {
-			if mw := m.middleware(v); mw != nil {
+			switch mw := m.middleware(v); {
+			case mw == nil:
+			case logger != nil:
+				outer = append(outer, mw)
+			default:
 				middleware = append(middleware, mw)
+			}
+			for _, mount := range m.mounts(v) {
+				if !mounted(cfg.HTTP.Mounts, mount.Path) {
+					mount.Handler = channel.ModuleHandler{Handler: mount.Handler, Module: m.name()}
+					mounts = append(mounts, mount)
+				}
 			}
 		}
 	}
@@ -375,18 +472,44 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	if len(errs) > 0 {
 		return nil, nil, errors.Join(append(errs, c.unwind())...)
 	}
-	if len(middleware) > 0 {
-		// cfg.HTTP is the app's own copy, but its slice may be the caller's.
-		cfg.HTTP.Middleware = slices.Concat(cfg.HTTP.Middleware, middleware)
+	// cfg.HTTP is the app's own copy, but its slices may be the caller's.
+	if len(outer)+len(middleware) > 0 {
+		cfg.HTTP.Middleware = slices.Concat(outer, cfg.HTTP.Middleware, middleware)
+	}
+	if len(mounts) > 0 {
+		cfg.HTTP.Mounts = slices.Concat(cfg.HTTP.Mounts, mounts)
+	}
+	if cfg.HTTP != nil {
+		for _, m := range cfg.HTTP.Mounts {
+			h, _ := m.Handler.(channel.ModuleHandler)
+			c.mounts = append(c.mounts, &manifest.Mount{Path: m.Path, Module: h.Module})
+		}
 	}
 	values[channel.CloseKey{}] = c.close
+	if observers != nil {
+		values[observe.Key{}] = observers
+	}
 	if cfg.Clock != nil {
 		values[channel.ClockKey{}] = cfg.Clock
 	}
 	values[appConfigKey{}] = cfg.App
+	values[channel.AppEnvKey{}] = cfg.App.Env
+	values[channel.ReportersKey{}] = reporters
 	c.app = cfg.App
 	c.clock = cfg.Clock
 	return values, c, nil
+}
+
+// mounted reports whether mounts has path, as "/files/" or as "/files/{path...}",
+// which is the same pattern to http.ServeMux.
+func mounted(mounts []web.Mount, path string) bool {
+	return slices.ContainsFunc(mounts, func(m web.Mount) bool {
+		own := m.Path
+		if i := strings.LastIndex(own, "/{"); i >= 0 && strings.HasSuffix(own, "...}") {
+			own = own[:i+1]
+		}
+		return own == path
+	})
 }
 
 // setupModules runs every module's Setup with its state in values.
@@ -418,9 +541,13 @@ type closer struct {
 	app AppConfig
 	// clock is Config.Clock, nil for the wall clock.
 	clock func() time.Time
+	// logger is the Logger of a module, nil without one.
+	logger *slog.Logger
 	// modules describe the started modules, in start order, for about, which calls
 	// them once the app is built.
-	modules  []func() moduleAbout
+	modules []func() moduleAbout
+	// mounts are the handlers of the HTTP channel that are no command, for route:list.
+	mounts   []*manifest.Mount
 	once     sync.Once
 	stops    []func(context.Context) error
 	err      error

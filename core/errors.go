@@ -240,8 +240,19 @@ func ExitCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	var category Category
-	var kind ErrKind
+	category, kind := kindOf(err)
+	if kind.Exit != 0 {
+		return kind.Exit
+	}
+	if n, ok := builtinExit[category]; ok {
+		return n
+	}
+	return 1
+}
+
+// kindOf returns the built-in category of the error clients can see in err, and its
+// user-defined kind if it has one. Both are empty for any other error.
+func kindOf(err error) (category Category, kind ErrKind) {
 	if e, ok := errors.AsType[*Error](err); ok && e != nil {
 		category = e.Base()
 		kind, _ = e.Kind()
@@ -253,11 +264,5 @@ func ExitCode(err error) int {
 			category, _ = f.failure()
 		}
 	}
-	if kind.Exit != 0 {
-		return kind.Exit
-	}
-	if n, ok := builtinExit[category]; ok {
-		return n
-	}
-	return 1
+	return category, kind
 }

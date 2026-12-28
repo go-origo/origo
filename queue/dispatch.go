@@ -284,8 +284,8 @@ func checkForeign(ctx context.Context) error {
 // faked reports whether tests record the job instead of storing it.
 func (st *state) faked(name string) bool { return st.cfg.fake != nil && st.cfg.fake.Fakes(name) }
 
-// insert gives rs to the engine, or to the fake of a test.
-func (st *state) insert(ctx context.Context, rs []ready) error {
+// timed sets when the jobs with a delay run, and returns rs.
+func timed(ctx context.Context, rs []ready) []ready {
 	for i := range rs {
 		if d := &rs[i].d; d.delay != 0 {
 			wait := d.delay
@@ -295,8 +295,13 @@ func (st *state) insert(ctx context.Context, rs []ready) error {
 			d.At = core.Now(ctx).Add(wait)
 		}
 	}
+	return rs
+}
+
+// insert gives rs to the engine, or to the fake of a test.
+func (st *state) insert(ctx context.Context, rs []ready) error {
 	var stored, faked []ready
-	for _, r := range rs {
+	for _, r := range timed(ctx, rs) {
 		if st.faked(r.job.name) {
 			faked = append(faked, r)
 		} else {

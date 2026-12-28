@@ -411,6 +411,7 @@ func TestFailuresAnswer500(t *testing.T) {
 	failed := func(what string, res *origotest.Result) {
 		t.Helper()
 		res.Status(500).Code("internal")
+		origotest.ReportedAs[error](t, res)
 		if ct := res.Headers.Get("Content-Type"); ct != "application/problem+json" || res.Headers.Get("Set-Cookie") != "" || bytes.Contains(res.Body, []byte("secret")) {
 			t.Errorf("%s: %v %s", what, res.Headers, res.Body)
 		}

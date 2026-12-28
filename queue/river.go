@@ -169,6 +169,22 @@ func (st *state) kinds() []string {
 // busy reports whether this process has jobs to work in queues.
 func (st *state) busy(queues map[string]int) bool { return running(queues) > 0 && len(st.kinds()) > 0 }
 
+// begin returns the context of the workers, which o can end before ctx, the function that
+// ends it, and what they call after each attempt.
+func (st *state) begin(ctx context.Context, o workOptions) (_ context.Context, stop context.CancelFunc, done func()) {
+	ctx, stop = context.WithCancel(st.built.AppContext(channel.Key{}, ctx))
+	if o.maxTime > 0 {
+		timer := time.AfterFunc(o.maxTime, stop)
+		context.AfterFunc(ctx, func() { timer.Stop() })
+	}
+	var jobs atomic.Int64
+	return ctx, stop, func() {
+		if n := jobs.Add(1); o.maxJobs > 0 && n >= int64(o.maxJobs) {
+			stop()
+		}
+	}
+}
+
 // work runs the jobs of the queues with workers until ctx is canceled or o says so.
 func (e *stored) work(ctx context.Context, o workOptions) error {
 	st := e.st
@@ -179,17 +195,8 @@ func (e *stored) work(ctx context.Context, o workOptions) error {
 		<-ctx.Done()
 		return nil
 	}
-	ctx, stop := context.WithCancel(st.built.AppContext(channel.Key{}, ctx))
+	ctx, stop, done := st.begin(ctx, o)
 	defer stop()
-	if o.maxTime > 0 {
-		defer time.AfterFunc(o.maxTime, stop).Stop()
-	}
-	var jobs atomic.Int64
-	done := func() {
-		if n := jobs.Add(1); o.maxJobs > 0 && n >= int64(o.maxJobs) {
-			stop()
-		}
-	}
 	c, err := database(ctx)
 	if err != nil {
 		return err
@@ -225,7 +232,12 @@ func (e *stored) work(ctx context.Context, o workOptions) error {
 		if err != nil {
 			return fmt.Errorf("queue: %w", err)
 		}
-		go stopWhenEmpty(ctx, stop, c, string(names), string(kinds), st.cfg.PollInterval)
+		go stopWhenEmpty(ctx, stop, st.cfg.PollInterval, func() (busy bool, err error) {
+			if err = c.Pool.QueryRowContext(ctx, anyLeft.of(c), string(names), string(kinds)).Scan(&busy); err != nil {
+				err = c.Fail(ctx, err)
+			}
+			return busy, err
+		})
 	}
 	<-client.Stopped()
 	if ctx.Err() == nil {
@@ -245,21 +257,19 @@ var anyLeft = query{
 			AND queue NOT IN (SELECT name FROM river_queue WHERE paused_at IS NOT NULL)))`,
 }
 
-// stopWhenEmpty calls stop once queues have no job of kinds, both JSON arrays, running or
-// ready to run. The waiting jobs of a paused queue are not ready.
-func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues, kinds string, every time.Duration) {
+// stopWhenEmpty calls stop once busy reports that no job of the worker runs or is ready to.
+// The waiting jobs of a paused queue are not ready.
+func stopWhenEmpty(ctx context.Context, stop func(), every time.Duration, busy func() (bool, error)) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-time.After(every):
 		}
-		var busy bool
-		err := c.Pool.QueryRowContext(ctx, anyLeft.of(c), queues, kinds).Scan(&busy)
-		switch {
+		switch left, err := busy(); {
 		case err != nil:
-			slog.WarnContext(ctx, "queue: count the jobs left", "error", c.Fail(ctx, err))
-		case !busy:
+			slog.WarnContext(ctx, "queue: count the jobs left", "error", err)
+		case !left:
 			stop()
 		}
 	}
@@ -297,6 +307,8 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	var m metadata
 	outcome, wait, err := Retrying, time.Duration(0), channel.UnmarshalJSON(rj.Metadata, &m)
 	next := m.Origo
+	// What to report err with, or nil when the job declares it.
+	unexpected := context.WithValue(ctx, attemptKey{}, at)
 	if err == nil && len(next.Chain) > 0 {
 		// Before the job runs: a worker of an older release may not have the next one.
 		_, err = w.st.follow(next.Chain, "")
@@ -308,7 +320,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	if canceled {
 		outcome = Skipped
 	} else if err == nil {
-		outcome, wait, err = w.st.attempt(ctx, w.job, rj.Args.data, at)
+		outcome, wait, unexpected, err = w.st.attempt(ctx, w.job, rj.Args.data, at)
 	}
 
 	// The time limit of the job does not cut what follows it.
@@ -339,14 +351,8 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 			outcome, wait = Snoozed, settleRetry
 		}
 	}
-	if err != nil && (outcome == Retrying || outcome == Failed) {
-		slog.ErrorContext(ctx, "queue: job failed", "job", at.Job, "id", at.ID,
-			"attempt", at.Number, "of", at.Max, "final", outcome == Failed, "error", err)
-	}
-	// A provider can refuse a job for days, which no command or event shows with its reason.
-	if outcome == Snoozed && retryAfter(err) > 0 {
-		slog.WarnContext(ctx, "queue: job put off", "job", at.Job, "id", at.ID, "wait", wait, "error", err)
-	}
+	w.st.logFailure(ctx, unexpected, w.job, at, outcome, err)
+	logPutOff(ctx, at, outcome, wait, err)
 	w.st.ended(after, w.job, rj.Args.data, at, outcome, time.Since(start), err)
 	switch outcome {
 	case Succeeded, Skipped:
@@ -357,6 +363,41 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 		return river.JobCancel(err)
 	}
 	return err
+}
+
+// logFailure logs the error of an attempt: a warning when the job runs again. An error that
+// ends the job, or the first one with ReportFirstFailure, is reported with the ctx unexpected
+// unless the job declares it.
+func (st *state) logFailure(ctx, unexpected context.Context, j *job, at Attempt, o Outcome, err error) {
+	if err == nil || o != Retrying && o != Failed {
+		return
+	}
+	attrs := []any{"job", at.Job, "id", at.ID, "attempt", at.Number, "of", at.Max}
+	if unexpected != nil {
+		// The job may have used up its time, which must not cut the report.
+		unexpected = context.WithoutCancel(unexpected)
+	}
+	switch {
+	case o == Failed && unexpected != nil:
+		j.cmd.ReportFailure(channel.Key{}, unexpected, "queue", "queue: job failed", err, attrs...)
+	case o == Failed:
+		slog.ErrorContext(ctx, "queue: job failed", append(attrs, "error", err)...)
+	case at.Number == 1 && st.cfg.ReportFirstFailure && unexpected != nil:
+		j.cmd.ReportFailure(channel.Key{}, unexpected, "queue", "queue: job failed and will be retried", err, attrs...)
+	default:
+		if p, ok := errors.AsType[*core.PanicError](err); ok {
+			attrs = append(attrs, "stack", p.Stack)
+		}
+		slog.WarnContext(ctx, "queue: job failed and will be retried", append(attrs, "error", err)...)
+	}
+}
+
+// logPutOff warns about a job that waits because a provider refused it, maybe for days: no
+// command or event shows that with its reason.
+func logPutOff(ctx context.Context, at Attempt, o Outcome, wait time.Duration, err error) {
+	if o == Snoozed && retryAfter(err) > 0 {
+		slog.WarnContext(ctx, "queue: job put off", "job", at.Job, "id", at.ID, "wait", wait, "error", err)
+	}
 }
 
 // ended calls OnFailure for a job that is given up, and dispatches Processed.
@@ -392,37 +433,64 @@ func (j *job) failed(ctx context.Context, data []byte, at Attempt, cause error) 
 	}
 }
 
-// attempt runs a command once through its queue view. wait is that of a snooze.
-func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (o Outcome, wait time.Duration, cause error) {
+// attempt runs a command once through its queue view. wait is that of a snooze. unexpected
+// is the ctx to report cause with, or nil when clients of the command would see cause.
+func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (o Outcome, wait time.Duration, unexpected context.Context, cause error) {
+	defer func() {
+		// Core lets http.ErrAbortHandler through, and the methods of an error can panic.
+		if p := recover(); p != nil {
+			o, wait, cause = Retrying, 0, core.Recovered(channel.Key{}, p)
+		}
+		cause = readable(cause)
+	}()
 	read, checkEmpty := core.JSONRequest(channel.Key{}, data, j.fields)
 	var raw error
-	_, err := j.cmd.Run(channel.Key{}, context.WithValue(ctx, attemptKey{}, at), "queue", channel.Request{
+	unexpected = context.WithValue(ctx, attemptKey{}, at)
+	_, err := j.cmd.Run(channel.Key{}, unexpected, "queue", channel.Request{
 		Read: read, CheckEmpty: checkEmpty,
-		// The public error hides the cause, which operators need in queue:failed.
-		OnRawError: func(err error) { raw = err },
+		// The public error hides the cause, which operators need in queue:failed. It is
+		// reported once it is known whether the job runs again.
+		OnError: func(ctx context.Context, err error) { unexpected, raw = ctx, err },
 	})
 	if err == nil {
-		return Succeeded, 0, nil
+		return Succeeded, 0, unexpected, nil
 	}
 	pub, _ := errors.AsType[*core.Error](err)
+	if pub != nil && pub.Base() != core.CategoryInternal {
+		unexpected = nil
+	}
 	err = cmp.Or(raw, err)
 	if snooze, ok := errors.AsType[*river.JobSnoozeError](err); ok {
-		return Snoozed, snooze.Duration, err
+		return Snoozed, snooze.Duration, unexpected, err
 	}
 	if discard, ok := errors.AsType[*river.JobCancelError](err); ok {
-		return Failed, 0, cmp.Or(errors.Unwrap(discard), err)
+		return Failed, 0, unexpected, cmp.Or(errors.Unwrap(discard), err)
 	}
 	if permanent(err) || pub != nil && pub.Base() == core.CategoryInvalid {
-		return Failed, 0, err
+		return Failed, 0, unexpected, err
 	}
 	wait = retryAfter(err)
 	if wait <= 0 && pub != nil && pub.Base() == core.CategoryLimited {
 		wait = retryAfterHeader(pub)
 	}
 	if wait > 0 {
-		return Snoozed, wait, err
+		return Snoozed, wait, unexpected, err
 	}
-	return Retrying, 0, err
+	return Retrying, 0, unexpected, err
+}
+
+// readable returns err, or an error in its place when its Error method panics, as that of
+// a nil pointer returned as an error does.
+func readable(err error) (out error) {
+	defer func() {
+		if p := recover(); p != nil {
+			out = fmt.Errorf("an error of type %T, whose Error method panics: %v", err, p)
+		}
+	}()
+	if err != nil {
+		_ = err.Error()
+	}
+	return err
 }
 
 // permanent reports whether err, or the first error it wraps that can tell, has a
@@ -488,7 +556,7 @@ func (st *state) fakeAttempt(ctx context.Context, name string, in any, number in
 		return Failed, 0, err
 	}
 	at := Attempt{ID: 1, Job: name, Queue: r.d.Queue, Number: number, Max: r.job.attempts}
-	o, wait, err := st.attempt(st.built.AppContext(channel.Key{}, ctx), r.job, r.data, at)
+	o, wait, _, err := st.attempt(st.built.AppContext(channel.Key{}, ctx), r.job, r.data, at)
 	if o == Retrying && number >= at.Max {
 		o = Failed
 	}

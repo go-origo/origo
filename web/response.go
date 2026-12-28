@@ -3,9 +3,9 @@ package web
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"reflect"
@@ -90,14 +90,14 @@ func putBuffer(b *bytes.Buffer) {
 
 func isContentType(f core.Field) bool { return strings.EqualFold(f.Name, "Content-Type") }
 
-func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.ResponseHeader) error {
+func (e *endpoint) reply(ctx context.Context, w http.ResponseWriter, out any, hdrs []channel.ResponseHeader) error {
 	info := e.out
 	status := e.status
 	if n := info.Status(out); n != 0 {
 		status = n
 	}
 	if info.Statuses != nil && !slices.Contains(info.Statuses, status) {
-		slog.Error("the status isn't in the tag of the output", "command", e.cmd.String(), "status", status)
+		e.cmd.ReportFailure(channel.Key{}, ctx, "http", "invalid output", fmt.Errorf("the status %d isn't in the tag of the output", status))
 		return core.Internal
 	}
 	var payload []byte
@@ -136,7 +136,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 			buf := getBuffer()
 			defer putBuffer(buf)
 			if err := channel.WriteResultJSON(buf, result, info.NoDuration); err != nil { // before the status
-				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
+				e.cmd.ReportFailure(channel.Key{}, ctx, "http", "the output can't be JSON", err)
 				return core.Internal
 			}
 			payload, setJSONContentType = buf.Bytes(), true
@@ -268,16 +268,24 @@ func textOf(x any) (string, bool) {
 // rawWriter records whether a raw Handler answered, so a later failure knows whether it may still write.
 type rawWriter struct {
 	http.ResponseWriter
+	status          int // 0 until the first final one
 	wrote, hijacked bool
 }
 
-func (w *rawWriter) WriteHeader(code int) {
+func (w *rawWriter) answer(code int) {
 	w.wrote = true
+	if w.status == 0 && (code >= 200 || code == http.StatusSwitchingProtocols) {
+		w.status = code
+	}
+}
+
+func (w *rawWriter) WriteHeader(code int) {
+	w.answer(code)
 	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w *rawWriter) Write(b []byte) (int, error) {
-	w.wrote = true
+	w.answer(http.StatusOK)
 	return w.ResponseWriter.Write(b)
 }
 
@@ -285,7 +293,7 @@ func (w *rawWriter) Write(b []byte) (int, error) {
 func (w *rawWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (w *rawWriter) flush() {
-	w.wrote = true
+	w.answer(http.StatusOK)
 	w.ResponseWriter.(http.Flusher).Flush()
 }
 

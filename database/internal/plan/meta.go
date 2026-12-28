@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/dbmeta"
 )
 
@@ -20,6 +21,8 @@ type Desc struct {
 	Type reflect.Type
 	// Scalar is set for a destination scanned from one column.
 	Scalar bool
+	// encrypted is set for a Scalar that is a hash.Encrypted.
+	encrypted bool
 	// targets maps each relationship target key to its type.
 	targets map[string]reflect.Type
 }
@@ -108,9 +111,14 @@ func modelErr(t reflect.Type, errs []error) error {
 	return &Error{Kind: ErrInvalidModel, Model: t.String(), Detail: errors.Join(errs...).Error()}
 }
 
+// isEncrypted reports whether t is a hash.Encrypted or a pointer to one.
+func isEncrypted(t reflect.Type) bool {
+	return channel.IsEncrypted(t) || t.Kind() == reflect.Pointer && channel.IsEncrypted(t.Elem())
+}
+
 func compile(t reflect.Type) (*Desc, error) {
 	if IsScalar(t) || t.Kind() == reflect.Pointer && IsScalar(t.Elem()) {
-		return &Desc{Type: t, Scalar: true}, nil
+		return &Desc{Type: t, Scalar: true, encrypted: isEncrypted(t)}, nil
 	}
 	if t.Kind() != reflect.Struct {
 		return nil, &Error{Kind: ErrInvalidModel, Model: t.String(), Detail: "a destination must be a struct or a scalar type"}
@@ -216,6 +224,7 @@ func structOf(t reflect.Type, targets map[string]reflect.Type) (s *dbmeta.Struct
 		f.Type = ft.String()
 		f.Time = ft == timeT
 		f.SoftDelete = ft == deletedAtT
+		f.Encrypted = channel.IsEncrypted(ft)
 		switch ft.Kind() {
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 			f.SignedInt = f.Kind == dbmeta.Scalar

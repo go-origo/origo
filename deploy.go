@@ -120,11 +120,18 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 		if err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
 			add("warning", "deploy-addr", "HTTP listens on the loopback address only, unreachable from outside the host or container: set HTTP_ADDR, such as :8080")
 		}
+		if h.Health == "" {
+			add("warning", "deploy-health", "HTTP has no health route, so a load balancer or container platform cannot tell that the app is up: set web.Config.Health or HTTP_HEALTH, such as /up, or - for none")
+		}
 		if h.Docs != nil {
 			add("warning", "deploy-docs", "the interactive OpenAPI docs are enabled: anyone who reaches the server can browse and call the API")
 		}
 		if h.CrossOrigin == nil {
 			add("warning", "deploy-csrf", "HTTP has no CrossOrigin protection: browsers can send unsafe requests from other sites; set web.Config.CrossOrigin")
+		}
+		if c := h.CORS; !h.DisableCORS && c.AllowCredentials &&
+			(len(c.AllowedOrigins)+len(c.AllowedOriginPatterns) == 0 || slices.Contains(c.AllowedOrigins, "*")) {
+			add("warning", "deploy-cors", "CORS allows credentials from every origin: any site can call the app as the visitor who is logged in; list the origins you trust in web.CORSConfig.AllowedOrigins")
 		}
 		if h.ReadTimeout == web.NoTimeout {
 			add("warning", "deploy-timeouts", "HTTP_READ_TIMEOUT is disabled: slow clients can hold connections open")

@@ -8,7 +8,9 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,6 +32,7 @@ type target struct {
 	url    string
 	driver db.Driver
 	queue  string // QUEUE_DRIVER
+	store  queue.Store
 }
 
 // onEach runs a test on a SQLite file, and on PostgreSQL with ORIGO_TEST_POSTGRES_DSN.
@@ -42,12 +45,12 @@ func onEach(t *testing.T, test func(t *testing.T, on target)) {
 		if dsn == "" {
 			t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 		}
-		test(t, target{dsn, postgres.Driver, ""})
+		test(t, target{dsn, postgres.Driver, "", nil})
 	})
 }
 
 func onSQLite(t *testing.T) target {
-	return target{"sqlite://" + t.TempDir() + "/app.db", sqlite.Driver, ""}
+	return target{"sqlite://" + t.TempDir() + "/app.db", sqlite.Driver, "", nil}
 }
 
 // ago is the time of the database before now, such as "2 hours".
@@ -65,15 +68,35 @@ type harness struct {
 	run *core.Command[core.NoInput, core.NoOutput]
 	f   func(context.Context) error
 	out bytes.Buffer
+
+	mu       sync.Mutex
+	reported []jobReport
 }
 
-func start(t *testing.T, on target, tables bool, routes func(*core.App)) *harness {
+// jobReport is an error the app reported, with the attempt it belongs to.
+type jobReport struct {
+	err error
+	at  queue.Attempt
+}
+
+func (h *harness) reports() []jobReport {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.reported)
+}
+
+func start(t *testing.T, on target, tables bool, routes func(*core.App), env ...string) *harness {
 	t.Helper()
 	h := &harness{t: t}
-	o := options(map[string]string{
+	vars := map[string]string{
 		"DATABASE_URL": on.url, "QUEUE_DRIVER": on.queue, "QUEUE_POLL_INTERVAL": "100ms", "QUEUE_SHUTDOWN_TIMEOUT": "10s", "QUEUE_QUEUES": "default=4,idle=0",
 		"DATABASE_CONNECTIONS": "other", "DATABASE_OTHER_URL": on.url,
-	}, func(a *core.App) {
+	}
+	for _, v := range env {
+		name, value, _ := strings.Cut(v, "=")
+		vars[name] = value
+	}
+	o := options(vars, func(a *core.App) {
 		routes(a)
 		queue.Register(a)
 		h.run = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -83,6 +106,13 @@ func start(t *testing.T, on target, tables bool, routes func(*core.App)) *harnes
 	o.Config.CLI = &cli.Config{Out: &h.out}
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		origo.Section[db.Config](cfg).Drivers = []db.Driver{on.driver}
+		origo.Section[queue.Config](cfg).Store = on.store
+		cfg.Errors.Report = func(ctx context.Context, err error) {
+			at, _ := queue.AttemptOf(ctx)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.reported = append(h.reported, jobReport{err, at})
+		}
 	}
 	o, _ = dbtest.Isolate(t, o)
 	app, err := origo.New(o)
@@ -160,7 +190,7 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("timeout: %s", what)
 }
 
-func TestDispatchJoinsTheTransaction(t *testing.T) { onEach(t, testDispatchJoinsTheTransaction) }
+func TestDispatchJoinsTheTransaction(t *testing.T) { onEvery(t, testDispatchJoinsTheTransaction) }
 
 func testDispatchJoinsTheTransaction(t *testing.T, on target) {
 	var sum atomic.Int64
@@ -208,7 +238,7 @@ func testDispatchJoinsTheTransaction(t *testing.T, on target) {
 	}
 }
 
-func TestFailures(t *testing.T) { onEach(t, testFailures) }
+func TestFailures(t *testing.T) { onEvery(t, testFailures) }
 
 func testFailures(t *testing.T, on target) {
 	var runs atomic.Int64
@@ -257,7 +287,7 @@ func (strict) Validate(context.Context) error {
 	return core.FieldError{Field: "x", Message: "never valid"}
 }
 
-func TestRetryAndUniqueAndDelay(t *testing.T) { onEach(t, testRetryAndUniqueAndDelay) }
+func TestRetryAndUniqueAndDelay(t *testing.T) { onEvery(t, testRetryAndUniqueAndDelay) }
 
 func testRetryAndUniqueAndDelay(t *testing.T, on target) {
 	var runs, once atomic.Int64
@@ -293,7 +323,7 @@ func testRetryAndUniqueAndDelay(t *testing.T, on target) {
 	eventually(t, "the repeated job", func() bool { return once.Load() == 12 })
 }
 
-func TestShutdownWaitsForRunningJobs(t *testing.T) { onEach(t, testShutdownWaitsForRunningJobs) }
+func TestShutdownWaitsForRunningJobs(t *testing.T) { onEvery(t, testShutdownWaitsForRunningJobs) }
 
 func testShutdownWaitsForRunningJobs(t *testing.T, on target) {
 	started := make(chan struct{})
@@ -343,7 +373,7 @@ type owned struct {
 	Owner string `ext:"owner"`
 }
 
-func TestResolvedFieldsStayOnTheWorker(t *testing.T) { onEach(t, testResolvedFieldsStayOnTheWorker) }
+func TestResolvedFieldsStayOnTheWorker(t *testing.T) { onEvery(t, testResolvedFieldsStayOnTheWorker) }
 
 func testResolvedFieldsStayOnTheWorker(t *testing.T, on target) {
 	var got atomic.Value
@@ -385,7 +415,7 @@ type everything struct {
 	Hook    func()                 `ext:"hook"`
 }
 
-func TestInputRoundTrip(t *testing.T) { onEach(t, testInputRoundTrip) }
+func TestInputRoundTrip(t *testing.T) { onEvery(t, testInputRoundTrip) }
 
 func testInputRoundTrip(t *testing.T, on target) {
 	var got atomic.Value
@@ -416,7 +446,7 @@ func testInputRoundTrip(t *testing.T, on target) {
 	}
 }
 
-func TestUniqueIgnoresMapOrder(t *testing.T) { onEach(t, testUniqueIgnoresMapOrder) }
+func TestUniqueIgnoresMapOrder(t *testing.T) { onEvery(t, testUniqueIgnoresMapOrder) }
 
 func testUniqueIgnoresMapOrder(t *testing.T, on target) {
 	type input struct {
@@ -432,11 +462,10 @@ func testUniqueIgnoresMapOrder(t *testing.T, on target) {
 				return err
 			}
 		}
-		n, err := db.Table("river_job").Count(ctx)
-		if n != 1 {
+		if n := stored(ctx, t); n != 1 {
 			t.Errorf("%d jobs, want 1", n)
 		}
-		return err
+		return nil
 	})
 }
 
@@ -500,7 +529,7 @@ func testDispatchInAMigration(t *testing.T, on target) {
 	h.must(dispatch)
 }
 
-func TestDiscardAndSnooze(t *testing.T) { onEach(t, testDiscardAndSnooze) }
+func TestDiscardAndSnooze(t *testing.T) { onEvery(t, testDiscardAndSnooze) }
 
 func testDiscardAndSnooze(t *testing.T, on target) {
 	var discarded, snoozed atomic.Int64

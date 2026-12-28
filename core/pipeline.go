@@ -93,7 +93,7 @@ func (c *call) resolveSlow(ctx context.Context, r *resolver, slot *resolverSlot)
 			if perr, ok := p.(error); ok && errors.Is(perr, http.ErrAbortHandler) {
 				panic(p)
 			}
-			err = panicError(p)
+			err = newPanicError(p)
 			return
 		}
 		slot.mu.Unlock()
@@ -175,7 +175,7 @@ func (c *call) stepCommand(ctx context.Context, parentFrame *stepFrame) (err err
 				}
 				panic(p)
 			}
-			err = panicError(p)
+			err = newPanicError(p)
 		}
 		if err != nil {
 			c.cmdCompleted = false
@@ -195,7 +195,7 @@ func (c *call) runBefores(ctx context.Context, hooks []*middleware, parentFrame 
 				}
 				panic(p)
 			}
-			err = panicError(p)
+			err = newPanicError(p)
 		}
 	}()
 	for _, hook := range hooks {
@@ -239,7 +239,7 @@ func (c *call) step(ctx context.Context, index int, parentFrame *stepFrame) (err
 				}
 				panic(p)
 			}
-			err = panicError(p)
+			err = newPanicError(p)
 		}
 		if err != nil {
 			c.cmdCompleted = false

@@ -5,7 +5,8 @@
 //	c.HTTP("POST /users", origotest.JSON(in)).OK()
 //	queuetest.AssertDispatched(t, jobs, emails.Welcome, func(in emails.WelcomeInput) bool { return in.UserID == 1 })
 //
-// Recorded jobs run only with Drain; Attempt runs one job as a worker does.
+// Recorded jobs run only with Drain; Attempt runs one job as a worker does. Run checks a
+// queue.Store.
 package queuetest
 
 import (

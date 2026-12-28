@@ -63,7 +63,7 @@ func TestBuiltinErrorIgnoresCustomErrStatus(t *testing.T) {
 	}
 	e.errStatus["invalid_input"] = http.StatusTeapot
 	rec := httptest.NewRecorder()
-	e.writeError(rec, core.ValidationErrors(core.FieldError{Field: "x", Message: "bad"}))
+	e.writeError(t.Context(), rec, core.ValidationErrors(core.FieldError{Field: "x", Message: "bad"}))
 	wantStatus(t, rec, http.StatusBadRequest)
 }
 

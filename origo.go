@@ -35,6 +35,37 @@
 // Configure (through Section) adjust them, and commands reach them from ctx.
 // Commands read the app's own settings with AppOf, and build links with URL and FrontendURL.
 //
+// # Deploying
+//
+// origo add docker writes the Dockerfile. The one image has every role an app needs, with
+// the variables of .env.production. Docker keeps quotes around their values, so write none:
+//
+//	docker run --rm --env-file .env.production shop migrate --yes
+//	docker run -p 8080:8080 --env-file .env.production -e QUEUE_QUEUES=default=0 shop
+//	docker run --stop-timeout 40 --env-file .env.production shop queue:work
+//
+// The first is the release step, before the new version starts. The second serves and,
+// with QUEUE_QUEUES=default=0, leaves the jobs to the third, a worker. Name every queue of
+// the app there, as in default=0,mail=0; where Configure sets the queues, the variable is
+// ignored. On SIGTERM a worker
+// lets its jobs finish for QUEUE_SHUTDOWN_TIMEOUT, 30 seconds by default, so the platform
+// must wait longer before it kills it: Docker waits 10 seconds unless told otherwise.
+//
+// Point the platform's health check at web.Config.Health. A platform that sets PORT needs
+// nothing else: without HTTP_ADDR, the app listens there, and the image sets HTTP_HOST to
+// 0.0.0.0, every interface. It also sets HTTP_DOCS=false, which turns the docs off. Run
+// deploy:check in the image to see what the configuration still lacks.
+//
+// The file of a SQLite database goes away with its container: keep it in a volume on the
+// working directory of the image, with -v shop-data:/home/nonroot in every command.
+//
+// # Inspecting
+//
+// An error of a command that clients only see as the internal one is reported once, on
+// every channel: it is logged, then passed to Config.Errors.Report and to the modules that
+// take errors, such as origo/sentry. Report does the same for an error the app handles, and
+// Errors lists what else is reported.
+//
 // Every app also answers route:list, route:show, manifest:dump, about and env:check,
 // even without a CLI channel, to describe its commands and configuration without
 // serving them; see Builtin.
@@ -45,6 +76,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"reflect"
 	"slices"
@@ -67,9 +99,10 @@ type AppConfig struct {
 	Version     string // web Version, mcp Version
 	Description string // web Description
 	// Env names the environment the app runs in, such as "local", "staging" or
-	// "production", from APP_ENV. origo only reads it in deploy:check, which
-	// expects "production"; modules see it in Module.Defaults, and an app may pass
-	// it on, as to migrate.Options.Environment.
+	// "production", from APP_ENV. deploy:check expects "production", the commands of
+	// origo/database/migrate ask before they write there or where it is empty, cron leaves
+	// out a warning about the memory cache for "local" and "testing", and modules see it in
+	// Module.Defaults.
 	Env string
 	// URL is the public address of the app, from APP_URL: http or https, with an optional
 	// path. The default, http://localhost with the port of HTTP_ADDR (8080 without an HTTP
@@ -122,6 +155,8 @@ type Config struct {
 	// schedule:list computes next runs from. Nil uses time.Now. Tests set it with
 	// origotest.FreezeTime; it must be safe for concurrent use.
 	Clock func() time.Time
+	// Errors configures which unexpected errors are reported, and where to.
+	Errors Errors
 
 	// sections holds each registered Module's configuration, by type, for Section.
 	sections map[reflect.Type]any
@@ -226,7 +261,8 @@ type Options[S any] struct {
 	Config Config
 	// Env supplies environment variables that override enabled channel settings in
 	// Config and are passed to Configure. When nil, New and Run read the process
-	// environment and a .env file in the working directory (process variables win).
+	// environment and a .env file in the working directory (process variables win), and
+	// without HTTP_ADDR the PORT of the process and HTTP_HOST replace those parts of Addr.
 	// Pass NewEnv(nil) in tests to ignore the process environment and .env.
 	Env *Env
 	// EnvPrefix prepends a prefix (such as "TODOAPP_") to every built-in environment
@@ -237,6 +273,9 @@ type Options[S any] struct {
 	Configure func(cfg *Config, env *Env)
 	// Routes registers the commands. It may be nil.
 	Routes func(*S)
+
+	// setLogger makes the modules' logger the default one. Only Run sets it.
+	setLogger bool
 }
 
 // New creates the application from o, applies environment overrides, registers
@@ -284,13 +323,15 @@ const closeTimeout = 30 * time.Second
 // Run creates the application from o, registers its commands and runs it with the
 // program arguments: one command when there are arguments, otherwise every server
 // until SIGINT or SIGTERM. The inspection commands of Builtin, such as route:list,
-// answer before the app's own. On failure it prints the error to stderr and exits
+// answer before the app's own. A module's Logger, such as origo/log's, becomes
+// slog's default. On failure it prints the error to stderr and exits
 // with core.ExitCode.
 func Run[S any, P interface {
 	*S
 	Build() error
 	Run() error
 }](o Options[S]) {
+	o.setLogger = true
 	if ok, code := Builtin[S, P](o, os.Args[1:], os.Stdout, os.Stderr); ok {
 		os.Exit(code)
 	}
@@ -349,6 +390,9 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 	values, c, err := startModules(&cfg)
 	if err != nil {
 		return nil, nil, err
+	}
+	if o.setLogger && c.logger != nil {
+		slog.SetDefault(c.logger)
 	}
 	// A panic below, from a non-struct S or from Routes, keeps its identity; the
 	// modules are stopped first and a Stop failure is dropped in its favor.

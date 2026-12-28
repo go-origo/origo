@@ -57,7 +57,11 @@ type Raw struct {
 // Request supplies input values and transport hooks for a single command invocation from a channel.
 type Request struct {
 	// OnRawError observes errors before translation and replaces core error logging.
+	// Released channel modules set it; OnError replaces it.
 	OnRawError func(error)
+	// OnError gets the error of the command before translation, with the ctx of the
+	// invocation. The channel then reports it itself, with core.Info.ReportFailure.
+	OnError func(context.Context, error)
 	// Read retrieves a normal input field by its canonical json name.
 	Read func(field string) (Raw, bool, error)
 	// ReadBody lazily returns raw JSON object bytes when all inputs come from the JSON body.
@@ -100,10 +104,25 @@ type HTTPDrainer interface {
 	DrainHTTP(Key)
 }
 
+// ModuleHandler is the handler of a web.Mount that an origo module added, so that
+// a Build error and route:list name the module.
+type ModuleHandler struct {
+	http.Handler
+	Module string
+}
+
 // HTTPReceiver is implemented by the web channel to mount HTTPMounter
 // channels in a second phase after every channel's Attach has completed.
 type HTTPReceiver interface {
 	Mount(Key, []HTTPMounter) error
+}
+
+// ConfigReader is optionally implemented by the configuration of a module that depends on
+// the configuration of another one, as that of origo/feature does on whether the app has a
+// database. origo calls it before Module.Validate, with a function that returns a pointer to
+// the final configuration of type t, or nil when no module has it.
+type ConfigReader interface {
+	ReadConfig(_ Key, of func(t reflect.Type) any)
 }
 
 // CloseKey is the app value under which origo stores the func(context.Context)
@@ -111,9 +130,11 @@ type HTTPReceiver interface {
 type CloseKey struct{}
 
 // ClockKey is the app value under which origo stores the app's clock, a
-// func() time.Time, when origo.Config.Clock sets one. core.Now reads it,
-// also as a ctx value that a channel sets for callbacks outside an invocation.
+// func() time.Time, when origo.Config.Clock sets one. core.Now reads it.
 type ClockKey struct{}
+
+// AppEnvKey is the app value with origo.AppConfig.Env, a string.
+type AppEnvKey struct{}
 
 // BrowserSessionKey carries an HTTP session. MCP masks it at its HTTP boundary.
 type BrowserSessionKey struct{}
@@ -133,6 +154,15 @@ type ConnectionSession struct {
 	// Check returns the ctx to read the session from and whether it still holds, or an
 	// error when that can't be told.
 	Check func(context.Context) (context.Context, bool, error)
+}
+
+// ReportersKey is the app value under which origo stores the app's Reporters.
+type ReportersKey struct{}
+
+// Reporters is what the app does with the errors that core reports.
+type Reporters struct {
+	Ignore func(error) bool // nil ignores none
+	Report []func(context.Context, error)
 }
 
 // CloseConnectionsKey is the app value under which origo stores the func(context.Context,

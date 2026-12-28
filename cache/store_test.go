@@ -70,7 +70,7 @@ func TestDeploy(t *testing.T) {
 		cfg  Config
 		warn bool
 	}{
-		{Config{Driver: Memory}, false},
+		{Config{Driver: Memory}, true},
 		{Config{Driver: Memory, URL: "redis://s3cret"}, true},
 		{Config{Driver: Memory, Drivers: redis}, true},
 		{Config{Driver: "redis", Drivers: redis, URL: "redis://s3cret"}, false},

@@ -6,90 +6,82 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
-	"runtime/debug"
 	"slices"
 	"strconv"
 
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// public is what a channel gets. An undeclared error is only in the log.
-func (c *Info) public(ctx context.Context, ch string, v *View, err error, onRawError func(error)) (result error) {
+// public is what a channel gets. An unexpected error goes to report, or to the channel
+// when it set one of the hooks.
+func (c *Info) public(ctx context.Context, v *View, err error, onRawError func(error), onError func(context.Context, error)) error {
+	bad, pub := c.translate(v, err)
+	switch {
+	case onError != nil:
+		onError(ctx, err)
+	case onRawError != nil:
+		onRawError(err)
+	case bad.msg != "":
+		c.s.reportFailure(ctx, bad.msg, bad.err, bad.attrs...)
+	}
+	return pub
+}
+
+// unexpected is what report needs of an error that clients see as Internal.
+type unexpected struct {
+	msg   string
+	err   error
+	attrs []any
+}
+
+func (c *Info) translate(v *View, err error) (bad unexpected, pub error) {
 	defer func() {
 		if p := recover(); p != nil {
-			if onRawError == nil {
-				logError(ctx, "panic translating command error", "command", c.String(), slog.Group("panic", "value", p, "stack", string(debug.Stack())))
-			}
-			result = Internal
+			bad, pub = unexpected{msg: "panic translating command error", err: newPanicError(p)}, Internal
 		}
 	}()
-	if onRawError != nil {
-		onRawError(err)
-	}
 	switch x := err.(type) {
 	case *Error:
 		if x != nil && x.builtin {
-			return c.publicBuiltin(ctx, ch, x, err, onRawError)
+			return c.translateBuiltin(x, err)
 		}
 	case *readError:
 		if x != nil {
-			return x.error
-		}
-	case *invocationPanic:
-		if x != nil {
-			if onRawError == nil {
-				logError(ctx, "command panicked", "command", c.String(), "channel", ch,
-					slog.Group("panic", "value", x.value, "stack", x.stack))
-			}
-			return Internal
+			return unexpected{}, x.error
 		}
 	case Failure:
-		return c.publicFailure(ctx, ch, v, x, err, onRawError)
+		return translateFailure(v, x, err)
 	default:
+		// First, since a panic may wrap any of the others.
+		if p, ok := errors.AsType[*PanicError](err); ok && p != nil {
+			return unexpected{msg: "command panicked", err: err}, Internal
+		}
 		if bad, ok := errors.AsType[*Error](err); ok && bad != nil && bad.builtin {
-			return c.publicBuiltin(ctx, ch, bad, err, onRawError)
+			return c.translateBuiltin(bad, err)
 		}
 		if read, ok := errors.AsType[*readError](err); ok && read != nil {
-			return read.error
-		}
-		if p, ok := errors.AsType[*invocationPanic](err); ok && p != nil {
-			if onRawError == nil {
-				logError(ctx, "command panicked", "command", c.String(), "channel", ch,
-					slog.Group("panic", "value", p.value, "stack", p.stack))
-			}
-			return Internal
+			return unexpected{}, read.error
 		}
 		if f, ok := errors.AsType[Failure](err); ok {
-			return c.publicFailure(ctx, ch, v, f, err, onRawError)
+			return translateFailure(v, f, err)
 		}
 	}
-	if onRawError == nil {
-		logError(ctx, "command failed", "command", c.String(), "channel", ch, "error", err)
-	}
-	return Internal
+	return unexpected{msg: "command failed", err: err}, Internal
 }
 
-func (c *Info) publicBuiltin(ctx context.Context, ch string, bad *Error, err error, onRawError func(error)) error {
-	if bad.origin == nil || bad.origin == c {
-		return bad
+func (c *Info) translateBuiltin(e *Error, err error) (unexpected, error) {
+	if e.origin == nil || e.origin == c {
+		return unexpected{}, e
 	}
-	if onRawError == nil {
-		logError(ctx, "nested command failed", "command", c.String(), "channel", ch,
-			"origin", bad.origin.String(), "error", err)
-	}
-	return Internal
+	return unexpected{"nested command failed", err, []any{"origin", e.origin.String()}}, Internal
 }
 
-func (c *Info) publicFailure(ctx context.Context, ch string, v *View, f Failure, origErr error, onRawError func(error)) error {
+func translateFailure(v *View, f Failure, err error) (unexpected, error) {
 	t := reflect.TypeOf(f)
 	if t.Kind() == reflect.Pointer {
 		if reflect.ValueOf(f).IsNil() {
-			if onRawError == nil {
-				logError(ctx, "command returned a nil failure", "command", c.String(), "channel", ch, "type", t)
-			}
-			return Internal
+			return unexpected{msg: "command returned a nil failure", err: fmt.Errorf("a nil %v", t)}, Internal
 		}
 		t = t.Elem()
 	}
@@ -105,13 +97,9 @@ func (c *Info) publicFailure(ctx context.Context, ch string, v *View, f Failure,
 			e.Message = f.Error()
 		}
 		e.Data = f
-		return &e
+		return unexpected{}, &e
 	}
-	if onRawError == nil {
-		logError(ctx, "command failed", "command", c.String(), "channel", ch,
-			"error", fmt.Errorf("%v isn't declared by the command, middleware or resolvers: %w", t, origErr))
-	}
-	return Internal
+	return unexpected{msg: "command failed", err: fmt.Errorf("%v isn't declared by the command, middleware or resolvers: %w", t, err)}, Internal
 }
 
 type readError struct{ error }
@@ -202,13 +190,4 @@ func writeErrorBodyValue(enc *jsontext.Encoder, t reflect.Type, fv reflect.Value
 		}
 	}
 	return channel.MarshalJSONEncode(enc, fv.Interface())
-}
-
-// logError tags the entry with the request ID when there is one, so a client's
-// generic internal error can be matched to the logged cause.
-func logError(ctx context.Context, msg string, args ...any) {
-	if id := channel.RequestID(ctx); id != "" {
-		args = append(args, "request_id", id)
-	}
-	slog.ErrorContext(ctx, msg, args...)
 }

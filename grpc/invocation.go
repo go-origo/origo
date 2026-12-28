@@ -33,18 +33,22 @@ func (m *method) handle(service any, ctx context.Context, decode func(any) error
 	if interceptor == nil {
 		return m.run(ctx, in)
 	}
+	var failed error // of the command, which core reported
 	out, err := interceptor(ctx, in, &grpc.UnaryServerInfo{
 		Server: service, FullMethod: "/" + m.service + "/" + m.name,
 	}, func(ctx context.Context, req any) (any, error) {
 		in, ok := req.(*dynamicpb.Message)
 		if !ok || in == nil || in.Descriptor() != m.request {
-			slog.ErrorContext(ctx, "gRPC interceptor passed an invalid request", "command", m.cmd.String(), "type", fmt.Sprintf("%T", req))
-			return nil, status.Error(codes.Internal, "internal error")
+			m.cmd.ReportFailure(channel.Key{}, ctx, "grpc", "gRPC interceptor failed", fmt.Errorf("it passed an invalid request of type %T", req))
+			failed = status.Error(codes.Internal, "internal error")
+			return nil, failed
 		}
-		return m.run(ctx, in)
+		var out any
+		out, failed = m.run(ctx, in)
+		return out, failed
 	})
-	if code := status.Code(err); code == codes.Internal || code == codes.Unknown {
-		slog.ErrorContext(ctx, "gRPC interceptor failed", "command", m.cmd.String(), "error", err)
+	if code := status.Code(err); (code == codes.Internal || code == codes.Unknown) && (failed == nil || !errors.Is(err, failed)) {
+		m.cmd.ReportFailure(channel.Key{}, ctx, "grpc", "gRPC interceptor failed", err)
 	}
 	return out, err
 }
