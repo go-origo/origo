@@ -38,7 +38,7 @@ func closeApp(t *testing.T, broker core.Broker, revoked *atomic.Bool, recheck ti
 	if recheck > 0 {
 		ch.recheckEvery = recheck
 	}
-	app := boot.NewWith(core.App{}, map[any]any{channel.CloseConnectionsKey{}: Closer(channel.Key{}, ch, broker)}, events, ch)
+	app := boot.NewWith(core.App{}, map[any]any{channel.CloseConnectionsKey{}: Closer(channel.Key{}, ch, broker)}, events, nil, ch)
 	app.WS("close").Command(func(ctx context.Context, in struct {
 		User string `json:"user"`
 	}) (core.NoOutput, core.NoErrors) {
@@ -200,7 +200,7 @@ func TestCloseConnectionsNeedsAnAppAndWaitsForTheCommit(t *testing.T) {
 	app := boot.NewWith(core.App{}, map[any]any{channel.CloseConnectionsKey{}: func(_ context.Context, key string) error {
 		closed = append(closed, key)
 		return nil
-	}}, nil)
+	}}, nil, nil)
 	cmd := app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 		if err := CloseConnections(commit.With(ctx, b), "ada", "", "bob"); err != nil {
 			t.Error(err)
