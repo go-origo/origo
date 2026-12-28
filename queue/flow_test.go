@@ -66,11 +66,13 @@ type tooMany struct {
 	After                 int `http:"header=Retry-After"`
 }
 
-func TestAttemptsAndHooks(t *testing.T) {
+func TestAttemptsAndHooks(t *testing.T) { onEach(t, testAttemptsAndHooks) }
+
+func testAttemptsAndHooks(t *testing.T, on target) {
 	var l trace
 	var limited atomic.Bool
 	limited.Store(true)
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		hook := queue.OnFailure(func(ctx context.Context, in welcome, err error) error {
 			at, ok := queue.AttemptOf(ctx)
 			if !ok || at.Number != 2 || at.Max != 2 || at.Job != "emails.welcome" || at.ID == 0 || in.UserID != 7 || err.Error() != "smtp is down" {
@@ -111,8 +113,10 @@ func TestAttemptsAndHooks(t *testing.T) {
 	}
 }
 
-func TestDispatchManyAndUniqueBy(t *testing.T) {
-	h := start(t, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
+func TestDispatchManyAndUniqueBy(t *testing.T) { onEach(t, testDispatchManyAndUniqueBy) }
+
+func testDispatchManyAndUniqueBy(t *testing.T, on target) {
+	h := start(t, on, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
 	count := func(ctx context.Context, want int64) {
 		t.Helper()
 		if n, err := db.Table("river_job").Count(ctx); err != nil || n != want {
@@ -159,9 +163,11 @@ func TestDispatchManyAndUniqueBy(t *testing.T) {
 	}
 }
 
-func TestDebounce(t *testing.T) {
+func TestDebounce(t *testing.T) { onEach(t, testDebounce) }
+
+func testDebounce(t *testing.T, on target) {
 	var l trace
-	h := start(t, true, steps(&l, nil))
+	h := start(t, on, true, steps(&l, nil))
 	h.must(func(ctx context.Context) error {
 		for _, name := range []string{"a1", "a2", "a3"} {
 			if err := stepJob.Dispatch(ctx, step{Name: name}, queue.Debounce("a", 500*time.Millisecond, 0)); err != nil {
@@ -194,11 +200,13 @@ func TestDebounce(t *testing.T) {
 	}
 }
 
-func TestChain(t *testing.T) {
+func TestChain(t *testing.T) { onEach(t, testChain) }
+
+func testChain(t *testing.T, on target) {
 	var l trace
 	var broken atomic.Bool
 	broken.Store(true)
-	h := start(t, true, steps(&l, &broken))
+	h := start(t, on, true, steps(&l, &broken))
 	h.must(func(ctx context.Context) error {
 		if err := queue.Chain(stepJob.With(step{Name: "x"}), queue.Job[step]("nope").With(step{})).Dispatch(ctx); err == nil {
 			t.Error("a chain with an unknown job was accepted")
@@ -230,11 +238,13 @@ func TestChain(t *testing.T) {
 	}
 }
 
-func TestBatch(t *testing.T) {
+func TestBatch(t *testing.T) { onEach(t, testBatch) }
+
+func testBatch(t *testing.T, on target) {
 	var l trace
 	var broken atomic.Bool
 	broken.Store(true)
-	h := start(t, true, steps(&l, &broken))
+	h := start(t, on, true, steps(&l, &broken))
 	dispatch := func(jobs ...queue.Pending) string {
 		t.Helper()
 		var id string
@@ -301,9 +311,11 @@ type paid struct {
 
 var orderPaid = core.Event[paid]("orders.paid")
 
-func TestQueuedListener(t *testing.T) {
+func TestQueuedListener(t *testing.T) { onEach(t, testQueuedListener) }
+
+func testQueuedListener(t *testing.T, on target) {
 	var queued, direct atomic.Int64
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.On(orderPaid).Queue("orders.invoice").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
 			if core.Current(ctx).Channel == "queue" {
 				queued.Add(int64(in.Order))
@@ -334,11 +346,13 @@ func TestQueuedListener(t *testing.T) {
 	eventually(t, "the queued listener", func() bool { return queued.Load() == 1 })
 }
 
-func TestMaintenance(t *testing.T) {
+func TestMaintenance(t *testing.T) { onEach(t, testMaintenance) }
+
+func testMaintenance(t *testing.T, on target) {
 	var l trace
 	var broken atomic.Bool
 	broken.Store(true)
-	h := start(t, true, steps(&l, &broken))
+	h := start(t, on, true, steps(&l, &broken))
 	run := func(want string, args ...string) {
 		t.Helper()
 		if out, err := h.cli(args...); err != nil || !strings.Contains(out, want) {
@@ -393,8 +407,10 @@ func TestMaintenance(t *testing.T) {
 	run(`"deleted": 2`, "queue:clear", "--queue=default", "--yes")
 }
 
-func TestRetrySkipsADuplicate(t *testing.T) {
-	h := start(t, true, steps(&trace{}, nil))
+func TestRetrySkipsADuplicate(t *testing.T) { onEach(t, testRetrySkipsADuplicate) }
+
+func testRetrySkipsADuplicate(t *testing.T, on target) {
+	h := start(t, on, true, steps(&trace{}, nil))
 	add := func() {
 		h.must(func(ctx context.Context) error {
 			return stepJob.Dispatch(ctx, step{Name: "bad", Fail: true}, queue.Unique())
@@ -449,18 +465,19 @@ func TestFakeRunsJobs(t *testing.T) {
 }
 
 func TestFakeOnlySomeJobs(t *testing.T) {
+	var l trace
 	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
 		a.Queue("emails.welcome").Command(nop)
-		steps(&trace{}, nil)(a)
+		steps(&l, nil)(a)
 	}), welcomeJob)
 	err := call(t, o, func(ctx context.Context) error {
 		if err := welcomeJob.Dispatch(ctx, welcome{UserID: 1}); err != nil {
 			t.Error(err)
 		}
-		return stepJob.Dispatch(ctx, step{})
+		return stepJob.Dispatch(ctx, step{Name: "ran"})
 	})
-	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
-		t.Errorf("a job that is not faked = %v, want the missing database", err)
+	if err != nil || !slices.Equal(l.all(), []string{"ran"}) {
+		t.Errorf("the job that is not faked ran %q, %v", l.all(), err)
 	}
 	queuetest.AssertCount(t, jobs, 1)
 }
@@ -494,8 +511,10 @@ func (h *harness) find(id string) (b queue.BatchStatus, err error) {
 	return b, err
 }
 
-func TestFailedJobsAreKept(t *testing.T) {
-	h := start(t, true, steps(&trace{}, nil))
+func TestFailedJobsAreKept(t *testing.T) { onEach(t, testFailedJobsAreKept) }
+
+func testFailedJobsAreKept(t *testing.T, on target) {
+	h := start(t, on, true, steps(&trace{}, nil))
 	h.must(func(ctx context.Context) error {
 		return stepJob.DispatchMany(ctx, []step{{Name: "a", Fail: true}, {Name: "b", Fail: true}})
 	})
@@ -504,7 +523,7 @@ func TestFailedJobsAreKept(t *testing.T) {
 	}
 	// One as given up by Work, one as River leaves a job whose worker died, both older
 	// than River would keep them by default.
-	h.exec("UPDATE river_job SET finalized_at = now() - interval '8 days', state = CASE WHEN id = 1 THEN 'discarded' ELSE state END")
+	h.exec("UPDATE river_job SET finalized_at = " + on.ago("8 days") + ", state = CASE WHEN id = 1 THEN 'discarded' ELSE state END")
 	h.serve()
 	// The cleaner runs as soon as the worker is elected leader, within about 3s.
 	for range 30 {
@@ -518,9 +537,11 @@ func TestFailedJobsAreKept(t *testing.T) {
 	}
 }
 
-func TestDeletedJobsOfABatch(t *testing.T) {
+func TestDeletedJobsOfABatch(t *testing.T) { onEach(t, testDeletedJobsOfABatch) }
+
+func testDeletedJobsOfABatch(t *testing.T, on target) {
 	var l trace
-	h := start(t, true, steps(&l, nil))
+	h := start(t, on, true, steps(&l, nil))
 	run := func(args ...string) {
 		t.Helper()
 		if _, err := h.cli(args...); err != nil {
@@ -541,7 +562,7 @@ func TestDeletedJobsOfABatch(t *testing.T) {
 		}
 	}
 	discard := func(ids string) {
-		h.exec("UPDATE river_job SET state = 'discarded', finalized_at = now() - interval '2 hours' WHERE id IN (" + ids + ")")
+		h.exec("UPDATE river_job SET state = 'discarded', finalized_at = " + on.ago("2 hours") + " WHERE id IN (" + ids + ")")
 	}
 
 	cleared := h.batch(step{Name: "job"}, step{Name: "job"})
@@ -579,20 +600,22 @@ func TestDeletedJobsOfABatch(t *testing.T) {
 		return err
 	})
 	run("queue:forget", fmt.Sprintf("--id=%d", first))
-	h.exec("UPDATE river_job SET finalized_at = now() - interval '2 hours' WHERE state = 'cancelled'")
+	h.exec("UPDATE river_job SET finalized_at = " + on.ago("2 hours") + " WHERE state = 'cancelled'")
 	run("queue:flush", "--older=1h", "--yes")
 	check(counted, 0, 2, true, 0, 1, 1)
 }
 
-func TestPruneBatches(t *testing.T) {
-	h := start(t, true, steps(&trace{}, nil))
+func TestPruneBatches(t *testing.T) { onEach(t, testPruneBatches) }
+
+func testPruneBatches(t *testing.T, on target) {
+	h := start(t, on, true, steps(&trace{}, nil))
 	old, recent := h.batch(step{Name: "job"}), h.batch(step{Name: "job"})
 	if _, err := h.cli("queue:work", "--stop-when-empty"); err != nil {
 		t.Fatal(err)
 	}
 	unfinished := h.batch(step{Name: "job"})
-	h.exec("UPDATE queue_batches SET created_at = now() - interval '3 hours'")
-	h.exec("UPDATE queue_batches SET finished_at = now() - interval '2 hours' WHERE id = $1", old)
+	h.exec("UPDATE queue_batches SET created_at = " + on.ago("3 hours") + "")
+	h.exec("UPDATE queue_batches SET finished_at = "+on.ago("2 hours")+" WHERE id = $1", old)
 	h.must(func(ctx context.Context) error {
 		if _, err := queue.PruneBatches(ctx, -time.Second); err == nil {
 			t.Error("a negative duration was accepted")
@@ -613,15 +636,17 @@ func TestPruneBatches(t *testing.T) {
 	}
 }
 
-func TestUnknownJobsWait(t *testing.T) {
+func TestUnknownJobsWait(t *testing.T) { onEach(t, testUnknownJobsWait) }
+
+func testUnknownJobsWait(t *testing.T, on target) {
 	var l trace
-	h := start(t, true, steps(&l, nil))
+	h := start(t, on, true, steps(&l, nil))
 	h.must(func(ctx context.Context) error { return stepJob.Dispatch(ctx, step{Name: "a"}) })
 	// As a newer release dispatched them.
 	h.exec("INSERT INTO river_job (kind, args, max_attempts) VALUES ('newer', '{}', 5)")
 	// Waits neither for that job, nor for a queue without workers or a paused one.
 	h.exec("INSERT INTO river_job (kind, args, max_attempts, queue) VALUES ('step', '{}', 5, 'idle'), ('step', '{}', 5, 'paused')")
-	h.exec("INSERT INTO river_queue (name, paused_at, updated_at) VALUES ('paused', now(), now())")
+	h.exec("INSERT INTO river_queue (name, paused_at, updated_at) VALUES ('paused', " + on.ago("1 second") + ", " + on.ago("1 second") + ")")
 	if _, err := h.cli("queue:work", "--stop-when-empty"); err != nil {
 		t.Fatal(err)
 	}
@@ -635,7 +660,9 @@ func TestUnknownJobsWait(t *testing.T) {
 }
 
 // TestStaleAttempt: River rescued a job that still ran, and another attempt took over.
-func TestStaleAttempt(t *testing.T) {
+func TestStaleAttempt(t *testing.T) { onEach(t, testStaleAttempt) }
+
+func testStaleAttempt(t *testing.T, on target) {
 	for name, fail := range map[string]bool{"success": false, "failure": true} {
 		t.Run(name, func(t *testing.T) {
 			var l trace
@@ -644,7 +671,7 @@ func TestStaleAttempt(t *testing.T) {
 			release := make(chan struct{})
 			started := make(chan struct{})
 			var once sync.Once
-			h := start(t, true, func(a *core.App) {
+			h := start(t, on, true, func(a *core.App) {
 				steps(&l, &broken)(a)
 				a.Queue("slow", queue.Attempts(1)).Command(func(context.Context, step) (core.NoOutput, core.NoErrors) {
 					once.Do(func() { close(started) })
@@ -690,11 +717,13 @@ func TestStaleAttempt(t *testing.T) {
 	}
 }
 
-func TestPruneKeepsRetriedBatches(t *testing.T) {
+func TestPruneKeepsRetriedBatches(t *testing.T) { onEach(t, testPruneKeepsRetriedBatches) }
+
+func testPruneKeepsRetriedBatches(t *testing.T, on target) {
 	var l trace
 	var broken atomic.Bool
 	broken.Store(true)
-	h := start(t, true, steps(&l, &broken))
+	h := start(t, on, true, steps(&l, &broken))
 	id := h.batch(step{Name: "job", Fail: true})
 	stop := h.serve()
 	eventually(t, "the failed batch", func() bool { b, err := h.find(id); return err == nil && !b.FinishedAt.IsZero() })
@@ -722,16 +751,34 @@ func TestPruneKeepsRetriedBatches(t *testing.T) {
 }
 
 // TestBatchCountIsRetried: a job given up while its batch can't count it runs again.
-func TestBatchCountIsRetried(t *testing.T) {
+func TestBatchCountIsRetried(t *testing.T) { onEach(t, testBatchCountIsRetried) }
+
+func testBatchCountIsRetried(t *testing.T, on target) {
 	var l trace
-	h := start(t, true, steps(&l, nil))
+	h := start(t, on, true, func(a *core.App) {
+		steps(&l, nil)(a)
+		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+			if r.Outcome == queue.Snoozed {
+				l.add("snoozed")
+			}
+			return core.NoOutput{}, nil
+		})
+	})
 	id := h.batch(step{Name: "job", Fail: true})
-	// Fails the first update of the batch. A sequence is not rolled back.
-	h.exec("CREATE SEQUENCE settles")
-	h.exec(`CREATE FUNCTION fail_once() RETURNS trigger LANGUAGE plpgsql AS
-		'BEGIN IF nextval(''settles'') = 1 THEN RAISE ''transient''; END IF; RETURN NEW; END'`)
-	h.exec("CREATE TRIGGER fail_once BEFORE UPDATE ON queue_batches FOR EACH ROW EXECUTE FUNCTION fail_once()")
+	// Fails the updates of the batch until the trigger is dropped.
+	if on.driver.Dialect == db.SQLite {
+		h.exec("CREATE TRIGGER fail_now BEFORE UPDATE ON queue_batches BEGIN SELECT RAISE(ABORT, 'transient'); END")
+	} else {
+		h.exec("CREATE FUNCTION fail_now() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE ''transient''; END'")
+		h.exec("CREATE TRIGGER fail_now BEFORE UPDATE ON queue_batches FOR EACH ROW EXECUTE FUNCTION fail_now()")
+	}
 	h.serve()
+	eventually(t, "the job that is not counted", func() bool { return l.count("snoozed") == 1 })
+	if on.driver.Dialect == db.SQLite {
+		h.exec("DROP TRIGGER fail_now")
+	} else {
+		h.exec("DROP TRIGGER fail_now ON queue_batches")
+	}
 	eventually(t, "the failed batch", func() bool { b, err := h.find(id); return err == nil && b.Failed == 1 && b.Pending == 0 })
 	eventually(t, "the callbacks", func() bool { return l.count("catch") == 1 && l.count("finally") == 1 })
 	if l.count("job failed") != 2 {

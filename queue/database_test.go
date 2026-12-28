@@ -20,11 +20,45 @@ import (
 	"github.com/go-origo/origo/database/dbtest"
 	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/postgres"
+	"github.com/go-origo/origo/database/sqlite"
 	"github.com/go-origo/origo/queue"
 	"github.com/go-origo/origo/queue/queuetest"
 )
 
-// harness is an app on a disposable schema.
+// target is a database the suite runs on.
+type target struct {
+	url    string
+	driver db.Driver
+	queue  string // QUEUE_DRIVER
+}
+
+// onEach runs a test on a SQLite file, and on PostgreSQL with ORIGO_TEST_POSTGRES_DSN.
+func onEach(t *testing.T, test func(t *testing.T, on target)) {
+	t.Run("sqlite", func(t *testing.T) {
+		test(t, onSQLite(t))
+	})
+	t.Run("postgres", func(t *testing.T) {
+		dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
+		if dsn == "" {
+			t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
+		}
+		test(t, target{dsn, postgres.Driver, ""})
+	})
+}
+
+func onSQLite(t *testing.T) target {
+	return target{"sqlite://" + t.TempDir() + "/app.db", sqlite.Driver, ""}
+}
+
+// ago is the time of the database before now, such as "2 hours".
+func (on target) ago(d string) string {
+	if on.driver.Dialect == db.SQLite {
+		return "datetime('now', 'subsec', '-" + d + "')"
+	}
+	return "now() - interval '" + d + "'"
+}
+
+// harness is an app on a disposable database.
 type harness struct {
 	t   *testing.T
 	app *core.App
@@ -33,16 +67,12 @@ type harness struct {
 	out bytes.Buffer
 }
 
-func start(t *testing.T, tables bool, routes func(*core.App)) *harness {
+func start(t *testing.T, on target, tables bool, routes func(*core.App)) *harness {
 	t.Helper()
-	dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
-	if dsn == "" {
-		t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
-	}
 	h := &harness{t: t}
 	o := options(map[string]string{
-		"DATABASE_URL": dsn, "QUEUE_POLL_INTERVAL": "100ms", "QUEUE_SHUTDOWN_TIMEOUT": "10s", "QUEUE_QUEUES": "default=4,idle=0",
-		"DATABASE_CONNECTIONS": "other", "DATABASE_OTHER_URL": dsn,
+		"DATABASE_URL": on.url, "QUEUE_DRIVER": on.queue, "QUEUE_POLL_INTERVAL": "100ms", "QUEUE_SHUTDOWN_TIMEOUT": "10s", "QUEUE_QUEUES": "default=4,idle=0",
+		"DATABASE_CONNECTIONS": "other", "DATABASE_OTHER_URL": on.url,
 	}, func(a *core.App) {
 		routes(a)
 		queue.Register(a)
@@ -52,7 +82,7 @@ func start(t *testing.T, tables bool, routes func(*core.App)) *harness {
 	})
 	o.Config.CLI = &cli.Config{Out: &h.out}
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
-		origo.Section[db.Config](cfg).Drivers = []db.Driver{postgres.Driver}
+		origo.Section[db.Config](cfg).Drivers = []db.Driver{on.driver}
 	}
 	o, _ = dbtest.Isolate(t, o)
 	app, err := origo.New(o)
@@ -130,10 +160,12 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	t.Fatalf("timeout: %s", what)
 }
 
-func TestDispatchJoinsTheTransaction(t *testing.T) {
+func TestDispatchJoinsTheTransaction(t *testing.T) { onEach(t, testDispatchJoinsTheTransaction) }
+
+func testDispatchJoinsTheTransaction(t *testing.T, on target) {
 	var sum atomic.Int64
 	var channel, wait atomic.Value
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Queue("emails").Branch().Queue("welcome").Command(func(ctx context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			channel.Store(core.Current(ctx).Channel)
 			wait.Store(in.Wait)
@@ -176,9 +208,11 @@ func TestDispatchJoinsTheTransaction(t *testing.T) {
 	}
 }
 
-func TestFailures(t *testing.T) {
+func TestFailures(t *testing.T) { onEach(t, testFailures) }
+
+func testFailures(t *testing.T, on target) {
 	var runs atomic.Int64
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Queue("emails.welcome", queue.Attempts(1)).Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			if runs.Add(1); runs.Load() == 1 {
 				return core.NoOutput{}, errors.New("smtp is down")
@@ -223,9 +257,11 @@ func (strict) Validate(context.Context) error {
 	return core.FieldError{Field: "x", Message: "never valid"}
 }
 
-func TestRetryAndUniqueAndDelay(t *testing.T) {
+func TestRetryAndUniqueAndDelay(t *testing.T) { onEach(t, testRetryAndUniqueAndDelay) }
+
+func testRetryAndUniqueAndDelay(t *testing.T, on target) {
 	var runs, once atomic.Int64
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Queue("flaky").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			if runs.Add(1) < 2 {
 				panic("first attempt")
@@ -257,10 +293,12 @@ func TestRetryAndUniqueAndDelay(t *testing.T) {
 	eventually(t, "the repeated job", func() bool { return once.Load() == 12 })
 }
 
-func TestShutdownWaitsForRunningJobs(t *testing.T) {
+func TestShutdownWaitsForRunningJobs(t *testing.T) { onEach(t, testShutdownWaitsForRunningJobs) }
+
+func testShutdownWaitsForRunningJobs(t *testing.T, on target) {
 	started := make(chan struct{})
 	var result atomic.Value
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Queue("slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			close(started)
 			select {
@@ -283,8 +321,10 @@ func TestShutdownWaitsForRunningJobs(t *testing.T) {
 	}
 }
 
-func TestMissingTables(t *testing.T) {
-	h := start(t, false, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
+func TestMissingTables(t *testing.T) { onEach(t, testMissingTables) }
+
+func testMissingTables(t *testing.T, on target) {
+	h := start(t, on, false, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
 	if err := h.do(func(ctx context.Context) error { return db.Transaction(ctx, queue.Migrate) }); err == nil || !strings.Contains(err.Error(), "NoTransaction") {
 		t.Errorf("Migrate in a transaction = %v", err)
 	}
@@ -303,9 +343,11 @@ type owned struct {
 	Owner string `ext:"owner"`
 }
 
-func TestResolvedFieldsStayOnTheWorker(t *testing.T) {
+func TestResolvedFieldsStayOnTheWorker(t *testing.T) { onEach(t, testResolvedFieldsStayOnTheWorker) }
+
+func testResolvedFieldsStayOnTheWorker(t *testing.T, on target) {
 	var got atomic.Value
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Resolver("owner", func(context.Context, core.NoInput) (string, core.NoErrors) { return "ada", nil })
 		a.Queue("owned").Command(func(_ context.Context, in owned) (core.NoOutput, core.NoErrors) {
 			got.Store(in)
@@ -343,10 +385,12 @@ type everything struct {
 	Hook    func()                 `ext:"hook"`
 }
 
-func TestInputRoundTrip(t *testing.T) {
+func TestInputRoundTrip(t *testing.T) { onEach(t, testInputRoundTrip) }
+
+func testInputRoundTrip(t *testing.T, on target) {
 	var got atomic.Value
 	var hooked atomic.Bool
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Resolver("hook", func(context.Context, core.NoInput) (func(), core.NoErrors) {
 			return func() { hooked.Store(true) }, nil
 		})
@@ -372,11 +416,13 @@ func TestInputRoundTrip(t *testing.T) {
 	}
 }
 
-func TestUniqueIgnoresMapOrder(t *testing.T) {
+func TestUniqueIgnoresMapOrder(t *testing.T) { onEach(t, testUniqueIgnoresMapOrder) }
+
+func testUniqueIgnoresMapOrder(t *testing.T, on target) {
 	type input struct {
 		M map[string]int `json:"m"`
 	}
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Queue("maps").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	})
 	h.must(func(ctx context.Context) error {
@@ -395,20 +441,36 @@ func TestUniqueIgnoresMapOrder(t *testing.T) {
 }
 
 func TestDispatchInAnotherConnectionsTransaction(t *testing.T) {
+	onEach(t, testDispatchInAnotherConnectionsTransaction)
+	for _, driver := range []string{"sync", "discard"} {
+		t.Run(driver, func(t *testing.T) {
+			on := onSQLite(t)
+			on.queue = driver
+			testDispatchInAnotherConnectionsTransaction(t, on)
+		})
+	}
+}
+
+func testDispatchInAnotherConnectionsTransaction(t *testing.T, on target) {
 	routes := func(a *core.App) { a.Queue("emails.welcome").Command(nop) }
-	h := start(t, true, routes)
+	h := start(t, on, true, routes)
 	dispatch := func(ctx context.Context) error { return welcomeJob.Dispatch(ctx, welcome{UserID: 1}) }
 	h.must(func(ctx context.Context) error {
 		if err := db.Transaction(db.Connection(ctx, "other"), dispatch); err == nil || !strings.Contains(err.Error(), "another connection") {
 			t.Errorf("Dispatch = %v", err)
 		}
+		if err := db.Transaction(db.Connection(ctx, "other"), func(ctx context.Context) error {
+			_, err := queue.Batch{Jobs: []queue.Pending{welcomeJob.With(welcome{UserID: 1})}}.Dispatch(ctx)
+			return err
+		}); err == nil || !strings.Contains(err.Error(), "another connection") {
+			t.Errorf("Batch.Dispatch = %v", err)
+		}
 		return db.Transaction(db.Connection(ctx, "other"), func(ctx context.Context) error { return dispatch(db.Outside(ctx)) })
 	})
 
-	dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
-	o := options(map[string]string{"DATABASE_URL": dsn, "DATABASE_CONNECTIONS": "other", "DATABASE_OTHER_URL": dsn}, routes)
+	o := options(map[string]string{"DATABASE_URL": on.url, "DATABASE_CONNECTIONS": "other", "DATABASE_OTHER_URL": on.url}, routes)
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
-		origo.Section[db.Config](cfg).Drivers = []db.Driver{postgres.Driver}
+		origo.Section[db.Config](cfg).Drivers = []db.Driver{on.driver}
 	}
 	o, jobs := queuetest.Isolate(o)
 	if err := call(t, o, func(ctx context.Context) error {
@@ -422,8 +484,10 @@ func TestDispatchInAnotherConnectionsTransaction(t *testing.T) {
 	queuetest.AssertCount(t, jobs, 1)
 }
 
-func TestDispatchInAMigration(t *testing.T) {
-	h := start(t, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
+func TestDispatchInAMigration(t *testing.T) { onEach(t, testDispatchInAMigration) }
+
+func testDispatchInAMigration(t *testing.T, on target) {
+	h := start(t, on, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
 	dispatch := func(ctx context.Context) error { return welcomeJob.Dispatch(ctx, welcome{UserID: 1}) }
 	h.must(func(ctx context.Context) error {
 		_, err := migrate.Up(ctx, migrate.Options{Migrations: []migrate.Migration{
@@ -436,9 +500,11 @@ func TestDispatchInAMigration(t *testing.T) {
 	h.must(dispatch)
 }
 
-func TestDiscardAndSnooze(t *testing.T) {
+func TestDiscardAndSnooze(t *testing.T) { onEach(t, testDiscardAndSnooze) }
+
+func testDiscardAndSnooze(t *testing.T, on target) {
 	var discarded, snoozed atomic.Int64
-	h := start(t, true, func(a *core.App) {
+	h := start(t, on, true, func(a *core.App) {
 		a.Queue("discard").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			discarded.Add(1)
 			return core.NoOutput{}, fmt.Errorf("wrapped: %w", queue.Discard(errors.New("account closed")))

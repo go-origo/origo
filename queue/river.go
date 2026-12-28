@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver"
 	"github.com/riverqueue/river/riverdriver/riverdatabasesql"
+	"github.com/riverqueue/river/riverdriver/riversqlite"
 	"github.com/riverqueue/river/rivermigrate"
 
 	"github.com/go-origo/origo/core"
@@ -25,11 +27,9 @@ import (
 	"github.com/go-origo/origo/internal/commit"
 )
 
-// state is the module state of one app.
-type state struct {
-	cfg   Config
-	jobs  map[string]*job // nil without the channel
-	built *core.Built
+// stored is the engine of the database driver: River's tables on PostgreSQL or SQLite.
+type stored struct {
+	st *state
 
 	mu     sync.Mutex
 	client *river.Client[*sql.Tx]
@@ -47,12 +47,15 @@ func (p payload) MarshalJSON() ([]byte, error) { return p.data, nil }
 
 // database returns the app's database on its default connection.
 func database(ctx context.Context) (commit.SQL, error) {
-	c, err := commit.AcquireSQL(db.Connection(ctx, ""))
-	if err == nil && !c.Postgres {
-		c.Release()
-		return commit.SQL{}, fmt.Errorf("queue: %w: it needs PostgreSQL", db.ErrUnsupported)
+	return commit.AcquireSQL(db.Connection(ctx, ""))
+}
+
+// driver returns the River driver of the dialect. Both take a *sql.Tx.
+func driver(c commit.SQL) riverdriver.Driver[*sql.Tx] {
+	if c.Postgres {
+		return riverdatabasesql.New(c.Pool)
 	}
-	return c, err
+	return riversqlite.New(c.Pool)
 }
 
 // logger passes River only its warnings: Work logs failed jobs.
@@ -61,22 +64,29 @@ func logger() *slog.Logger { return slog.New(warnings{slog.Default().Handler()})
 // river returns the client that stores and reads jobs, made at the first use since
 // the database may not be configured in commands that never touch the queue. It never
 // works jobs: a River client races when it inserts while it starts.
-func (st *state) river(pool *sql.DB) (*river.Client[*sql.Tx], error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+func (e *stored) river(c commit.SQL) (*river.Client[*sql.Tx], error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	// A migration without a transaction runs on a pool of its own.
-	if st.client == nil || st.pool != pool {
-		client, err := river.NewClient(riverdatabasesql.New(pool), &river.Config{Logger: logger()})
+	if e.client == nil || e.pool != c.Pool {
+		cfg := &river.Config{Logger: logger()}
+		if !c.Postgres {
+			// Of the jobs inserted within a cooldown only the first wakes the workers, which
+			// would find the others at their next poll.
+			cfg.FetchCooldown = river.FetchCooldownMin
+		}
+		client, err := river.NewClient(driver(c), cfg)
 		if err != nil {
 			return nil, fmt.Errorf("queue: %w", err)
 		}
-		st.client, st.pool = client, pool
+		e.client, e.pool = client, c.Pool
 	}
-	return st.client, nil
+	return e.client, nil
 }
 
 // workers returns a client that works queues, and calls done after each attempt.
-func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*river.Client[*sql.Tx], error) {
+func (e *stored) workers(c commit.SQL, queues map[string]int, done func()) (*river.Client[*sql.Tx], error) {
+	st := e.st
 	cfg := &river.Config{
 		// A job that only a newer release binds waits for its workers.
 		FetchOnlyKnownKinds: true,
@@ -92,6 +102,9 @@ func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*riv
 		DiscardedJobRetentionPeriod: -1,
 		Workers:                     river.NewWorkers(),
 	}
+	if !c.Postgres {
+		cfg.FetchCooldown = 10 * time.Millisecond // a tenth of the default, as the file is local
+	}
 	// River takes a job for abandoned after RescueStuckJobsAfter, which must exceed
 	// the longest one.
 	longest, unlimited := st.cfg.Timeout, st.cfg.Timeout == NoTimeout
@@ -101,7 +114,7 @@ func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*riv
 		if st.faked(j.name) {
 			continue
 		}
-		river.AddWorkerArgs(cfg.Workers, payload{name: j.name}, &worker{st: st, job: j, done: done})
+		river.AddWorkerArgs(cfg.Workers, payload{name: j.name}, &worker{e: e, st: st, job: j, done: done})
 	}
 	cfg.RescueStuckJobsAfter = longest + time.Hour
 	if unlimited {
@@ -114,16 +127,18 @@ func (st *state) workers(pool *sql.DB, queues map[string]int, done func()) (*riv
 			cfg.Queues[name] = river.QueueConfig{MaxWorkers: n}
 		}
 	}
-	client, err := river.NewClient(riverdatabasesql.New(pool), cfg)
+	client, err := river.NewClient(driver(c), cfg)
 	if err != nil {
 		return nil, fmt.Errorf("queue: %w", err)
 	}
 	return client, nil
 }
 
-// hint names the likely cause of a missing table.
-func hint(err error) error {
-	if e, ok := errors.AsType[*db.Error](err); ok && e.SQLState == "42P01" {
+// fail maps an error of the database, and names the likely cause of a missing table.
+func fail(ctx context.Context, c commit.SQL, err error) error {
+	missing := strings.Contains(err.Error(), "no such table") // SQLite has no code for it
+	err = c.Fail(ctx, err)
+	if e, ok := errors.AsType[*db.Error](err); ok && (missing || e.SQLState == "42P01") {
 		return fmt.Errorf("queue: the tables are missing: call queue.Migrate in a new migration: %w", err)
 	}
 	return fmt.Errorf("queue: %w", err)
@@ -155,7 +170,8 @@ func (st *state) kinds() []string {
 func (st *state) busy(queues map[string]int) bool { return running(queues) > 0 && len(st.kinds()) > 0 }
 
 // work runs the jobs of the queues with workers until ctx is canceled or o says so.
-func (st *state) work(ctx context.Context, o workOptions) error {
+func (e *stored) work(ctx context.Context, o workOptions) error {
+	st := e.st
 	if o.queues == nil {
 		o.queues = st.cfg.Queues
 	}
@@ -182,7 +198,7 @@ func (st *state) work(ctx context.Context, o workOptions) error {
 	if n, limit := running(o.queues), c.Pool.Stats().MaxOpenConnections; limit > 0 && n >= limit {
 		slog.WarnContext(ctx, "queue: jobs can take every database connection and wait for each other: raise DATABASE_MAX_CONNECTIONS above the workers of QUEUE_QUEUES", "workers", n, "connections", limit)
 	}
-	client, err := st.workers(c.Pool, o.queues, done)
+	client, err := e.workers(c, o.queues, done)
 	if err != nil {
 		return err
 	}
@@ -191,21 +207,25 @@ func (st *state) work(ctx context.Context, o workOptions) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		return hint(c.Fail(ctx, err))
+		return fail(ctx, c, err)
 	}
 	if err := client.Start(ctx); err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
-		return hint(c.Fail(ctx, err))
+		return fail(ctx, c, err)
 	}
 	if o.stopWhenEmpty {
 		worked := slices.DeleteFunc(slices.Collect(maps.Keys(o.queues)), func(q string) bool { return o.queues[q] == 0 })
+		names, err := channel.MarshalJSON(worked)
+		if err != nil {
+			return fmt.Errorf("queue: %w", err)
+		}
 		kinds, err := channel.MarshalJSON(st.kinds())
 		if err != nil {
 			return fmt.Errorf("queue: %w", err)
 		}
-		go stopWhenEmpty(ctx, stop, c, worked, string(kinds), st.cfg.PollInterval)
+		go stopWhenEmpty(ctx, stop, c, string(names), string(kinds), st.cfg.PollInterval)
 	}
 	<-client.Stopped()
 	if ctx.Err() == nil {
@@ -214,9 +234,20 @@ func (st *state) work(ctx context.Context, o workOptions) error {
 	return nil
 }
 
-// stopWhenEmpty calls stop once queues have no job of kinds, a JSON array, running or
+var anyLeft = query{
+	postgres: `SELECT EXISTS (SELECT 1 FROM river_job WHERE queue IN (SELECT jsonb_array_elements_text($1::jsonb))
+		AND kind IN (SELECT jsonb_array_elements_text($2::jsonb))
+		AND (state = 'running' OR (state = 'available' OR state IN ('scheduled', 'retryable') AND scheduled_at <= now())
+			AND queue NOT IN (SELECT name FROM river_queue WHERE paused_at IS NOT NULL)))`,
+	sqlite: `SELECT EXISTS (SELECT 1 FROM river_job WHERE queue IN (SELECT value FROM json_each($1))
+		AND kind IN (SELECT value FROM json_each($2))
+		AND (state = 'running' OR (state = 'available' OR state IN ('scheduled', 'retryable') AND scheduled_at <= datetime('now', 'subsec'))
+			AND queue NOT IN (SELECT name FROM river_queue WHERE paused_at IS NOT NULL)))`,
+}
+
+// stopWhenEmpty calls stop once queues have no job of kinds, both JSON arrays, running or
 // ready to run. The waiting jobs of a paused queue are not ready.
-func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues []string, kinds string, every time.Duration) {
+func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues, kinds string, every time.Duration) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -224,10 +255,7 @@ func stopWhenEmpty(ctx context.Context, stop func(), c commit.SQL, queues []stri
 		case <-time.After(every):
 		}
 		var busy bool
-		err := c.Pool.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM river_job WHERE queue = ANY(string_to_array($1, ','))
-			AND kind IN (SELECT jsonb_array_elements_text($2::jsonb))
-			AND (state = 'running' OR (state = 'available' OR state IN ('scheduled', 'retryable') AND scheduled_at <= now())
-				AND queue NOT IN (SELECT name FROM river_queue WHERE paused_at IS NOT NULL)))`, strings.Join(queues, ","), kinds).Scan(&busy)
+		err := c.Pool.QueryRowContext(ctx, anyLeft.of(c), queues, kinds).Scan(&busy)
 		switch {
 		case err != nil:
 			slog.WarnContext(ctx, "queue: count the jobs left", "error", c.Fail(ctx, err))
@@ -243,6 +271,7 @@ const settleRetry = 5 * time.Second
 // worker runs one command for River.
 type worker struct {
 	river.WorkerDefaults[payload]
+	e    *stored
 	st   *state
 	job  *job
 	done func()
@@ -274,7 +303,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	}
 	canceled := false
 	if err == nil && next.Batch != "" {
-		canceled, err = batchCanceled(ctx, next.Batch)
+		canceled, err = w.e.canceled(ctx, next.Batch)
 	}
 	if canceled {
 		outcome = Skipped
@@ -286,7 +315,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	if (outcome == Succeeded || outcome == Skipped) && (next.Batch != "" || len(next.Chain) > 0) {
-		if cerr := w.st.complete(after, rj, next, canceled); cerr != nil {
+		if cerr := w.e.complete(after, rj, next, canceled); cerr != nil {
 			// River discards a final attempt on a plain error, even if a newer
 			// attempt owns the row. A snooze keeps the job available for recovery.
 			if errors.Is(cerr, errStale) {
@@ -302,7 +331,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	// Before the job is given up for good: one that is not counted would leave its batch
 	// unfinished, so it runs again instead.
 	if outcome == Failed && next.Batch != "" {
-		switch berr := w.st.giveUp(after, rj, next.Batch); {
+		switch berr := w.e.giveUp(after, rj, next.Batch); {
 		case errors.Is(berr, errStale):
 			outcome, wait, err = Snoozed, settleRetry, berr
 		case berr != nil:
@@ -318,16 +347,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	if outcome == Snoozed && retryAfter(err) > 0 {
 		slog.WarnContext(ctx, "queue: job put off", "job", at.Job, "id", at.ID, "wait", wait, "error", err)
 	}
-	if outcome == Failed {
-		w.failed(after, rj.Args.data, at, err)
-	}
-	result := Result{Attempt: at, Outcome: outcome, Duration: time.Since(start)}
-	if err != nil && outcome != Snoozed {
-		result.Error = err.Error()
-	}
-	if eerr := Processed.Dispatch(after, result); eerr != nil {
-		slog.ErrorContext(ctx, "queue: a listener of queue.Processed failed", "job", at.Job, "id", at.ID, "error", eerr)
-	}
+	w.st.ended(after, w.job, rj.Args.data, at, outcome, time.Since(start), err)
 	switch outcome {
 	case Succeeded, Skipped:
 		return nil
@@ -339,9 +359,23 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 	return err
 }
 
+// ended calls OnFailure for a job that is given up, and dispatches Processed.
+func (st *state) ended(ctx context.Context, j *job, data []byte, at Attempt, o Outcome, took time.Duration, err error) {
+	if o == Failed {
+		j.failed(ctx, data, at, err)
+	}
+	result := Result{Attempt: at, Outcome: o, Duration: took}
+	if err != nil && o != Snoozed {
+		result.Error = err.Error()
+	}
+	if err := Processed.Dispatch(ctx, result); err != nil {
+		slog.ErrorContext(ctx, "queue: a listener of queue.Processed failed", "job", at.Job, "id", at.ID, "error", err)
+	}
+}
+
 // failed calls OnFailure.
-func (w *worker) failed(ctx context.Context, data []byte, at Attempt, cause error) {
-	if w.job.failure == nil {
+func (j *job) failed(ctx context.Context, data []byte, at Attempt, cause error) {
+	if j.failure == nil {
 		return
 	}
 	defer func() {
@@ -349,9 +383,9 @@ func (w *worker) failed(ctx context.Context, data []byte, at Attempt, cause erro
 			slog.ErrorContext(ctx, "queue: panic in OnFailure", "job", at.Job, "id", at.ID, "panic", p, "stack", string(debug.Stack()))
 		}
 	}()
-	in, err := w.job.cmd.DecodeInput(channel.Key{}, data)
+	in, err := j.cmd.DecodeInput(channel.Key{}, data)
 	if err == nil {
-		err = w.job.failure.run(context.WithValue(ctx, attemptKey{}, at), in, cause)
+		err = j.failure.run(context.WithValue(ctx, attemptKey{}, at), in, cause)
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "queue: OnFailure failed", "job", at.Job, "id", at.ID, "error", err)
@@ -471,10 +505,10 @@ func (h warnings) Enabled(ctx context.Context, l slog.Level) bool {
 func (h warnings) WithAttrs(a []slog.Attr) slog.Handler { return warnings{h.Handler.WithAttrs(a)} }
 func (h warnings) WithGroup(n string) slog.Handler      { return warnings{h.Handler.WithGroup(n)} }
 
-// Migrate creates the tables of the queue, or brings them to the version this
-// release needs. Use it as the Run of a migration of origo/database/migrate with
-// NoTransaction: PostgreSQL can't run all the steps in one transaction. A failed run
-// continues where it stopped.
+// Migrate creates the tables of the queue on PostgreSQL or SQLite, whatever
+// QUEUE_DRIVER says, or brings them to the version this release needs. Use it as the Run
+// of a migration of origo/database/migrate with NoTransaction: PostgreSQL can't run all
+// the steps in one transaction. A failed run continues where it stopped.
 func Migrate(ctx context.Context) error {
 	c, err := database(ctx)
 	if err != nil {
@@ -484,14 +518,14 @@ func Migrate(ctx context.Context) error {
 	if c.Tx != nil {
 		return errors.New("queue: Migrate can't run in a transaction: set NoTransaction on its migration")
 	}
-	m, err := rivermigrate.New(riverdatabasesql.New(c.Pool), &rivermigrate.Config{Logger: slog.New(slog.DiscardHandler)})
+	m, err := rivermigrate.New(driver(c), &rivermigrate.Config{Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		return fmt.Errorf("queue: %w", err)
 	}
 	if _, err := m.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
 		return fmt.Errorf("queue: %w", c.Fail(ctx, err))
 	}
-	if _, err := c.Pool.ExecContext(ctx, batchTable); err != nil {
+	if _, err := c.Pool.ExecContext(ctx, batchTable.of(c)); err != nil {
 		return fmt.Errorf("queue: %w", c.Fail(ctx, err))
 	}
 	return nil

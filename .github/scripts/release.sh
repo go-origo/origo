@@ -52,7 +52,7 @@ siblings() {
 	mail/ses) echo mail ;;
 	drive/s3) echo drive ;;
 	session/database | session/redis) echo session ;;
-	queue) echo mail database/postgres database/migrate ;;
+	queue) echo mail database/postgres database/sqlite database/migrate ;;
 	auth) echo hash cache session ;;
 	webhook) echo hash ;;
 	auth/passkeys) echo hash cache session auth ;;
