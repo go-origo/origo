@@ -9,6 +9,7 @@ import (
 	"github.com/go-origo/origo/auth/internal/testhook"
 	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/session"
 )
 
@@ -97,6 +98,16 @@ func PasswordConfirmed(ctx context.Context) error {
 	return PasswordConfirmationRequired{}
 }
 
+// MarkPasswordConfirmed is ConfirmPassword without a password, for a package of origo that
+// checked in another way that the logged-in user is there, such as origo/auth/passkeys.
+func MarkPasswordConfirmed(_ channel.Key, ctx context.Context) error {
+	g, err := sessionOf(ctx, "MarkPasswordConfirmed")
+	if err != nil {
+		return err
+	}
+	return g.markPasswordConfirmed(ctx)
+}
+
 func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
 	user := g.currentUser()
 	if user == nil {
@@ -112,6 +123,14 @@ func (g *guard[U]) confirmPassword(ctx context.Context, password string) error {
 	}
 	if err := cache.Clear(ctx, confirmThrottle, key); err != nil {
 		return err
+	}
+	return g.markPasswordConfirmed(ctx)
+}
+
+func (g *guard[U]) markPasswordConfirmed(ctx context.Context) error {
+	id := g.userID()
+	if id == "" {
+		return Unauthenticated{}
 	}
 	session.Put(ctx, confirmationKey, confirmation{User: id, At: core.Now(ctx).UTC()})
 	return nil
