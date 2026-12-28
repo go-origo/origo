@@ -35,7 +35,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-      # Disposable server for the cache/redis, session/redis and auth tests, which read only
+      # Disposable server for the cache/redis, session/redis, queue/redis and auth tests, which read only
       # ORIGO_TEST_REDIS_URL.
       redis:
         image: redis:7-alpine
@@ -69,6 +69,7 @@ jobs:
             session/database/go.sum
             session/redis/go.sum
             queue/go.sum
+            queue/redis/go.sum
             auth/go.sum
             broker/redis/go.sum
             broker/postgres/go.sum

@@ -10,7 +10,8 @@
 #      cache/database, mail/ses, drive/s3, session/database, session/redis,
 #      queue and auth) and examples require the new versions, merged once its
 #      checks and their Release runs pass;
-#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit.
+#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit;
+#   6. steps 4 and 5 again for queue/redis, which requires queue.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -39,6 +40,8 @@ root=github.com/go-origo/origo
 nested=(grpc hash cache mail drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
 drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth)
+# This one requires a module of drivers.
+last=(queue/redis)
 
 # siblings DIR: the nested modules that DIR requires besides the root.
 siblings() {
@@ -48,6 +51,7 @@ siblings() {
 	mail/ses) echo mail ;;
 	drive/s3) echo drive ;;
 	session/database | session/redis) echo session ;;
+	queue/redis) echo queue ;;
 	queue) echo database/postgres database/sqlite database/migrate ;;
 	auth) echo hash cache session ;;
 	examples) echo grpc database/postgres database/migrate ;;
@@ -256,28 +260,38 @@ fi
 # 3. Nested tags, all on the main commit that has the bump.
 tag_modules "${nested[@]}"
 
-# 4. Drivers and examples require the released modules; prepared while the nested Release runs go.
-pending=()
-for dir in "${drivers[@]}" examples; do
-	bumped "$dir" || pending+=("$dir")
-done
-if ((${#pending[@]} > 0)); then
+# land_bump NAME DIR...: lands the PR that makes each DIR require the released modules, prepared
+# while their Release runs go.
+land_bump() {
+	local name=$1 dir module url pending=()
+	shift
+	for dir in "$@"; do
+		bumped "$dir" || pending+=("$dir")
+	done
+	if ((${#pending[@]} == 0)); then
+		join
+		echo "$* require the $version modules."
+		return
+	fi
 	# shellcheck disable=SC2046 # one module per word
 	for module in $(for dir in "${pending[@]}"; do siblings "$dir"; done | tr ' ' '\n' | sort -u); do
 		wait_proxy "$root/$module" "$version"
 	done
-	url=$(open_bump "release/$version-drivers" "require the $version modules in ${pending[*]}" "${pending[@]}")
+	url=$(open_bump "release/$version-$name" "require the $version modules in ${pending[*]}" "${pending[@]}")
 	echo "PR: $url"
 	wait_checks "$url"
 	join
 	land "$url"
-else
-	join
-	echo "Drivers and examples require the $version modules."
-fi
+}
 
-# 5. Driver tags, on the main commit that has their bump.
+# 4. and 5. Drivers and examples require the released modules, then the driver tags, on the
+# main commit that has their bump.
+land_bump drivers "${drivers[@]}" examples
 tag_modules "${drivers[@]}"
+
+# 6. The same for what requires a driver.
+land_bump last "${last[@]}"
+tag_modules "${last[@]}"
 join
 
 git switch -q "${start:-main}" 2>/dev/null || git switch -q main
