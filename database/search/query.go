@@ -48,6 +48,9 @@ func Query[T any](terms string) Builder[T] {
 //
 // Another condition, such as Or or Like, and another column fail with
 // ErrInvalidQuery on every engine, before any query.
+//
+// An engine that keeps an index compares the conditions with what the index holds,
+// which may be behind the database: they are no access check.
 func (b Builder[T]) Where(conditions ...db.Predicate) Builder[T] {
 	b.where = slices.Concat(b.where, conditions)
 	return b
@@ -66,7 +69,9 @@ func (b Builder[T]) order(column string, desc bool) Builder[T] {
 }
 
 // Limit makes Get and Keys return at most n models, from 1. Without it the
-// database engine returns every match, and the others the first 1,000.
+// database engine returns every match, and the others the first 1,000. Meilisearch
+// never returns more than the index's pagination.maxTotalHits setting, 1,000 by
+// default.
 func (b Builder[T]) Limit(n int) Builder[T] {
 	b.limit = &n
 	return b

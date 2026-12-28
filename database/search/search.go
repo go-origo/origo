@@ -60,13 +60,20 @@
 // row is read again under a lock of origo/cache, so the last of two concurrent
 // writes wins. Several instances of an app need a cache driver they share for
 // that. A rollback indexes nothing. When the engine fails, the write stands and
-// the error is logged.
+// the error is logged with the key. The index has 30 seconds for a write or a
+// CreateMany, and for all the work after the commit of a transaction: the rows it
+// did not get to are logged too.
 //
 // Bulk writes, such as model.Query[T]().Update, do not: call Sync after them.
 //
 // A search loads the rows it found from the database, so an index that is
 // behind never shows a deleted row or an old value, but a page may then hold
-// fewer rows than its size. The commands of Console create, fill and delete the
+// fewer rows than its size. Where is different: the engine compares it with what
+// its index holds, so a row that changed since may be found although it no longer
+// passes. Do not rely on Where to keep one customer's rows from another: check
+// the models found.
+//
+// The commands of Console create, fill and delete the
 // indexes. After a deployment that changes a search tag, run search:index, and
 // search:import when a field was added.
 //

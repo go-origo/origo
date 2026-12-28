@@ -17,7 +17,8 @@ import (
 const (
 	// chunkSize is how many rows are read and sent to an engine at once.
 	chunkSize = 500
-	// syncTimeout bounds the sync of a write. lockTTL outlasts it.
+	// syncTimeout bounds the sync of a write outside a transaction, as the database
+	// bounds the work after a commit. lockTTL outlasts it.
 	syncTimeout = 30 * time.Second
 	lockTTL     = time.Minute
 	lockWait    = 10 * time.Second
@@ -26,8 +27,8 @@ const (
 func init() { plan.Written = written }
 
 // written updates the index after a write of a model: see plan.Written. Its
-// failures are only logged, since the row is already saved.
-func written(ctx context.Context, d *plan.Desc, key any, columns []string) {
+// failures are only logged, since the rows are already saved.
+func written(ctx context.Context, d *plan.Desc, keys []any, columns []string) {
 	s, err := module.From(ctx)
 	if err != nil {
 		return
@@ -36,19 +37,23 @@ func written(ctx context.Context, d *plan.Desc, key any, columns []string) {
 	if !ok || !s.keeps() || !ix.affected(columns) {
 		return
 	}
-	failed := func(ctx context.Context, err error) {
-		slog.ErrorContext(ctx, "search: a row is saved but its index is not up to date: call search.Sync or run search:import", "index", ix.Name, "error", err)
+	failed := func(ctx context.Context, key any, err error) {
+		slog.ErrorContext(ctx, "search: a row is saved but its index is not up to date: call search.Sync or run search:import", "index", ix.Name, "key", key, "error", err)
 	}
-	err = db.AfterCommit(ctx, func(ctx context.Context) error {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), syncTimeout)
+	// The caller may give up, but the deadline of a transaction's after-commit work
+	// holds, so that an engine that hangs does not hold up the request per row.
+	err = db.AfterCommit(context.WithoutCancel(ctx), func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 		defer cancel()
-		if err := s.syncRow(ctx, ix, key); err != nil {
-			failed(ctx, err)
+		for _, key := range keys {
+			if err := s.syncRow(ctx, ix, key); err != nil {
+				failed(ctx, key, err)
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		failed(ctx, err)
+		failed(ctx, keys, err)
 	}
 }
 
@@ -71,6 +76,9 @@ func (ix *index) affected(columns []string) bool {
 // It reads the rows again, 500 at a time, and removes those that are gone or
 // that SearchIndexed leaves out. A query finds no deleted rows: read them before
 // a bulk delete and pass them after it. A query must have no order or limit.
+// Sync locks no row unless it is the only one: when one of several is saved
+// meanwhile, the index may keep what Sync read before, until the next write or
+// Sync of the row.
 //
 // In a transaction Sync runs after the commit, with the 30 seconds that all the
 // work after a commit shares, and its error goes to db.Config.AfterCommitError.

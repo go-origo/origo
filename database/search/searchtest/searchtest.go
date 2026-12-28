@@ -70,7 +70,8 @@ func AssertIndexed[T any](t testing.TB, f *Fake, keys ...any) {
 }
 
 // AssertNotIndexed fails the test if the index of the model T holds one of the
-// rows with keys.
+// rows with keys. It passes for a T that has no index, also when T is missing from
+// search.Config.Models.
 func AssertNotIndexed[T any](t testing.TB, f *Fake, keys ...any) {
 	t.Helper()
 	for _, key := range keys {

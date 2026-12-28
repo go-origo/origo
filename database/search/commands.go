@@ -72,7 +72,16 @@ func (e UnknownModel) Error() string {
 func (e EngineFailed) Error() string { return e.reason }
 
 // Console is an extension that adds the commands of Register to an app type of its
-// own: embed search.Console[App] in App.
+// own: embed search.Console[App] in App. When App already embeds another Console,
+// such as queue.Console[App], embed this one by an exported alias:
+//
+//	type SearchCommands = search.Console[App]
+//
+//	type App struct {
+//		core.Core[App]
+//		queue.Console[App]
+//		SearchCommands
+//	}
 type Console[S any] struct{ core.Ext[S] }
 
 // Setup registers the commands.
@@ -84,7 +93,9 @@ func (*Console[S]) Setup(app *core.App) error { Register(app); return nil }
 //     sends its settings: run it on every deployment;
 //   - search:import MODEL [--fresh] sends every row that a search may find, 500 at
 //     a time. --fresh empties the index first, and so removes what it holds of rows
-//     that are gone, but searches find less until it ends;
+//     that are gone, but searches find less until it ends. It locks no row: when
+//     the app saves one that it has read but not sent yet, the index keeps the old
+//     one until its next write or import;
 //   - search:flush MODEL empties the index;
 //   - search:delete-index NAME deletes it, or one that no model has any more.
 //

@@ -541,13 +541,68 @@ func TestSearchEngineFailure(t *testing.T) {
 				}
 				return nil
 			})
-			if out := log.String(); strings.Count(out, "search.Sync") != 2 || strings.Contains(out, "Private") {
+			if out := log.String(); strings.Count(out, "search.Sync") != 2 || strings.Count(out, fmt.Sprintf("index=articles key=%d ", post.ID)) != 2 || strings.Contains(out, "Private") {
 				t.Errorf("logged %s", out)
 			}
 			app.HTTP("GET /posts?q=tea&author=1&page=1").Status(503).Code("search_unavailable")
 			if out := app.CLI("search:import", "articles"); out.Err == nil || !strings.Contains(out.Err.Error(), "connection refused") {
 				t.Errorf("search:import: %v", out.Err)
 			}
+		})
+	}
+}
+
+// hanging never answers in time, and keeps the deadline of each Upsert.
+type hanging struct {
+	search.Engine
+	deadlines []time.Time
+}
+
+func (h *hanging) Upsert(ctx context.Context, _ *search.Index, _ []search.Document) error {
+	deadline, _ := ctx.Deadline()
+	h.deadlines = append(h.deadlines, deadline)
+	return errors.Join(context.DeadlineExceeded, ctx.Err())
+}
+
+// A CreateMany, and all the writes of a transaction, share one deadline for the
+// index, which the end of the caller does not cut short.
+func TestSearchHangingEngine(t *testing.T) {
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	for name, target := range sessionTargets(t) {
+		t.Run(name, func(t *testing.T) {
+			e := &hanging{Engine: searchtest.New()}
+			app := newSearch(t, target, nil, e)
+			many := func(ctx context.Context) error {
+				return model.CreateMany(ctx, []Article{{Title: "One", PostedAt: posted}, {Title: "Two", PostedAt: posted}, {Title: "Three", PostedAt: posted}})
+			}
+			app.run(t, func(ctx context.Context) error {
+				for what, write := range map[string]func(ctx context.Context) error{
+					"CreateMany": many,
+					"transaction": func(ctx context.Context) error {
+						return db.Transaction(ctx, func(ctx context.Context) error {
+							return errors.Join(many(ctx), model.Create(ctx, &Article{Title: "Four", PostedAt: posted}))
+						})
+					},
+				} {
+					e.deadlines = nil
+					ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					callers, _ := ctx.Deadline()
+					err := write(ctx)
+					cancel()
+					if err != nil {
+						return err
+					}
+					if len(e.deadlines) < 3 || !e.deadlines[0].After(callers) || time.Until(e.deadlines[0]) > 30*time.Second {
+						t.Fatalf("%s: the deadlines of the engine are %v, that of the caller %v", what, e.deadlines, callers)
+					}
+					if slices.ContainsFunc(e.deadlines, func(d time.Time) bool { return !d.Equal(e.deadlines[0]) }) {
+						t.Errorf("%s: each row has its own deadline: %v", what, e.deadlines)
+					}
+				}
+				return nil
+			})
 		})
 	}
 }

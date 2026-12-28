@@ -18,8 +18,10 @@
 // Meilisearch applies changes in the background, in order: a search may miss a
 // write for a moment. Only the commands wait. It matches words by their start,
 // and with typos, whether a field is tagged text or prefix. Unlike SQL, a filter
-// of a column that differs from a value keeps the rows where it is null. A string
-// key may hold only letters, digits, - and _.
+// of a column that differs from a value keeps the rows where it is null. Filters
+// and orders do not tell all integers above 2^53 apart, such as snowflake IDs: give
+// those a type with MarshalText, which the index holds as text, to filter by them.
+// A string key may hold only letters, digits, - and _.
 //
 // Errors hold the status and the error code of Meilisearch, never its message,
 // which may quote a document, or the URL.
