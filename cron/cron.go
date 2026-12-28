@@ -181,6 +181,7 @@ func (s *Scheduler) Serve(_ channel.Key, ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
+	s.warnMemory(ctx)
 	var wg sync.WaitGroup
 	for _, j := range s.jobs {
 		wg.Go(func() {

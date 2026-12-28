@@ -49,7 +49,7 @@ func useLocks(t *testing.T) *lockStore {
 	return s
 }
 
-func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (func(context.Context) error, error) {
+func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (*runlock.Held, error) {
 	if err := answer(ctx, s.lockDelay); err != nil {
 		return nil, err
 	}
@@ -65,21 +65,45 @@ func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (fu
 	owner := s.owners
 	s.expires[key], s.owner[key] = time.Now().Add(ttl), owner
 	s.taken = append(s.taken, key)
-	return func(ctx context.Context) error {
-		if err := answer(ctx, s.releaseDelay); err != nil {
-			return err
-		}
-		s.mu.Lock()
-		defer s.mu.Unlock()
+	own := func() error {
 		switch {
 		case s.lostErr != nil:
 			return s.lostErr
 		case s.owner[key] != owner || !time.Now().Before(s.expires[key]):
 			return runlock.ErrLost
 		}
-		delete(s.expires, key)
 		return nil
+	}
+	return &runlock.Held{
+		Refresh: func(_ context.Context, ttl time.Duration) error {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			err := own()
+			if err == nil {
+				s.expires[key] = time.Now().Add(ttl)
+			}
+			return err
+		},
+		Release: func(ctx context.Context) error {
+			if err := answer(ctx, s.releaseDelay); err != nil {
+				return err
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			err := own()
+			if err == nil {
+				delete(s.expires, key)
+			}
+			return err
+		},
 	}, nil
+}
+
+// fail makes every later call of the store fail with err, or work again with nil.
+func (s *lockStore) fail(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.err, s.lostErr = err, err
 }
 
 // held returns the locks nobody released, expired ones included, and when they end.
@@ -324,7 +348,7 @@ func TestSlowCacheDoesNotBlockShutdown(t *testing.T) {
 	}{
 		"lock hangs":           {lock: time.Hour, stops: 4 * time.Second, failed: true},
 		"lock comes too late":  {lock: 2 * time.Second, stops: 3 * time.Second},
-		"release hangs":        {release: time.Hour, runs: 1, held: 2, stops: 4 * time.Second, failed: true},
+		"release hangs":        {release: time.Hour, runs: 1, held: 2, stops: 4 * time.Second},
 		"late lock stays held": {lock: 2 * time.Second, release: time.Hour, held: 2, stops: 8 * time.Second, failed: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -371,7 +395,7 @@ func TestSkippedRunLogsTheLock(t *testing.T) {
 		time.Sleep(90 * time.Minute)
 		synctest.Wait()
 		key := locks.taken[0]
-		if release, err := locks.lock(t.Context(), key, 24*time.Hour); err != nil || release == nil {
+		if held, err := locks.lock(t.Context(), key, 24*time.Hour); err != nil || held == nil {
 			t.Fatal("the lock is still held")
 		}
 		time.Sleep(time.Hour)
@@ -401,8 +425,52 @@ func TestRunOutlastsItsLimit(t *testing.T) {
 			t.Fatalf("locks = %v: the first run released the lock of the second", locks.held())
 		}
 	})
-	if !strings.Contains(buf.String(), "outlasted its WithoutOverlapping limit") {
+	if !strings.Contains(buf.String(), "outlasted its WithoutOverlapping lock") {
 		t.Fatalf("log = %q", buf.String())
+	}
+}
+
+// The run renews its lock, so a process that dies leaves one that ends within a minute.
+func TestOverlapLockIsShort(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
+		defer serve(t, cron.Config{}, func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job) })()
+		for _, after := range []time.Duration{time.Hour + time.Second, 80 * time.Minute} {
+			time.Sleep(after)
+			synctest.Wait()
+			ends := slices.Collect(maps.Values(locks.held()))
+			if len(ends) != 1 || time.Until(ends[0]) <= 0 || time.Until(ends[0]) > time.Minute {
+				t.Fatalf("the locks end at %v, want within a minute of %v", ends, time.Now())
+			}
+		}
+	})
+}
+
+// The cache is down for longer than the lock lasts, and the run goes on.
+func TestOverlapLockIsTakenAgain(t *testing.T) {
+	buf := logged(t)
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
+		for range 2 {
+			defer serve(t, cron.Config{}, func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job) })()
+		}
+		time.Sleep(70 * time.Minute)
+		locks.fail(errors.New("cache down"))
+		time.Sleep(10 * time.Minute)
+		locks.fail(nil)
+		time.Sleep(45 * time.Minute) // 02:05, and the run of 01:00 ends at 02:30
+		synctest.Wait()
+		if len(r.times()) != 1 {
+			t.Fatalf("runs = %v, want only 01:00", r.times())
+		}
+		time.Sleep(30 * time.Minute)
+		synctest.Wait()
+		if held := locks.held(); len(held) != 0 {
+			t.Errorf("locks = %v after the run", held)
+		}
+	})
+	if got := buf.String(); !strings.Contains(got, "could not renew its lock") || strings.Contains(got, "outlasted") {
+		t.Errorf("log = %s", got)
 	}
 }
 
@@ -419,19 +487,19 @@ func TestTriggerAndLocks(t *testing.T) {
 	if len(r.times()) != 2 || len(locks.taken) != 2 {
 		t.Fatalf("runs = %v, locks = %v", r.times(), locks.taken)
 	}
-	release, err := locks.lock(t.Context(), locks.taken[0], time.Hour) // another copy runs it
-	if err != nil || release == nil {
+	held, err := locks.lock(t.Context(), locks.taken[0], time.Hour) // another copy runs it
+	if err != nil || held == nil {
 		t.Fatal("the lock is still held")
 	}
 	if err := cron.Trigger(t.Context(), app, cmd.Info()); !errors.Is(err, cron.ErrJobRunning) {
 		t.Fatalf("Trigger = %v, want ErrJobRunning", err)
 	}
-	if err := release(t.Context()); err != nil {
+	if err := held.Release(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	locks.lostErr = errors.New("cache down")
-	if err := cron.Trigger(t.Context(), app, cmd.Info()); !errors.Is(err, locks.lostErr) || len(r.times()) != 3 {
-		t.Fatalf("Trigger = %v after %d runs, want the failed release", err, len(r.times()))
+	if err := cron.Trigger(t.Context(), app, cmd.Info()); err != nil || len(r.times()) != 3 {
+		t.Fatalf("Trigger = %v after %d runs, want only a warning: the lock soon ends", err, len(r.times()))
 	}
 }
 

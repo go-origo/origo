@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -182,8 +183,8 @@ func TestCronReleaseEndsWithItsContext(t *testing.T) {
 		}
 		start := time.Now()
 		err = cron.Trigger(t.Context(), app, app.Commands()[1])
-		if took := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || took > time.Minute {
-			t.Fatalf("Trigger = %v after %s, want a deadline", err, took)
+		if took := time.Since(start); err != nil || took > time.Minute {
+			t.Fatalf("Trigger = %v after %s, want it to give up the release", err, took)
 		}
 	})
 }
@@ -206,6 +207,42 @@ func TestDeployCheckCronOnMemory(t *testing.T) {
 		if warned := strings.Contains(out.String(), "cron.OnOneRunner"); warned != want {
 			t.Errorf("CACHE_DRIVER=%s:\n%s", driver, out.String())
 		}
+	}
+}
+
+func TestStartWarnsAboutMemory(t *testing.T) {
+	for name, tc := range map[string]struct {
+		env   string
+		store cache.Store
+		warns bool
+	}{
+		"production": {"production", nil, true},
+		"no APP_ENV": {"", nil, true},
+		"local":      {"local", nil, false},
+		"shared":     {"production", shared{cache.NewMemory(time.Now)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var log bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+			defer slog.SetDefault(prev)
+			synctest.Test(t, func(t *testing.T) {
+				o := scheduled(&jobs{}, tc.store)
+				o.Env = origo.NewEnv(map[string]string{"APP_ENV": tc.env})
+				app, err := origo.New(o)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				if err := app.Exec(ctx); err != nil {
+					t.Error(err)
+				}
+			})
+			if warned := strings.Contains(log.String(), "every copy of the app runs the OnOneRunner jobs"); warned != tc.warns {
+				t.Errorf("the log has %q", log.String())
+			}
+		})
 	}
 }
 
