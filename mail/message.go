@@ -81,7 +81,7 @@ func AttachFS(fsys fs.FS, filePath, filename, contentType string) (Attachment, e
 type Message struct {
 	// ID identifies the email across its delivery attempts: origo/mail/resend sends it
 	// as the Idempotency-Key, and it is the left part of the Message-ID header. Empty
-	// is a new UUIDv7 for each Send or Queue, which a queued message keeps when it is
+	// is a new UUIDv7 for each Send, which a queued message keeps when it is
 	// tried again. Set it to make a retry of your own safe: at most 256 visible ASCII
 	// characters, without <, > and @.
 	ID      string    `json:"id,omitzero"`

@@ -1,4 +1,4 @@
-// Package queuemail tests mail.Queue in an app with the queue channel. It is apart from
+// Package queuemail tests queued emails in an app with the queue channel. It is apart from
 // the tests of origo/queue, whose apps have no jobs but their own.
 package queuemail
 
@@ -33,6 +33,8 @@ import (
 )
 
 type shipped struct{ Order string }
+
+func (shipped) ShouldQueue() bool { return true }
 
 func (m shipped) Build(context.Context) (mail.Message, error) {
 	return mail.Message{Subject: "Shipped", Text: m.Order, Attachments: []mail.Attachment{
@@ -160,7 +162,7 @@ func (h *app) cli(args ...string) string {
 }
 
 func queueShipped(ctx context.Context, order string) error {
-	return mail.To(customer).Queue(ctx, shipped{order})
+	return mail.To(customer).Send(ctx, shipped{order})
 }
 
 func TestQueueJoinsTheTransaction(t *testing.T) {
@@ -309,7 +311,7 @@ func TestQueueOfTheJob(t *testing.T) {
 			}
 			h := start(t, o)
 			h.must(func(ctx context.Context) error {
-				return mail.To(customer).Delay(time.Hour).Queue(ctx, shipped{"42"})
+				return mail.To(customer).Delay(time.Hour).Send(ctx, shipped{"42"})
 			})
 			d := jobs.Jobs()[0]
 			if d.Job != "mail.deliver" || d.Queue != tt.want || time.Until(d.At) < 59*time.Minute {
@@ -319,7 +321,7 @@ func TestQueueOfTheJob(t *testing.T) {
 	}
 }
 
-// Apps bound mail.Deliver to a job of their own before Queue existed.
+// Apps bound mail.Deliver to a job of their own before mail had ShouldQueue.
 func TestJobOfTheApp(t *testing.T) {
 	p := &provider{}
 	mine := queue.Job[mail.Queued]("mail.send")

@@ -20,12 +20,17 @@ type codeInput struct {
 }
 
 func sendCode(ctx context.Context, in codeInput) (core.NoOutput, core.NoErrors) {
-	err := sms.To(in.Phone).Send(ctx, "Your code is 913642")
+	err := sms.To(in.Phone).Send(ctx, sms.Text("Your code is 913642"))
 	return core.NoOutput{}, err
 }
 
+type orderShipped struct{}
+
+func (orderShipped) Text() string      { return "Your order has shipped" }
+func (orderShipped) ShouldQueue() bool { return true }
+
 func ship(ctx context.Context, in codeInput) (core.NoOutput, core.NoErrors) {
-	err := sms.To(in.Phone).Queue(ctx, "Your order has shipped")
+	err := sms.To(in.Phone).Send(ctx, orderShipped{})
 	return core.NoOutput{}, err
 }
 

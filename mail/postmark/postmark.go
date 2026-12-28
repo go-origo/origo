@@ -39,7 +39,7 @@
 //
 // Sends are never retried here. Postmark has no idempotency key, so after a
 // timeout or a lost connection nobody knows whether it accepted the message: a
-// retry, by mail.Queue or a failover mailer too, may deliver it twice.
+// retry, by the queue or a failover mailer too, may deliver it twice.
 package postmark
 
 import (

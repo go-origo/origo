@@ -11,7 +11,7 @@ import (
 	"github.com/go-origo/origo/internal/job"
 )
 
-// deliverJob is the job of Queue. It is not mail.send, the name with which apps bind
+// deliverJob is the job of a ShouldQueue mailable. It is not mail.send, the name with which apps bind
 // Deliver themselves.
 const deliverJob = "mail.deliver"
 
@@ -28,26 +28,22 @@ func setup(app *core.App, st *state) error {
 }
 
 // QueueRecorder is an optional Transport extension (used by mailtest.Fake) that records
-// the messages of Queue, after the commit of a transaction, instead of queuing them.
+// the queued messages, after the commit of a transaction, instead of queuing them.
 type QueueRecorder interface {
 	Transport
 	RecordQueued(ctx context.Context, q Queued, delay time.Duration, m Mailable) error
 }
 
-// Queue builds m and sends it in the background: see Pending.Queue.
-func Queue(ctx context.Context, m Mailable) error { return (Pending{}).Queue(ctx, m) }
-
-// Delay makes Queue wait d before the first attempt to send. It has no effect on Send, on
-// Queued, or in an app without the queue channel.
-func (p Pending) Delay(d time.Duration) Pending {
-	p.delay = d
-	return p
-}
-
-// Queue builds and validates m as Send does and leaves its delivery to a worker of
-// origo/queue, so that the caller does not wait for the provider. Inside db.Transaction the
-// message leaves only if the transaction commits. An app with the queue channel, queue.New()
-// in origo.Config.Channels, needs nothing else: this package binds the job, "mail.deliver".
+// ShouldQueue is implemented by a Mailable that Send delivers in the background, on a
+// worker of origo/queue, so that the caller does not wait for the provider:
+//
+//	func (OrderShipped) ShouldQueue() bool { return true }
+//
+// The caller sends every mailable the same way. Send still builds and validates the
+// message, so an invalid one fails there, but a failure of the provider reaches only the
+// worker. Inside db.Transaction the message leaves only if the transaction commits. An app
+// with the queue channel, queue.New() in origo.Config.Channels, needs nothing else: this
+// package binds the job, "mail.deliver".
 //
 // A worker tries three times, 10 seconds and then a minute apart, and queue:failed lists
 // what it gives up. An *Error that is Permanent, such as a refused recipient or API key, is
@@ -56,20 +52,31 @@ func (p Pending) Delay(d time.Duration) Pending {
 // lost can deliver the email twice, except through a provider that knows Message.ID, such
 // as Resend.
 //
-// Without the queue channel Queue sends the message itself, once: after the commit of the
+// Without the queue channel Send delivers the message itself, once: after the commit of the
 // transaction of ctx, where a failure goes to db.Config.AfterCommitError, or at once.
 //
 // The jobs table holds the message as plain text, attachments included, until the job is
-// deleted. Send login codes and password reset links with Send, unless that is acceptable.
-func (p Pending) Queue(ctx context.Context, m Mailable) error {
-	st, err := module.From(ctx)
-	if err != nil {
-		return err
-	}
-	entry, msg, err := st.build(ctx, p, m)
-	if err != nil {
-		return err
-	}
+// deleted. Leave ShouldQueue out of login codes and password reset links, unless that is
+// acceptable.
+type ShouldQueue interface {
+	Mailable
+	ShouldQueue() bool
+}
+
+// Delay queues the message, also one whose mailable has no ShouldQueue, and makes it wait d
+// before the first attempt. SendNow, Queued and an app without the queue channel ignore it.
+func (p Pending) Delay(d time.Duration) Pending {
+	p.delay = d
+	return p
+}
+
+// queues reports whether Send leaves m to a worker.
+func (p Pending) queues(m Mailable) bool {
+	q, ok := m.(ShouldQueue)
+	return p.delay > 0 || ok && q.ShouldQueue()
+}
+
+func (st *state) enqueue(ctx context.Context, p Pending, entry mailerEntry, msg Message, m Mailable) error {
 	msg.ID = cmp.Or(msg.ID, uuid.NewV7().String())
 	q := Queued{Mailer: p.mailer, Message: msg}
 	run := func(ctx context.Context) error { return st.send(ctx, entry, msg, m) }
@@ -91,7 +98,7 @@ type Queued struct {
 }
 
 // Queued builds and validates m as Send does, without sending it, for a job of the app's
-// own, with other attempts or middleware than that of Queue. With origo/queue, bind Deliver
+// own, with other attempts or middleware than that of ShouldQueue. With origo/queue, bind Deliver
 // to a job and dispatch it:
 //
 //	var Mail = queue.Job[mail.Queued]("mail.send")

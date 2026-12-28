@@ -26,9 +26,9 @@
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
 // mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrIdempotencyConflict or
 // mail.ErrRejected, and wraps an *APIError with the status, error name and
-// Retry-After, for which the queue puts off a message of mail.Queue without using up an
+// Retry-After, for which the queue puts off a message without using up an
 // attempt. Sends are never retried here. Each carries Message.ID as its
-// Idempotency-Key, which a message of mail.Queue keeps when the queue tries it
+// Idempotency-Key, which a queued message keeps when the queue tries it
 // again, so Resend delivers it once; set the ID, or pass WithIdempotencyKey, to
 // make a retry of your own safe. A 409 idempotency conflict matches
 // mail.ErrIdempotencyConflict, which failover never passes to another mailer,
@@ -162,7 +162,7 @@ type idempotencyKey struct{}
 //
 //	err := mail.To(user).Send(resend.WithIdempotencyKey(ctx, "welcome/"+user.ID), Welcome{})
 //
-// Other transports ignore it, and so does mail.Queue, whose message is sent with
+// Other transports ignore it, and so does a queued message, which is sent with
 // another ctx: set Message.ID there.
 func WithIdempotencyKey(ctx context.Context, key string) context.Context {
 	return context.WithValue(ctx, idempotencyKey{}, key)

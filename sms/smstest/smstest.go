@@ -86,7 +86,7 @@ func (f *Fake) record(ctx context.Context, sender string, msg sms.Message) error
 // Send records a message.
 func (f *Fake) Send(ctx context.Context, msg sms.Message) error { return f.record(ctx, "", msg) }
 
-// RecordQueued records a message of Pending.Queue. The sms module calls it after the commit
+// RecordQueued records a queued message. The sms module calls it after the commit
 // of a transaction.
 func (f *Fake) RecordQueued(_ context.Context, q sms.Queued, delay time.Duration) error {
 	f.mu.Lock()
