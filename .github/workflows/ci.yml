@@ -96,6 +96,7 @@ jobs:
             session/go.sum
             sentry/go.sum
             session/database/go.sum
+            billing/go.sum
             feature/go.sum
             session/redis/go.sum
             log/go.sum
@@ -260,6 +261,21 @@ jobs:
       # Its tests on a database are in database/internal/sqlitetest, which test-workspace.sh runs.
       - name: Test feature
         working-directory: feature
+        run: |
+          staticcheck ./...
+          govulncheck ./...
+          go vet ./...
+          go test -race -shuffle=on -count=1 ./...
+
+      - name: Run golangci-lint for billing
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          working-directory: billing
+
+      # Its tests on a database are in billing/internal/billinge2e, which test-workspace.sh runs.
+      - name: Test billing
+        working-directory: billing
         run: |
           staticcheck ./...
           govulncheck ./...
@@ -471,6 +487,7 @@ jobs:
           go -C sentry build ./...
           go -C feature build ./...
           go -C auth/passkeys build ./...
+          go -C billing build ./...
           go -C examples build -o /dev/null ./...
 
   docker:
