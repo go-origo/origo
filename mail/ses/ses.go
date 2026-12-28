@@ -36,10 +36,12 @@
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
 // mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps the
 // SDK error, so errors.AsType[*types.MessageRejected] works. A credential
-// provider error (STS or SSO, before SES sees the request) matches
-// mail.ErrUnauthorized and is never reported as a rejected message. Only
-// throttled requests are retried, within ctx: after a 5xx or a lost connection
-// SES may already have accepted the email, and a retry would send it twice.
+// provider error (STS, SSO, ECS or EKS, before SES sees the request) matches
+// mail.ErrUnauthorized, is never reported as a rejected message, and is not
+// permanent, so the queue tries a message of mail.Queue again; it gives up one
+// whose credentials SES itself refuses. Only throttled requests are retried
+// here, within ctx: after a 5xx or a lost connection SES may already have
+// accepted the email, and a retry would send it twice.
 //
 // For a custom client (AssumeRole, a custom HTTP client, or tests), pass it to
 // NewTransport and set the result as mail.Config.Transport or
@@ -355,6 +357,21 @@ var (
 	}
 )
 
+// notFetched is a failure to get credentials. SES did not refuse them, and the credential
+// provider may work again soon, so origo/queue tries a queued email again.
+type notFetched struct{ error }
+
+func (e notFetched) Unwrap() error { return e.error }
+func (notFetched) Permanent() bool { return false }
+
+// endpointError is the failure of the credential endpoint of ECS or EKS Pod Identity, whose
+// client is internal to the SDK and names no service. No API error of a service has a status
+// itself: that is in the *awshttp.ResponseError around it.
+type endpointError interface {
+	smithy.APIError
+	HTTPStatusCode() int
+}
+
 func deliveryError(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES request canceled", Err: err}
@@ -364,7 +381,7 @@ func deliveryError(err error) error {
 		// The last provider of the AWS chain is the EC2 instance role: its
 		// failure means that no provider had credentials.
 		if op := credentialOperation(err); op != nil && op.ServiceID == "ec2imds" {
-			return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES found no AWS credentials in the process environment, profile or IAM role", Err: errors.Join(mail.ErrUnauthorized, err)}
+			return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES found no AWS credentials in the process environment, profile or IAM role", Err: notFetched{errors.Join(mail.ErrUnauthorized, err)}}
 		}
 		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: "SES request failed", Err: err}
 	}
@@ -372,20 +389,24 @@ func deliveryError(err error) error {
 	if !validName(code, 128) {
 		code = "unknown"
 	}
-	status := 0
+	status, service := 0, ""
 	if re, ok := errors.AsType[*awshttp.ResponseError](err); ok {
 		status = re.HTTPStatusCode()
 	}
-	var kind error
-	var detail string
 	if op := credentialOperation(err); op != nil {
-		// SES never saw the request: the API error is from the credential
-		// provider (STS, SSO), so it says nothing about the message, and its
-		// text may describe the identity setup.
-		service := op.ServiceID
+		service = op.ServiceID
 		if !validName(service, 64) {
 			service = "unknown"
 		}
+	} else if e, ok := errors.AsType[endpointError](err); ok {
+		service, status = "credential endpoint", e.HTTPStatusCode()
+	}
+	var kind error
+	var detail string
+	if service != "" {
+		// SES never saw the request: the API error is from the credential
+		// provider (STS, SSO, ECS, EKS), so it says nothing about the message, and
+		// its text may describe the identity setup.
 		switch {
 		case slices.Contains(rateLimitedCodes, code) || status == http.StatusTooManyRequests:
 			kind = mail.ErrRateLimited
@@ -393,10 +414,10 @@ func deliveryError(err error) error {
 			kind = mail.ErrUnauthorized
 		}
 		detail = "SES could not obtain AWS credentials (" + service + " " + code + ")"
-		if kind == nil {
-			return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: err}
+		if kind != nil {
+			err = errors.Join(kind, err)
 		}
-		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: errors.Join(kind, err)}
+		return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: detail, Err: notFetched{err}}
 	}
 	switch {
 	case slices.Contains(unauthorizedCodes, code) || status == http.StatusUnauthorized || status == http.StatusForbidden:

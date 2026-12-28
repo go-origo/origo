@@ -1,10 +1,12 @@
 package postmark_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -200,8 +202,22 @@ func TestTagLimits(t *testing.T) {
 // send the email to them again.
 func TestSomeRecipientsInactive(t *testing.T) {
 	s := newServer(t, http.StatusOK, `{"To":"to@example.com,old@example.com","MessageID":"b7bc2f4a-e38e-4336-af7d-e6c392c2f817","ErrorCode":0,"Message":"Message OK, but will not deliver to these inactive addresses: old@example.com"}`)
+	var logs bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	defer slog.SetDefault(old)
 	if err := transport(t, s).Send(t.Context(), message()); err != nil {
 		t.Fatal(err)
+	}
+	if l := logs.String(); !strings.Contains(l, "level=WARN") || !strings.Contains(l, "inactive recipients") || strings.Contains(l, "@") {
+		t.Errorf("log: %q", l)
+	}
+}
+
+func TestAllRecipientsInactive(t *testing.T) {
+	err := transport(t, newServer(t, 422, `{"ErrorCode":406,"Message":"inactive"}`)).Send(t.Context(), message())
+	if !errors.Is(err, mail.ErrSuppressed) || !errors.Is(err, mail.ErrRejected) {
+		t.Fatalf("got %v", err)
 	}
 }
 

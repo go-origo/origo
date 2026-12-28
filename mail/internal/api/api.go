@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	maxErrorBody = 64 << 10
-	maxDetail    = 300
+	maxBody   = 64 << 10
+	maxDetail = 300
 )
 
 // Client posts to one endpoint of a provider.
@@ -49,7 +49,7 @@ func New(driver, provider string, c *http.Client, baseURL, path string) (*Client
 	return client, nil
 }
 
-// Response is an answer of the provider other than a 2xx.
+// Response is an answer of the provider.
 type Response struct {
 	Status int
 	Header http.Header
@@ -57,8 +57,10 @@ type Response struct {
 	Body []byte
 }
 
-// Post sends payload as JSON. It returns nil, nil when the provider accepted it, and an
-// error only when there was no answer.
+// OK reports whether the provider accepted the message, with a 2xx.
+func (r *Response) OK() bool { return r.Status >= 200 && r.Status < 300 }
+
+// Post sends payload as JSON. It returns an error only when there was no answer.
 func (c *Client) Post(ctx context.Context, header http.Header, payload any) (*Response, error) {
 	// Resend refuses a reused idempotency key with a different body, so the same
 	// payload must encode to the same bytes.
@@ -80,11 +82,7 @@ func (c *Client) Post(ctx context.Context, header http.Header, payload any) (*Re
 		return nil, c.fail("send", c.provider+" API request failed", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxErrorBody))
-		return nil, nil
-	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	return &Response{Status: resp.StatusCode, Header: resp.Header, Body: raw}, nil
 }
 

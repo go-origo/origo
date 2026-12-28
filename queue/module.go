@@ -16,15 +16,18 @@ func init() { modulejob.Bind, modulejob.Dispatch = bindModule, dispatchModule }
 
 // bindModule starts the job of a module of this repository. Modules are set up once all
 // of them have started, so Queues is final.
-func bindModule(app *core.App, name string, o modulejob.Options) *core.App {
+func bindModule(app *core.App, name string, o modulejob.Options) (*core.App, error) {
+	if !app.HasChannel(channel.Key{}, "queue") {
+		return nil, nil
+	}
 	st, err := module.Of(app)
-	if err != nil || !app.HasChannel(channel.Key{}, "queue") {
-		return nil
+	if err != nil {
+		return nil, err
 	}
 	if _, ok := st.cfg.Queues[DefaultQueue]; o.Queue == "" && !ok {
 		o.Queue = slices.Min(slices.Collect(maps.Keys(st.cfg.Queues)))
 	}
-	return app.Queue(name, On(cmp.Or(o.Queue, DefaultQueue)), Attempts(o.Attempts), Backoff(o.Backoff...))
+	return app.Queue(name, On(cmp.Or(o.Queue, DefaultQueue)), Attempts(o.Attempts), Backoff(o.Backoff...)), nil
 }
 
 func dispatchModule(ctx context.Context, name string, in any, delay time.Duration) error {

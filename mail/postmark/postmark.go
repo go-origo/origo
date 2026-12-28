@@ -32,9 +32,10 @@
 //
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
 // mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps an
-// *APIError with the status and the error code. A message is rejected when all its
-// recipients are inactive, after a bounce or a spam complaint; when only some are,
-// Postmark accepts it, skips those, and Send returns nil.
+// *APIError with the status and the error code. When all the recipients are inactive,
+// after a bounce or a spam complaint, the error also matches mail.ErrSuppressed and a
+// failover mailer stops there. When only some are, Postmark accepts the message and
+// skips those: Send returns nil and logs a warning without their addresses.
 //
 // Sends are never retried here. Postmark has no idempotency key, so after a
 // timeout or a lost connection nobody knows whether it accepted the message: a
@@ -47,6 +48,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/url"
@@ -75,6 +77,8 @@ const (
 	maxMetadataValue = 80
 	// codeBadToken is Postmark's error code for a token it does not know.
 	codeBadToken = 10
+	// codeInactive is its error code when every recipient is inactive.
+	codeInactive = 406
 )
 
 // Driver connects origo/mail to Postmark. Register it in mail.Config.Drivers.
@@ -280,16 +284,23 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 		return err
 	}
 	resp, err := t.api.Post(ctx, http.Header{"X-Postmark-Server-Token": {t.token}}, p)
-	if err != nil || resp == nil {
+	if err != nil {
 		return err
+	}
+	if resp.OK() {
+		// Postmark names the recipients it skipped, and the log must not.
+		if strings.Contains(t.apiError(resp).Message, "inactive") {
+			slog.WarnContext(ctx, "postmark: email skipped inactive recipients, which bounced before or reported an email as spam", "id", msg.ID)
+		}
+		return nil
 	}
 	apiErr := t.apiError(resp)
 	return &mail.Error{Kind: mail.ErrDelivery, Mailer: Name, Op: "send", Detail: apiErr.detail(), Err: apiErr}
 }
 
 // APIError is a non-2xx Postmark response. It unwraps to the matching
-// mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected; a 5xx, a 408 and
-// a 409, which a retry may fix, unwrap to nothing but the mail.ErrDelivery of the
+// mail.ErrUnauthorized, mail.ErrRateLimited, mail.ErrSuppressed or mail.ErrRejected;
+// a 5xx, a 408 and a 409, which a retry may fix, unwrap to nothing but the mail.ErrDelivery of the
 // enclosing *mail.Error.
 type APIError struct {
 	// Status is the HTTP status.
@@ -312,6 +323,8 @@ func (e *APIError) Unwrap() error {
 		return mail.ErrUnauthorized
 	case e.Status == http.StatusTooManyRequests:
 		return mail.ErrRateLimited
+	case e.Code == codeInactive:
+		return mail.ErrSuppressed
 	case e.Status >= 400 && e.Status < 500 && e.Status != http.StatusRequestTimeout && e.Status != http.StatusConflict:
 		return mail.ErrRejected
 	}

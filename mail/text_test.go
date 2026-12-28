@@ -25,6 +25,15 @@ func TestTextFromHTML(t *testing.T) {
 				`<table><thead><tr><th>Item</th><th>Price</th></tr></thead><tbody><tr><td>Mug<td>12</tr><tr><td></td></tr></tbody></table>`,
 			"Shop\n\nBody\n\nItem | Price\nMug | 12",
 		},
+		"table that lays out a mail": {
+			`<table><tr><td><h1>Hello</h1><p>First.</p><p>Second.</p><ul><li>a</li><li>b</li></ul></td></tr></table>`,
+			"Hello\n=====\n\nFirst.\n\nSecond.\n\n- a\n- b",
+		},
+		"data with paragraphs": {
+			`<table><tr><th>Item</th><th>Price</th></tr><tr><td><p>Mug</p></td><td><p>12</p></td></tr></table>`,
+			"Item | Price\nMug | 12",
+		},
+		"too deep for the parser": {strings.Repeat("<div>", 600) + "Hi", ""},
 		"quotes, lists and preformatted text": {
 			"<blockquote><p>One</p><p>Two</p></blockquote><ul><li>A<li>B</ul><ol><li>First</li><li><p>Second</p><p>more</p></li></ol>" +
 				"<p>x<br>y</p><pre>  keep\n    this</pre><hr>",

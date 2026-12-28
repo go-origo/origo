@@ -7,17 +7,18 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
 )
 
 // This file is adapted from Laravel for Go (MIT license, see views/LICENSE).
 
-// textFromHTML converts markup into a plain-text body: paragraphs become blocks, headings
+// textFromHTML converts markup, or nothing that html.Parse refuses, into a plain-text body: paragraphs become blocks, headings
 // are underlined, links show their URLs, lists keep their markers, and data tables become
 // rows of cells. A <head>, scripts, styles, and comments disappear.
 func textFromHTML(markup string) string {
 	doc, err := html.Parse(strings.NewReader(markup))
 	if err != nil {
-		return markup
+		return "" // no text body is better than one with tags
 	}
 	return strings.Join(blocks(doc), "\n\n")
 }
@@ -58,7 +59,7 @@ func (w *textWriter) text(text string) {
 }
 
 func (w *textWriter) element(n *html.Node) {
-	if n.Data == "table" && attribute(n, "role") != "presentation" {
+	if n.Data == "table" && isDataTable(n) {
 		w.table(n)
 		return
 	}
@@ -146,6 +147,46 @@ func (w *textWriter) list(n *html.Node) {
 	if len(items) > 0 {
 		w.block(strings.Join(items, "\n"))
 	}
+}
+
+// isDataTable tells a table of data from one that only lays out a mail: that one says so
+// with its role or, having no <th>, has cells with blocks in them.
+func isDataTable(n *html.Node) bool {
+	if attribute(n, "role") == "presentation" {
+		return false
+	}
+	layout := false
+	for _, cell := range cells(n) {
+		if cell.Data == "th" {
+			return true
+		}
+		layout = layout || hasBlock(cell)
+	}
+	return !layout
+}
+
+func hasBlock(n *html.Node) bool {
+	for child := range n.Descendants() {
+		switch child.DataAtom {
+		case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6, atom.P, atom.Div, atom.Ul, atom.Ol, atom.Table, atom.Blockquote, atom.Pre, atom.Hr:
+			return true
+		}
+	}
+	return false
+}
+
+// cells returns the <td> and <th> of the table n, without those of tables inside it.
+func cells(n *html.Node) []*html.Node {
+	var all []*html.Node
+	for child := range n.ChildNodes() {
+		switch child.Data {
+		case "td", "th":
+			all = append(all, child)
+		case "thead", "tbody", "tfoot", "tr":
+			all = append(all, cells(child)...)
+		}
+	}
+	return all
 }
 
 func (w *textWriter) table(n *html.Node) {
