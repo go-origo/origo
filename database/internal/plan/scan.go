@@ -59,30 +59,36 @@ var (
 	Target func(ctx context.Context) (string, error)
 )
 
-func acquire(ctx context.Context, st Stmt) (Session, error) {
+// acquire returns the session st runs on, and its arguments with the encrypted
+// ones as ciphertext.
+func acquire(ctx context.Context, st Stmt) (Session, []any, error) {
+	args, err := encryptArgs(ctx, st.Args)
+	if err != nil {
+		return Session{}, nil, err
+	}
 	s, err := Acquire(ctx)
 	if err != nil {
-		return Session{}, err
+		return Session{}, nil, err
 	}
 	if st.NeedTx && !s.InTx {
 		s.Release()
-		return Session{}, Fail(ErrInvalidQuery, "lock", "", "a locking read needs db.Transaction")
+		return Session{}, nil, Fail(ErrInvalidQuery, "lock", "", "a locking read needs db.Transaction")
 	}
 	if s.Dialect == SQLite && st.sqlite != nil {
 		s.Release()
-		return Session{}, st.sqlite
+		return Session{}, nil, st.sqlite
 	}
 	// The compiler checks PostgreSQL's limit; the session knows the dialect.
 	if limit := s.Dialect.MaxParams(); len(st.Args) > limit {
 		s.Release()
-		return Session{}, Fail(ErrInvalidQuery, "", "", "more than "+strconv.Itoa(limit)+" bind parameters")
+		return Session{}, nil, Fail(ErrInvalidQuery, "", "", "more than "+strconv.Itoa(limit)+" bind parameters")
 	}
-	return s, nil
+	return s, args, nil
 }
 
 // Exec runs a statement that returns no rows.
 func Exec(ctx context.Context, st Stmt) (_ sql.Result, err error) {
-	s, err := acquire(ctx, st)
+	s, args, err := acquire(ctx, st)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +96,7 @@ func Exec(ctx context.Context, st Stmt) (_ sql.Result, err error) {
 	opctx, running := s.Reporter.Start(ctx, query)
 	defer func() { running.End(ctx, err) }()
 	defer s.Release()
-	res, err := s.Ex.ExecContext(opctx, query, st.Args...)
+	res, err := s.Ex.ExecContext(opctx, query, args...)
 	if err != nil {
 		return nil, s.Fail(ctx, err)
 	}
@@ -99,7 +105,7 @@ func Exec(ctx context.Context, st Stmt) (_ sql.Result, err error) {
 
 // Affected runs st and returns the number of rows it changed.
 func Affected(ctx context.Context, st Stmt) (_ int64, err error) {
-	s, err := acquire(ctx, st)
+	s, args, err := acquire(ctx, st)
 	if err != nil {
 		return 0, err
 	}
@@ -107,7 +113,7 @@ func Affected(ctx context.Context, st Stmt) (_ int64, err error) {
 	opctx, running := s.Reporter.Start(ctx, query)
 	defer func() { running.End(ctx, err) }()
 	defer s.Release()
-	res, err := s.Ex.ExecContext(opctx, query, st.Args...)
+	res, err := s.Ex.ExecContext(opctx, query, args...)
 	if err != nil {
 		return 0, s.Fail(ctx, err)
 	}
@@ -121,7 +127,7 @@ func Affected(ctx context.Context, st Stmt) (_ int64, err error) {
 // RunQuery runs st and passes its rows to f. The rows are closed on every path;
 // f's error comes first, then iteration and close errors.
 func RunQuery(ctx context.Context, st Stmt, f func(*sql.Rows) error) (err error) {
-	s, err := acquire(ctx, st)
+	s, args, err := acquire(ctx, st)
 	if err != nil {
 		return err
 	}
@@ -135,7 +141,7 @@ func RunQuery(ctx context.Context, st Stmt, f func(*sql.Rows) error) (err error)
 		}
 	}()
 	defer s.Release()
-	rows, err := s.Ex.QueryContext(opctx, query, st.Args...)
+	rows, err := s.Ex.QueryContext(opctx, query, args...)
 	if err != nil {
 		return s.Fail(ctx, err)
 	}
@@ -166,7 +172,7 @@ func Select(ctx context.Context, st Stmt, d *Desc, strict bool, max int) (reflec
 	var out reflect.Value
 	err := RunQuery(ctx, st, func(rows *sql.Rows) error {
 		var err error
-		out, err = ScanAll(rows, d, strict, max)
+		out, err = ScanAll(ctx, rows, d, strict, max)
 		return err
 	})
 	if err != nil {
@@ -223,8 +229,9 @@ func One(rows reflect.Value) error {
 
 // target is where one result column goes.
 type target struct {
-	path []int
-	json bool
+	path      []int
+	json      bool
+	encrypted bool
 }
 
 // plan maps result columns to fields. Every column must map to exactly one
@@ -234,7 +241,7 @@ func (d *Desc) plan(cols []string, strict bool) ([]target, error) {
 		if len(cols) != 1 {
 			return nil, Fail(ErrInvalidQuery, "scan", "", "a scalar destination needs exactly one result column")
 		}
-		return []target{{}}, nil
+		return []target{{encrypted: d.encrypted}}, nil
 	}
 	out := make([]target, len(cols))
 	seen := make([]bool, len(d.Columns))
@@ -253,7 +260,7 @@ func (d *Desc) plan(cols []string, strict bool) ([]target, error) {
 			return nil, &Error{Kind: ErrInvalidQuery, Model: d.Type.String(), Clause: "scan", Name: c, Detail: "duplicate result column"}
 		}
 		seen[j] = true
-		out[i] = target{path: d.Columns[j].Path, json: d.Columns[j].JSON}
+		out[i] = target{path: d.Columns[j].Path, json: d.Columns[j].JSON, encrypted: d.Columns[j].Encrypted}
 	}
 	if strict {
 		for j, ok := range seen {
@@ -266,15 +273,19 @@ func (d *Desc) plan(cols []string, strict bool) ([]target, error) {
 }
 
 // errScan hides the conversion message database/sql builds, which can quote
-// the value read.
+// the value read. An encrypted column fails with an error of its own, which
+// names the column and never the value.
 func errScan(err error) error {
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e
+	}
 	return Wrap(nil, "cannot scan a result row into its destination", "", err)
 }
 
 // ScanAll reads up to max rows (all when max is 0) into a new []T, where T is
 // d.Type. The slice is non-nil even when empty. Nothing partial is returned on
 // error.
-func ScanAll(rows *sql.Rows, d *Desc, strict bool, max int) (reflect.Value, error) {
+func ScanAll(ctx context.Context, rows *sql.Rows, d *Desc, strict bool, max int) (reflect.Value, error) {
 	cols, err := rows.Columns()
 	if err != nil {
 		return reflect.Value{}, err
@@ -287,7 +298,7 @@ func ScanAll(rows *sql.Rows, d *Desc, strict bool, max int) (reflect.Value, erro
 	dests := make([]any, len(ts))
 	for (max == 0 || out.Len() < max) && rows.Next() {
 		out = reflect.Append(out, reflect.Zero(d.Type))
-		bind(out.Index(out.Len()-1), ts, dests)
+		bind(ctx, out.Index(out.Len()-1), ts, cols, dests)
 		if err := rows.Scan(dests...); err != nil {
 			return reflect.Value{}, errScan(err)
 		}
@@ -296,16 +307,20 @@ func ScanAll(rows *sql.Rows, d *Desc, strict bool, max int) (reflect.Value, erro
 	return out, nil
 }
 
-// bind points dests at the fields of row, an addressable value.
-func bind(row reflect.Value, ts []target, dests []any) {
+// bind points dests at the fields of row, an addressable value, for the result
+// columns cols.
+func bind(ctx context.Context, row reflect.Value, ts []target, cols []string, dests []any) {
 	for i, t := range ts {
 		fv := row
 		if len(t.path) > 0 {
 			fv = row.FieldByIndex(t.path)
 		}
-		if t.json {
+		switch {
+		case t.json:
 			dests[i] = jsonColumn{fv}
-		} else {
+		case t.encrypted:
+			dests[i] = encryptedColumn{ctx, fv, cols[i]}
+		default:
 			dests[i] = fv.Addr().Interface()
 		}
 	}
@@ -329,7 +344,7 @@ func Stream(ctx context.Context, st Stmt, d *Desc, strict bool, yield func(refle
 		dests := make([]any, len(ts))
 		for rows.Next() {
 			row := reflect.New(d.Type).Elem()
-			bind(row, ts, dests)
+			bind(ctx, row, ts, cols, dests)
 			if err := rows.Scan(dests...); err != nil {
 				return errScan(err)
 			}
@@ -346,7 +361,7 @@ func Stream(ctx context.Context, st Stmt, d *Desc, strict bool, yield func(refle
 }
 
 // ScanInto scans the current row into the struct dst points to.
-func ScanInto(rows *sql.Rows, d *Desc, dst reflect.Value) error {
+func ScanInto(ctx context.Context, rows *sql.Rows, d *Desc, dst reflect.Value) error {
 	cols, err := rows.Columns()
 	if err != nil {
 		return err
@@ -356,7 +371,7 @@ func ScanInto(rows *sql.Rows, d *Desc, dst reflect.Value) error {
 		return err
 	}
 	dests := make([]any, len(ts))
-	bind(dst, ts, dests)
+	bind(ctx, dst, ts, cols, dests)
 	if err := rows.Scan(dests...); err != nil {
 		return errScan(err)
 	}

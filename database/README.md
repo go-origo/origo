@@ -205,6 +205,42 @@ Do not query the app's database in the listener: log, or hand the data to a goro
 
 Some statements reach neither the log nor the listener: those that `origo/queue`, `cache/database` and `session/database` run for themselves, such as polling, and the begin, the commit and the version table of `database/migrate`. The statements inside a migration are reported.
 
+## Encrypt a column
+
+Keep a secret that you read back later, such as the access token of another service, in a `hash.Encrypted` field from [`origo/hash`](../hash/). Give the column the type `text`, because the ciphertext is longer than the value:
+
+```go
+type Account struct {
+	ID          int64
+	Name        string
+	GitHubToken *hash.Encrypted[string] `db:"github_token" json:"-"`
+}
+
+// Migration: t.Text("github_token").Nullable()
+
+err := model.Update(ctx, &account, db.Values{"github_token": token}) // takes the plain value
+client := github(account.GitHubToken.Value)                          // a read decrypts
+```
+
+Set `HASH_KEY` to 32 random bytes in base64 (`openssl rand -base64 32`). A model's writes take the plain value or `hash.NewEncrypted(token)`. `db.Table` and `db.Exec` know no model, so pass them `hash.NewEncrypted(token)`: a plain string is stored as plain text. A field without a pointer cannot read `NULL`.
+
+An `Encrypted` prints as `Encrypted([redacted])`, and the app does not start when the output of a command has one without `json:"-"`. Every encryption gives another text, so a `Where` on the column matches no row, except `db.IsNull` and `db.NotNull`. To find a row by a secret, store its SHA-256 in another column. The ciphertext is not bound to its row, so whoever can write to the database can move a value to another row.
+
+To change the key, move the old one to `HASH_PREVIOUS_KEYS` and set a new `HASH_KEY`. Reads accept both and writes use the new one, so write the column of the rows that still use the old key again, then remove it. `model.Update` writes only that column, while `model.Save` would write the whole record as it was read and undo a change made since:
+
+```go
+for a, err := range model.Query[Account]().Where(db.NotNull("github_token")).LazyByID(ctx, 100) {
+	if err != nil {
+		return err
+	}
+	if a.GitHubToken.UsesPreviousKey() {
+		if err := model.Update(ctx, &a, db.Values{"github_token": a.GitHubToken.Value}); err != nil {
+			return err
+		}
+	}
+}
+```
+
 ## Keep related writes together
 
 Pass the callback context to every write and nested `Call`. A nested `db.Transaction` uses a savepoint. A failed outer transaction discards pending callbacks and events.
