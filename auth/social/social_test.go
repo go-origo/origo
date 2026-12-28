@@ -169,7 +169,7 @@ func (p *provider) login(name social.Provider) *origotest.Result {
 		p.claims["nonce"] = p.page.Query().Get("nonce")
 	}
 	// Google adds parameters that the app does not read.
-	return p.e.callback(name, "code=code&scope=openid&authuser=0&state="+p.page.Query().Get("state"))
+	return p.e.callback(name, "code=hush-code&scope=openid&authuser=0&state="+p.page.Query().Get("state"))
 }
 
 func TestGoogle(t *testing.T) {
@@ -191,7 +191,7 @@ func TestGoogle(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]string{
-		"grant_type": "authorization_code", "code": "code", "redirect_uri": q.Get("redirect_uri"),
+		"grant_type": "authorization_code", "code": "hush-code", "redirect_uri": q.Get("redirect_uri"),
 		"client_id": "client", "client_secret": "hush-secret",
 	} {
 		if got := p.token.Get(name); got != want {
@@ -345,6 +345,14 @@ func TestStateIsChecked(t *testing.T) {
 		}
 	}
 	expired(e.callback(social.Google, "code=code&state="))
+	if e.log.Len() != 0 {
+		t.Errorf("the log has %s", e.log.String())
+	}
+	// A session without a login, such as that of 127.0.0.1 instead of localhost.
+	expired(e.callback(social.Google, "code=code&state=hush"))
+	if got := e.log.String(); !strings.Contains(got, `"level":"WARN"`) || !strings.Contains(got, "Open the app at https://api.example.com,") || strings.Contains(got, "hush") {
+		t.Errorf("the log has %s", got)
+	}
 	state := e.begin(social.Google).Query().Get("state")
 	expired(e.callback(social.Google, "code=code"))
 	expired(e.callback(social.Google, "code=code&state=wrong"))
@@ -393,9 +401,13 @@ func TestDeniedAndFailedLogins(t *testing.T) {
 	for answer, reason := range map[string]string{
 		"":                          "connection refused",
 		"500|oops hush":             "HTTP 500",
-		`200|{"token_type":"hush"}`: "no valid access token",
-		`{"access_token":"hush"}`:   "no valid ID token",
-		"307|to https://evil.test/": "another host",
+		`200|{"token_type":"hush"}`: "no access token",
+		`{"access_token":"hush","expires_in":"3600"}`: "wrong JSON type at /expires_in",
+		"access_token=hush":                           "not a valid JSON object",
+		`["hush"]`:                                    "not a valid JSON object",
+		`400|{"error":"invalid_grant","error_description":"code hush-code of eva@example.com with hush-secret"}`: "invalid_grant: code [redacted] of [redacted] with [redacted]",
+		`{"access_token":"hush"}`:                                         "no valid ID token",
+		"307|to https://evil.test/":                                       "another host",
 		"307|to http://oauth2.googleapis.com/token":                       "another host",
 		`400|{"error":"invalid_grant","error_description":"Bad Request"}`: "HTTP 400 and invalid_grant: Bad Request",
 	} {
@@ -405,11 +417,31 @@ func TestDeniedAndFailedLogins(t *testing.T) {
 		if got := string(r.Body); strings.Contains(got, "hush") || strings.Contains(got, "oogle") {
 			t.Errorf("the client got %s", got)
 		}
-		if got := e.log.String(); !strings.Contains(got, reason) || strings.Contains(got, "hush") || strings.Contains(got, "code=") {
+		if got := e.log.String(); !strings.Contains(got, reason) || strings.Contains(got, "hush") || strings.Contains(got, "code=") || strings.Contains(got, "@") {
 			t.Errorf("the log has %s, want %s", got, reason)
 		}
 	}
 }
+
+func TestAVisitorWhoLeavesIsNoFailure(t *testing.T) {
+	e := start(t, credentials, nil)
+	state := e.begin(social.Google).Query().Get("state")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	social.ReplaceProviders(t, transport(func(r *http.Request) (*http.Response, error) {
+		cancel()
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}))
+	e.browser.HTTP("GET /auth/google/callback?code=code&state="+state, origotest.Context(ctx))
+	if _, ok := errors.AsType[*social.ProviderError](e.err); !ok || strings.Contains(e.log.String(), "a login failed at the provider") {
+		t.Errorf("the error is %v, and the log has %s", e.err, e.log.String())
+	}
+}
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestOptions(t *testing.T) {
 	e := start(t, credentials, nil)
@@ -462,7 +494,7 @@ func TestAddedProvider(t *testing.T) {
 		if r.PostFormValue("client_id") != "ours" || r.PostForm.Has("client_secret") {
 			t.Errorf("the token request has %v", r.PostForm)
 		}
-		_, _ = io.WriteString(w, `{"access_token":"a"}`)
+		_, _ = io.WriteString(w, `{"access_token":"hush-access"}`)
 	})
 	userInfo := `{"sub":"7","preferred_username":"eva","email":"eva@example.com","email_verified":"true"}`
 	mux.HandleFunc("GET /oauth/userinfo", func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, userInfo) })
@@ -480,6 +512,27 @@ func TestAddedProvider(t *testing.T) {
 	}
 	userInfo = `{"name":"Nobody"}`
 	e.login("gitlab").Status(502)
+
+	// The error of an app's own User function is logged, without the token.
+	for name, user := range map[string]func(token social.Token) error{
+		"in the URL": func(token social.Token) error {
+			_, err := http.Get("http://127.0.0.1:1/me?access_token=" + token.Access)
+			return fmt.Errorf("me: %w", err)
+		},
+		"in the text": func(token social.Token) error {
+			return errors.New("connection refused for " + token.Access + " of eva@example.com")
+		},
+	} {
+		e := start(t, nil, func(c *social.Config) {
+			p := gitlab(server.URL)
+			p.User = func(_ context.Context, token social.Token) (*social.Profile, error) { return nil, user(token) }
+			c.Providers = map[social.Provider]social.OAuth2{"gitlab": p}
+		})
+		e.login("gitlab").Status(502)
+		if got := e.log.String(); !strings.Contains(got, "connection refused") || strings.Contains(got, "hush") || strings.Contains(got, "@") {
+			t.Errorf("%s: the log has %s", name, got)
+		}
+	}
 }
 
 func TestConfiguration(t *testing.T) {

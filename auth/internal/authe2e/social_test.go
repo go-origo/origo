@@ -1,7 +1,7 @@
 package authe2e_test
 
 import (
-	"strings"
+	"net/url"
 	"testing"
 
 	"github.com/go-origo/origo/auth/social"
@@ -19,11 +19,13 @@ func TestLoginWithGoogle(t *testing.T) {
 	c := origotest.New(t, o)
 	c.CLI("migrate", "--yes").OK()
 
-	const base = "http://localhost:8080"
 	login := func(b *sessiontest.Browser, page string) {
 		t.Helper()
-		callback := b.HTTP("GET /auth/google").Status(302).Headers.Get("Location")
-		b.HTTP("GET "+strings.TrimPrefix(callback, base)).Status(302).Header("Location", base+page)
+		callback, err := url.Parse(b.HTTP("GET /auth/google").Status(302).Headers.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b.HTTP("GET "+callback.RequestURI()).Status(302).Header("Location", "http://localhost:8080"+page)
 	}
 
 	eva := social.Profile{ID: "42", Name: "Eva", Email: "eva@example.com", EmailVerified: true}

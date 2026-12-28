@@ -6,8 +6,8 @@
 //	fake.Login(social.GitHub, social.Profile{ID: "42", Name: "Eva", Email: "eva@example.com", EmailVerified: true})
 //	b := sessiontest.NewBrowser(origotest.New(t, o))
 //
-//	callback := b.HTTP("GET /auth/github").Status(302).Headers.Get("Location")
-//	b.HTTP("GET " + strings.TrimPrefix(callback, "http://localhost:8080")).Status(302)
+//	callback, _ := url.Parse(b.HTTP("GET /auth/github").Status(302).Headers.Get("Location"))
+//	b.HTTP("GET " + callback.RequestURI()).Status(302)
 //	b.HTTP("GET /me").OK().JSON("name", "Eva")
 //
 // Run checks a provider of social.Config.Providers.

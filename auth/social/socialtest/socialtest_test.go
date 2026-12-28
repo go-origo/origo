@@ -3,7 +3,7 @@ package socialtest_test
 import (
 	"context"
 	"errors"
-	"strings"
+	"net/url"
 	"testing"
 
 	"github.com/go-origo/origo"
@@ -29,7 +29,7 @@ func TestIsolate(t *testing.T) {
 	o, fake := socialtest.Isolate(origo.Options[app]{
 		Config: origo.Config{HTTP: &web.Config{}},
 		// Isolate also replaces the local driver, whatever APP_ENV is.
-		Env: origo.NewEnv(map[string]string{"SOCIAL_DRIVER": "local"}),
+		Env: origo.NewEnv(map[string]string{"SOCIAL_DRIVER": "local", "APP_URL": "https://api.example.com"}),
 		Routes: func(a *app) {
 			a.HTTP("GET /auth/google").Command(func(ctx context.Context, _ core.NoInput) (core.Redirect, core.NoErrors) {
 				to, err := social.Redirect(ctx, social.Google)
@@ -48,7 +48,11 @@ func TestIsolate(t *testing.T) {
 	b := sessiontest.NewBrowser(c)
 	login := func() string {
 		t.Helper()
-		return "GET " + strings.TrimPrefix(b.HTTP("GET /auth/google").Status(302).Headers.Get("Location"), "http://localhost:8080")
+		callback, err := url.Parse(b.HTTP("GET /auth/google").Status(302).Headers.Get("Location"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "GET " + callback.RequestURI()
 	}
 	b.HTTP("GET /auth/google").Status(500) // before Login or Deny
 

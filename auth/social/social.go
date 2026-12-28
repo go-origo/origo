@@ -23,7 +23,7 @@
 //		if err != nil {
 //			return core.Redirect{}, err
 //		}
-//		if err := auth.Login(ctx, user, true); err != nil {
+//		if err := auth.Login(ctx, user, false); err != nil {
 //			return core.Redirect{}, err
 //		}
 //		home, err := origo.FrontendURL(ctx, "/home")
@@ -88,6 +88,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -216,7 +217,9 @@ var (
 type ProviderError struct {
 	// Provider is the provider that failed.
 	Provider Provider
-	// Reason says what happened, for the log. It holds no token and no response body.
+	// Reason says what happened, for the log. It holds no response body. The error text it
+	// quotes from the provider or OAuth2.User loses the secrets of the login and e-mail
+	// addresses first.
 	Reason string
 }
 
@@ -338,13 +341,17 @@ func RedirectWith(ctx context.Context, provider Provider, options Options) (core
 func User(ctx context.Context, provider Provider, in Callback) (*Profile, error) {
 	profile, err := user(ctx, provider, in)
 	if failed, ok := errors.AsType[*ProviderError](err); ok {
-		slog.ErrorContext(ctx, "social: a login failed at the provider", "provider", provider, "reason", failed.Reason)
+		level := slog.LevelError
+		if errors.Is(ctx.Err(), context.Canceled) {
+			level = slog.LevelDebug // the visitor left: the provider did not fail
+		}
+		slog.Log(ctx, level, "social: a login failed at the provider", "provider", provider, "reason", failed.Reason)
 	}
 	return profile, err
 }
 
 func user(ctx context.Context, provider Provider, in Callback) (*Profile, error) {
-	b, _, err := backendOf(ctx, provider)
+	b, client, err := backendOf(ctx, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -352,8 +359,14 @@ func user(ctx context.Context, provider Provider, in Callback) (*Profile, error)
 		return nil, err
 	}
 	login, ok := session.Value[pendingLogin](ctx, sessionKey(provider))
+	if !ok {
+		if in.State != "" {
+			warnNoLogin(ctx, provider, client)
+		}
+		return nil, ErrInvalidState
+	}
 	// A wrong state leaves the login pending: any site can send the browser here.
-	if !ok || subtle.ConstantTimeCompare([]byte(in.State), []byte(login.State)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(in.State), []byte(login.State)) != 1 {
 		return nil, ErrInvalidState
 	}
 	session.Forget(ctx, sessionKey(provider))
@@ -363,7 +376,7 @@ func user(ctx context.Context, provider Provider, in Callback) (*Profile, error)
 	case in.Error == "access_denied":
 		return nil, ErrDenied
 	case in.Error != "":
-		return nil, providerError(provider, "%s returned %s to the callback", provider.label(), clean(in.Error))
+		return nil, providerError(provider, "%s returned %s to the callback", provider.label(), redact(in.Error))
 	case in.Code == "":
 		return nil, ErrInvalidState
 	}
@@ -373,6 +386,19 @@ func user(ctx context.Context, provider Provider, in Callback) (*Profile, error)
 	}
 	profile.Provider = provider
 	return profile, nil
+}
+
+// warnNoLogin says why a callback finds no login in the session. To the client it is an
+// expired one, which would send a developer the wrong way.
+func warnNoLogin(ctx context.Context, provider Provider, client Client) {
+	host := "the host of the callback URL"
+	if address, err := client.callbackURL(ctx, provider); err == nil {
+		if u, err := url.Parse(address); err == nil {
+			host = u.Scheme + "://" + u.Host
+		}
+	}
+	slog.WarnContext(ctx, "social: no login waits in the session of this callback: it was used before, or the browser sent no session cookie. Open the app at "+
+		host+", as cookies belong to one host, and keep SESSION_SAME_SITE=lax", "provider", provider)
 }
 
 func needsSession(ctx context.Context) error {
@@ -396,8 +422,17 @@ func (c Client) callbackURL(ctx context.Context, provider Provider) (string, err
 	return c.RedirectURI, nil
 }
 
-// clean makes a text of a provider fit for the log.
-func clean(s string) string {
+var emails = regexp.MustCompile(`\S+@\S+`)
+
+// redact makes a text of a provider or the app fit for the log, without secrets and e-mail
+// addresses.
+func redact(s string, secrets ...string) string {
+	for _, secret := range secrets {
+		if secret != "" {
+			s = strings.ReplaceAll(s, secret, "[redacted]")
+		}
+	}
+	s = emails.ReplaceAllString(s, "[redacted]")
 	const limit = 300
 	if len(s) > limit {
 		s = strings.ToValidUTF8(s[:limit], "") + "..."

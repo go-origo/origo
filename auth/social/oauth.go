@@ -38,8 +38,9 @@ type OAuth2 struct {
 	// Scopes are asked for on every login.
 	Scopes []string
 	// User returns the profile of the user token belongs to, as UserInfo does. An error, or
-	// a profile without ID, fails the login with a *ProviderError. Set EmailVerified only
-	// from a field in which the provider says that it checked the address.
+	// a profile without ID, fails the login with a *ProviderError, and the text of the error
+	// is logged. Set EmailVerified only from a field in which the provider says that it
+	// checked the address.
 	User func(ctx context.Context, token Token) (*Profile, error)
 }
 
@@ -50,7 +51,8 @@ func (o OAuth2) flow(provider Provider) *flow {
 		user: func(ctx context.Context, _ pendingLogin, issued *tokens) (*Profile, error) {
 			found, err := o.User(ctx, issued.token())
 			if err != nil {
-				return nil, providerError(provider, "couldn't fetch the %s profile: %v", provider.label(), err)
+				reason := redact(withoutURL(err).Error(), issued.AccessToken, issued.RefreshToken, issued.IDToken, o.ClientSecret)
+				return nil, providerError(provider, "couldn't fetch the %s profile: %s", provider.label(), reason)
 			}
 			if found == nil || found.ID == "" {
 				return nil, providerError(provider, "the %s profile has no ID", provider.label())
@@ -202,14 +204,21 @@ func (f *flow) exchange(ctx context.Context, login pendingLogin, code string) (*
 		if refused.Description != "" {
 			reason += ": " + refused.Description
 		}
-		return nil, providerError(f.provider, "%s refused the code with HTTP %d and %s", name, status, clean(reason))
+		return nil, providerError(f.provider, "%s refused the code with HTTP %d and %s", name, status,
+			redact(reason, f.client.ClientSecret, login.Verifier, code))
 	}
 	if status < 200 || status > 299 {
 		return nil, providerError(f.provider, "%s refused the code with HTTP %d", name, status)
 	}
 	issued := &tokens{issued: core.Now(ctx)}
-	if json.Unmarshal(body, issued) != nil || issued.AccessToken == "" {
-		return nil, providerError(f.provider, "the answer of %s has no valid access token", name)
+	if err := json.Unmarshal(body, issued); err != nil {
+		if e, ok := errors.AsType[*json.SemanticError](err); ok && e.JSONPointer != "" {
+			return nil, providerError(f.provider, "the answer of %s has the wrong JSON type at %s", name, e.JSONPointer)
+		}
+		return nil, providerError(f.provider, "the answer of %s is not a valid JSON object", name)
+	}
+	if issued.AccessToken == "" {
+		return nil, providerError(f.provider, "the answer of %s has no access token", name)
 	}
 	return issued, nil
 }
@@ -238,14 +247,20 @@ var httpClient = &http.Client{
 func send(req *http.Request) (int, []byte, error) {
 	res, err := httpClient.Do(req)
 	if err != nil {
-		if e, ok := errors.AsType[*url.Error](err); ok {
-			err = e.Err
-		}
-		return 0, nil, err
+		return 0, nil, withoutURL(err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponse))
 	return res.StatusCode, body, err
+}
+
+// withoutURL returns the cause of an error of net/http, whose text has the URL, and with it
+// maybe a token.
+func withoutURL(err error) error {
+	if e, ok := errors.AsType[*url.Error](err); ok {
+		return e.Err
+	}
+	return err
 }
 
 func getJSON(ctx context.Context, address string, header http.Header, dst any) error {
