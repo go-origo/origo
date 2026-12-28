@@ -22,7 +22,8 @@ type StoreConfig struct {
 	// URL is the address the driver connects to.
 	URL string
 	// Prefix starts every key. "" selects Config.Prefix, so two stores on one server
-	// share their keys unless one has a prefix of its own.
+	// share their keys unless one has a prefix of its own. A Failover store takes none,
+	// nor a URL or MaxEntries: those of the stores it tries apply.
 	Prefix string
 	// MaxEntries bounds the memory driver, as Config.MaxEntries does.
 	MaxEntries int
@@ -158,12 +159,33 @@ func validate(cfg Config) error {
 	for _, name := range slices.Sorted(maps.Keys(cfg.Stores)) {
 		err := checkStoreName(name)
 		if err == nil {
+			err = checkFailoverStore(name, cfg.Stores[name])
+		}
+		if err == nil {
 			_, err = cfg.driver(cfg.resolve(name))
 		}
 		errs = append(errs, err)
 	}
 	if cfg.usesFailover() {
 		errs = append(errs, checkFailover(cfg))
+	}
+	return errors.Join(errs...)
+}
+
+// checkFailoverStore refuses settings that a store with the driver Failover would ignore:
+// without its prefix, for example, it shares its keys with the default store.
+func checkFailoverStore(name string, sc StoreConfig) error {
+	if sc.Store != nil || sc.Driver != Failover {
+		return nil
+	}
+	var errs []error
+	for _, s := range []struct {
+		name string
+		set  bool
+	}{{"URL", sc.URL != ""}, {"PREFIX", sc.Prefix != ""}, {"MAX_ENTRIES", sc.MaxEntries != 0}} {
+		if s.set {
+			errs = append(errs, fmt.Errorf("CACHE_%s_%s has no effect with the driver failover: the stores of CACHE_FAILOVER have their own", strings.ToUpper(name), s.name))
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -183,7 +205,7 @@ func checkFailover(cfg Config) error {
 			continue // checked with the other stores
 		}
 		if _, err := cfg.driver(sc, from); err != nil {
-			errs = append(errs, fmt.Errorf("%w; a store of CACHE_STORES called %s has settings of its own", err, name))
+			errs = append(errs, fmt.Errorf("%w; add %s to CACHE_STORES to give it a CACHE_%s_URL of its own", err, name, strings.ToUpper(name)))
 		}
 	}
 	return errors.Join(errs...)

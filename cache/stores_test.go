@@ -571,15 +571,20 @@ func TestStoresEnvironment(t *testing.T) {
 		"reserved stores":            {map[string]string{"CACHE_STORES": "stores"}, "reserved"},
 		"reserved failover":          {map[string]string{"CACHE_STORES": "failover"}, "reserved"},
 
-		"failover over drivers":       {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "mine,memory", "CACHE_URL": url}, ""},
-		"failover over stores":        {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "a,discard", "CACHE_STORES": "a", "CACHE_A_DRIVER": "memory"}, ""},
-		"named failover":              {map[string]string{"CACHE_DRIVER": "mine", "CACHE_URL": url, "CACHE_FAILOVER": "mine,memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover"}, ""},
-		"unused failover":             {map[string]string{"CACHE_FAILOVER": "redis,memory"}, ""},
-		"failover without a list":     {map[string]string{"CACHE_DRIVER": "failover"}, "CACHE_FAILOVER is not set"},
-		"failover over the unknown":   {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "redis,memory"}, `CACHE_FAILOVER lists "redis"`},
-		"failover driver needs a url": {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "mine,memory"}, "CACHE_FAILOVER lists mine but CACHE_URL is not set"},
-		"failover over itself":        {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "memory,failover"}, "CACHE_FAILOVER is a loop"},
-		"failover loop":               {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "a,memory", "CACHE_STORES": "a", "CACHE_A_DRIVER": "failover"}, "CACHE_FAILOVER is a loop"},
+		"failover over drivers":            {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "mine,memory", "CACHE_URL": url}, ""},
+		"failover over stores":             {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "a,discard", "CACHE_STORES": "a", "CACHE_A_DRIVER": "memory"}, ""},
+		"named failover":                   {map[string]string{"CACHE_DRIVER": "mine", "CACHE_URL": url, "CACHE_FAILOVER": "mine,memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover"}, ""},
+		"unused failover":                  {map[string]string{"CACHE_FAILOVER": "redis,memory"}, ""},
+		"failover without a list":          {map[string]string{"CACHE_DRIVER": "failover"}, "CACHE_FAILOVER is not set"},
+		"failover over the unknown":        {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "redis,memory"}, `CACHE_FAILOVER lists "redis"`},
+		"failover driver needs a url":      {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "mine,memory"}, "CACHE_FAILOVER lists mine but CACHE_URL is not set"},
+		"failover over itself":             {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "memory,failover"}, "CACHE_FAILOVER is a loop"},
+		"failover over a table":            {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "mine,optional", "CACHE_URL": url}, "CACHE_URL: it must be empty; add optional to CACHE_STORES to give it a CACHE_OPTIONAL_URL of its own"},
+		"failover over a table of its own": {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "mine,optional", "CACHE_URL": url, "CACHE_STORES": "optional"}, ""},
+		"prefix of a failover":             {map[string]string{"CACHE_FAILOVER": "memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover", "CACHE_SAFE_PREFIX": "safe:"}, "CACHE_SAFE_PREFIX has no effect with the driver failover"},
+		"url of a failover":                {map[string]string{"CACHE_FAILOVER": "memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover", "CACHE_SAFE_URL": url}, "CACHE_SAFE_URL has no effect with the driver failover"},
+		"max entries of a failover":        {map[string]string{"CACHE_FAILOVER": "memory", "CACHE_STORES": "safe", "CACHE_SAFE_DRIVER": "failover", "CACHE_SAFE_MAX_ENTRIES": "5"}, "CACHE_SAFE_MAX_ENTRIES has no effect with the driver failover"},
+		"failover loop":                    {map[string]string{"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "a,memory", "CACHE_STORES": "a", "CACHE_A_DRIVER": "failover"}, "CACHE_FAILOVER is a loop"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := run(t, tc.env, drivers, func(context.Context) {})
@@ -729,6 +734,22 @@ func TestIsolate(t *testing.T) {
 		}
 	}()
 	stores.Fail("rediss")
+}
+
+// The test of the documentation: the variables of the test decide which stores exist.
+func TestIsolateReadsTheTestEnvironment(t *testing.T) {
+	logs(t)
+	options := reportsApp(nil)
+	options.Env = nil // as in bootstrap: the process environment
+	t.Setenv("CACHE_DRIVER", "failover")
+	t.Setenv("CACHE_FAILOVER", "redis,memory")
+	o, stores := cachetest.Isolate(options)
+	c := origotest.New(t, o)
+	stores.Fail("redis")
+	c.HTTP("GET /stats").OK()
+	if n := stores.Len("memory"); n != 1 {
+		t.Errorf("%d entries in the fallback store, want 1", n)
+	}
 }
 
 // The default store goes by the name of its driver.

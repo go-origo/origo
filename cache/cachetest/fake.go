@@ -25,8 +25,10 @@ type Fake struct {
 
 // Isolate replaces every store of the app with a memory store of its own, after its
 // configuration runs, so a test needs no server and starts empty. A failover still
-// tries its stores in order:
+// tries its stores in order, when the test selects it as production does:
 //
+//	t.Setenv("CACHE_DRIVER", "failover")
+//	t.Setenv("CACHE_FAILOVER", "redis,memory")
 //	opts, stores := cachetest.Isolate(bootstrap.Options())
 //	c := origotest.New(t, opts)
 //	stores.Fail("redis")
@@ -96,7 +98,7 @@ func (f *Fake) store(name string) *store {
 	defer f.mu.Unlock()
 	s := f.stores[name]
 	if s == nil {
-		panic(fmt.Sprintf("cachetest: the app has no store %q, only: %s", name, strings.Join(slices.Sorted(maps.Keys(f.stores)), ", ")))
+		panic(fmt.Sprintf("cachetest: the app has no store %q, only: %s; CACHE_DRIVER, CACHE_FAILOVER and CACHE_STORES of the test decide which it has", name, strings.Join(slices.Sorted(maps.Keys(f.stores)), ", ")))
 	}
 	return s
 }

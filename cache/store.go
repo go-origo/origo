@@ -13,7 +13,8 @@ import (
 // Store keeps the bytes behind the package functions. Each method is atomic, also
 // between the processes that share the store: limits and locks rely on it.
 //
-// A ttl is always positive; Forever means no expiry. An expired key is the same
+// A key is any string, of any length and not always valid UTF-8, since clients often
+// choose part of it. A ttl is always positive; Forever means no expiry. An expired key is the same
 // as a missing one. Neither side modifies a value after passing it on.
 type Store interface {
 	// Get returns the value of key and whether there is one.

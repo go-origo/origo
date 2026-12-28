@@ -42,11 +42,18 @@
 //
 //	CACHE_DRIVER=failover
 //	CACHE_FAILOVER=redis,memory
-//	CACHE_URL=redis://cache:6379?dial_timeout=1s&dialer_retries=1
+//	CACHE_URL=redis://cache:6379?dial_timeout=1s&dialer_retries=1&read_timeout=1s
+//
+// Memory is not shared between the instances of an app; the database is. It needs
+// settings of its own, since CACHE_URL is the address of Redis:
+//
+//	CACHE_FAILOVER=redis,database
+//	CACHE_STORES=database
 //
 // A store that fails is skipped for 10 seconds, except the last one. A missing key is no
 // failure, nor is a call whose own ctx ended, so keep the timeouts of the driver shorter
-// than those of your commands, as above. What to know:
+// than those of your commands and clients. Above, dial_timeout is for a server that can't
+// be reached, and read_timeout for one that stopped answering. What to know:
 //
 //   - Stores do not copy values to each other. A value replaced or forgotten during the
 //     outage comes back when the first store does: a short ttl limits that.

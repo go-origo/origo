@@ -11,6 +11,7 @@
 package cachetest
 
 import (
+	"crypto/rand"
 	"errors"
 	"math"
 	"strconv"
@@ -39,6 +40,7 @@ func Run(t *testing.T, open func(t *testing.T) cache.Store) {
 		run  func(t *testing.T, s cache.Store, key string)
 	}{
 		{"Values", values},
+		{"Keys", keys},
 		{"Expiry", expiry},
 		{"CompareAndSwap", compareAndSwap},
 		{"Increment", increment},
@@ -80,6 +82,36 @@ func values(t *testing.T, s cache.Store, key string) {
 	want(t, s, key+"2", "")
 	must(t, s.Forget(ctx, key))
 	want(t, s, key, "")
+}
+
+// keys uses the keys a client can send, in every method: a store that refused one would
+// look broken to a failover.
+func keys(t *testing.T, s cache.Store, key string) {
+	ctx := t.Context()
+	var long12k strings.Builder
+	for long12k.Len() < 12_000 {
+		long12k.WriteString(rand.Text()) // does not compress
+	}
+	all := []string{key, key + "\x00", key + "\xff", key + "\xfe", key + long12k.String(), key + long12k.String() + "2"}
+	for i, k := range all {
+		if done, err := s.CompareAndSwap(ctx, k, nil, []byte(strconv.Itoa(i)), long); !done || err != nil {
+			t.Fatalf("CompareAndSwap(%.60q) = %v, %v, want it done", k, done, err)
+		}
+	}
+	for i, k := range all {
+		n := int64(i) + 10
+		if got, err := s.Increment(ctx, k, 10, long); got != n || err != nil {
+			t.Errorf("Increment(%.60q) = %d, %v, want %d: another key changed it", k, got, err, n)
+		}
+		if done, err := s.ForgetIf(ctx, k, []byte(strconv.FormatInt(n, 10))); !done || err != nil {
+			t.Errorf("ForgetIf(%.60q) = %v, %v", k, done, err)
+		}
+		must(t, s.Put(ctx, k, []byte("a"), long))
+		must(t, s.Forget(ctx, k))
+		if _, ok, err := s.Get(ctx, k); ok || err != nil {
+			t.Errorf("Get(%.60q) after Forget = %v, %v", k, ok, err)
+		}
+	}
 }
 
 func expiry(t *testing.T, s cache.Store, key string) {
