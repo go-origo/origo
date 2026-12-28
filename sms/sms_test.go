@@ -218,6 +218,33 @@ func TestLogDriver(t *testing.T) {
 	}
 }
 
+// origo/log sets the default logger after the modules started.
+func TestDefaultLoggerAtEachUse(t *testing.T) {
+	down := sms.Driver{Name: "down", Open: func(string) (sms.Transport, error) {
+		return transportFunc(func(context.Context, sms.Message) error { return errors.New("503") }), nil
+	}}
+	run := app(t, map[string]string{"SMS_SENDERS": "down", "SMS_DOWN_DRIVER": "down", "SMS_DOWN_URL": "x"}, func(c *sms.Config) {
+		c.Logger, c.Drivers = nil, []sms.Driver{down}
+	})
+	var log bytes.Buffer
+	old := slog.Default()
+	defer slog.SetDefault(old)
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	run(func(ctx context.Context) {
+		if err := sms.To(phone).Send(ctx, "code 913642"); err != nil {
+			t.Error(err)
+		}
+		if err := sms.Use("down").To(phone).Send(ctx, "hi"); err == nil {
+			t.Error("a provider that is down: no error")
+		}
+	})
+	for _, want := range []string{"level=INFO msg=\"sms logged\"", "level=DEBUG msg=\"sms logged text\"", "913642", "level=ERROR msg=\"sms: the provider failed\""} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log has no %q:\n%s", want, log.String())
+		}
+	}
+}
+
 func TestAlwaysTo(t *testing.T) {
 	texts := &smstest.Fake{}
 	run := app(t, map[string]string{"SMS_ALWAYS_TO": "+1 555 555 0199"}, func(c *sms.Config) { c.Transport = texts })

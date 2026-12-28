@@ -22,7 +22,8 @@
 //
 // The default driver, "log", needs no account: it logs who a text would go to, with the
 // number masked, at info level, and what it says at debug level, since texts hold login
-// codes. slog.SetLogLoggerLevel(slog.LevelDebug) in main shows them during development.
+// codes. slog.SetLogLoggerLevel(slog.LevelDebug) in main shows them during development,
+// or LOG_LEVEL=debug with origo/log.
 //
 // The providers are packages of this module. Add them in bootstrap once, and the
 // environment switches between them:
@@ -196,7 +197,7 @@ type state struct {
 	senders       map[string]sender
 	alwaysTo      string
 	timeout       time.Duration
-	logger        *slog.Logger
+	logger        *slog.Logger // nil is slog.Default() at each use: Run installs a module's Logger after Start
 	queue         string
 	queued        bool // the app has a queue channel, set by setup
 }
@@ -276,7 +277,7 @@ func start(cfg Config) (*state, error) {
 	st := &state{
 		senders: make(map[string]sender, len(cfg.Senders)),
 		timeout: cmp.Or(cfg.Timeout, DefaultTimeout),
-		logger:  cmp.Or(cfg.Logger, slog.Default()),
+		logger:  cfg.Logger,
 		queue:   cfg.Queue,
 	}
 	if cfg.AlwaysTo != "" {
@@ -471,7 +472,7 @@ func (st *state) build(p Pending, text string) (sender, Message, error) {
 func (st *state) sendNow(ctx context.Context, s sender, msg Message) error {
 	err := st.send(ctx, s, msg)
 	if e, ok := errors.AsType[*Error](err); ok && e.unavailable() {
-		st.logger.ErrorContext(ctx, "sms: the provider failed", "id", msg.ID, "error", err)
+		cmp.Or(st.logger, slog.Default()).ErrorContext(ctx, "sms: the provider failed", "id", msg.ID, "error", err)
 	}
 	return err
 }

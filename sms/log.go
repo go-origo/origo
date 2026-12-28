@@ -1,6 +1,7 @@
 package sms
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"strings"
@@ -12,8 +13,9 @@ func (t logTransport) Send(ctx context.Context, msg Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	t.logger.InfoContext(ctx, "sms logged", "id", msg.ID, "from", mask(msg.From), "to", mask(msg.To))
-	t.logger.DebugContext(ctx, "sms logged text", "id", msg.ID, "text", msg.Text)
+	l := cmp.Or(t.logger, slog.Default())
+	l.InfoContext(ctx, "sms logged", "id", msg.ID, "from", mask(msg.From), "to", mask(msg.To))
+	l.DebugContext(ctx, "sms logged text", "id", msg.ID, "text", msg.Text)
 	return nil
 }
 
