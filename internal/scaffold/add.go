@@ -8,6 +8,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -39,7 +40,7 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 	if a.mod, err = a.tree.read("go.mod"); err != nil {
 		return nil, err
 	}
-	if a.imported, err = a.tree.imports(); err != nil {
+	if err := a.scan(); err != nil {
 		return nil, err
 	}
 	recipes, err := a.resolve(features)
@@ -47,7 +48,7 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 		return nil, err
 	}
 	// Every check comes before the first change.
-	have := map[string]bool{}
+	have := map[string]presence{}
 	for _, r := range recipes {
 		if r.PostgreSQL && a.data.SQLite {
 			return nil, fmt.Errorf("%s needs PostgreSQL, and this app is on SQLite", r.Name)
@@ -62,12 +63,12 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 	var touched []Recipe
 	for _, r := range recipes {
 		before, changed := len(a.manual), false
-		if !have[r.Name] {
-			if changed, err = a.add(r); err != nil {
+		if have[r.Name] != own {
+			if changed, err = a.add(r, have[r.Name] == added); err != nil {
 				return nil, err
 			}
 		}
-		if changed || slices.Contains(features, r.Name) && !have[r.Name] {
+		if changed || slices.Contains(features, r.Name) && have[r.Name] == absent {
 			touched = append(touched, r)
 		}
 		switch next, err := a.render(r.Next); {
@@ -97,10 +98,10 @@ type adder struct {
 	now  time.Time
 	mod  []byte // go.mod
 	data appData
-	// imported are the paths the app imported before.
-	imported map[string]bool
-	links    []Registration // the BootstrapImport ones, which come last
-	broker   bool           // one of the recipes is a broker
+	// imported are the paths the app imported before, and refers what it referred to.
+	imported, refers map[string]bool
+	links            []Registration // the BootstrapImport ones, which come last
+	broker           bool           // one of the recipes is a broker
 	// commandsField is set for an App that embeds migrate.Commands itself.
 	commandsField bool
 	manual        []string
@@ -112,6 +113,7 @@ type appData struct {
 	Snake     string // the last element of the module path, for names on shared servers
 	HTTP      bool   // the app has the HTTP channel
 	SQLite    bool   // its database is SQLite, not PostgreSQL
+	Auth      bool   // auth is being added
 	NewModels bool   // it has no models package
 	// Prefix comes before the HTTP paths of the generated commands.
 	Prefix string
@@ -142,7 +144,7 @@ func (a *adder) resolve(features []string) ([]Recipe, error) {
 		need(f)
 	}
 	// An app has one database, on either driver.
-	postgres, sqlite := a.imported[origoPath+"/database/postgres"], a.imported[origoPath+"/database/sqlite"]
+	postgres, sqlite := a.database()
 	switch {
 	case slices.Contains(features, "sqlite") && postgres && !sqlite:
 		return nil, errors.New("sqlite: the app already has a PostgreSQL database: to move it to SQLite, change the driver in bootstrap, and DATABASE_URL")
@@ -164,7 +166,7 @@ func (a *adder) resolve(features []string) ([]Recipe, error) {
 	}
 	base := path.Base(a.m.Path)
 	a.data = appData{
-		Module: a.m.Path, HTTP: want["http"] || keys["HTTP"], SQLite: want["sqlite"], NewModels: models == "" || len(declared) == 0,
+		Module: a.m.Path, HTTP: want["http"] || keys["HTTP"], SQLite: want["sqlite"], Auth: want["auth"], NewModels: models == "" || len(declared) == 0,
 		Snake: strings.Map(func(r rune) rune {
 			if r == '~' || r == '+' {
 				return '_'
@@ -202,15 +204,16 @@ func configKeys(src []byte) (map[string]bool, error) {
 	return keys, nil
 }
 
-// imports returns every path that the Go files of the app import, without its tests.
-func (t *tree) imports() (map[string]bool, error) {
-	paths := map[string]bool{}
-	err := filepath.WalkDir(t.root, func(name string, d fs.DirEntry, err error) error {
+// scan reads what the Go files of the app import and refer to, without its tests.
+func (a *adder) scan() error {
+	a.imported, a.refers = map[string]bool{}, map[string]bool{}
+	root := a.m.Root
+	return filepath.WalkDir(root, func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			if name == t.root {
+			if name == root {
 				return nil
 			}
 			base := d.Name()
@@ -223,16 +226,16 @@ func (t *tree) imports() (map[string]bool, error) {
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			return nil
 		}
-		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.ImportsOnly)
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return err
 		}
 		for _, spec := range f.Imports {
-			paths[unquote(spec.Path.Value)] = true
+			a.imported[unquote(spec.Path.Value)] = true
 		}
+		maps.Copy(a.refers, references(f, path.Join(a.m.Path, filepath.ToSlash(rel(root, filepath.Dir(name))))))
 		return nil
 	})
-	return paths, err
 }
 
 // render executes text, a template that sees a.data.
@@ -249,10 +252,15 @@ func (a *adder) render(text string) (string, error) {
 	return b.String(), err
 }
 
-// add plans r and reports whether it changes anything.
-func (a *adder) add(r Recipe) (bool, error) {
+// add plans r and reports whether it changes anything. With again, it only makes the
+// edits an earlier run could not.
+func (a *adder) add(r Recipe, again bool) (bool, error) {
 	changed := false
-	for _, f := range r.Files {
+	files := r.Files
+	if again {
+		files = nil
+	}
+	for _, f := range files {
 		created, err := a.file(f)
 		if err != nil {
 			return false, err
@@ -260,7 +268,7 @@ func (a *adder) add(r Recipe) (bool, error) {
 		changed = changed || created
 	}
 	for _, mm := range r.Migrations {
-		created, err := a.migration(mm)
+		created, err := a.migration(mm, again)
 		if err != nil {
 			return false, err
 		}
@@ -279,9 +287,11 @@ func (a *adder) add(r Recipe) (bool, error) {
 		changed = changed || added
 	}
 	if r.finish != nil {
-		if err := r.finish(a); err != nil {
+		finished, err := r.finish(a, again)
+		if err != nil {
 			return false, err
 		}
+		changed = changed || finished
 	}
 	added, err := a.example(r)
 	return changed || added, err
@@ -313,15 +323,30 @@ func (a *adder) file(f Template) (bool, error) {
 	return true, nil
 }
 
-// migration plans mm and its entry in migrations.All, unless the app has a migration of
-// the same name.
-func (a *adder) migration(mm MakeMigration) (bool, error) {
+// migration plans mm, unless the app has a migration of the same name or again is set, and
+// its entry in migrations.All.
+func (a *adder) migration(mm MakeMigration, again bool) (bool, error) {
 	const dir = "database/migrations"
 	_, declared, err := readPackage(filepath.Join(a.m.Root, filepath.FromSlash(dir)))
 	if err != nil {
 		return false, err
 	}
-	if declared[Camel(mm.Name)] {
+	if fn := Camel(mm.Name); declared[fn] {
+		if a.refers[a.m.Path+"/"+dir+"."+fn] {
+			return false, nil
+		}
+		names, err := a.tree.goFiles(dir)
+		if err != nil {
+			return false, err
+		}
+		for _, name := range names {
+			if full, ok := strings.CutSuffix(path.Base(name), "_"+mm.Name+".go"); ok {
+				return a.register(Registration{Dir: dir, Anchor: MigrationsAll, Entry: mm.entry(full + "_" + mm.Name)})
+			}
+		}
+		return false, nil
+	}
+	if again {
 		return false, nil
 	}
 	mm.Now, mm.pkg = a.now, "migrations"
@@ -351,6 +376,15 @@ func (a *adder) register(reg Registration) (bool, error) {
 	for i := range reg.Imports {
 		if reg.Imports[i].Path, err = a.render(reg.Imports[i].Path); err != nil {
 			return false, err
+		}
+	}
+	reg.Unless = slices.Clone(reg.Unless)
+	for i := range reg.Unless {
+		if reg.Unless[i], err = a.render(reg.Unless[i]); err != nil {
+			return false, err
+		}
+		if a.refers[reg.Unless[i]] {
+			return false, nil
 		}
 	}
 	before := a.tree.lines()
@@ -428,42 +462,43 @@ func (r Registration) byHand(err error) string {
 
 // checkDatabase finds the database of an app older than app.Migrations, which embeds
 // migrate.Commands itself.
-func checkDatabase(a *adder) (bool, error) {
+func checkDatabase(a *adder) (presence, error) {
 	_, src, err := a.tree.find("app", AppFields)
 	if err != nil {
-		return false, nil //nolint:nilerr // register reports it
+		return absent, nil //nolint:nilerr // register reports it
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
-		return false, err
+		return absent, err
 	}
 	for _, node := range anchorNodes(f, AppFields) {
 		for _, fd := range node.(*ast.StructType).Fields.List {
 			if ix, ok := fd.Type.(*ast.IndexExpr); ok && len(fd.Names) == 0 && isSel(ix.X, "migrate", "Commands") {
 				a.commandsField = true
-				return true, nil
+				return own, nil
 			}
 		}
 	}
-	return false, nil
+	return absent, nil
 }
 
 // checkAuth refuses an app with users of its own: which of its fields hold what auth
 // needs is not for origo to guess.
-func checkAuth(a *adder) (bool, error) {
-	if a.imported[origoPath+"/auth"] {
-		return true, nil
-	}
+func checkAuth(a *adder) (presence, error) {
 	pkg, models, err := readPackage(filepath.Join(a.m.Root, "models"))
 	if err != nil {
-		return false, err
+		return absent, err
 	}
 	accounts, _, err := readPackage(filepath.Join(a.m.Root, "accounts"))
 	if err != nil {
-		return false, err
+		return absent, err
 	}
 	var why string
 	switch {
+	case a.imported[origoPath+"/auth"] && models["User"] && accounts != "":
+		return added, nil
+	case a.imported[origoPath+"/auth"]:
+		return own, nil
 	case models["User"]:
 		why = "models already declares User"
 	case pkg != "" && pkg != "models":
@@ -471,9 +506,9 @@ func checkAuth(a *adder) (bool, error) {
 	case accounts != "":
 		why = "the app already has a package in accounts"
 	default:
-		return false, nil
+		return absent, nil
 	}
-	return false, fmt.Errorf(`auth: %s, so nothing was changed. To log its users in:
+	return absent, fmt.Errorf(`auth: %s, so nothing was changed. To log its users in:
 
   - give the model the columns id, email, password and remember_token (nullable), and
     the methods of auth.Authenticatable: AuthIdentifier, AuthPassword, AuthRememberToken;
@@ -485,23 +520,29 @@ See go doc %s/auth`, why, origoPath)
 }
 
 // checkBroker refuses a second broker.
-func checkBroker(name string) func(*adder) (bool, error) {
-	return func(a *adder) (bool, error) {
-		if a.imported[origoPath+"/broker/"+name] {
-			return true, nil
-		}
+func checkBroker(name string) func(*adder) (presence, error) {
+	return func(a *adder) (presence, error) {
 		_, declared, err := readPackage(filepath.Join(a.m.Root, "bootstrap"))
-		if err == nil && (declared["broker"] || a.broker) {
-			err = fmt.Errorf("broker/%s: an app has one broker, and bootstrap declares another", name)
+		if err != nil {
+			return absent, err
 		}
+		another := a.broker
 		a.broker = true
-		return false, err
+		switch imported := a.imported[origoPath+"/broker/"+name]; {
+		case another, declared["broker"] && !imported:
+			return absent, fmt.Errorf("broker/%s: an app has one broker, and bootstrap declares another", name)
+		case declared["broker"]:
+			return added, nil
+		case imported:
+			return own, nil
+		}
+		return absent, nil
 	}
 }
 
 // finishAuth registers the commands of accounts, and lets guests call the example command
 // of origo new: with auth, every command that clients reach says who may call it.
-func finishAuth(a *adder) error {
+func finishAuth(a *adder, again bool) (bool, error) {
 	group := findGroup(a.m.Root)
 	var lines []string
 	if group.Name == "" {
@@ -511,21 +552,34 @@ func finishAuth(a *adder) error {
 			lines = append(lines, fmt.Sprintf("%s := a.HTTP(%q).Branch()", group.Name, group.Prefix))
 		}
 	}
+	_, declared, err := readPackage(filepath.Join(a.m.Root, "accounts"))
+	if err != nil {
+		return false, err
+	}
+	bound, wired := 0, false
 	for _, c := range []struct{ guard, http, fn, summary string }{
 		{".Public()", "POST /register", "Register", "creates an account and logs it in"},
 		{".Public()", "POST /login", "Login", "logs a user in"},
 		{".WithAuth()", "POST /logout", "Logout", "logs the user out"},
 		{"", "GET /me", "Me", "returns the logged-in user"},
 	} {
+		wired = wired || a.refers[a.m.Path+"/accounts."+c.fn]
+		if again && !declared[c.fn] {
+			continue
+		}
+		bound++
 		lines = append(lines, Command{
 			Package: "accounts", Func: c.fn, Summary: c.summary, HTTP: c.http, Group: Group{Name: group.Name + c.guard},
 		}.Bind())
 	}
-	_, err := a.register(Registration{Dir: "routes", Anchor: RoutesRegister, Entry: strings.Join(lines, "\n\t"), Imports: []Import{
-		{Path: origoPath + "/core"}, {Path: "{{.Module}}/accounts"},
-	}})
-	if err != nil {
-		return err
+	changed := false
+	if bound > 0 && !wired { // an app with some of them left the others out, such as Register
+		changed, err = a.register(Registration{Dir: "routes", Anchor: RoutesRegister, Entry: strings.Join(lines, "\n\t"), Imports: []Import{
+			{Path: origoPath + "/core"}, {Path: "{{.Module}}/accounts"},
+		}})
+		if err != nil {
+			return false, err
+		}
 	}
 	if a.commandsField {
 		a.manual = append(a.manual, `App embeds migrate.Commands[App], a field that hides Core.Commands from origotest.New, so accounts/accounts_test.go does not compile.
@@ -534,20 +588,22 @@ Embed an alias in app instead, and set it in bootstrap as App: app.App{Migration
 	type Migrations = migrate.Commands[App]
 `)
 	}
-	return a.publish("hello.Greet", "accounts")
+	published, err := a.publish("hello.Greet", "accounts", again)
+	return changed || published, err
 }
 
 // publish puts the command example behind Public, and lists the others of routes.Register
-// that clients reach and nobody said who may call, but those of the package own.
-func (a *adder) publish(example, own string) error {
+// that clients reach and nobody said who may call, but those of the package own. It reports
+// whether it changes routes. With again, the inputs of commands may say who.
+func (a *adder) publish(example, own string, again bool) (bool, error) {
 	name, src, err := a.tree.find("routes", RoutesRegister)
 	if err != nil {
-		return nil //nolint:nilerr // register reported it
+		return false, nil //nolint:nilerr // register reported it
 	}
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
-		return err
+		return false, err
 	}
 	s := &source{name: name, src: src, fset: fset, file: f}
 	vars := map[string]chain{}
@@ -577,7 +633,7 @@ func (a *adder) publish(example, own string) error {
 		cmd := s.text(c.command)
 		if cmd == example {
 			s.insert(s.offset(c.root.End()), ".Public()")
-		} else if !strings.HasPrefix(cmd, own+".") {
+		} else if !strings.HasPrefix(cmd, own+".") && (!again || !a.takesExt(f, c.command)) {
 			open = append(open, cmd)
 		}
 	}
@@ -586,13 +642,77 @@ func (a *adder) publish(example, own string) error {
 			"Put each behind Public or WithAuth, as in api.Public().HTTP(...), or give its input the user:\n\n\tUser models.User `ext:\"auth\"`\n", name, strings.Join(open, ", ")))
 	}
 	if len(s.changes) == 0 {
-		return nil
+		return false, nil
 	}
 	out, err := s.apply()
 	if err != nil {
-		return err
+		return false, err
 	}
-	return a.tree.change(name, out, "Public() on "+example)
+	return true, a.tree.change(name, out, "Public() on "+example)
+}
+
+// takesExt reports whether the input of the command e, a function that the routes file f
+// names, may take the user: it has a field with an ext tag or an embedded one, or its
+// source is not in the app.
+func (a *adder) takesExt(f *ast.File, e ast.Expr) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return true
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return true
+	}
+	dir := ""
+	for _, spec := range f.Imports {
+		if p := unquote(spec.Path.Value); importName(spec.Name, p) == pkg.Name {
+			dir, _ = strings.CutPrefix(p, a.m.Path+"/")
+		}
+	}
+	names, err := a.tree.goFiles(dir)
+	if err != nil {
+		return true
+	}
+	var input string
+	structs := map[string]*ast.StructType{}
+	for _, name := range names {
+		src, err := a.tree.read(name)
+		if err != nil {
+			return true
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+		if err != nil {
+			return true
+		}
+		for _, d := range file.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				if d.Recv != nil || d.Name.Name != sel.Sel.Name || len(d.Type.Params.List) < 2 {
+					continue
+				}
+				switch t := d.Type.Params.List[1].Type.(type) {
+				case *ast.Ident:
+					input = t.Name
+				case *ast.SelectorExpr:
+					if isSel(t, "core", "NoInput") {
+						return false
+					}
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					if ts, ok := spec.(*ast.TypeSpec); ok {
+						if st, ok := ts.Type.(*ast.StructType); ok {
+							structs[ts.Name.Name] = st
+						}
+					}
+				}
+			}
+		}
+	}
+	st := structs[input]
+	return st == nil || slices.ContainsFunc(st.Fields.List, func(fd *ast.Field) bool {
+		return len(fd.Names) == 0 || fd.Tag != nil && strings.Contains(fd.Tag.Value, "ext:")
+	})
 }
 
 // chain is a call chain of routes.Register, such as api.HTTP("GET /me").Command(f).
@@ -630,5 +750,5 @@ func chainOf(e ast.Expr, vars map[string]chain) chain {
 // hasHTTPRoutes reports whether routes.Register binds anything to HTTP.
 func (a *adder) hasHTTPRoutes() bool {
 	_, src, err := a.tree.find("routes", RoutesRegister)
-	return err == nil && bytes.Contains(squash(src), []byte(".HTTP("))
+	return err == nil && bytes.Contains(squash(src), squash([]byte(".HTTP(")))
 }

@@ -442,7 +442,7 @@ func addCmd(ctx context.Context, dir string, args []string, e env) int {
 			}
 		}
 	}
-	if !*dryRun {
+	if !*dryRun && plan.Next != "" {
 		_, _ = fmt.Fprintf(e.stdout, "\n%s", s.next(plan.Next))
 	}
 	for _, text := range plan.Manual {

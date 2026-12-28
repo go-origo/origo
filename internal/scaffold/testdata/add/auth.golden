@@ -2,15 +2,16 @@ create .env
 create accounts/accounts.go
 create accounts/accounts_test.go
 create app/migrations.go
-create database/migrations/2026_12_28_090000_create_users_table.go
+create database/migrations/2026_12_28_090000_create_sessions_table.go
+create database/migrations/2026_12_28_090001_create_users_table.go
 create database/migrations/migrations.go
 create models/user.go
 update .env.example
     DATABASE_URL=postgres://localhost:5432/demo
     # Encrypts values and remember cookies: openssl rand -base64 32 makes one.
     HASH_KEY=
-    # memory ends the sessions when the app restarts.
-    SESSION_DRIVER=memory
+    # database keeps the sessions in a table.
+    SESSION_DRIVER=database
 update app/app.go
     Migrations
     auth.Auth[App, models.User]
@@ -29,6 +30,7 @@ update bootstrap/bootstrap.go
     if c.URL != "" {
     c.Drivers = []db.Driver{postgres.Driver}
     }
+    origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver}
     model.Of[models.User](),
 update routes/routes.go
     api.Public().HTTP("POST /register").
@@ -44,12 +46,13 @@ update routes/routes.go
     Doc(core.Doc{Summary: "Returns the logged-in user"}).
     Command(accounts.Me)
     Public() on hello.Greet
-run go get github.com/go-origo/origo/database/migrate@v0.5.0 github.com/go-origo/origo/database/postgres@v0.5.0 github.com/go-origo/origo/hash@v0.5.0 github.com/go-origo/origo/session@v0.5.0 github.com/go-origo/origo/auth@v0.5.0 github.com/go-origo/origo/cache@v0.5.0
+run go get github.com/go-origo/origo/database/migrate@v0.5.0 github.com/go-origo/origo/database/postgres@v0.5.0 github.com/go-origo/origo/hash@v0.5.0 github.com/go-origo/origo/session@v0.5.0 github.com/go-origo/origo/session/database@v0.5.0 github.com/go-origo/origo/auth@v0.5.0 github.com/go-origo/origo/cache@v0.5.0
 run go mod tidy
 
 db: origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.
 hash: call hash.Make(ctx, password) and hash.Check(ctx, password, hashed) from a command.
 session: call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.
+session/database: SESSION_DRIVER=database selects it: see .env.example. Run origo migrate first.
 auth: POST /api/register, POST /api/login, POST /api/logout and GET /api/me are in accounts/. Run origo migrate first. A new command takes the user with `ext:"auth"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:
 
 	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080/api/register
@@ -65,8 +68,8 @@ DATABASE_URL=postgres://localhost:5432/demo
 # Encrypts values and remember cookies: openssl rand -base64 32 makes one.
 HASH_KEY=(generated)
 
-# memory ends the sessions when the app restarts.
-SESSION_DRIVER=memory
+# database keeps the sessions in a table.
+SESSION_DRIVER=database
 
 -- accounts/accounts.go --
 // Package accounts holds the commands that create accounts and log users in and out.
@@ -75,6 +78,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/go-origo/origo/auth"
@@ -92,6 +96,12 @@ type RegisterInput struct {
 	Name     string `json:"name" validate:"required,max=255"`
 	Email    string `json:"email" validate:"required,email,max=255"`
 	Password string `json:"password" validate:"required,min=8"`
+}
+
+// InTransform makes one account of an email, whatever its case.
+func (in *RegisterInput) InTransform(context.Context) error {
+	in.Email = strings.ToLower(in.Email)
+	return nil
 }
 
 // EmailTaken is the failure of an email that already has an account.
@@ -123,6 +133,12 @@ type LoginInput struct {
 	Email    string `json:"email" validate:"required"`
 	Password string `json:"password" validate:"required"`
 	Remember bool   `json:"remember"`
+}
+
+// InTransform writes the email as Register stores it.
+func (in *LoginInput) InTransform(context.Context) error {
+	in.Email = strings.ToLower(in.Email)
+	return nil
 }
 
 // Login logs a user in, with at most five attempts a minute.
@@ -174,13 +190,14 @@ func TestAccounts(t *testing.T) {
 	ada := accounts.RegisterInput{Name: "Ada", Email: "ada@example.com", Password: "correct horse"}
 	registered := c.HTTP("POST /api/register", origotest.JSON(ada)).OK()
 	c.HTTP("GET /api/me", session(t, registered)).OK().JSON("email", "ada@example.com")
-	c.HTTP("POST /api/register", origotest.JSON(ada)).Status(http.StatusConflict)
+	sameEmail := accounts.RegisterInput{Name: "Ada", Email: "ADA@example.com", Password: "correct horse"}
+	c.HTTP("POST /api/register", origotest.JSON(sameEmail)).Status(http.StatusConflict)
 
 	c.HTTP("POST /api/logout", session(t, registered)).OK()
 	c.HTTP("GET /api/me", session(t, registered)).Status(http.StatusUnauthorized)
 
 	c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
-	loggedIn := c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: ada.Password})).OK()
+	loggedIn := c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: "Ada@Example.com", Password: ada.Password})).OK()
 	c.HTTP("GET /api/me", session(t, loggedIn)).OK().JSON("name", "Ada")
 }
 
@@ -205,7 +222,19 @@ import "github.com/go-origo/origo/database/migrate"
 // alias so that the field in App is not called Commands, which would hide Core.Commands.
 type Migrations = migrate.Commands[App]
 
--- database/migrations/2026_12_28_090000_create_users_table.go --
+-- database/migrations/2026_12_28_090000_create_sessions_table.go --
+package migrations
+
+import (
+	"context"
+
+	sessiondb "github.com/go-origo/origo/session/database"
+)
+
+// createSessionsTable creates the table of origo/session/database.
+func createSessionsTable(ctx context.Context) error { return sessiondb.CreateTable(ctx) }
+
+-- database/migrations/2026_12_28_090001_create_users_table.go --
 package migrations
 
 import (
@@ -237,7 +266,8 @@ import "github.com/go-origo/origo/database/migrate"
 // All is every migration, in any order: the time in each name orders them.
 // Once a migration has run anywhere, keep its name and body unchanged.
 var All = []migrate.Migration{
-	{Name: "2026_12_28_090000_create_users_table", Run: createUsersTable},
+	{Name: "2026_12_28_090000_create_sessions_table", Run: createSessionsTable},
+	{Name: "2026_12_28_090001_create_users_table", Run: createUsersTable},
 }
 
 -- models/user.go --
@@ -286,8 +316,8 @@ DATABASE_URL=postgres://localhost:5432/demo
 # Encrypts values and remember cookies: openssl rand -base64 32 makes one.
 HASH_KEY=
 
-# memory ends the sessions when the app restarts.
-SESSION_DRIVER=memory
+# database keeps the sessions in a table.
+SESSION_DRIVER=database
 
 -- app/app.go --
 // Package app declares the app type: origo core plus the extensions it uses.
@@ -318,6 +348,8 @@ import (
 	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/model"
 	"github.com/go-origo/origo/database/postgres"
+	"github.com/go-origo/origo/session"
+	sessiondb "github.com/go-origo/origo/session/database"
 
 	"example.com/demo/app"
 	"example.com/demo/config"
@@ -349,6 +381,7 @@ func Options() origo.Options[app.App] {
 			if c.URL != "" {
 				c.Drivers = []db.Driver{postgres.Driver}
 			}
+			origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver}
 		},
 		Routes: routes.Register,
 	}

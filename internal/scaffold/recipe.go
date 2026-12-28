@@ -28,12 +28,25 @@ type Recipe struct {
 	PostgreSQL bool
 	// Next is printed once the recipe is added: how to use it.
 	Next string
-	// check, if set, runs first. It reports whether the app already has the recipe in a
-	// form the edits do not recognise, or why it can't be added.
-	check func(*adder) (bool, error)
-	// finish, if set, runs after the edits.
-	finish func(*adder) error
+	// check, if set, runs first. It reports what the app has of the recipe, or why it can't
+	// be added.
+	check func(*adder) (presence, error)
+	// finish, if set, runs after the edits and reports whether it changes anything. again is
+	// set for a recipe that was added before.
+	finish func(a *adder, again bool) (bool, error)
 }
+
+// presence is what an app has of a recipe before it is added.
+type presence int
+
+const (
+	absent presence = iota
+	// added is set when origo add ran before. The app may have changed since, so only edits
+	// that are not there are made: files and migrations it lacks were removed.
+	added
+	// own is set when the app wires the feature in a way of its own.
+	own
+)
 
 // Template is a file a recipe creates, unless it exists.
 type Template struct {
@@ -135,8 +148,11 @@ var Recipes = []Recipe{
 		Needs:   []string{"http"},
 		Modules: []string{"session"},
 		Edits:   []Registration{linked("session", "auth")},
-		Env:     []EnvVar{{Name: "SESSION_DRIVER", Example: "memory", Comment: "memory ends the sessions when the app restarts."}},
-		Next:    `call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.`,
+		Env: []EnvVar{{
+			Name: "SESSION_DRIVER", Example: "{{if .Auth}}database{{else}}memory{{end}}",
+			Comment: "{{if .Auth}}database keeps the sessions in a table{{else}}memory ends the sessions when the app restarts{{end}}.",
+		}},
+		Next: `call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.`,
 	},
 	{
 		Name:       "queue",
@@ -145,40 +161,16 @@ var Recipes = []Recipe{
 		PostgreSQL: true,
 		Edits: []Registration{
 			channel(`queue.New()`, "queue"),
-			{Dir: "app", Anchor: AppFields, Entry: "queue.Console[App]", Imports: []Import{{Path: origoPath + "/queue"}}},
+			{
+				Dir: "app", Anchor: AppFields, Entry: "queue.Console[App]",
+				Imports: []Import{{Path: origoPath + "/queue"}}, Unless: []string{origoPath + "/queue.Console"},
+			},
 		},
 		Migrations: []MakeMigration{{
 			Name: "create_queue_tables", call: "queue.Migrate(ctx)", noTransaction: true,
 			doc: "creates the tables of origo/queue", imports: []Import{{Path: origoPath + "/queue"}},
 		}},
 		Next: `bind a command in routes.Register with a.Queue("emails.welcome"), and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in). Run origo migrate first.`,
-	},
-	{
-		Name:    "auth",
-		Needs:   []string{"http", "db", "hash", "session"},
-		Modules: []string{"auth", "cache"},
-		check:   checkAuth,
-		Files: []Template{
-			{Path: "models/user.go", Name: "auth/user.go.tmpl"},
-			{Path: "accounts/accounts.go", Name: "auth/accounts.go.tmpl"},
-			{Path: "accounts/accounts_test.go", Name: "auth/accounts_test.go.tmpl"},
-		},
-		Migrations: []MakeMigration{{Name: "create_users_table", fields: []field{
-			{Blueprint: `String("name")`}, {Blueprint: `String("email").Unique()`},
-			{Blueprint: `String("password")`}, {Blueprint: `String("remember_token").Nullable()`},
-		}}},
-		Edits: []Registration{
-			{Dir: "app", Anchor: AppFields, Entry: "auth.Auth[App, models.User]", Imports: []Import{
-				{Path: origoPath + "/auth"}, {Path: "{{.Module}}/models"},
-			}},
-			{Dir: "bootstrap", Anchor: BootstrapModels, Entry: "model.Of[models.User]()", Imports: []Import{
-				{Path: origoPath + "/database/model"}, {Path: "{{.Module}}/models"},
-			}},
-		},
-		finish: finishAuth,
-		Next: `POST {{.Prefix}}/register, POST {{.Prefix}}/login, POST {{.Prefix}}/logout and GET {{.Prefix}}/me are in accounts/. Run origo migrate first. ` +
-			"A new command takes the user with `ext:\"auth\"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:\n\n" +
-			`	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080{{.Prefix}}/register`,
 	},
 
 	driver("mail/resend", "mail", "",
@@ -209,6 +201,34 @@ var Recipes = []Recipe{
 		EnvVar{Name: "DRIVE_URL", Example: "s3://my-bucket?region=eu-central-1"}),
 	broker("redis", "redis://localhost:6379/0"),
 	broker("postgres", "postgres://localhost:5432/{{.Snake}}"),
+
+	{
+		Name:    "auth",
+		Needs:   []string{"http", "db", "hash", "session/database"},
+		Modules: []string{"auth", "cache"},
+		check:   checkAuth,
+		Files: []Template{
+			{Path: "models/user.go", Name: "auth/user.go.tmpl"},
+			{Path: "accounts/accounts.go", Name: "auth/accounts.go.tmpl"},
+			{Path: "accounts/accounts_test.go", Name: "auth/accounts_test.go.tmpl"},
+		},
+		Migrations: []MakeMigration{{Name: "create_users_table", fields: []field{
+			{Blueprint: `String("name")`}, {Blueprint: `String("email").Unique()`},
+			{Blueprint: `String("password")`}, {Blueprint: `String("remember_token").Nullable()`},
+		}}},
+		Edits: []Registration{
+			{Dir: "app", Anchor: AppFields, Entry: "auth.Auth[App, models.User]", Imports: []Import{
+				{Path: origoPath + "/auth"}, {Path: "{{.Module}}/models"},
+			}, Unless: []string{origoPath + "/auth.Auth"}},
+			{Dir: "bootstrap", Anchor: BootstrapModels, Entry: "model.Of[models.User]()", Imports: []Import{
+				{Path: origoPath + "/database/model"}, {Path: "{{.Module}}/models"},
+			}, Unless: []string{origoPath + "/database/model.Of[User]"}},
+		},
+		finish: finishAuth,
+		Next: `POST {{.Prefix}}/register, POST {{.Prefix}}/login, POST {{.Prefix}}/logout and GET {{.Prefix}}/me are in accounts/. Run origo migrate first. ` +
+			"A new command takes the user with `ext:\"auth\"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:\n\n" +
+			`	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080{{.Prefix}}/register`,
+	},
 }
 
 // Features are the names of Recipes.
@@ -229,7 +249,7 @@ func channelField(entry, pkg string) Registration {
 func channel(entry, pkg string) Registration {
 	return Registration{
 		Dir: "config", Anchor: ConfigChannels, Entry: entry,
-		Imports: []Import{{Path: origoPath + "/core"}, {Path: origoPath + "/" + pkg}}, Unless: []string{origoPath + "/" + pkg},
+		Imports: []Import{{Path: origoPath + "/core"}, {Path: origoPath + "/" + pkg}}, Unless: []string{origoPath + "/" + pkg + ".New"},
 	}
 }
 
@@ -262,7 +282,7 @@ func driver(name, module, alias string, env ...EnvVar) Recipe {
 		Edits: []Registration{{
 			Dir: "bootstrap", Anchor: BootstrapDrivers, Of: origoPath + "/" + of, Entry: pkg + ".Driver",
 			Imports: []Import{{Path: origoPath + "/" + of}, {Name: alias, Path: origoPath + "/" + name}},
-			Unless:  []string{origoPath + "/" + name},
+			Unless:  []string{origoPath + "/" + name + ".Driver"},
 		}},
 		Next: env[0].Name + "=" + env[0].Example + " selects it: see .env.example.",
 	}
@@ -288,14 +308,14 @@ func database(name, driver, url string) Recipe {
 			{Path: "database/migrations/migrations.go", Name: "new/migrations.go.tmpl", Declares: "All"},
 		},
 		Edits: []Registration{
-			{Dir: "app", Anchor: AppFields, Entry: "Migrations"},
+			{Dir: "app", Anchor: AppFields, Entry: "Migrations", Unless: []string{"{{.Module}}/app.Migrations"}},
 			{Dir: "bootstrap", Anchor: BootstrapApp, Entry: `{{template "new/migrate.tmpl" .}}`, Imports: []Import{
 				{Path: origoPath + "/database/migrate"}, {Path: "{{.Module}}/database/migrations"},
-			}},
+			}, Unless: []string{origoPath + "/database/migrate.New"}},
 			{
 				Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: `{{template "new/configure_db.tmpl" .}}`,
 				Imports: []Import{{Name: "db", Path: origoPath + "/database"}, {Path: origoPath + "/database/" + driver}},
-				Unless:  []string{origoPath + "/database/" + driver},
+				Unless:  []string{origoPath + "/database/" + driver + ".Driver"},
 			},
 		},
 		Env:  []EnvVar{{Name: "DATABASE_URL", Example: url}},
@@ -314,7 +334,7 @@ func broker(name, url string) Recipe {
 		Name: "broker/" + name, Modules: []string{"broker/" + name},
 		check: checkBroker(name),
 		Files: []Template{{Path: "bootstrap/broker.go", Name: "add/broker_" + name + ".go.tmpl", Declares: "broker"}},
-		Edits: []Registration{{Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: "broker(cfg, env)"}},
+		Edits: []Registration{{Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: "broker(cfg, env)", Unless: []string{"{{.Module}}/bootstrap.broker"}}},
 		Env: []EnvVar{{
 			Name: "BROKER_URL", Example: url, Optional: true,
 			Comment: "Shares events between the instances of the app; without it they stay in the process.",

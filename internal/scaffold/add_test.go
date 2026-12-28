@@ -314,6 +314,125 @@ func TestAddMissingAnchors(t *testing.T) {
 	}
 }
 
+// A second run repeats what the first left by hand, until the app has it in any form.
+func TestAddByHandTwice(t *testing.T) {
+	const configure = "Configure: func(cfg *origo.Config, _ *origo.Env) {"
+	early := [2]string{configure, configure + "\n\t\t\tif cfg.App.Env == \"local\" {\n\t\t\t\treturn\n\t\t\t}\n"}
+	named := [2]string{configure, "Configure: configure,\n\t\tRoutes: routes.Register,\n\t}\n}\n\nfunc unused() {\n\t_ = origo.Options[int]{\n\t\tConfigure: func(cfg *origo.Config, _ *origo.Env) {"}
+	routes := [2]string{"func Register(a *app.App) {\n", "func Register(r *app.App) {\n\ta := r\n"}
+	for name, c := range map[string]struct {
+		features []string
+		file     string
+		change   [2]string
+		manual   int
+		done     [2]string // what does it by hand
+	}{
+		"routes": {[]string{"auth"}, "routes/routes.go", routes, 1, [2]string{"\ta := r\n", `	a := r
+	guests := a.HTTP("/api").Public().Branch()
+	guests.HTTP("POST /register").Command(accounts.Register)
+	guests.HTTP("POST /login").Command(accounts.Login)
+	a.WithAuth().HTTP("POST /api/logout").Command(accounts.Logout)
+	a.HTTP("GET /api/me").Command(accounts.Me)
+`}},
+		"app": {[]string{"queue", "auth"}, "app/app.go", [2]string{"type App struct", "type App = Demo\n\ntype Demo struct"}, 3,
+			[2]string{"core.Core[App]\n", "core.Core[App]\n\tMigrations\n\tqueue.Console[App]\n\tauth.Auth[App, models.User]\n"}},
+		"a named Configure": {[]string{"sqlite", "auth", "broker/redis", "mail/resend"}, "bootstrap/bootstrap.go", named, 5, [2]string{"func unused() {", `func configure(cfg *origo.Config, env *origo.Env) {
+	c := origo.Section[db.Config](cfg)
+	c.Models = append(c.Models, model.Of[models.User]())
+	c.Drivers = append(c.Drivers, sqlite.Driver)
+	s, m := origo.Section[session.Config](cfg), origo.Section[mail.Config](cfg)
+	s.Drivers, m.Drivers = append(s.Drivers, sessiondb.Driver), append(m.Drivers, resend.Driver)
+	broker(cfg, env)
+}
+
+func unused() {`}},
+		"an early return": {[]string{"broker/redis"}, "bootstrap/bootstrap.go", early, 1, [2]string{"if cfg.App.Env", "broker(cfg, env)\n\t\t\tif cfg.App.Env"}},
+		"the channels":    {[]string{"grpc"}, "config/origo.go", [2]string{"HTTP:", "Channels: channels(),\nHTTP:"}, 1, [2]string{"// Origo", "func channels() []core.Channel { return []core.Channel{grpc.New(grpc.Config{})} }\n\n// Origo"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, m := newApp(t, "http", "cli")
+			rewrite(t, dir, c.file, c.change[0], c.change[1])
+			first := add(t, m, c.features...)
+			if len(first.Manual) != c.manual {
+				t.Fatalf("%d by hand, want %d: %s", len(first.Manual), c.manual, first.Manual)
+			}
+			again := add(t, m, c.features...)
+			if !slices.Equal(again.Manual, first.Manual) {
+				t.Errorf("the second run says %s\nnot %s", again.Manual, first.Manual)
+			}
+			if len(again.Files) > 0 || len(again.Edits) > 0 {
+				var plan strings.Builder
+				again.Print(&plan)
+				t.Errorf("the second run changes something:\n%s", &plan)
+			}
+			if last := c.features[len(c.features)-1]; strings.Contains(again.Next, last+": already added") {
+				t.Errorf("the second run says %s", again.Next)
+			}
+			rewrite(t, dir, c.file, c.done[0], c.done[1])
+			imports := []string{"auth", "cache", "core", "grpc", "mail", "mail/resend", "queue", "session", "database/model", "database/sqlite"}
+			var block strings.Builder
+			for _, im := range imports {
+				fmt.Fprintf(&block, "\t%q\n", origoPath+"/"+im)
+			}
+			fmt.Fprintf(&block, "\tdb %q\n\tsessiondb %q\n\t%q\n\t%q\n", origoPath+"/database", origoPath+"/session/database", m.Path+"/models", m.Path+"/accounts")
+			rewrite(t, dir, c.file, "import (\n", "import (\n"+block.String())
+			nothing(t, m, c.features...)
+		})
+	}
+
+	t.Run("migrations", func(t *testing.T) {
+		dir, m := newApp(t, "http", "db")
+		rewrite(t, dir, "database/migrations/migrations.go", "var All = []migrate.Migration{}", "var All = list()\n\nfunc list() []migrate.Migration { return nil }")
+		first := add(t, m, "queue")
+		if len(first.Manual) != 1 || !strings.Contains(first.Manual[0], `{Name: "2026_12_28_090000_create_queue_tables", Run: createQueueTables, NoTransaction: true},`) {
+			t.Fatalf("Manual: %s", first.Manual)
+		}
+		if again := add(t, m, "queue"); !slices.Equal(again.Manual, first.Manual) || len(again.Files) > 0 {
+			t.Errorf("the second run says %s", again.Manual)
+		}
+		rewrite(t, dir, "database/migrations/migrations.go", "return nil", `return []migrate.Migration{{Name: "2026_12_28_090000_create_queue_tables", Run: createQueueTables, NoTransaction: true}}`)
+		nothing(t, m, "queue")
+	})
+	t.Run("on SQLite", func(t *testing.T) {
+		dir, m := newApp(t, "http", "cli")
+		rewrite(t, dir, "bootstrap/bootstrap.go", named[0], named[1])
+		add(t, m, "sqlite")
+		p := add(t, m, "auth", "mail/resend")
+		if s := strings.Join(p.Manual, "\n"); !strings.Contains(s, "c.Drivers = []db.Driver{sqlite.Driver}") || strings.Contains(s+fmt.Sprint(p.Run), "postgres") {
+			t.Errorf("Manual: %s\n%v", s, p.Run)
+		}
+		if _, err := NewAdd(m, []string{"queue"}, addNow); err == nil || !strings.Contains(err.Error(), "this app is on SQLite") {
+			t.Errorf("queue: %v", err)
+		}
+	})
+}
+
+// A line in a comment is not there.
+func TestAddCommentedOut(t *testing.T) {
+	dir, m := newApp(t, "http", "db")
+	rewrite(t, dir, "bootstrap/bootstrap.go", "c.Models = []db.Model{}", "c.Models = []db.Model{}\n// c.Models = append(c.Models, model.Of[models.User]())\n/* broker(cfg, env) */")
+	rewrite(t, dir, "routes/routes.go", "Command(hello.Greet)\n", "Command(hello.Greet)\n// api.Public().HTTP(\"POST /login\").Command(accounts.Login)\n")
+	p := add(t, m, "auth", "broker/redis")
+	boot := readFile(t, dir, "bootstrap/bootstrap.go")
+	if len(p.Manual) > 0 || !strings.Contains(boot, "\t\t\t\tmodel.Of[models.User](),\n") || !strings.Contains(boot, "\n\t\t\tbroker(cfg, env)\n") {
+		t.Errorf("%s\nbootstrap.go:\n%s", p.Manual, boot)
+	}
+	if !strings.Contains(readFile(t, dir, "routes/routes.go"), "\n\t\tCommand(accounts.Login)\n") {
+		t.Error("the login is not registered")
+	}
+	nothing(t, m, "auth", "broker/redis")
+}
+
+// In a module of one word, the default of origo new, the imports of the app stay together.
+func TestAddShortModule(t *testing.T) {
+	dir, _ := newAppFrom(t, Project{Name: "shop", Module: "shop", Replace: repoRoot(t), With: []string{"http", "cli"}})
+	add(t, Module{Root: dir, Path: "shop"}, "auth")
+	want := "\n\n\t\"shop/app\"\n\t\"shop/config\"\n\t\"shop/database/migrations\"\n\t\"shop/models\"\n\t\"shop/routes\"\n)"
+	if boot := readFile(t, dir, "bootstrap/bootstrap.go"); !strings.Contains(boot, want) {
+		t.Errorf("bootstrap.go:\n%s", boot)
+	}
+}
+
 func TestAddEnv(t *testing.T) {
 	key := regexp.MustCompile(`(?m)^HASH_KEY=(.*)$`)
 	secret := func(t *testing.T, dir string) string {
@@ -374,6 +493,22 @@ func TestAddEnv(t *testing.T) {
 		add(t, m, "cache")
 		secret(t, dir)
 	})
+	t.Run("sessions", func(t *testing.T) {
+		dir, m := newApp(t, "http", "cli")
+		add(t, m, "session")
+		if env := readFile(t, dir, ".env"); !strings.Contains(env, "\nSESSION_DRIVER=memory\n") {
+			t.Errorf(".env:\n%s", env)
+		}
+		add(t, m, "auth") // keeps the driver the app has
+		if env := readFile(t, dir, ".env"); !strings.Contains(env, "\nSESSION_DRIVER=memory\n") || strings.Contains(env, "=database\n") {
+			t.Errorf(".env:\n%s", env)
+		}
+		dir, m = newApp(t, "http", "cli")
+		add(t, m, "auth")
+		if env := readFile(t, dir, ".env"); !strings.Contains(env, "\nSESSION_DRIVER=database\n") {
+			t.Errorf(".env:\n%s", env)
+		}
+	})
 	t.Run("a link", func(t *testing.T) {
 		dir, m := newApp(t, "http")
 		if err := os.Symlink(filepath.Join(t.TempDir(), "env"), filepath.Join(dir, ".env")); err != nil {
@@ -411,6 +546,28 @@ func TestAddAuth(t *testing.T) {
 		}
 		if routes := readFile(t, dir, "routes/routes.go"); !strings.Contains(routes, `api.Public().HTTP("POST /hello").CLI("hello").`) || strings.Count(routes, "Public()") != 4 {
 			t.Errorf("routes.go:\n%s", routes)
+		}
+	})
+	t.Run("the app changed since", func(t *testing.T) {
+		dir, m := newApp(t, "http", "cli")
+		add(t, m, "auth")
+		// Registration is closed, the files have other names and a command takes the user.
+		accounts := readFile(t, dir, "accounts/accounts.go")
+		writeTestFile(t, dir, "accounts/login.go", accounts)
+		for _, name := range []string{"accounts/accounts.go", "accounts/accounts_test.go"} {
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		routes := readFile(t, dir, "routes/routes.go")
+		from, to := strings.Index(routes, `	api.Public().HTTP("POST /register")`), strings.Index(routes, `	api.Public().HTTP("POST /login")`)
+		writeTestFile(t, dir, "routes/routes.go", routes[:from]+"	api.HTTP(\"GET /mine\").Command(hello.Mine)\n"+routes[to:])
+		writeTestFile(t, dir, "hello/mine.go", "package hello\n\ntype MineInput struct {\n\tUser *models.User `ext:\"auth\"`\n}\n\nfunc Mine(_ context.Context, in MineInput) (string, core.NoErrors) { return \"\", nil }\n")
+		nothing(t, m, "auth")
+
+		rewrite(t, dir, "hello/mine.go", "MineInput)", "core.NoInput)")
+		if p := add(t, m, "auth"); len(p.Manual) != 1 || !strings.Contains(p.Manual[0], "may call hello.Mine, so") {
+			t.Errorf("Manual: %s", p.Manual)
 		}
 	})
 	t.Run("the first HTTP commands", func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -161,12 +162,20 @@ func TestRegisterResourceBuilds(t *testing.T) {
 // them again changes nothing.
 func FuzzRegister(f *testing.F) {
 	a := &adder{data: appData{Module: "example.com/demo", Snake: "demo", HTTP: true}}
+	render := func(s *string) {
+		out, err := a.render(*s)
+		if err != nil {
+			f.Fatal(err)
+		}
+		*s = out
+	}
 	var edits []Registration
 	for _, r := range Recipes {
 		for _, e := range r.Edits {
-			var err error
-			if e.Entry, err = a.render(e.Entry); err != nil {
-				f.Fatal(err)
+			e.Imports = slices.Clone(e.Imports)
+			render(&e.Entry)
+			for i := range e.Imports {
+				render(&e.Imports[i].Path)
 			}
 			edits = append(edits, e)
 		}

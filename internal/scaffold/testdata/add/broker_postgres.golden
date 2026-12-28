@@ -27,7 +27,8 @@ func broker(cfg *origo.Config, env *origo.Env) {
 	// The channel keeps apps and environments that share a database apart.
 	b, err := postgres.Open(url, "demo_events")
 	if err != nil {
-		panic(err) // a wrong BROKER_URL, which the message does not quote
+		env.Invalid("BROKER_URL", err)
+		return
 	}
 	cfg.Broker = b
 }

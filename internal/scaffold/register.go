@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/format"
 	"go/parser"
+	"go/scanner"
 	"go/token"
 	"io/fs"
 	"maps"
@@ -18,7 +19,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 // Anchor is a place in an app laid out by origo new where a generator's
@@ -100,8 +100,8 @@ type Registration struct {
 	Imports []Import
 	// Of is the import path of the package whose Config BootstrapDrivers changes.
 	Of string
-	// Unless lists import paths: a file that uses one of them already has the entry,
-	// however it is written.
+	// Unless lists what only the entry refers to, as references spells it: a file that
+	// refers to one of them already has the entry, however it is written.
 	Unless []string
 }
 
@@ -467,10 +467,8 @@ func insert(name string, src []byte, r Registration) ([]byte, string, error) {
 	if len(nodes) != 1 {
 		return nil, "", fmt.Errorf("%s: %d of %s", name, len(nodes), r.Anchor)
 	}
-	for _, p := range r.Unless {
-		if s.uses(p) {
-			return src, "", nil
-		}
+	if refs := references(f, ""); slices.ContainsFunc(r.Unless, func(ref string) bool { return refs[ref] }) {
+		return src, "", nil
 	}
 	entry, err := s.imports(r)
 	if err != nil {
@@ -752,23 +750,62 @@ func (s *source) nameOf(p string) string {
 	return importName(nil, p)
 }
 
-// uses reports whether the file imports p and refers to it.
-func (s *source) uses(p string) bool {
-	spec := s.spec(p)
-	if spec == nil {
-		return false
+// references returns what f refers to, as import path and name: the names of the packages
+// it imports, such as github.com/go-origo/origo/auth.Auth, and those of its own package,
+// pkg. An instance has the last name of its type argument too, as in .../model.Of[User].
+func references(f *ast.File, pkg string) map[string]bool {
+	paths := map[string]string{}
+	for _, spec := range f.Imports {
+		p := unquote(spec.Path.Value)
+		paths[importName(spec.Name, p)] = p
 	}
-	name := importName(spec.Name, p)
-	found := false
-	ast.Inspect(s.file, func(node ast.Node) bool {
-		if sel, ok := node.(*ast.SelectorExpr); ok {
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == name {
-				found = true
+	name := func(e ast.Expr) (full, last string) {
+		switch e := e.(type) {
+		case *ast.Ident:
+			return pkg + "." + e.Name, e.Name
+		case *ast.SelectorExpr:
+			if x, ok := e.X.(*ast.Ident); ok && paths[x.Name] != "" {
+				return paths[x.Name] + "." + e.Sel.Name, e.Sel.Name
 			}
 		}
-		return !found
+		return "", ""
+	}
+	refs := map[string]bool{}
+	declared := map[*ast.Ident]bool{} // or the name of a field
+	ast.Inspect(f, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.FuncDecl:
+			declared[n.Name] = true
+		case *ast.TypeSpec:
+			declared[n.Name] = true
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				declared[id] = true
+			}
+		case *ast.Field:
+			for _, id := range n.Names {
+				declared[id] = true
+			}
+		case *ast.KeyValueExpr:
+			if id, ok := n.Key.(*ast.Ident); ok {
+				declared[id] = true
+			}
+		case *ast.IndexExpr:
+			full, _ := name(n.X)
+			_, arg := name(n.Index)
+			refs[full+"["+arg+"]"] = true
+		case *ast.SelectorExpr:
+			declared[n.Sel] = true
+			full, _ := name(n)
+			refs[full] = true
+		case *ast.Ident:
+			if !declared[n] {
+				refs[pkg+"."+n.Name] = true
+			}
+		}
+		return true
 	})
-	return found
+	return refs
 }
 
 // imports adds the imports of r the file lacks, and returns its entry with the names the
@@ -825,7 +862,11 @@ func (s *source) neighbour(p string) (*ast.ImportSpec, string) {
 			best = spec
 		}
 	}
-	if shared(unquote(best.Path.Value), p) < min(2, strings.Count(p, "/")) {
+	need := min(2, strings.Count(p, "/"))
+	if first, _, _ := strings.Cut(p, "/"); !strings.Contains(first, ".") { // the app's own, in a module such as shop
+		need = 1
+	}
+	if shared(unquote(best.Path.Value), p) < need {
 		return specs[len(specs)-1], "\n\n"
 	}
 	return best, "\n"
@@ -880,13 +921,23 @@ func importName(alias *ast.Ident, p string) string {
 	return path.Base(p)
 }
 
-// squash drops white space, so an entry already in the file is found however
-// it was formatted.
+// squash returns the tokens of b, each with a space on either side, so an entry already in
+// the file is found however it was formatted, and one in a comment is not.
 func squash(b []byte) []byte {
-	return bytes.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
-			return -1
+	var s scanner.Scanner
+	fset := token.NewFileSet()
+	s.Init(fset.AddFile("", -1, len(b)), b, func(token.Position, string) {}, 0)
+	out := []byte{' '}
+	for {
+		_, tok, lit := s.Scan()
+		switch {
+		case tok == token.EOF:
+			return out
+		case tok == token.SEMICOLON && lit == "\n":
+			continue
+		case lit == "" || tok == token.SEMICOLON:
+			lit = tok.String()
 		}
-		return r
-	}, b)
+		out = append(append(out, lit...), ' ')
+	}
 }

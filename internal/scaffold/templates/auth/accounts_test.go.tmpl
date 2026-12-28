@@ -37,13 +37,14 @@ func TestAccounts(t *testing.T) {
 	ada := accounts.RegisterInput{Name: "Ada", Email: "ada@example.com", Password: "correct horse"}
 	registered := c.HTTP("POST {{.Prefix}}/register", origotest.JSON(ada)).OK()
 	c.HTTP("GET {{.Prefix}}/me", session(t, registered)).OK().JSON("email", "ada@example.com")
-	c.HTTP("POST {{.Prefix}}/register", origotest.JSON(ada)).Status(http.StatusConflict)
+	sameEmail := accounts.RegisterInput{Name: "Ada", Email: "ADA@example.com", Password: "correct horse"}
+	c.HTTP("POST {{.Prefix}}/register", origotest.JSON(sameEmail)).Status(http.StatusConflict)
 
 	c.HTTP("POST {{.Prefix}}/logout", session(t, registered)).OK()
 	c.HTTP("GET {{.Prefix}}/me", session(t, registered)).Status(http.StatusUnauthorized)
 
 	c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
-	loggedIn := c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: ada.Password})).OK()
+	loggedIn := c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: "Ada@Example.com", Password: ada.Password})).OK()
 	c.HTTP("GET {{.Prefix}}/me", session(t, loggedIn)).OK().JSON("name", "Ada")
 }
 

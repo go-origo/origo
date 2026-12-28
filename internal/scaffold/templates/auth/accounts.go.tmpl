@@ -4,6 +4,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/go-origo/origo/auth"
@@ -21,6 +22,12 @@ type RegisterInput struct {
 	Name     string `json:"name" validate:"required,max=255"`
 	Email    string `json:"email" validate:"required,email,max=255"`
 	Password string `json:"password" validate:"required,min=8"`
+}
+
+// InTransform makes one account of an email, whatever its case.
+func (in *RegisterInput) InTransform(context.Context) error {
+	in.Email = strings.ToLower(in.Email)
+	return nil
 }
 
 // EmailTaken is the failure of an email that already has an account.
@@ -52,6 +59,12 @@ type LoginInput struct {
 	Email    string `json:"email" validate:"required"`
 	Password string `json:"password" validate:"required"`
 	Remember bool   `json:"remember"`
+}
+
+// InTransform writes the email as Register stores it.
+func (in *LoginInput) InTransform(context.Context) error {
+	in.Email = strings.ToLower(in.Email)
+	return nil
 }
 
 // Login logs a user in, with at most five attempts a minute.

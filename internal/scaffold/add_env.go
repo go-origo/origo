@@ -91,7 +91,11 @@ func (a *adder) example(r Recipe) (bool, error) {
 			continue
 		}
 		if v.Comment != "" {
-			lines = append(lines, "# "+v.Comment)
+			comment, err := a.render(v.Comment)
+			if err != nil {
+				return false, err
+			}
+			lines = append(lines, "# "+comment)
 		}
 		lines = append(lines, line)
 	}
@@ -102,6 +106,26 @@ func (a *adder) example(r Recipe) (bool, error) {
 		lines = slices.Insert(lines, 0, "")
 	}
 	return true, a.appendLines(exampleFile, lines...)
+}
+
+// databaseScheme matches a DATABASE_URL up to its driver.
+var databaseScheme = regexp.MustCompile(`(?m)^[ \t]*(?:export[ \t]+)?DATABASE_URL[ \t]*[=:][ \t]*["']?(sqlite|postgres|postgresql):`)
+
+// database reports which driver the app's database uses. An app that does not name one yet
+// may still say so in .env.example, as after an origo add that left Configure to the user.
+func (a *adder) database() (postgres, sqlite bool) {
+	postgres, sqlite = a.imported[origoPath+"/database/postgres"], a.imported[origoPath+"/database/sqlite"]
+	if postgres || sqlite {
+		return postgres, sqlite
+	}
+	body, _, err := a.textFile(exampleFile)
+	if err != nil {
+		return false, false
+	}
+	if m := databaseScheme.FindSubmatch(body); m != nil {
+		return string(m[1]) != "sqlite", string(m[1]) == "sqlite"
+	}
+	return false, false
 }
 
 // ignore adds pattern to .gitignore unless it is there, and reports whether it did.

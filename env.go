@@ -230,6 +230,15 @@ func (e *Env) invalid(name string, err error) {
 	e.addErr(&varError{key, "invalid", err})
 }
 
+// Invalid records err as the problem with the variable name, such as the URL of a client
+// that Configure opens: New and Run fail with it, and env:check reports the variable. The
+// message of err must not quote a secret. A nil err records nothing.
+func (e *Env) Invalid(name string, err error) {
+	if err != nil {
+		e.invalid(name, fmt.Errorf("origo: env %s: %w", e.key(name), err))
+	}
+}
+
 // source says where the value of the full name key comes from: "process", ".env"
 // or "options" (Options.Env or With), or "" when it is not set.
 func (e *Env) source(key string) string {

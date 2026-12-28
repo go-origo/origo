@@ -117,12 +117,18 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err := p.Add(mm.Dir+"/"+full+".go", body); err != nil {
 		return "", err
 	}
-	entry := fmt.Sprintf("{Name: %s, Run: %s}", strconv.Quote(full), data.Func)
-	if mm.noTransaction {
-		entry = strings.TrimSuffix(entry, "}") + ", NoTransaction: true}"
-	}
+	entry := mm.entry(full)
 	p.Registrations = append(p.Registrations, Registration{Dir: mm.Dir, Anchor: MigrationsAll, Entry: entry})
 	return fmt.Sprintf("Add it to %s.All in %s:\n\n\t%s,\n", data.Package, mm.Dir, entry), nil
+}
+
+// entry is the element of All for mm, whose file is full.go.
+func (mm MakeMigration) entry(full string) string {
+	entry := fmt.Sprintf("{Name: %s, Run: %s", strconv.Quote(full), Camel(mm.Name))
+	if mm.noTransaction {
+		entry += ", NoTransaction: true"
+	}
+	return entry + "}"
 }
 
 // MakeModel describes the model origo make:model generates.
