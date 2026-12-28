@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"slices"
@@ -12,13 +14,15 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/web"
 )
 
 // Two modules that set a logger only in the tests of this file.
 type (
 	loggerConfig struct {
-		Out  io.Writer
-		Life *lifeLog
+		Out        io.Writer
+		Life       *lifeLog
+		Middleware func(http.Handler) http.Handler
 	}
 	otherLoggerConfig struct{ Out io.Writer }
 )
@@ -32,9 +36,10 @@ func textLogger(w io.Writer) *slog.Logger {
 
 var (
 	_ = Register(Module[loggerConfig, loggerConfig]{
-		Name:   "loggera",
-		Start:  func(c loggerConfig) (loggerConfig, error) { return c, nil },
-		Logger: func(c loggerConfig) *slog.Logger { return textLogger(c.Out) },
+		Name:       "loggera",
+		Start:      func(c loggerConfig) (loggerConfig, error) { return c, nil },
+		Logger:     func(c loggerConfig) *slog.Logger { return textLogger(c.Out) },
+		Middleware: func(c loggerConfig) func(http.Handler) http.Handler { return c.Middleware },
 		Stop: func(_ context.Context, c loggerConfig) error {
 			c.Life.add("stop logger")
 			return nil
@@ -68,6 +73,40 @@ func TestNewKeepsTheDefaultLogger(t *testing.T) {
 	}
 	if got := log.get(); got[len(got)-1] != "stop logger" {
 		t.Errorf("calls = %v, want the logger's module to stop last", got)
+	}
+}
+
+// The middleware of the logger's module also sees what the app's own answers.
+func TestLoggerMiddlewareIsOutermost(t *testing.T) {
+	var order []string
+	named := func(name string) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				order = append(order, name)
+				next.ServeHTTP(w, r)
+			})
+		}
+	}
+	a, err := New(Options[core.App]{
+		Env:    NewEnv(nil),
+		Config: Config{HTTP: &web.Config{Middleware: []func(http.Handler) http.Handler{named("app")}}},
+		Configure: func(cfg *Config, _ *Env) {
+			*Section[loggerConfig](cfg) = loggerConfig{Out: io.Discard, Life: &lifeLog{}, Middleware: named("logger")}
+			Section[taggedConfig](cfg).Tag = "v1"
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := web.Handler(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	order = append(order, rec.Header().Values("X-Order")...)
+	if want := []string{"logger", "app", "module"}; !slices.Equal(order, want) {
+		t.Errorf("order = %v, want %v", order, want)
 	}
 }
 

@@ -68,7 +68,7 @@ func WithIncomingRequestIDHeader(name string) RequestIDOption {
 }
 
 // WithRequestIDGenerator overrides the ID generator used when no valid incoming
-// request ID is reused. The default uses crypto/rand.Text.
+// request ID is reused and the request has none yet. The default uses crypto/rand.Text.
 func WithRequestIDGenerator(fn func() string) RequestIDOption {
 	return func(c *requestIDConfig) {
 		if fn != nil {
@@ -101,6 +101,8 @@ func GetRequestID(ctx context.Context) string {
 //
 // By default it generates a fresh ID using crypto/rand.Text for every request.
 // Use WithIncomingRequestIDHeader to opt into reusing a validated incoming header.
+// A request that already has an ID, from origo/log or another RequestID outside
+// this one, keeps it.
 func RequestID(opts ...RequestIDOption) func(http.Handler) http.Handler {
 	cfg := requestIDConfig{
 		header:    defaultRequestIDHeader,
@@ -118,6 +120,9 @@ func RequestID(opts ...RequestIDOption) func(http.Handler) http.Handler {
 				if candidate := r.Header.Get(cfg.incomingHeader); isValidRequestID(candidate) {
 					id = candidate
 				}
+			}
+			if id == "" {
+				id = channel.RequestID(r.Context())
 			}
 			if id == "" {
 				id = cfg.generator()

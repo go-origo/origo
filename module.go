@@ -63,7 +63,9 @@ type Module[C, T any] struct {
 	Stop func(ctx context.Context, state T) error
 	// Middleware returns HTTP middleware the module needs on every request, such as
 	// origo/session's: it runs inside web.Config.Middleware, around the routes and
-	// the mounted handlers, on apps with an HTTP channel. It may be nil.
+	// the mounted handlers, on apps with an HTTP channel. That of a module with a
+	// Logger runs outside web.Config.Middleware instead, so that it also sees the
+	// requests the app's own middleware answers. It may be nil.
 	Middleware func(state T) func(http.Handler) http.Handler
 	// Deploy reports what the final configuration lacks for production, one
 	// message each, for deploy:check: such as a database URL without TLS. It
@@ -74,9 +76,10 @@ type Module[C, T any] struct {
 	// key or token. It may be nil.
 	Describe func(state T) string
 	// Logger returns the logger that Run passes to slog.SetDefault once every
-	// module started, as origo/log's. New never changes the default. A module
-	// with a Logger stops after the others, so that their last lines are not
-	// lost, and two of them fail New and Run. It may be nil.
+	// module started, as origo/log's. New never changes the default. A logger that
+	// Configure or a Start took from slog before, with slog.Default or slog.With,
+	// does not use it. A module with a Logger stops after the others, so that
+	// their last lines are not lost, and two of them fail New and Run. It may be nil.
 	Logger func(state T) *slog.Logger
 }
 
@@ -306,8 +309,8 @@ func unreadModuleVars(env *Env) error {
 // startModules starts every module with its final configuration. The values are
 // keyed by module, for Registered.From, plus the app's close function under
 // channel.CloseKey. When a Start fails, the modules that did start are stopped
-// again and their errors are joined after the start failures. It appends the
-// modules' HTTP middleware to cfg.HTTP.
+// again and their errors are joined after the start failures. It adds the modules'
+// HTTP middleware to cfg.HTTP.
 func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
 	values := make(map[any]any, len(mods)+2)
@@ -321,7 +324,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		}
 	}()
 	var errs []error
-	var middleware []func(http.Handler) http.Handler
+	var outer, middleware []func(http.Handler) http.Handler
 	var loggerOf string
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
@@ -331,8 +334,8 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		}
 		values[m] = v
 		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
-		stop := m.stopper(v)
-		if logger := m.logger(v); logger != nil {
+		stop, logger := m.stopper(v), m.logger(v)
+		if logger != nil {
 			if c.logger != nil {
 				errs = append(errs, fmt.Errorf("origo: %s: %s already sets the default logger", m.name(), loggerOf))
 			}
@@ -344,7 +347,11 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			c.stops = append(c.stops, stop)
 		}
 		if cfg.HTTP != nil {
-			if mw := m.middleware(v); mw != nil {
+			switch mw := m.middleware(v); {
+			case mw == nil:
+			case logger != nil:
+				outer = append(outer, mw)
+			default:
 				middleware = append(middleware, mw)
 			}
 		}
@@ -353,9 +360,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	if len(errs) > 0 {
 		return nil, nil, errors.Join(append(errs, c.unwind())...)
 	}
-	if len(middleware) > 0 {
+	if len(outer)+len(middleware) > 0 {
 		// cfg.HTTP is the app's own copy, but its slice may be the caller's.
-		cfg.HTTP.Middleware = slices.Concat(cfg.HTTP.Middleware, middleware)
+		cfg.HTTP.Middleware = slices.Concat(outer, cfg.HTTP.Middleware, middleware)
 	}
 	values[channel.CloseKey{}] = c.close
 	if cfg.Clock != nil {
