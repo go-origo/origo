@@ -11,18 +11,26 @@
 // It sends what origo.Config.Errors.Report gets: undeclared errors and panics of commands on
 // every channel, the error that ends a job, what the app passes to origo.Report, and the
 // failures around commands that origo.Errors lists. An error that origo.Config.Errors.Ignore
-// drops is not sent.
+// drops is not sent. Neither are those of scheduled jobs in an app that sets
+// cron.Config.OnError, which takes them over: pass them to origo.Report there. A job that
+// queue retries is sent when it is given up, and with QUEUE_REPORT_FIRST_FAILURE=true at its
+// first failure too.
 //
 // # What an event holds
 //
-// An event has the errors with their messages and types, the stack of a panic or of the
-// call of origo.Report, and the tags command, channel, request_id and, in a queued job, job.
-// The SDK adds the host name, the Go version and the modules of the program.
+// An event has the message of the error, the types of the errors it wraps, the stack of a
+// panic or of the call of origo.Report, and the tags command, channel, request_id and, in a
+// queued job, job. The SDK adds the host name, the Go version and the modules of the program.
 // It never has the input, the body, headers, cookies, the query, the IP address or the
-// user. An error message may still quote such a value: keep them out of messages, or remove
-// them in Config.BeforeSend.
+// user.
 //
-// Events of the same command whose innermost errors have the same type are one issue. The
+// The messages of the wrapped errors stay out, since origo hides them on purpose: the one of
+// a failed statement may quote a value of the user. The message of the error itself is sent
+// as it is, so keep such values out of it, also of what fmt.Errorf wraps, or change it in
+// Config.BeforeSend, whose hint has the original error.
+//
+// Events of the same command whose innermost errors have the same type are one issue, and so
+// must be the code of an error that has one, such as an errno or a SQLSTATE. The
 // errors of errors.New and fmt.Errorf, and panics, have no type that tells them apart, so
 // the server groups those by stack and message as it does by default. Set
 // Event.Fingerprint in Config.BeforeSend to group in another way.
@@ -44,6 +52,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	sentrygo "github.com/getsentry/sentry-go"
@@ -181,6 +190,9 @@ func (r *reporter) stop(ctx context.Context) error {
 func (r *reporter) report(ctx context.Context, err error) {
 	event := r.client.EventFromException(err, sentrygo.LevelError)
 	trimStack(event, err)
+	for i := range len(event.Exception) - 1 { // the last one is err itself
+		event.Exception[i].Value = ""
+	}
 	app, _ := origo.AppOf(ctx)
 	event.Environment = cmp.Or(r.cfg.Environment, app.Env)
 	event.Release = r.cfg.Release
@@ -190,8 +202,8 @@ func (r *reporter) report(ctx context.Context, err error) {
 	event.Tags = map[string]string{}
 	if run := core.Current(ctx); run.Command != nil {
 		event.Tags["command"] = run.Command.String()
-		if name := innermostType(err); name != "" {
-			event.Fingerprint = []string{name, run.Command.String()}
+		if kind := innermostKind(err); kind != "" {
+			event.Fingerprint = []string{kind, run.Command.String()}
 		}
 	}
 	if run := core.Outermost(channel.Key{}, ctx); run.Command != nil {
@@ -228,9 +240,9 @@ func trimStack(event *sentrygo.Event, err error) {
 	last.Stacktrace.Frames = frames[:at]
 }
 
-// innermostType returns the type of the error that err wraps last, the first one of
-// joined errors, or "" for a type that unrelated errors share.
-func innermostType(err error) string {
+// innermostKind returns the type of the error that err wraps last, the first one of
+// joined errors, with its code if it has one, or "" for a type that unrelated errors share.
+func innermostKind(err error) string {
 	for {
 		var next error
 		switch e := err.(type) {
@@ -250,8 +262,22 @@ func innermostType(err error) string {
 			if pkg == "errors" || pkg == "fmt" || pkg == "runtime" || t == reflect.TypeFor[*core.PanicError]() {
 				return ""
 			}
-			return t.String()
+			return strings.TrimSpace(t.String() + " " + code(err))
 		}
 		err = next
 	}
+}
+
+// code returns what tells apart the errors of a type that stands for many: the number of an
+// errno, the SQLSTATE of PostgreSQL or the result code of SQLite.
+func code(err error) string {
+	switch e := err.(type) {
+	case syscall.Errno:
+		return strconv.FormatUint(uint64(e), 10)
+	case interface{ SQLState() string }:
+		return e.SQLState()
+	case interface{ Code() int }:
+		return strconv.Itoa(e.Code())
+	}
+	return ""
 }

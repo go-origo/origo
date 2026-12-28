@@ -50,17 +50,22 @@ func (h *harness) reports() []jobReport {
 	return slices.Clone(h.reported)
 }
 
-func start(t *testing.T, tables bool, routes func(*core.App)) *harness {
+func start(t *testing.T, tables bool, routes func(*core.App), env ...string) *harness {
 	t.Helper()
 	dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 	}
 	h := &harness{t: t}
-	o := options(map[string]string{
+	vars := map[string]string{
 		"DATABASE_URL": dsn, "QUEUE_POLL_INTERVAL": "100ms", "QUEUE_SHUTDOWN_TIMEOUT": "10s", "QUEUE_QUEUES": "default=4,idle=0",
 		"DATABASE_CONNECTIONS": "other", "DATABASE_OTHER_URL": dsn,
-	}, func(a *core.App) {
+	}
+	for _, v := range env {
+		name, value, _ := strings.Cut(v, "=")
+		vars[name] = value
+	}
+	o := options(vars, func(a *core.App) {
 		routes(a)
 		queue.Register(a)
 		h.run = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {

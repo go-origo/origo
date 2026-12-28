@@ -38,10 +38,7 @@ type Errors struct {
 // categories clients cause, such as not found or invalid, and the cancellation of a caller
 // that went away.
 //
-// It panics when ctx does not belong to an app: that of a command, of an HTTP request in
-// web.Config.Middleware, or of an MCP resource or prompt. context.Background does not.
-func Report(ctx context.Context, err error) {
-	if !core.Report(channel.Key{}, ctx, err) {
-		panic("origo: Report: ctx is not from a command or request of an origo app")
-	}
-}
+// ctx is that of a command, of an HTTP request in web.Config.Middleware, or of an MCP
+// resource or prompt. With one that belongs to no app, such as context.Background, the error
+// is only logged. For work that outlives the command, use context.WithoutCancel(ctx).
+func Report(ctx context.Context, err error) { core.Report(channel.Key{}, ctx, err) }

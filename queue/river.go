@@ -337,12 +337,15 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 }
 
 // logFailure logs the error of an attempt: a warning when the job runs again. An error that
-// ends the job, and that it does not declare, is reported with the ctx unexpected.
+// ends the job, or the first one with ReportFirstFailure, is reported with the ctx unexpected
+// unless the job declares it.
 func (w *worker) logFailure(ctx, unexpected context.Context, outcome Outcome, at Attempt, err error) {
 	attrs := []any{"job", at.Job, "id", at.ID, "attempt", at.Number, "of", at.Max}
 	switch {
 	case outcome == Failed && unexpected != nil:
 		w.job.cmd.ReportFailure(channel.Key{}, unexpected, "queue", "queue: job failed", err, attrs...)
+	case outcome == Retrying && at.Number == 1 && w.st.cfg.ReportFirstFailure && unexpected != nil:
+		w.job.cmd.ReportFailure(channel.Key{}, unexpected, "queue", "queue: job failed and will be retried", err, attrs...)
 	case outcome == Failed:
 		slog.ErrorContext(ctx, "queue: job failed", append(attrs, "error", err)...)
 	case outcome == Retrying:

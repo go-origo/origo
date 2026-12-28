@@ -405,12 +405,12 @@ func TestReportInNestedCall(t *testing.T) {
 }
 
 func TestReportOutsideAnApp(t *testing.T) {
-	defer func() {
-		if p, _ := recover().(string); !strings.Contains(p, "origo: Report: ctx is not from") {
-			t.Errorf("panic = %q", p)
-		}
-	}()
+	log := captureLog(t)
+	origo.Report(t.Context(), nil)
 	origo.Report(t.Context(), errDisk)
+	if got := log.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "ctx of no app") || !strings.Contains(got, errDisk.Error()) {
+		t.Errorf("the log has %s", got)
+	}
 }
 
 func TestCanceledCallerIsNotReported(t *testing.T) {

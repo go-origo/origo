@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"syscall"
 	"testing"
 
 	"github.com/go-origo/origo/core"
@@ -13,7 +15,17 @@ type fullError struct{ disk string }
 
 func (e *fullError) Error() string { return e.disk + " is full" }
 
-func TestInnermostType(t *testing.T) {
+type sqlError struct{ state string }
+
+func (*sqlError) Error() string      { return "the statement failed" }
+func (e *sqlError) SQLState() string { return e.state }
+
+type liteError struct{}
+
+func (liteError) Error() string { return "constraint failed" }
+func (liteError) Code() int     { return 2067 }
+
+func TestInnermostKind(t *testing.T) {
 	typed := &fullError{"a"}
 	for _, c := range []struct {
 		err  error
@@ -27,10 +39,13 @@ func TestInnermostType(t *testing.T) {
 		{errors.New("a"), ""},
 		{fmt.Errorf("a %d", 1), ""},
 		{fmt.Errorf("a: %w", errors.New("b")), ""},
+		{fmt.Errorf("load: %w", &fs.PathError{Op: "open", Path: "x", Err: syscall.ENOENT}), "syscall.Errno 2"},
+		{&sqlError{"42601"}, "*sentry.sqlError 42601"},
+		{liteError{}, "sentry.liteError 2067"},
 		{context.DeadlineExceeded, "context.deadlineExceededError"},
 	} {
-		if got := innermostType(c.err); got != c.want {
-			t.Errorf("innermostType(%#v) = %q, want %q", c.err, got, c.want)
+		if got := innermostKind(c.err); got != c.want {
+			t.Errorf("innermostKind(%#v) = %q, want %q", c.err, got, c.want)
 		}
 	}
 }

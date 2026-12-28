@@ -168,6 +168,36 @@ func TestFailuresAreReported(t *testing.T) {
 	}
 }
 
+func TestReportFirstFailure(t *testing.T) {
+	var l trace
+	h := start(t, true, func(a *core.App) {
+		a.Queue("fails", queue.Attempts(3), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			return core.NoOutput{}, errors.New("smtp is down")
+		})
+		a.Queue("declares", queue.Attempts(2), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[closed]) {
+			return core.NoOutput{}, closed{}
+		})
+		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+			if r.Outcome == queue.Failed {
+				l.add(r.Attempt.Job)
+			}
+			return core.NoOutput{}, nil
+		})
+	}, "QUEUE_REPORT_FIRST_FAILURE=true")
+	h.must(func(ctx context.Context) error {
+		return errors.Join(queue.Job[core.NoInput]("fails").Dispatch(ctx, core.NoInput{}), queue.Job[core.NoInput]("declares").Dispatch(ctx, core.NoInput{}))
+	})
+	h.serve()
+	eventually(t, "the jobs", func() bool { return len(l.all()) == 2 })
+	var got []string
+	for _, r := range h.reports() {
+		got = append(got, fmt.Sprint(r.at.Job, " ", r.at.Number))
+	}
+	if want := []string{"fails 1", "fails 3"}; !slices.Equal(got, want) {
+		t.Errorf("reported %q, want %q", got, want)
+	}
+}
+
 func TestDispatchManyAndUniqueBy(t *testing.T) {
 	h := start(t, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
 	count := func(ctx context.Context, want int64) {

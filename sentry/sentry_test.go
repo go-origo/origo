@@ -138,6 +138,12 @@ type importInput struct {
 	Reset string `http:"query=reset" cli:"flag=reset" mcp:"header=Reset"`
 }
 
+// statementError hides its cause, as the errors of origo/database do.
+type statementError struct{ cause error }
+
+func (statementError) Error() string   { return "the statement failed" }
+func (e statementError) Unwrap() error { return e.cause }
+
 func explode() { panic("boom") }
 
 func refresh(ctx context.Context) { origo.Report(ctx, fmt.Errorf("refresh search: %w", errDisk)) }
@@ -157,6 +163,9 @@ func routes(a *core.App) {
 	a.HTTP("POST /handled").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 		refresh(ctx)
 		return core.NoOutput{}, nil
+	})
+	a.HTTP("POST /statement").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		return core.NoOutput{}, statementError{fmt.Errorf("invalid input syntax for type integer: %q", secretMail)}
 	})
 	a.HTTP("POST /declared").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[soldOut]) {
 		return core.NoOutput{}, soldOut{}
@@ -206,8 +215,9 @@ func TestEvents(t *testing.T) {
 		c.MCP("import", map[string]any{"card": secretBody})
 		c.HTTP("POST /crash?reset="+secretQuery, private...).Status(500)
 		c.HTTP("POST /handled").OK()
+		c.HTTP("POST /statement").Status(500)
 	})
-	if len(got) != 5 {
+	if len(got) != 6 {
 		t.Fatalf("got %d events, want one for each unexpected error: %+v", len(got), got)
 	}
 	for i, ch := range []string{"http", "cli", "mcp"} {
@@ -230,6 +240,9 @@ func TestEvents(t *testing.T) {
 	}
 	if e := got[4]; e.message() != "refresh search: disk is full" || e.innermost() != "refresh" {
 		t.Errorf("origo.Report: %q ends in %q, want the caller of Report", e.message(), e.innermost())
+	}
+	if e := got[5]; e.message() != "the statement failed" || len(e.Exception) != 2 || e.Exception[0].Value != "" || e.Exception[0].Type == "" {
+		t.Errorf("a wrapped error: %+v, want only its type", e.Exception)
 	}
 	for _, e := range got {
 		if e.User != nil || e.Request != nil {

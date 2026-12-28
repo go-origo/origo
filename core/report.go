@@ -56,21 +56,21 @@ func (e *PanicError) Unwrap() error {
 func (e *PanicError) StackTrace() []uintptr { return e.pcs }
 
 // Report is origo.Report: it reports an error that the app handled, unless clients cause
-// errors of its category or the caller went away. It returns false when ctx does not
-// belong to an app.
-func Report(_ channel.Key, ctx context.Context, err error) bool {
+// errors of its category or the caller went away. When ctx does not belong to an app, it
+// only logs err.
+func Report(_ channel.Key, ctx context.Context, err error) {
+	if err == nil || expected(err) || abandoned(ctx, err) {
+		return
+	}
 	s := appOf(ctx)
 	if s == nil {
-		return false
-	}
-	if err == nil || expected(err) || abandoned(ctx, err) {
-		return true
+		logFailure(ctx, "error reported with a ctx of no app: it is only logged", err)
+		return
 	}
 	if rc := outermost(ctx); rc != nil {
 		rc.markReported(err)
 	}
 	s.report(ctx, "error reported", err, true)
-	return true
 }
 
 // ReportFailure reports the unexpected error of work that is not a command of its own, such
