@@ -112,7 +112,10 @@ func Builtin[S any, P interface {
 	case "about":
 		err = about(args[1:], stdout, func() (m *manifest.Manifest, mods []moduleAbout, err error) {
 			err = withAppCloser[S, P](o, func(_ *S, _ *core.Built, got *manifest.Manifest, c *closer) error {
-				m, mods = got, c.modules
+				m = got
+				for _, describe := range c.modules {
+					mods = append(mods, describe())
+				}
 				return nil
 			})
 			return m, mods, err

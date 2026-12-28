@@ -69,8 +69,8 @@ type Module[C, T any] struct {
 	// runs without Start, and its messages must never quote a value. It may be nil.
 	Deploy func(cfg C) []string
 	// Describe summarizes the started state in a few words for about, such as
-	// the database driver and host. It must never include a secret: no password,
-	// key or token. It may be nil.
+	// the database driver and host. about calls it once the app is built. It must
+	// never include a secret: no password, key or token. It may be nil.
 	Describe func(state T) string
 }
 
@@ -315,7 +315,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			continue
 		}
 		values[m] = v
-		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
+		c.modules = append(c.modules, func() moduleAbout { return moduleAbout{Name: m.name(), About: m.describe(v)} })
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
 		}
@@ -359,8 +359,9 @@ type closer struct {
 	app AppConfig
 	// clock is Config.Clock, nil for the wall clock.
 	clock func() time.Time
-	// modules describes the started modules, in start order, for about.
-	modules  []moduleAbout
+	// modules describe the started modules, in start order, for about, which calls
+	// them once the app is built.
+	modules  []func() moduleAbout
 	once     sync.Once
 	stops    []func(context.Context) error
 	err      error
