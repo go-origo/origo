@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,9 +50,14 @@ func TestRememberTokenLeavesUpdatedAt(t *testing.T) {
 // marker, such as "!", from one that does not exist.
 func TestUnreadableHashTakesAsLong(t *testing.T) {
 	const cost = 10
-	e := start(t, setup{configure: func(c *origo.Config, _ *auth.Config) { origo.Section[hash.Config](c).Bcrypt.Cost = cost }})
+	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
+	e := start(t, setup{
+		configure: func(c *origo.Config, _ *auth.Config) { origo.Section[hash.Config](c).Bcrypt.Cost = cost },
+		options:   []origotest.Option{origotest.WithClock(clock)},
+	})
 	fastest := func(login string) time.Duration {
 		best := time.Hour
+		clock.Travel(time.Minute) // past the login limit
 		for range 3 {
 			e.db(func(ctx context.Context) error {
 				began := time.Now()
@@ -163,6 +169,55 @@ func TestConcurrentPasswordChange(t *testing.T) {
 			})
 		}
 	}
+}
+
+// suspendingUsers turns Bob away once he is suspended: here as soon as his password is
+// written.
+type suspendingUsers struct {
+	auth.ModelUsers[models.User]
+	suspended atomic.Bool
+}
+
+func (u *suspendingUsers) Find(ctx context.Context, id string) (*models.User, error) {
+	suspended := u.suspended.Load() // first: a test that saw the query knows that this is done
+	user, err := u.ModelUsers.Find(ctx, id)
+	if err == nil && user != nil && user.Name == "Bob" && suspended {
+		return nil, auth.ErrUserNotFound
+	}
+	return user, err
+}
+
+func (u *suspendingUsers) UpdatePassword(ctx context.Context, user *models.User, hash string) (bool, error) {
+	updated, err := u.ModelUsers.UpdatePassword(ctx, user, hash)
+	u.suspended.Store(true)
+	return updated, err
+}
+
+// A user who is gone right after their password was written is logged out, or not logged in.
+func TestUserGoneAfterPasswordWrite(t *testing.T) {
+	store := &suspendingUsers{}
+	e := start(t, setup{configure: func(_ *origo.Config, c *auth.Config) { c.Users = store }})
+	in := users.LoginInput{Email: "bob@example.com", Password: password, Remember: true}
+	b := e.browser()
+	b.post("POST /login", in).OK()
+	b.post("PUT /password", users.UpdatePasswordInput{CurrentPassword: password, Password: "battery staple"}).OK()
+	if b.has(rememberCookie) {
+		t.Error("the user kept the remember cookie")
+	}
+	b.send("GET /me").Status(401)
+
+	e.db(func(ctx context.Context) error {
+		h, err := oldHash()
+		if err != nil {
+			return err
+		}
+		return model.Update(ctx, &e.bob, db.Values{"password": h})
+	})
+	store.suspended.Store(false)
+	b = e.browser()
+	b.post("POST /login", in).Status(422).Field("email", failed)
+	store.suspended.Store(false)
+	b.send("GET /me").Status(401)
 }
 
 // Two logins that renew the hash at once both succeed.
