@@ -21,6 +21,7 @@ func Register(a *app.App) {
 	member := a.WithAuth().Branch()
 	member.HTTP("POST /logout").WS("logout").Command(users.Logout)
 	member.HTTP("POST /logout-device").Command(users.LogoutDevice)
+	member.HTTP("POST /logout-others").Command(users.LogoutOthers)
 	member.HTTP("PUT /password").Command(users.UpdatePassword)
 	member.HTTP("PATCH /posts/{id}").CLI("posts rename").MCP("posts_rename").WS("posts.rename").Command(posts.Rename)
 }
