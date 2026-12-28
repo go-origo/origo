@@ -3,7 +3,9 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"time"
 
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/model"
@@ -19,6 +21,26 @@ type Authenticatable interface {
 	AuthPassword() string
 	// AuthRememberToken returns the remember token, or "" if the user has none.
 	AuthRememberToken() string
+}
+
+// MustVerifyEmail is implemented on value receivers by a user model whose email address can
+// be verified with SendVerificationLinkWith, VerifyEmail, and RequireVerifiedEmail.
+type MustVerifyEmail interface {
+	Authenticatable
+	// EmailForVerification returns the email address to verify.
+	EmailForVerification() string
+	// HasVerifiedEmail reports whether the user's email address is verified. The app clears
+	// what it reads, such as email_verified_at, when the email changes.
+	HasVerifiedEmail() bool
+}
+
+// EmailVerifier is an optional interface that Users may implement to record when a user
+// verified their email address. ModelUsers implements it on the email_verified_at column.
+type EmailVerifier[U Authenticatable] interface {
+	// MarkEmailAsVerified sets the user's verification time to at when they are not yet
+	// verified and still have exactly the email address of user, returning true if it
+	// changed the user. Compare and write in one step.
+	MarkEmailAsVerified(ctx context.Context, user *U, at time.Time) (bool, error)
 }
 
 // Users finds and updates users. The finders return nil, nil when nobody matches: Find
@@ -99,6 +121,33 @@ func (ModelUsers[U]) UpdateRememberToken(ctx context.Context, user *U, token str
 	}
 	_, err := db.Table(table).Where(db.Eq("id", (*user).AuthIdentifier())).Update(ctx, db.Values{"remember_token": token})
 	return err
+}
+
+// MarkEmailAsVerified implements EmailVerifier on the email_verified_at column.
+func (ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U, at time.Time) (updated bool, err error) {
+	if user == nil {
+		return false, errors.New("auth: MarkEmailAsVerified needs a user, not nil")
+	}
+	want, ok := any(*user).(MustVerifyEmail)
+	if !ok {
+		return false, fmt.Errorf("auth: %v does not implement auth.MustVerifyEmail", reflect.TypeFor[U]())
+	}
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		stored, err := model.Query[U]().Where(db.Eq("id", (*user).AuthIdentifier())).ForUpdate().First(ctx)
+		if errors.Is(err, db.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		current := any(stored).(MustVerifyEmail)
+		if current.HasVerifiedEmail() || current.EmailForVerification() != want.EmailForVerification() {
+			return nil
+		}
+		updated = true
+		return model.Update(ctx, &stored, db.Values{"email_verified_at": at.UTC()})
+	})
+	return updated && err == nil, err
 }
 
 // Found turns the result of a query for one user into what a finder returns: nil, nil

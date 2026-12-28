@@ -201,6 +201,15 @@ func (g *guard[U]) set(user *U, remembered bool, token string) {
 	g.user, g.remembered, g.token = user, remembered, token
 }
 
+func (g *guard[U]) refresh(user *U) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.user != nil && user != nil && (*g.user).AuthIdentifier() == (*user).AuthIdentifier() {
+		c := *user
+		g.user = &c
+	}
+}
+
 func (g *guard[U]) userID() string {
 	if user := g.currentUser(); user != nil {
 		return (*user).AuthIdentifier()

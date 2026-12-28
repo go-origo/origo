@@ -16,6 +16,7 @@ var All = []migrate.Migration{
 			t.ID()
 			t.String("name")
 			t.String("email").Unique()
+			t.Timestamp("email_verified_at").Nullable()
 			t.String("password")
 			t.String("remember_token").Nullable()
 			t.String("api_token").Nullable().Unique()

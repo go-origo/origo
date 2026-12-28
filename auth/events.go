@@ -84,6 +84,15 @@ type (
 	PasswordReset[U any] struct {
 		User U `json:"-"`
 	}
+	// EmailVerificationSent is dispatched when SendVerificationLinkWith delivered a token.
+	EmailVerificationSent[U any] struct {
+		User U `json:"-"`
+	}
+	// EmailVerified is dispatched by VerifyEmail when a user's email address becomes
+	// verified.
+	EmailVerified[U any] struct {
+		User U `json:"-"`
+	}
 )
 
 type event interface{ eventName() string }
@@ -101,6 +110,8 @@ func (OtherDevicesLoggedOut[U]) eventName() string  { return "auth.other_devices
 func (PasswordResetLinkSent[U]) eventName() string  { return "auth.password_reset_link_sent" }
 func (PasswordResetThrottled) eventName() string    { return "auth.password_reset_throttled" }
 func (PasswordReset[U]) eventName() string          { return "auth.password_reset" }
+func (EmailVerificationSent[U]) eventName() string  { return "auth.email_verification_sent" }
+func (EmailVerified[U]) eventName() string          { return "auth.email_verified" }
 
 // Event returns the origo event whose payload is E, one of the types above.
 func Event[E event]() core.Event[E] {
