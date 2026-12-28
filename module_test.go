@@ -7,11 +7,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web"
 )
 
@@ -123,6 +126,39 @@ func TestModuleFailsAtStartup(t *testing.T) {
 				t.Fatalf("New = %v, want an error containing %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// readerConfig depends on the configuration of another module.
+type readerConfig struct {
+	step    int
+	unknown bool
+}
+
+func (c *readerConfig) ReadConfig(_ channel.Key, of func(reflect.Type) any) {
+	c.step = of(reflect.TypeFor[counterConfig]()).(*counterConfig).Step
+	c.unknown = of(reflect.TypeFor[string]()) == nil
+}
+
+var _ = Register(Module[readerConfig, readerConfig]{
+	Name: "reader",
+	Validate: func(c readerConfig) error {
+		if c.step == 13 || !c.unknown {
+			return errors.New("it refuses this step of counter")
+		}
+		return nil
+	},
+	Start: func(c readerConfig) (readerConfig, error) { return c, nil },
+})
+
+func TestModuleReadsAnotherConfig(t *testing.T) {
+	for step, want := range map[string]string{"12": "", "13": "origo: reader: it refuses this step"} {
+		o := Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_STEP": "1"}), Configure: func(cfg *Config, _ *Env) {
+			Section[counterConfig](cfg).Step, _ = strconv.Atoi(step) // the final value counts
+		}}
+		if _, _, err := newCounterApp(t, o); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Errorf("New with step %s = %v, want %q", step, err, want)
+		}
 	}
 }
 

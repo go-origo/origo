@@ -348,8 +348,14 @@ func deriveModules(cfg *Config) {
 	}
 }
 
-// validateModules runs every module's Validate on its final configuration.
+// validateModules runs every module's Validate on its final configuration, after those
+// that depend on another module's have read it.
 func validateModules(cfg *Config) error {
+	for _, c := range cfg.sections {
+		if r, ok := c.(channel.ConfigReader); ok {
+			r.ReadConfig(channel.Key{}, func(t reflect.Type) any { return cfg.sections[t] })
+		}
+	}
 	var errs []error
 	for _, m := range registered() {
 		if c, ok := cfg.sections[m.config()]; ok {

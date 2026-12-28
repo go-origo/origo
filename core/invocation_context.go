@@ -34,6 +34,39 @@ type runCtx struct {
 	remoteAddr string
 	// reported lists the errors passed to Report. Only the outermost invocation has any.
 	reported atomic.Pointer[reportedError]
+	memory   atomic.Pointer[sync.Map] // of CallMemory
+}
+
+// CallMemory returns what the call ctx belongs to keeps under key until it ends, and
+// keeps what create returns when there is nothing yet. A nested Call, its middleware and
+// its listeners share the memory of their caller; a call from a channel starts empty,
+// also inside another one, as a job does inside queue:work. It returns nil when ctx does
+// not belong to a call.
+func CallMemory(_ channel.Key, ctx context.Context, key any, create func() any) any {
+	if ctx == nil {
+		return nil
+	}
+	rc, _ := ctx.Value(runCtxKey{}).(*runCtx)
+	if rc == nil {
+		return nil
+	}
+	for rc.running.Channel == "" {
+		caller, _ := rc.Context.Value(runCtxKey{}).(*runCtx)
+		if caller == nil {
+			break
+		}
+		rc = caller
+	}
+	memory := rc.memory.Load()
+	if memory == nil {
+		rc.memory.CompareAndSwap(nil, new(sync.Map))
+		memory = rc.memory.Load()
+	}
+	if v, ok := memory.Load(key); ok {
+		return v
+	}
+	v, _ := memory.LoadOrStore(key, create())
+	return v
 }
 
 func (r *runCtx) writeHeader(name, value string, add bool) {
