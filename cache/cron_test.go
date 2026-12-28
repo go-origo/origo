@@ -170,6 +170,54 @@ func TestScheduleClearCache(t *testing.T) {
 	}
 }
 
+// With the failover driver the locks are in the first store, under its prefix, also while
+// that store is resting.
+func TestScheduleLocksOnFailover(t *testing.T) {
+	logs(t)
+	first := newFlaky()
+	o := scheduled(&jobs{}, nil)
+	o.Env = origo.NewEnv(map[string]string{"APP_ENV": "production", "CACHE_PREFIX": "blog:"})
+	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
+		chain(shared{first}, shared{newFlaky()})(origo.Section[cache.Config](cfg))
+	}
+	app, err := origo.New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := origo.New(scheduledOn(o, func(ctx context.Context) {
+		first.down.Store(true)
+		_ = cache.Put(ctx, "k", 1, time.Hour) // the failover moves on
+		if locked, err := cron.Locked(ctx, app); !errors.Is(err, errRefused) {
+			t.Errorf("Locked while the first store is down = %v, %v, want its error", locked, err)
+		}
+		if cleared, err := cron.ClearLocks(ctx, app); !errors.Is(err, errRefused) {
+			t.Errorf("ClearLocks while the first store is down = %v, %v, want its error", cleared, err)
+		}
+		first.down.Store(false)
+		if locked, err := cron.Locked(ctx, app); len(locked) != 1 || err != nil {
+			t.Errorf("Locked = %v, %v, want the job", locked, err)
+		}
+		if cleared, err := cron.ClearLocks(ctx, app); len(cleared) != 1 || err != nil {
+			t.Errorf("ClearLocks = %v, %v, want the job", cleared, err)
+		}
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cron.Trigger(t.Context(), other, other.Commands()[1]); err != nil {
+		t.Fatal(err)
+	}
+	if locked, err := cron.Locked(t.Context(), app); len(locked) != 0 || err != nil {
+		t.Errorf("Locked after ClearLocks = %v, %v", locked, err)
+	}
+}
+
+// scheduledOn is o with a Sync that calls during.
+func scheduledOn(o origo.Options[core.App], during func(context.Context)) origo.Options[core.App] {
+	o.Routes = scheduled(&jobs{during: during}, nil).Routes
+	return o
+}
+
 // hanging never answers a release: it waits for its ctx.
 type hanging struct{ cache.Store }
 

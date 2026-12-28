@@ -3,6 +3,7 @@ package redis_test
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -191,6 +192,95 @@ func TestServerDown(t *testing.T) {
 	})
 	if err := stop(); err != nil {
 		t.Error(err)
+	}
+}
+
+// hung returns the address of a server that accepts connections and never answers.
+func hung(t *testing.T) string {
+	t.Helper()
+	l, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			defer func() { _ = conn.Close() }() // once the listener closes
+		}
+	}()
+	return l.Addr().String()
+}
+
+// The documented setup: the app works on memory while Redis is down or hangs, but takes
+// no lock.
+func TestFailover(t *testing.T) {
+	const timeouts = "/0?dial_timeout=1s&dialer_retries=1&read_timeout=1s"
+	limit := cache.Limit{Max: 1, Per: time.Minute}
+	for name, url := range map[string]string{
+		"up":   os.Getenv("ORIGO_TEST_REDIS_URL"),
+		"down": "redis://127.0.0.1:1" + timeouts,
+		"hung": "redis://" + hung(t) + timeouts,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if url == "" {
+				t.Skip("ORIGO_TEST_REDIS_URL is not set")
+			}
+			var cmd *core.Command[core.NoInput, core.NoOutput]
+			app, err := origo.New(origo.Options[core.App]{
+				Env: origo.NewEnv(map[string]string{
+					"CACHE_DRIVER": "failover", "CACHE_FAILOVER": "redis,memory", "CACHE_URL": url,
+					"CACHE_PREFIX": t.Name() + time.Now().Format(time.RFC3339Nano) + ":",
+				}),
+				Configure: func(cfg *origo.Config, _ *origo.Env) {
+					origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
+				},
+				Routes: func(a *core.App) {
+					cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+						start := time.Now()
+						if err := cache.Put(ctx, "k", 1, time.Minute); err != nil {
+							t.Errorf("Put = %v", err)
+						}
+						if took := time.Since(start); took > 4*time.Second { // go-redis reads for 5s
+							t.Errorf("Put took %s, want about the timeout of 1s", took)
+						}
+						if v, ok, err := cache.Get[int](ctx, "k"); v != 1 || !ok || err != nil {
+							t.Errorf("Get = %d, %v, %v", v, ok, err)
+						}
+						if _, ok, err := cache.Use("memory").Get[int](ctx, "k"); ok != (name != "up") || err != nil {
+							t.Errorf("the value is in memory: %v, %v", ok, err)
+						}
+						if err := cache.Hit(ctx, "login", "", limit); err != nil {
+							t.Errorf("Hit = %v", err)
+						}
+						if err := cache.Hit(ctx, "login", "", limit); !errors.As(err, new(cache.TooManyAttempts)) {
+							t.Errorf("second Hit = %v, want TooManyAttempts", err)
+						}
+						l, err := cache.Lock(ctx, "l", time.Minute)
+						if (err != nil) != (name != "up") || (l == nil) != (err != nil) {
+							t.Errorf("Lock = %v, %v", l, err)
+						}
+						if l != nil {
+							_ = l.Release(ctx)
+						}
+						if err := errors.Join(cache.Clear(ctx, "login", ""), cache.Forget(ctx, "k")); err != nil {
+							t.Error(err)
+						}
+						return core.NoOutput{}, nil
+					})
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = app.Close(context.Background()) }()
+			if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

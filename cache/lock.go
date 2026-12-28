@@ -38,6 +38,11 @@ func (h *Held) Refresh(ctx context.Context, ttl time.Duration) error {
 
 // LockWait waits up to wait for a lock, returning nil if the time expires.
 func LockWait(ctx context.Context, key string, ttl, wait time.Duration) (*Held, error) {
+	return Cache{}.LockWait(ctx, key, ttl, wait)
+}
+
+// LockWait is the function LockWait on the store of c.
+func (c Cache) LockWait(ctx context.Context, key string, ttl, wait time.Duration) (*Held, error) {
 	if err := checkTTL(ttl); err != nil {
 		return nil, err
 	}
@@ -49,7 +54,7 @@ func LockWait(ctx context.Context, key string, ttl, wait time.Duration) (*Held, 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		h, err := Lock(ctx, key, ttl)
+		h, err := c.Lock(ctx, key, ttl)
 		if h != nil || err != nil {
 			return h, err
 		}
@@ -84,15 +89,20 @@ func LockWait(ctx context.Context, key string, ttl, wait time.Duration) (*Held, 
 //
 // Locks and values have separate keys: Forget never drops a lock.
 func Lock(ctx context.Context, key string, ttl time.Duration) (*Held, error) {
-	s, err := module.From(ctx)
+	return Cache{}.Lock(ctx, key, ttl)
+}
+
+// Lock is the function Lock on the store of c.
+func (c Cache) Lock(ctx context.Context, key string, ttl time.Duration) (*Held, error) {
+	s, err := c.state(ctx)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkTTL(ttl); err != nil {
 		return nil, err
 	}
-	h := &Held{store: s.store, key: s.lockKey(key), owner: []byte(rand.Text())}
-	ok, err := s.store.CompareAndSwap(ctx, h.key, nil, h.owner, ttl)
+	h := &Held{store: s.locks.store, key: s.lockKey(key), owner: []byte(rand.Text())}
+	ok, err := h.store.CompareAndSwap(ctx, h.key, nil, h.owner, ttl)
 	if err != nil || !ok {
 		return nil, err
 	}
@@ -149,7 +159,7 @@ func init() {
 		if err != nil {
 			return false, err
 		}
-		_, held, err := s.store.Get(ctx, s.lockKey(key))
+		_, held, err := s.locks.store.Get(ctx, s.lockKey(key))
 		return held, err
 	}
 	runlock.Clear = func(ctx context.Context, key string) (bool, error) {
@@ -157,19 +167,22 @@ func init() {
 		if err != nil {
 			return false, err
 		}
-		owner, held, err := s.store.Get(ctx, s.lockKey(key))
+		owner, held, err := s.locks.store.Get(ctx, s.lockKey(key))
 		if !held || err != nil {
 			return false, err
 		}
 		// Not Forget: a run may have ended and another begun since Get.
-		return s.store.ForgetIf(ctx, s.lockKey(key), owner)
+		return s.locks.store.ForgetIf(ctx, s.lockKey(key), owner)
 	}
 	runlock.Shared = func(ctx context.Context) bool {
 		s, err := module.From(ctx)
 		if err != nil {
 			return false
 		}
-		_, inProcess := s.store.(*memory)
-		return !inProcess
+		switch s.locks.store.(type) {
+		case *memory, discard:
+			return false
+		}
+		return true
 	}
 }
