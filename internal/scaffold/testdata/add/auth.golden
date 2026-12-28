@@ -174,8 +174,10 @@ package accounts_test
 
 import (
 	"net/http"
+	"os"
 	"testing"
 
+	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/database/dbtest"
 	origotest "github.com/go-origo/origo/testing"
 
@@ -186,7 +188,18 @@ import (
 // TestAccounts registers an account, logs it out and logs it in again, over HTTP, in a
 // schema of its own in the database of DATABASE_URL. Without DATABASE_URL it is skipped.
 func TestAccounts(t *testing.T) {
-	opts, _ := dbtest.Isolate(t, bootstrap.Options())
+	database := os.Getenv("DATABASE_URL")
+	if database == "" {
+		t.Skip("set DATABASE_URL to run it")
+	}
+	opts := bootstrap.Options()
+	// The whole environment of the app, whatever this machine sets.
+	opts.Env = origo.NewEnv(map[string]string{
+		"APP_ENV":      "testing",
+		"DATABASE_URL": database,
+		"HASH_KEY":     "b25seSBmb3IgdGVzdHMsIG5ldmVyIGZvciBhbiBhcHA=", // encrypts nothing real
+	})
+	opts, _ = dbtest.Isolate(t, opts)
 	c := origotest.New(t, opts)
 	c.CLI("migrate", "--yes").OK()
 

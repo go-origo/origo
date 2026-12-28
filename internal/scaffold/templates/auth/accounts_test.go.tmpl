@@ -2,16 +2,13 @@ package accounts_test
 
 import (
 	"net/http"
-{{- if and .SQLite .PostgreSQL}}
+{{- if .PostgreSQL}}
 	"os"
 {{- end}}
 	"testing"
-{{if .SQLite}}
+
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/database/dbtest"
-{{- else}}
-	"github.com/go-origo/origo/database/dbtest"
-{{- end}}
 	origotest "github.com/go-origo/origo/testing"
 
 	"{{.Module}}/accounts"
@@ -27,19 +24,24 @@ import (
 // schema of its own in the database of DATABASE_URL. Without DATABASE_URL it is skipped.
 {{- end}}
 func TestAccounts(t *testing.T) {
-{{- if .SQLite}}
-	opts := bootstrap.Options()
 {{- if .PostgreSQL}}
-	if os.Getenv("DATABASE_URL") == "" {
-		opts.Env = origo.NewEnv(map[string]string{"DATABASE_URL": "sqlite://:memory:"})
+	database := os.Getenv("DATABASE_URL")
+	if database == "" {
+{{- if .SQLite}}
+		database = "sqlite://:memory:"
+{{- else}}
+		t.Skip("set DATABASE_URL to run it")
+{{- end}}
 	}
-{{- else}}
-	opts.Env = origo.NewEnv(map[string]string{"DATABASE_URL": "sqlite://:memory:"})
 {{- end}}
+	opts := bootstrap.Options()
+	// The whole environment of the app, whatever this machine sets.
+	opts.Env = origo.NewEnv(map[string]string{
+		"APP_ENV":      "testing",
+		"DATABASE_URL": {{if .PostgreSQL}}database{{else}}"sqlite://:memory:"{{end}},
+		"HASH_KEY":     "b25seSBmb3IgdGVzdHMsIG5ldmVyIGZvciBhbiBhcHA=", // encrypts nothing real
+	})
 	opts, _ = dbtest.Isolate(t, opts)
-{{- else}}
-	opts, _ := dbtest.Isolate(t, bootstrap.Options())
-{{- end}}
 	c := origotest.New(t, opts)
 	c.CLI("migrate", "--yes").OK()
 
