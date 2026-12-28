@@ -36,6 +36,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
 )
 
@@ -196,6 +197,16 @@ func MAC(_ channel.Key, ctx context.Context, message string) ([]byte, error) {
 	mac := hmac.New(sha256.New, h.key)
 	mac.Write([]byte(message))
 	return mac.Sum(nil), nil
+}
+
+// HasKey reports whether app has HASH_KEY, for the packages of origo that do not work
+// without MAC and say so when the app starts.
+func HasKey(_ channel.Key, app *core.App) (bool, error) {
+	h, err := module.Of(app)
+	if err != nil {
+		return false, err
+	}
+	return h.key != nil, nil
 }
 
 type hasher struct {

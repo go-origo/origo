@@ -262,6 +262,33 @@ func TestStrongDefaults(t *testing.T) {
 	}
 }
 
+type keyed struct {
+	core.Core[keyed]
+	Extension
+}
+
+// Extension is a package of origo that asks for the key when the app starts.
+type Extension struct {
+	core.Ext[keyed]
+	has *bool
+}
+
+func (e Extension) Setup(app *core.App) (err error) {
+	*e.has, err = hash.HasKey(channel.Key{}, app)
+	return err
+}
+
+func TestHasKey(t *testing.T) {
+	for key, want := range map[string]bool{"": false, newKey(t): true} {
+		has := !want
+		if _, err := origo.New(origo.Options[keyed]{
+			App: keyed{Extension: Extension{has: &has}}, Env: origo.NewEnv(map[string]string{"HASH_KEY": key}),
+		}); err != nil || has != want {
+			t.Errorf("HasKey = %v, %v, want %v", has, err, want)
+		}
+	}
+}
+
 func TestMAC(t *testing.T) {
 	first, second := newKey(t), newKey(t)
 	mac := func(env map[string]string, message string) (value string) {
