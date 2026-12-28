@@ -255,6 +255,15 @@ func (g *guard[U]) set(user *U, remembered bool, token string) {
 	g.user, g.remembered, g.token = user, remembered, token
 }
 
+func (g *guard[U]) refresh(user *U) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.user != nil && user != nil && (*g.user).AuthIdentifier() == (*user).AuthIdentifier() {
+		c := *user
+		g.user = &c
+	}
+}
+
 func (g *guard[U]) userID() string {
 	if user := g.currentUser(); user != nil {
 		return (*user).AuthIdentifier()
@@ -406,11 +415,7 @@ func (c *loginCount) hit(ctx, counting context.Context, name, key string) error 
 	wait, err := hit(counting, name, key, c.field, throttled, c.limit)
 	if wait > 0 {
 		core.SetResponseHeader(ctx, "Retry-After", strconv.Itoa(int(wait/time.Second)))
-		ip := ""
-		if addr := core.ClientAddr(ctx); addr.IsValid() {
-			ip = addr.String()
-		}
-		dispatch(ctx, LoginThrottled{Login: c.login, IP: ip, RetryAfter: wait})
+		dispatch(ctx, LoginThrottled{Login: c.login, IP: clientIP(ctx), RetryAfter: wait})
 	}
 	return err
 }
@@ -783,7 +788,11 @@ func (g *guard[U]) rememberToken(ctx context.Context, user U) string {
 // was opened with. The stored hash has a random salt, so its SHA-256 says nothing about the
 // password.
 func fingerprint(user Authenticatable) string {
-	sum := sha256.Sum256([]byte(user.AuthPassword() + twoFactorIdentity(user)))
+	return hashToken(user.AuthPassword() + twoFactorIdentity(user))
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 

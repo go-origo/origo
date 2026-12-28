@@ -3,7 +3,9 @@ package auth
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
+	"time"
 
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/model"
@@ -25,13 +27,37 @@ type Authenticatable interface {
 	AuthRememberToken() string
 }
 
+// MustVerifyEmail is implemented on value receivers by a user model whose email address can
+// be verified with SendVerificationLinkWith, VerifyEmail, and RequireVerifiedEmail.
+type MustVerifyEmail interface {
+	Authenticatable
+	// EmailForVerification returns the email address to verify.
+	EmailForVerification() string
+	// HasVerifiedEmail reports whether the user's email address is verified. The app clears
+	// what it reads, such as email_verified_at, when the email changes.
+	HasVerifiedEmail() bool
+}
+
+// EmailVerifier is an optional interface that Users may implement to record when a user
+// verified their email address. ModelUsers implements it on the email_verified_at column.
+type EmailVerifier[U Authenticatable] interface {
+	// MarkEmailAsVerified sets the user's verification time to at when they are not yet
+	// verified and still have exactly the email address of user, returning true if it
+	// changed the user. Compare and write in one step.
+	MarkEmailAsVerified(ctx context.Context, user *U, at time.Time) (bool, error)
+}
+
 // Users finds and updates users. When nobody matches the finders return ErrUserNotFound,
 // the db.ErrNotFound of a query as it is, or nil, nil; any other error fails the call. Find
 // runs on every request of a logged-in user, so leaving a user out logs them out, and
-// leaving them out of FindForLogin keeps them from logging in.
+// leaving them out of FindForLogin keeps them from logging in. Leave a suspended user out of
+// FindByEmail too, or they still get password reset links and can change the password.
 type Users[U Authenticatable] interface {
 	Find(ctx context.Context, id string) (*U, error)
 	FindForLogin(ctx context.Context, login string) (*U, error)
+	// FindByEmail finds the user to send a password reset to, also when they log in with
+	// something else, such as a username.
+	FindByEmail(ctx context.Context, email string) (*U, error)
 	// UpdatePassword stores hash if the user still has the password hash of user, and
 	// otherwise changes nothing and reports false: another request changed the password
 	// meanwhile, and must not be undone. Compare and write in one step.
@@ -71,6 +97,12 @@ func (m ModelUsers[U]) FindForLogin(ctx context.Context, login string) (*U, erro
 	return Found(&user, err)
 }
 
+// FindByEmail implements Users on the column email.
+func (ModelUsers[U]) FindByEmail(ctx context.Context, email string) (*U, error) {
+	user, err := model.Query[U]().Where(db.Eq("email", email)).First(ctx)
+	return Found(&user, err)
+}
+
 // UpdatePassword implements Users.
 func (ModelUsers[U]) UpdatePassword(ctx context.Context, user *U, hash string) (updated bool, err error) {
 	// The hashes are compared here, since the column of a user without one may be NULL.
@@ -104,6 +136,33 @@ func userTable[U any](user *U) db.Builder {
 		table = named.TableName()
 	}
 	return db.Table(table)
+}
+
+// MarkEmailAsVerified implements EmailVerifier on the email_verified_at column.
+func (ModelUsers[U]) MarkEmailAsVerified(ctx context.Context, user *U, at time.Time) (updated bool, err error) {
+	if user == nil {
+		return false, errors.New("auth: MarkEmailAsVerified needs a user, not nil")
+	}
+	want, ok := any(*user).(MustVerifyEmail)
+	if !ok {
+		return false, fmt.Errorf("auth: %v does not implement auth.MustVerifyEmail", reflect.TypeFor[U]())
+	}
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		stored, err := model.Query[U]().Where(db.Eq("id", (*user).AuthIdentifier())).ForUpdate().First(ctx)
+		if errors.Is(err, db.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		current := any(stored).(MustVerifyEmail)
+		if current.HasVerifiedEmail() || current.EmailForVerification() != want.EmailForVerification() {
+			return nil
+		}
+		updated = true
+		return model.Update(ctx, &stored, db.Values{"email_verified_at": at.UTC()})
+	})
+	return updated && err == nil, err
 }
 
 // Found turns the result of a finder of Users or a function of Via into one form: nil, nil

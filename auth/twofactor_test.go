@@ -58,6 +58,9 @@ func (s *members) Find(_ context.Context, id string) (*member, error) {
 func (s *members) FindForLogin(ctx context.Context, login string) (*member, error) {
 	return s.Find(ctx, login)
 }
+func (s *members) FindByEmail(ctx context.Context, email string) (*member, error) {
+	return s.Find(ctx, email)
+}
 func (s *members) UpdatePassword(context.Context, *member, string) (bool, error) { return true, nil }
 func (s *members) UpdateRememberToken(context.Context, *member, string) error    { return nil }
 
