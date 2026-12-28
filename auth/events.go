@@ -69,6 +69,21 @@ type (
 	OtherDevicesLoggedOut[U any] struct {
 		User U `json:"-"`
 	}
+	// PasswordResetLinkSent is dispatched when SendResetLinkWith delivered a token.
+	PasswordResetLinkSent[U any] struct {
+		User U `json:"-"`
+	}
+	// PasswordResetThrottled is dispatched when SendResetLinkWith sends nothing to a user
+	// who got a token too recently. Login is the email address of the request.
+	PasswordResetThrottled struct {
+		Login      string        `json:"login"`
+		IP         string        `json:"ip"`
+		RetryAfter time.Duration `json:"retry_after"`
+	}
+	// PasswordReset is dispatched by ResetPassword.
+	PasswordReset[U any] struct {
+		User U `json:"-"`
+	}
 )
 
 type event interface{ eventName() string }
@@ -83,6 +98,9 @@ func (UserAuthenticated[U]) eventName() string      { return "auth.user_authenti
 func (LoggedOut[U]) eventName() string              { return "auth.logged_out" }
 func (CurrentDeviceLoggedOut[U]) eventName() string { return "auth.current_device_logged_out" }
 func (OtherDevicesLoggedOut[U]) eventName() string  { return "auth.other_devices_logged_out" }
+func (PasswordResetLinkSent[U]) eventName() string  { return "auth.password_reset_link_sent" }
+func (PasswordResetThrottled) eventName() string    { return "auth.password_reset_throttled" }
+func (PasswordReset[U]) eventName() string          { return "auth.password_reset" }
 
 // Event returns the origo event whose payload is E, one of the types above.
 func Event[E event]() core.Event[E] {
