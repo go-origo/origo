@@ -1,0 +1,11 @@
+{{if isText}}
+<blockquote>{{.}}</blockquote>
+{{else}}
+<table class="panel" width="100%" cellpadding="0" cellspacing="0" role="presentation" style="margin: 0 0 24px;">
+<tr>
+<td class="panel-content" bgcolor="#fafafa" style="padding: 16px 20px; border: 1px solid #e4e4e7; border-radius: 8px; background-color: #fafafa; color: #18181b; font-size: 15px; line-height: 1.6;">
+{{.}}
+</td>
+</tr>
+</table>
+{{end}}

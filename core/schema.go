@@ -70,6 +70,10 @@ func (s *Schemas) field(f Field, pathTypes []reflect.Type) *Schema {
 func (s *Schemas) fieldValue(f Field, pathTypes []reflect.Type) *Schema {
 	o := *s.describe(f.Type, pathTypes)
 	base := indirectType(f.Type)
+	quoted := f.quoted()
+	if quoted {
+		o = Schema{Type: "string", Pattern: quotedPattern(base)}
+	}
 	for _, r := range f.rules {
 		c, err := compileRule(r, f.Type, s.s.rules)
 		if err != nil {
@@ -78,7 +82,7 @@ func (s *Schemas) fieldValue(f Field, pathTypes []reflect.Type) *Schema {
 		switch r.name {
 		case "min", "max", "len", "gt", "gte", "lt", "lte":
 			switch {
-			case base == durationT:
+			case base == durationT || quoted:
 				o.Description = strings.TrimSpace(o.Description + " Value " + c.message + ".")
 			case sized(base) == "length":
 				schemaLength(&o.MinLength, &o.MaxLength, c)
@@ -131,7 +135,7 @@ func (s *Schemas) fieldValue(f Field, pathTypes []reflect.Type) *Schema {
 		case "json":
 			o.ContentMediaType = "application/json"
 		case "multipleof":
-			if base == durationT {
+			if base == durationT || quoted {
 				o.Description = strings.TrimSpace(o.Description + " Value " + c.message + ".")
 			} else {
 				step := c.number
@@ -192,6 +196,29 @@ func lower[T int | float64](bound **T, limit T) {
 }
 
 var jsonWriters = []reflect.Type{reflect.TypeFor[json.Marshaler](), reflect.TypeFor[json.MarshalerTo]()}
+
+// quoted reports whether JSON holds the number of f as a string, as json:",string" says,
+// so that JavaScript does not round an ID above 2^53.
+func (f Field) quoted() bool {
+	_, options, _ := strings.Cut(f.Tag.Get("json"), ",")
+	if !slices.Contains(strings.Split(options, ","), "string") {
+		return false
+	}
+	t := indirectType(f.ValueType())
+	ptr := reflect.PointerTo(t)
+	return t != durationT && t.Kind() >= reflect.Int && t.Kind() <= reflect.Float64 &&
+		!ptr.Implements(reflect.TypeFor[encoding.TextMarshaler]()) && !slices.ContainsFunc(jsonWriters, ptr.Implements)
+}
+
+func quotedPattern(t reflect.Type) string {
+	switch k := t.Kind(); {
+	case k == reflect.Float32 || k == reflect.Float64:
+		return `^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`
+	case k >= reflect.Uint:
+		return "^[0-9]+$"
+	}
+	return "^-?[0-9]+$"
+}
 
 // Type is the schema of any type.
 func (s *Schemas) Type(t reflect.Type) *Schema {
@@ -320,7 +347,7 @@ func (s *Schemas) object(t reflect.Type, pathTypes []reflect.Type) *Schema {
 				name = f.Name
 			}
 			rules := readRules(f.Tag)
-			field := Field{Name: name, Type: f.Type, rules: rules}
+			field := Field{Name: name, Type: f.Type, Tag: f.Tag, rules: rules}
 			o.Properties[name] = s.field(field, pathTypes)
 			opts := strings.Split(options, ",")
 			required[name] = !field.Sometimes() && (slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) ||

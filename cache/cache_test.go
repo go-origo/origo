@@ -449,6 +449,52 @@ func TestRememberStale(t *testing.T) {
 	})
 }
 
+// refreshedStore runs afterGet once, between a read and what its caller does with it.
+type refreshedStore struct {
+	cache.Store
+	afterGet func()
+}
+
+func (s *refreshedStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	raw, ok, err := s.Store.Get(ctx, key)
+	if f := s.afterGet; f != nil {
+		s.afterGet = nil
+		f()
+	}
+	return raw, ok, err
+}
+
+// A caller that read the stale value before a refresh finished must not start another.
+func TestRememberStaleRefreshesOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &refreshedStore{Store: cache.NewMemory(nil)}
+		err := run(t, nil, func(cfg *cache.Config) { cfg.Store = store }, func(ctx context.Context) {
+			var loads atomic.Int32
+			remember := func(want int32) {
+				t.Helper()
+				v, err := cache.RememberStale(ctx, "a", time.Minute, time.Minute, func(context.Context) (int32, error) {
+					return loads.Add(1), nil
+				})
+				if v != want || err != nil {
+					t.Errorf("RememberStale = %d, %v, want %d", v, err, want)
+				}
+				synctest.Wait()
+			}
+			remember(1)
+			time.Sleep(time.Minute)
+			store.afterGet = func() { remember(1) }
+			remember(1)
+			remember(2)
+			if loads.Load() != 2 {
+				t.Errorf("loads = %d, want 2", loads.Load())
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 func TestRememberStaleStopAndError(t *testing.T) {
 	c := newClock()
 	started := make(chan struct{})

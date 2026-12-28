@@ -18,6 +18,7 @@ import (
 	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/cache/cachetest"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/runlock"
 	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
 )
@@ -336,6 +337,12 @@ func TestFailoverLocksStayOnTheFirstStore(t *testing.T) {
 		_ = cache.Put(ctx, "k", 1, time.Hour) // the failover moves on
 		if l, err := cache.Lock(ctx, "import", time.Hour); l != nil || !errors.Is(err, errRefused) {
 			t.Errorf("Lock while the first store is down = %v, %v, want its error", l, err)
+		}
+		if held, err := runlock.IsHeld(ctx, "import"); held || !errors.Is(err, errRefused) {
+			t.Errorf("runlock.IsHeld while the first store is down = %v, %v, want its error", held, err)
+		}
+		if cleared, err := runlock.Clear(ctx, "import"); cleared || !errors.Is(err, errRefused) {
+			t.Errorf("runlock.Clear while the first store is down = %v, %v, want its error", cleared, err)
 		}
 		if err := held.Release(ctx); !errors.Is(err, errRefused) {
 			t.Errorf("Release while the first store is down = %v, want its error", err)
