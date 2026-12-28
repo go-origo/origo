@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-origo/origo/core"
 )
@@ -25,6 +26,10 @@ const (
 	maxRetryAfter   = 24 * time.Hour
 	maxSlackBlocks  = 50
 	maxSlackReason  = 200
+	// In characters, from the reference of Block Kit. maxSlackText is also that of a URL.
+	maxSlackText   = 3000
+	maxSlackHeader = 150
+	maxSlackButton = 75
 )
 
 // WebhookNotification is a Notification that ChannelWebhook posts to a URL.
@@ -35,7 +40,9 @@ type WebhookNotification interface {
 
 // WebhookMessage is the request of a webhook.
 type WebhookMessage struct {
-	// Payload is the body, which must encode as JSON.
+	// Payload is the body, which must encode as JSON. A jsontext.Value is posted byte for
+	// byte, also from a queue: encode the body yourself to sign it, and put the signature
+	// in Headers.
 	Payload any
 	// Headers are added to the request. The queue stores them with the message.
 	Headers map[string]string
@@ -106,7 +113,9 @@ type request struct {
 	// URL is empty for DefaultRoute, so that the queue does not store it.
 	URL     string            `json:"url,omitzero"`
 	Headers map[string]string `json:"headers,omitzero"`
-	Body    jsontext.Value    `json:"body"`
+	// Body is stored in base64: a JSONB column would reorder the keys of a JSON one, and
+	// break its signature.
+	Body []byte `json:"body"`
 }
 
 func prepareWebhook(ctx context.Context, st *state, _ Delivery, to any, n Notification) (request, error) {
@@ -126,6 +135,12 @@ func prepareWebhook(ctx context.Context, st *state, _ Delivery, to any, n Notifi
 		if !validHeader(name, value) {
 			return request{}, invalid("invalid header in the webhook message")
 		}
+	}
+	if raw, ok := m.Payload.(jsontext.Value); ok && len(raw) > 0 {
+		if !raw.IsValid() {
+			return request{}, invalid("the Payload is not valid JSON")
+		}
+		return request{u, maps.Clone(m.Headers), bytes.Clone(raw)}, nil
 	}
 	body, err := toJSON(m.Payload, nil)
 	return request{u, maps.Clone(m.Headers), body}, err
@@ -150,8 +165,47 @@ func prepareSlack(ctx context.Context, st *state, _ Delivery, to any, n Notifica
 	if len(m.Blocks) > maxSlackBlocks {
 		return request{}, invalid(fmt.Sprintf("the Slack message has more than %d blocks", maxSlackBlocks))
 	}
+	if err := checkSlackLengths(m.Blocks); err != nil {
+		return request{}, err
+	}
 	body, err := toJSON(m, nil)
 	return request{URL: u, Body: body}, err
+}
+
+// checkSlackLengths refuses the texts for which Slack refuses the whole message, so that it
+// fails before it is queued.
+func checkSlackLengths(blocks []map[string]any) error {
+	check := func(what string, v any, limit int) error {
+		if object, ok := v.(map[string]any); ok {
+			v = object["text"]
+		}
+		if s, _ := v.(string); utf8.RuneCountInString(s) > limit {
+			return invalid(fmt.Sprintf("the %s of the Slack message is longer than %d characters", what, limit))
+		}
+		return nil
+	}
+	for _, b := range blocks {
+		limit := maxSlackText
+		if b["type"] == "header" {
+			limit = maxSlackHeader
+		}
+		errs := []error{check(fmt.Sprintf("text of a %v block", b["type"]), b["text"], limit)}
+		elements, _ := b["elements"].([]any)
+		for _, e := range elements {
+			e, _ := e.(map[string]any)
+			limit := maxSlackText
+			if e["type"] == "button" {
+				limit = maxSlackButton
+			}
+			errs = append(errs, check(fmt.Sprintf("text of a %v element", e["type"]), e["text"], limit), check("URL of a button", e["url"], maxSlackText))
+		}
+		for _, err := range errs {
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (st *state) defaultURL(channel string) string {
@@ -302,7 +356,12 @@ func deliverHTTP(ctx context.Context, st *state, d Delivery, m request) error {
 		return &Error{Kind: ErrDelivery, Detail: "the request failed", Err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	var body []byte
+	// After a 101 the body is the open connection, which the timeout no longer ends: reading
+	// it would hold the worker for as long as the receiver likes.
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		body, _ = io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	}
 	return checkResponse(d.Channel, resp, body, core.Now(ctx))
 }
 
@@ -319,7 +378,9 @@ func checkResponse(channel string, resp *http.Response, body []byte, now time.Ti
 	switch {
 	case code == http.StatusTooManyRequests:
 		e.Err, e.RetryAfter = ErrRateLimited, retryAfter(resp.Header.Get("Retry-After"), now)
-	case code < 500 && code != http.StatusRequestTimeout && code != http.StatusTooEarly:
+	case code == http.StatusRequestTimeout, code == http.StatusTooEarly,
+		code == http.StatusConflict: // an earlier try with the same Idempotency-Key is still running
+	case code < 500:
 		e.Err = ErrRejected
 	}
 	return e

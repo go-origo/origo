@@ -84,8 +84,8 @@
 // The queue stores each message whole, with the address it goes to: a Slack webhook URL
 // or a password reset link is in the database until the job is deleted. DefaultRoute
 // keeps the URL of the configuration out of it. A job can run twice: the database channel
-// then stores the notification once, a webhook gets the same Idempotency-Key header, and
-// an email or a Slack message can arrive twice.
+// then stores the notification once, a webhook and Resend get the same Idempotency-Key, and
+// an email of another provider or a Slack message can arrive twice.
 //
 // # Database
 //

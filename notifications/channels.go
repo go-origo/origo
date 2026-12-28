@@ -104,11 +104,16 @@ func allMailRejected(err error) bool {
 	if !errors.Is(err, mail.ErrRejected) {
 		return false
 	}
-	if me, ok := errors.AsType[*mail.Error](err); ok && me.Mailer == mail.Failover {
-		if joined, ok := me.Err.(interface{ Unwrap() []error }); ok {
-			sub := joined.Unwrap()
-			return len(sub) > 0 && !slices.ContainsFunc(sub, func(e error) bool { return !errors.Is(e, mail.ErrRejected) })
-		}
+	me, ok := errors.AsType[*mail.Error](err)
+	if !ok {
+		return true
+	}
+	// The error of a mailer holds that of its transport, which can be a failover again.
+	if inner, ok := me.Err.(*mail.Error); ok {
+		return allMailRejected(inner)
+	}
+	if joined, ok := me.Err.(interface{ Unwrap() []error }); ok && me.Mailer == mail.Failover {
+		return !slices.ContainsFunc(joined.Unwrap(), func(e error) bool { return !allMailRejected(e) })
 	}
 	return true
 }

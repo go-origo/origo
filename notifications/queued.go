@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/mail/resend"
 )
 
 // Queued is a message ready to be sent later to one recipient on one channel, the input of
@@ -80,6 +81,12 @@ func (st *state) queued(d Delivery, data jsontext.Value) (ready, error) {
 		return r, &Error{Kind: ErrInvalid, Detail: "decode the message", Err: err}
 	}
 	r.message = message
-	r.send = func(ctx context.Context) error { return b.deliver(ctx, st, d, message) }
+	r.send = func(ctx context.Context) error {
+		if d.Channel == ChannelMail {
+			// Only here: a Send has a new ID each time, and the app may have its own key.
+			ctx = resend.WithIdempotencyKey(ctx, d.ID)
+		}
+		return b.deliver(ctx, st, d, message)
+	}
 	return r, nil
 }

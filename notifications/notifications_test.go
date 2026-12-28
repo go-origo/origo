@@ -328,6 +328,7 @@ func TestHTTPFailures(t *testing.T) {
 	}{
 		{500, nil, notifications.ErrDelivery, "unavailable", 0},
 		{408, nil, notifications.ErrDelivery, "unavailable", 0},
+		{409, nil, notifications.ErrDelivery, "unavailable", 0},
 		{404, nil, notifications.ErrRejected, "invalid", 0},
 		{302, map[string]string{"Location": "/other"}, notifications.ErrRejected, "invalid", 0},
 		{429, map[string]string{"Retry-After": "30"}, notifications.ErrRateLimited, "limited", 30 * time.Second},
@@ -343,7 +344,7 @@ func TestHTTPFailures(t *testing.T) {
 				return
 			}
 			e, _ := errors.AsType[*notifications.Error](err)
-			if e.RetryAfter != c.after || !strings.Contains(e.Error(), `"no_service\n"`) {
+			if e.RetryAfter != c.after || !strings.Contains(e.Error(), `"no_service\n"`) || errors.Is(err, notifications.ErrRejected) != (c.is == notifications.ErrRejected) {
 				t.Errorf("%d: %v after %v", c.status, e, e.RetryAfter)
 			}
 		})
@@ -455,12 +456,12 @@ func TestDeliverErrors(t *testing.T) {
 			_, err := notifications.Deliver(ctx, notifications.Queued{ID: "1", Type: "x", Channel: channel, Message: jsontext.Value(message)})
 			return err
 		}
-		for channel, message := range map[string]string{"sms": `{}`, "mail": `[]`, "webhook": `{"url":"ftp://x","body":null}`, "slack": `{"body":{}}`} {
+		for channel, message := range map[string]string{"sms": `{}`, "mail": `[]`, "webhook": `{"url":"ftp://x","body":null}`, "slack": `{"body":"e30="}`} {
 			if err := job(channel, message); category(err) != "invalid" {
 				t.Errorf("%s: %v (%s)", channel, err, category(err))
 			}
 		}
-		err := job("webhook", `{"url":"`+limited+`","body":{}}`)
+		err := job("webhook", `{"url":"`+limited+`","body":"e30="}`)
 		if e, ok := errors.AsType[notifications.RateLimited](err); !ok || e.RetryAfter != 7 {
 			t.Errorf("limited = %v", err)
 		}
@@ -479,7 +480,7 @@ func TestDeliverOverHTTP(t *testing.T) {
 	o.Config.HTTP = &web.Config{}
 	c := origotest.New(t, o)
 	c.HTTP("POST /deliver", origotest.JSON(notifications.Queued{ID: "1", Type: "x", Channel: "sms", Message: jsontext.Value("{}")})).Category(core.CategoryInvalid)
-	c.HTTP("POST /deliver", origotest.JSON(notifications.Queued{ID: "1", Type: "x", Channel: "webhook", Message: jsontext.Value(`{"url":"` + limited + `","body":{}}`)})).
+	c.HTTP("POST /deliver", origotest.JSON(notifications.Queued{ID: "1", Type: "x", Channel: "webhook", Message: jsontext.Value(`{"url":"` + limited + `","body":"e30="}`)})).
 		Category(core.CategoryLimited).Header("Retry-After", "7")
 }
 

@@ -112,8 +112,13 @@ func (e *Error) Unwrap() []error {
 		return out
 	}
 	out = append(out, e.Kind)
+	// A channel of the app may use these two as the Kind.
+	limited := errors.Is(e.Kind, ErrRateLimited)
+	if limited || errors.Is(e.Kind, ErrRejected) {
+		out = append(out, ErrDelivery)
+	}
 	switch {
-	case !errors.Is(e.Kind, ErrDelivery), errors.Is(e.Err, ErrRejected):
+	case !limited && !errors.Is(e.Kind, ErrDelivery), errors.Is(e.Err, ErrRejected):
 		return append(out, InvalidNotification{})
 	case e.RetryAfter > 0:
 		secs := e.RetryAfter / time.Second
