@@ -2,10 +2,10 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"encoding/json/jsontext"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
@@ -48,14 +48,14 @@ type httpError struct {
 
 func (e *httpError) Error() string { return e.message }
 
-func (e *endpoint) writeError(w http.ResponseWriter, err error) {
-	e.writeErrorWithHeaders(w, err, nil)
+func (e *endpoint) writeError(ctx context.Context, w http.ResponseWriter, err error) {
+	e.writeErrorWithHeaders(ctx, w, err, nil)
 }
 
-func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs []channel.ResponseHeader) {
+func (e *endpoint) writeErrorWithHeaders(ctx context.Context, w http.ResponseWriter, err error, hdrs []channel.ResponseHeader) {
 	buf := getBuffer()
 	defer putBuffer(buf)
-	status, pub := e.problem(buf, err)
+	status, pub := e.problem(ctx, buf, err)
 	applyResponseHeaders(w, hdrs)
 	if pub != nil {
 		for _, f := range pub.Headers() {
@@ -69,7 +69,7 @@ func (e *endpoint) writeErrorWithHeaders(w http.ResponseWriter, err error, hdrs 
 }
 
 // problem encodes err as problem+json into buf and returns its status and public error.
-func (e *endpoint) problem(buf *bytes.Buffer, err error) (int, *core.Error) {
+func (e *endpoint) problem(ctx context.Context, buf *bytes.Buffer, err error) (int, *core.Error) {
 	status, code, detail := http.StatusInternalServerError, core.Internal.Code, core.Internal.Message
 	var pub *core.Error
 	switch x := err.(type) {
@@ -103,7 +103,7 @@ func (e *endpoint) problem(buf *bytes.Buffer, err error) (int, *core.Error) {
 	if err := encodeProblem(buf, status, code, detail, pub, true); err != nil {
 		buf.Reset()
 		if err := encodeProblem(buf, status, code, detail, pub, false); err != nil {
-			slog.Error("the error can't be JSON", "command", e.cmd.String(), "error", err)
+			e.cmd.ReportFailure(channel.Key{}, ctx, "http", "the error can't be JSON", err)
 			buf.Reset()
 			_ = encodeProblem(buf, http.StatusInternalServerError, core.Internal.Code, core.Internal.Message, nil, false)
 			status, pub = http.StatusInternalServerError, nil

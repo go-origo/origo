@@ -108,7 +108,7 @@ type Server struct {
 	order     *list.List     // front = most recently used, back = least recently used
 	perClient map[string]int // live sessions of each client
 	now       func() time.Time
-	clock     func() time.Time // of the app, for callbacks; nil for the wall clock
+	built     *core.Built
 }
 
 // New returns an MCP channel.
@@ -209,7 +209,7 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 	if !s.attached.CompareAndSwap(false, true) {
 		return errors.New("mcp: channel already attached")
 	}
-	s.clock = b.Clock(channel.Key{})
+	s.built = b
 	s.tools = make(map[string]*tool, len(b.Commands))
 	infos := make([]toolInfo, 0, len(b.Commands))
 	for _, cmd := range b.Commands {
@@ -390,6 +390,7 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	}
 	b, err := channel.MarshalJSON(info.Of(out))
 	if err != nil {
+		t.cmd.ReportFailure(channel.Key{}, ctx, "mcp", "the output can't be JSON", err)
 		return text(core.Internal.Message, true), nil
 	}
 	res := text(string(b), false)
@@ -418,6 +419,7 @@ func (s *Server) callStream(ctx context.Context, t *tool, req channel.Request) t
 			items.WriteByte(',')
 		}
 		if err := channel.WriteResultJSON(&items, item, noDuration); err != nil {
+			t.cmd.ReportFailure(channel.Key{}, ctx, "mcp", "a stream item can't be JSON", err)
 			sendErr = err
 			return err
 		}

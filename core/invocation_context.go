@@ -32,6 +32,8 @@ type runCtx struct {
 	running    *Running
 	hdrs       atomic.Pointer[headerState]
 	remoteAddr string
+	// reported lists the errors passed to Report. Only the outermost invocation has any.
+	reported atomic.Pointer[reportedError]
 }
 
 func (r *runCtx) writeHeader(name, value string, add bool) {

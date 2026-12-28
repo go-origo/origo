@@ -3,7 +3,10 @@ package origo_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
@@ -58,4 +61,35 @@ func ExampleNew() {
 	// {
 	// 	"message": "Hello, Ada!"
 	// }
+}
+
+var errIndex = errors.New("the index is offline")
+
+// Report sends an error that the app handles to the log, to Config.Errors.Report and to
+// the modules that take errors.
+func ExampleReport() {
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	app, err := origo.New(origo.Options[core.App]{
+		Config: origo.Config{
+			CLI: &cli.Config{Out: io.Discard},
+			Errors: origo.Errors{Report: func(ctx context.Context, err error) {
+				fmt.Printf("%s: %v\n", core.Current(ctx).Command, err)
+			}},
+		},
+		Routes: func(app *core.App) {
+			app.CLI("posts:save").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+				if err := errIndex; err != nil {
+					origo.Report(ctx, fmt.Errorf("index the post: %w", err))
+				}
+				return core.NoOutput{}, nil // the post is saved
+			})
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	if err := app.Exec(context.Background(), "posts:save"); err != nil {
+		panic(err)
+	}
+	// Output: posts:save: index the post: the index is offline
 }

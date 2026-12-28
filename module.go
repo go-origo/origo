@@ -72,6 +72,10 @@ type Module[C, T any] struct {
 	// the database driver and host. It must never include a secret: no password,
 	// key or token. It may be nil.
 	Describe func(state T) string
+	// Report returns a function that receives every error the app reports, after the log
+	// line and Config.Errors.Report, such as the one of an error tracker. ctx is that of
+	// Errors.Report. Both functions may be nil.
+	Report func(state T) func(ctx context.Context, err error)
 }
 
 // Registered is a registered module. Its From method returns the module's state
@@ -141,6 +145,13 @@ func (r *Registered[C, T]) describe(state any) string {
 	return r.m.Describe(state.(T))
 }
 
+func (r *Registered[C, T]) report(state any) func(context.Context, error) {
+	if r.m.Report == nil {
+		return nil
+	}
+	return r.m.Report(state.(T))
+}
+
 func (r *Registered[C, T]) deploy(cfg any) []string {
 	if r.m.Deploy == nil {
 		return nil
@@ -167,6 +178,7 @@ type module interface {
 	deploy(cfg any) []string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
+	report(state any) func(context.Context, error)
 }
 
 var registry struct {
@@ -293,10 +305,10 @@ func unreadModuleVars(env *Env) error {
 // keyed by module, for Registered.From, plus the app's close function under
 // channel.CloseKey. When a Start fails, the modules that did start are stopped
 // again and their errors are joined after the start failures. It appends the
-// modules' HTTP middleware to cfg.HTTP.
+// modules' HTTP middleware to cfg.HTTP, and their Report hooks to that of cfg.Errors.
 func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
-	values := make(map[any]any, len(mods)+2)
+	values := make(map[any]any, len(mods)+3)
 	c := &closer{}
 	// A panic in a Start keeps its identity; the modules already started
 	// are stopped first.
@@ -308,6 +320,10 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	}()
 	var errs []error
 	var middleware []func(http.Handler) http.Handler
+	reporters := channel.Reporters{Ignore: cfg.Errors.Ignore}
+	if cfg.Errors.Report != nil {
+		reporters.Report = append(reporters.Report, cfg.Errors.Report)
+	}
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
 		if err != nil {
@@ -318,6 +334,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
 		if stop := m.stopper(v); stop != nil {
 			c.stops = append(c.stops, stop)
+		}
+		if report := m.report(v); report != nil {
+			reporters.Report = append(reporters.Report, report)
 		}
 		if cfg.HTTP != nil {
 			if mw := m.middleware(v); mw != nil {
@@ -338,6 +357,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		values[channel.ClockKey{}] = cfg.Clock
 	}
 	values[appConfigKey{}] = cfg.App
+	values[channel.ReportersKey{}] = reporters
 	c.app = cfg.App
 	c.clock = cfg.Clock
 	return values, c, nil
