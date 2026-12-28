@@ -256,7 +256,7 @@ func (d *devLoop) refresh(parent context.Context, bin string) {
 		}
 		changed := false
 		if err == nil {
-			changed, err = writeClient(d.client, m)
+			changed, err = writeClient(d.client, m, false)
 		}
 		switch {
 		case err != nil:

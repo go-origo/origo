@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-origo/origo/internal/tsclient"
 )
 
 // within waits for ok, which processes that a busy machine starts slowly make true.
@@ -68,6 +70,27 @@ func TestClientTS(t *testing.T) {
 	}
 	check(1, "out of date")
 
+	// Git may check the client out with CRLF.
+	if err := os.WriteFile(file, bytes.ReplaceAll(src, []byte("\n"), []byte("\r\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check(0, "")
+
+	// Code written by hand stays, unless --force.
+	if err := os.WriteFile(file, []byte("export const mine = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := runFake(t, "", nil, "-C", dir, "client:ts", "-o", "api.ts"); r.code != 1 || !strings.Contains(r.stderr, "--force") {
+		t.Fatalf("%+v", r)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "export const mine = 1\n" {
+		t.Fatalf("client:ts replaced code written by hand: %v\n%s", err, got)
+	}
+	if r := runFake(t, "", nil, "-C", dir, "client:ts", "-o", "api.ts", "--force"); r.code != 0 {
+		t.Fatalf("--force: %+v", r)
+	}
+	check(0, "")
+
 	// The first run may be before the frontend has the directory.
 	if r := runFake(t, "", nil, "-C", dir, "client:ts", "-o", "web/src/api.ts"); r.code != 0 {
 		t.Fatalf("%+v", r)
@@ -102,7 +125,7 @@ func TestDevClient(t *testing.T) {
 		return func() bool { return strings.Count(r.stderr.String(), "wrote "+file) == n }
 	}
 	within(t, "the client of the first build", wrote(1))
-	if err := os.WriteFile(file, []byte("old"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(tsclient.Mark+"\nold"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.change()

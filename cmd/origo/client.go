@@ -13,7 +13,7 @@ import (
 	"github.com/go-origo/origo/internal/tsclient"
 )
 
-const clientUsage = `usage: origo client:ts -o file.ts [--check]
+const clientUsage = `usage: origo client:ts -o file.ts [--check] [--force]
 
 client:ts builds the app and writes a TypeScript client of its HTTP commands:
 one file without dependencies, with the types of every input, result and
@@ -36,6 +36,11 @@ async iterator of such results. Raw handlers and commands with web.Undocumented
 are left out. An object inside an input requires each of its fields, also those
 the API would accept without: give a field omitzero to make it optional.
 
+An integer is a number, which JavaScript holds exactly up to 2^53: give larger
+IDs, such as Snowflake ones, a string field.
+
+A file that client:ts did not write is replaced only with --force.
+
 The client sends cookies, for sessions. When the frontend has another origin
 than the API, the API must allow that origin and credentials with CORS.
 
@@ -49,6 +54,7 @@ func clientCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 	set.SetOutput(e.stderr)
 	out := set.String("o", "", "write the client to this `file` (required)")
 	check := set.Bool("check", false, "write nothing, and fail when the file is out of date, for CI")
+	force := set.Bool("force", false, "replace the file even if client:ts did not write it")
 	set.Usage = func() {
 		writeUsage(e.stderr, clientUsage, set)
 	}
@@ -73,12 +79,12 @@ func clientCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 		if err != nil {
 			return failClient(e, "%v", err)
 		}
-		if old, err := os.ReadFile(filepath.Clean(path)); err != nil || !bytes.Equal(old, src) {
+		if old, err := os.ReadFile(filepath.Clean(path)); err != nil || !sameLines(old, src) {
 			return failClient(e, "%s is out of date: run origo client:ts -o %s", *out, *out)
 		}
 		return 0
 	}
-	changed, err := writeClient(path, m)
+	changed, err := writeClient(path, m, *force)
 	if err != nil {
 		return failClient(e, "%v", err)
 	}
@@ -91,14 +97,20 @@ func clientCmd(ctx context.Context, dir, pkg string, args []string, e env) int {
 }
 
 // writeClient writes the client of m to path, unless the file already holds it, so
-// that the frontend's own watcher sees only real changes, and never half a file.
-func writeClient(path string, m *manifest.Manifest) (changed bool, err error) {
+// that the frontend's own watcher sees only real changes, and never half a file. A file
+// that is not a client it replaces only with force.
+func writeClient(path string, m *manifest.Manifest, force bool) (changed bool, err error) {
 	src, err := tsclient.Generate(m)
 	if err != nil {
 		return false, err
 	}
-	if old, err := os.ReadFile(filepath.Clean(path)); err == nil && bytes.Equal(old, src) {
-		return false, nil
+	if old, err := os.ReadFile(filepath.Clean(path)); err == nil {
+		if sameLines(old, src) {
+			return false, nil
+		}
+		if !force && len(old) > 0 && !bytes.HasPrefix(old, []byte(tsclient.Mark)) {
+			return false, fmt.Errorf("%s was not written by origo client:ts: give another file, or replace it with origo client:ts --force", path)
+		}
 	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // G301: a directory of the frontend's source code
@@ -119,6 +131,11 @@ func writeClient(path string, m *manifest.Manifest) (changed bool, err error) {
 		return false, err
 	}
 	return true, os.Rename(tmp.Name(), path)
+}
+
+// sameLines compares a client on disk, which Git may check out with CRLF, with src.
+func sameLines(old, src []byte) bool {
+	return bytes.Equal(bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n")), src)
 }
 
 func failClient(e env, format string, args ...any) int {
