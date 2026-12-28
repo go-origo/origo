@@ -15,6 +15,15 @@ import (
 // first-party origo channels may implement or invoke.
 type Key struct{}
 
+// JobError is the error of a job that ran, and failed, inside the call that dispatched it,
+// as with QUEUE_DRIVER=sync. Any other error of a dispatch means that the job was not taken.
+type JobError struct{ Err error }
+
+func (e JobError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the error of the job.
+func (e JobError) Unwrap() error { return e.Err }
+
 // NewApp is set by core. It configures self, a pointer to the user's App, with the
 // channels, app values and event dispatcher. It reports false for a non-struct app.
 // This keeps the constructor internal. Package boot supplies the typed wrappers.
