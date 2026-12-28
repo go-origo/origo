@@ -32,6 +32,16 @@
 //
 // The frontend links to the first one: it is a page load, not a fetch.
 //
+// auth.Login does not ask for a two-factor code. In an app with two-factor authentication
+// call auth.LoginWithTwoFactor there, and send the browser to the page that asks for the
+// code, where auth.CompleteTwoFactorChallenge finishes the login:
+//
+//	err = auth.LoginWithTwoFactor(ctx, user, false)
+//	if errors.Is(err, auth.ErrTwoFactorRequired) {
+//		challenge, err := origo.FrontendURL(ctx, "/two-factor")
+//		return core.Redirect{URL: challenge}, err
+//	}
+//
 // # Configuration
 //
 // On a developer's machine no account at a provider is needed. With these two variables
@@ -327,7 +337,8 @@ func RedirectWith(ctx context.Context, provider Provider, options Options) (core
 }
 
 // User checks the callback of a login that Redirect started and returns who logged in. It
-// does not log them in here: that is auth.Login, once the app knows their account.
+// does not log them in here: that is auth.Login or auth.LoginWithTwoFactor, once the app
+// knows their account.
 //
 // It fails with ErrDenied when the user canceled, ErrInvalidState when the callback is not
 // of a login of this browser, ErrNotConfigured, and a *ProviderError when the provider
