@@ -228,6 +228,9 @@ func TestNewProjectGoMod(t *testing.T) {
 	for _, f := range p.Files {
 		files[f.Path] = string(f.Body)
 	}
+	if want := "\n# APP_URL=http://localhost:8080\n# APP_FRONTEND_URL=http://localhost:5173\n"; !strings.Contains(files[".env.example"], want) {
+		t.Errorf(".env.example lacks %q:\n%s", want, files[".env.example"])
+	}
 	for path, want := range map[string]string{
 		"go.mod": "database/sqlite v0.4.0", ".env.example": "DATABASE_URL=sqlite://app.db\n", ".gitignore": "/app.db*\n",
 		"bootstrap/bootstrap.go": `FreshSchema: "main"`, "README.md": "on CLI and SQLite.", "database/migrations/migrations.go": "var All",
