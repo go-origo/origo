@@ -2,6 +2,7 @@ package manifest_test
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 type item struct {
 	Done  *time.Time `json:"done"`
 	Later *time.Time `json:"later,omitzero"`
+	Past  []*string  `json:"past"`
 }
 
 type csv struct {
@@ -32,6 +34,8 @@ type full struct {
 func TestBuildDescribesTheAnswers(t *testing.T) {
 	app := boot.New(core.App{}, web.New(web.Config{}))
 	app.HTTP("GET /item").Command(func(context.Context, core.NoInput) (item, core.Err[full]) { return item{}, nil })
+	app.HTTP("GET /found").Command(func(context.Context, core.NoInput) (map[string]*item, core.NoErrors) { return nil, nil })
+	app.HTTP("GET /last").Command(func(context.Context, core.NoInput) (*item, core.NoErrors) { return nil, nil })
 	app.HTTP("GET /csv", web.Undocumented()).Command(func(context.Context, core.NoInput) (csv, core.NoErrors) { return csv{}, nil })
 	built, err := app.BuiltApp(channel.Key{})
 	if err != nil {
@@ -57,8 +61,14 @@ func TestBuildDescribesTheAnswers(t *testing.T) {
 	}
 	null := func(s *manifest.Schema) bool { return len(s.OneOf) == 2 && s.OneOf[1].Type == "null" }
 	def := m.Defs["item"]
-	if !null(def.Properties["done"]) || null(def.Properties["later"]) || !slices.Equal(def.Required, []string{"done"}) {
+	if !null(def.Properties["done"]) || null(def.Properties["later"]) || !null(def.Properties["past"].Items) || !slices.Equal(def.Required, []string{"done", "past"}) {
 		t.Errorf("item: %+v", def)
+	}
+	if s := find("GET /last").Output.Schema; !null(s) {
+		t.Errorf("GET /last: %+v", s)
+	}
+	if s := find("GET /found").Output.Schema; null(s) || !null(s.AdditionalProperties) {
+		t.Errorf("GET /found: %+v", s)
 	}
 	// An error writes every field, whatever its json options.
 	s := c.Errors["http"][0].Schema
@@ -68,8 +78,11 @@ func TestBuildDescribesTheAnswers(t *testing.T) {
 
 	// The OpenAPI document keeps the plain type.
 	schemas := built.Schemas("#/")
-	schemas.Type(built.Commands[0].Out)
-	if s := schemas.Named()["item"].Properties["done"]; s.Type != "string" {
-		t.Errorf("done in OpenAPI: %+v", s)
+	if s := schemas.Type(reflect.TypeFor[*item]()); s.Ref != "#/item" {
+		t.Errorf("*item in OpenAPI: %+v", s)
+	}
+	def = schemas.Named()["item"]
+	if def.Properties["done"].Type != "string" || def.Properties["past"].Items.Type != "string" {
+		t.Errorf("item in OpenAPI: %+v", def)
 	}
 }

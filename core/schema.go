@@ -25,11 +25,19 @@ func (b *Built) Schemas(ref string) *Schemas {
 	return &Schemas{s: b.s, ref: ref, names: map[string]reflect.Type{}}
 }
 
-// WithNulls makes s describe a pointer that a struct always encodes, one without
-// omitempty or omitzero, as its type or null. It returns s.
+// WithNulls makes s describe a pointer that is always encoded as its type or null:
+// a result, an element, and a field without omitempty or omitzero. It returns s.
 func (s *Schemas) WithNulls() *Schemas {
 	s.nulls = true
 	return s
+}
+
+// orNull is o, the schema of t, or null when t is a pointer and s has nulls.
+func (s *Schemas) orNull(t reflect.Type, o *Schema) *Schema {
+	if !s.nulls || t.Kind() != reflect.Pointer {
+		return o
+	}
+	return &Schema{OneOf: []*Schema{o, {Type: "null"}}}
 }
 
 // Named returns the named types used so far.
@@ -46,7 +54,7 @@ func (s *Schemas) Named() map[string]*Schema {
 	return out
 }
 
-// Package returns the name of the Go package that declares the named type name.
+// Package returns the last element of the import path of the named type name.
 func (s *Schemas) Package(name string) string {
 	if t := s.names[name]; t != nil {
 		return path.Base(t.PkgPath())
@@ -211,7 +219,7 @@ var jsonWriters = []reflect.Type{reflect.TypeFor[json.Marshaler](), reflect.Type
 
 // Type is the schema of any type.
 func (s *Schemas) Type(t reflect.Type) *Schema {
-	return s.describe(t, nil)
+	return s.orNull(t, s.describe(t, nil))
 }
 
 func cloneBound[T int | float64](bound *T) *T {
@@ -299,9 +307,9 @@ func (s *Schemas) describe(t reflect.Type, pathTypes []reflect.Type) *Schema {
 	case (k == reflect.Slice || k == reflect.Array) && t.Elem().Kind() == reflect.Uint8 && t.Elem().PkgPath() == "":
 		return &Schema{Type: "string", Format: "byte"}
 	case k == reflect.Slice || k == reflect.Array:
-		return &Schema{Type: "array", Items: s.describe(t.Elem(), append(pathTypes, t))}
+		return &Schema{Type: "array", Items: s.orNull(t.Elem(), s.describe(t.Elem(), append(pathTypes, t)))}
 	case k == reflect.Map:
-		return &Schema{Type: "object", AdditionalProperties: s.describe(t.Elem(), append(pathTypes, t))}
+		return &Schema{Type: "object", AdditionalProperties: s.orNull(t.Elem(), s.describe(t.Elem(), append(pathTypes, t)))}
 	case k != reflect.Struct:
 		return &Schema{}
 	case t.Name() == "":
@@ -340,8 +348,8 @@ func (s *Schemas) object(t reflect.Type, pathTypes []reflect.Type) *Schema {
 			o.Properties[name] = s.field(field, pathTypes)
 			opts := strings.Split(options, ",")
 			always := !slices.Contains(opts, "omitempty") && !slices.Contains(opts, "omitzero")
-			if s.nulls && always && f.Type.Kind() == reflect.Pointer {
-				o.Properties[name] = &Schema{OneOf: []*Schema{o.Properties[name], {Type: "null"}}}
+			if always {
+				o.Properties[name] = s.orNull(f.Type, o.Properties[name])
 			}
 			required[name] = !field.Sometimes() && (slices.ContainsFunc(rules, func(r rule) bool { return r.name == "required" }) || always)
 		}

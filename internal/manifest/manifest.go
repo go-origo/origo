@@ -29,12 +29,19 @@ import (
 // cannot read increments it.
 const SchemaVersion = 1
 
+// Revision counts what Build has added since version 1 that older readers ignore.
+// A reader that needs an addition checks the manifest's Revision, which is absent
+// in one from origo v0.4.0 or older. Revision 1 added the fields of an error, file,
+// undocumented, shared and null.
+const Revision = 1
+
 // CallChannel names the direct Call view, which Info.Views yields as "".
 const CallChannel = "call"
 
 // Manifest describes one built app.
 type Manifest struct {
 	SchemaVersion int                     `json:"schemaVersion"`
+	Revision      int                     `json:"revision,omitzero"`
 	Origo         string                  `json:"origo"`
 	App           App                     `json:"app"`
 	Channels      []string                `json:"channels"`
@@ -161,6 +168,7 @@ func Build(src Source) *Manifest {
 	schemas := b.Schemas("#/$defs/").WithNulls()
 	m := &Manifest{
 		SchemaVersion: SchemaVersion,
+		Revision:      Revision,
 		Origo:         Version(),
 		App:           src.App,
 		Modules:       slices.Sorted(slices.Values(src.Modules)),
