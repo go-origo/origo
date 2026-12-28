@@ -2,6 +2,9 @@
 // customer portal, subscriptions, hosted invoices and signed webhooks, on net/http without a
 // third-party dependency.
 //
+// Its calls are checked with Stripe's emulator, not yet with a real account: try your flows in
+// test mode before you go live.
+//
 // List the driver in the bootstrap, and the environment selects it. No other code changes:
 //
 //	origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
