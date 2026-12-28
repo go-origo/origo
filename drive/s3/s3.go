@@ -1,20 +1,57 @@
 // Package s3 is the S3-compatible object storage driver of origo/drive, built
-// on AWS SDK for Go v2. It works with AWS S3, Cloudflare R2, MinIO, and other
-// S3-compatible providers:
+// on AWS SDK for Go v2. Register it in bootstrap:
 //
 //	origo.Section[drive.Config](cfg).Drivers = []drive.Driver{s3.Driver}
 //
-// Configure the disk with DRIVE_DRIVER=s3 and DRIVE_URL:
+// and set the bucket, the endpoint and the keys in the process environment or in
+// .env, as the console of the service shows them:
 //
-//	s3://my-bucket?region=eu-central-1
-//	s3://my-bucket/uploads?region=eu-central-1
-//	s3://access:secret@my-bucket?endpoint=http://127.0.0.1:9000&region=us-east-1&path_style=true
-//	s3://access:secret@my-bucket?endpoint=https://<account>.r2.cloudflarestorage.com&region=auto
+//	DRIVE_DRIVER=s3
+//	DRIVE_URL=s3://uploads?endpoint=https://ACCOUNT.r2.cloudflarestorage.com
+//	AWS_ACCESS_KEY_ID=...
+//	AWS_SECRET_ACCESS_KEY=...
 //
-// Supported query parameters: region, endpoint, path_style (bool), acl (bool),
-// and session_token (with static credentials). Bucket ACLs are disabled by
-// default to match modern S3 Bucket Owner Enforced buckets and Cloudflare R2;
-// set acl=true (or Options.UseACL) to send canned ACLs and support SetVisibility.
+// DRIVE_URL for each service, with a bucket called uploads:
+//
+//	AWS S3               s3://uploads?region=eu-central-1
+//	Cloudflare R2        s3://uploads?endpoint=https://ACCOUNT.r2.cloudflarestorage.com
+//	Backblaze B2         s3://uploads?endpoint=https://s3.us-west-004.backblazeb2.com
+//	DigitalOcean Spaces  s3://uploads?endpoint=https://nyc3.digitaloceanspaces.com
+//	Tigris               s3://uploads?endpoint=https://t3.storage.dev&region=auto
+//	IDrive e2            s3://uploads?endpoint=https://s3.us-west-1.idrivee2.com
+//	MinIO                s3://uploads?endpoint=http://minio:9000
+//
+// Only MinIO is tested against the real service, in CI. For the others the
+// tests check the requests the driver sends to such an endpoint.
+//
+// A path after the bucket is a prefix of every key: s3://uploads/prod?region=...
+// The query parameters are:
+//
+//   - endpoint: the URL of the service, http(s)://host[:port]. Without it the
+//     service is AWS S3.
+//   - region: with an endpoint, the default is the region in a host such as
+//     s3.us-west-004.backblazeb2.com, "auto" on Cloudflare R2, else AWS_REGION or
+//     AWS_DEFAULT_REGION, else us-east-1. Without an endpoint, it is AWS_REGION,
+//     AWS_DEFAULT_REGION or the region of the AWS profile, and is required.
+//   - path_style: true puts the bucket in the path instead of the host name. The
+//     default is true when the endpoint's host has no dot or is an IP address,
+//     as in http://minio:9000 and http://127.0.0.1:9000. Set it for a server
+//     without a wildcard DNS name, such as http://minio.internal.example.com.
+//   - acl: true sends canned ACLs and supports SetVisibility. The default is
+//     false: AWS buckets with Bucket Owner Enforced, R2 and B2 have no object
+//     ACLs.
+//   - session_token: with keys in the URL.
+//
+// The keys are AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, with
+// AWS_SESSION_TOKEN for temporary ones. Disks with different keys put them in
+// their own URL, percent-encoded: s3://key:secret@uploads?endpoint=... Without
+// any, the AWS SDK finds them: shared profile, SSO, web identity, ECS or EC2 role.
+// Starting the app does not contact the service, and errors show neither the URL
+// nor the keys.
+//
+// With an endpoint, the driver sends a checksum only where S3 requires one and
+// does not sign Accept-Encoding, since some services refuse the SDK's default
+// checksums and some proxies rewrite that header.
 //
 // A presigned upload URL binds the Content-Type and ACL it was signed for, but
 // not a size: S3 does not enforce PutOptions.MaxBytes on it. List does not read
@@ -29,11 +66,13 @@ package s3
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path"
 	"slices"
 	"strings"
@@ -47,6 +86,8 @@ import (
 	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/smithy-go"
+	"github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/drive"
@@ -61,10 +102,31 @@ const (
 	maxPresignTTL     = 7 * 24 * time.Hour
 	allUsersACLURI    = "http://acs.amazonaws.com/groups/global/AllUsers"
 	abortTimeout      = 10 * time.Second
+
+	defaultRegion = "us-east-1"
 )
 
-// Driver connects origo/drive to S3-compatible object storage.
-var Driver = drive.Driver{Name: "s3", Open: open}
+var awsVars = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION"}
+
+// Driver connects origo/drive to S3-compatible object storage. Its Open reads the
+// AWS_* variables of the process only; in an app they come from .env too.
+var Driver = drive.Driver{
+	Name: "s3",
+	Open: func(url string) (drive.Store, error) {
+		vars := make(map[string]string, len(awsVars))
+		for _, name := range awsVars {
+			vars[name] = os.Getenv(name)
+		}
+		return open(url, vars)
+	},
+	Vars:     awsVars,
+	OpenVars: func(url string, vars map[string]string) (drive.Store, error) { return open(url, vars) },
+	Validate: func(url string) error {
+		_, err := parseURL(url)
+		return err
+	},
+	Deploy: deploy,
+}
 
 // API is the narrow subset of *awss3.Client used by Store.
 type API interface {
@@ -159,57 +221,90 @@ func NewStore(client API, opts Options) (*Store, error) {
 	}, nil
 }
 
-func open(rawURL string) (drive.Store, error) {
+func deploy(rawURL string) []string {
+	p, err := parseURL(rawURL)
+	if err != nil || !strings.HasPrefix(strings.ToLower(p.Endpoint), "http:") {
+		return nil
+	}
+	return []string{"the S3 endpoint uses plain http: files travel in clear text"}
+}
+
+// open returns the store of rawURL; vars holds the values of awsVars. optFns
+// change the client in tests.
+func open(rawURL string, vars map[string]string, optFns ...func(*awss3.Options)) (drive.Store, error) {
 	p, err := parseURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
-	var client *awss3.Client
-	if p.AccessKey != "" {
-		region := p.Region
-		if region == "" {
-			cfg, err := awsconfig.LoadDefaultConfig(context.Background())
-			if err != nil {
-				return nil, errors.New("s3: failed to load default AWS config")
-			}
-			region = cfg.Region
+	accessKey, secretKey, token := p.AccessKey, p.SecretKey, p.SessionToken
+	if accessKey == "" {
+		accessKey, secretKey, token = vars["AWS_ACCESS_KEY_ID"], vars["AWS_SECRET_ACCESS_KEY"], vars["AWS_SESSION_TOKEN"]
+		if (accessKey == "") != (secretKey == "") {
+			return nil, errors.New("s3: set both AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or neither")
 		}
-		if region == "" {
-			return nil, errors.New("s3: region is required (set ?region=... or AWS_REGION)")
-		}
-		s3Opts := awss3.Options{
-			Region:       region,
-			Credentials:  credentials.NewStaticCredentialsProvider(p.AccessKey, p.SecretKey, p.SessionToken),
-			UsePathStyle: p.PathStyle,
-		}
-		if p.Endpoint != "" {
-			s3Opts.BaseEndpoint = aws.String(p.Endpoint)
-		}
-		client = awss3.New(s3Opts)
-	} else {
-		var loadOpts []func(*awsconfig.LoadOptions) error
-		if p.Region != "" {
-			loadOpts = append(loadOpts, awsconfig.WithRegion(p.Region))
-		}
-		cfg, err := awsconfig.LoadDefaultConfig(context.Background(), loadOpts...)
+	}
+	region := cmp.Or(p.Region, vars["AWS_REGION"], vars["AWS_DEFAULT_REGION"])
+	if region == "" && p.Endpoint != "" {
+		region = defaultRegion
+	}
+	var creds aws.CredentialsProvider
+	if accessKey != "" {
+		creds = credentials.NewStaticCredentialsProvider(accessKey, secretKey, token)
+	}
+
+	cfg := aws.Config{Region: region, Credentials: creds}
+	// A URL that says everything needs nothing of the machine's AWS configuration.
+	if p.AccessKey == "" || region == "" {
+		cfg, err = awsconfig.LoadDefaultConfig(context.Background(), awsconfig.WithRegion(region), awsconfig.WithCredentialsProvider(creds))
 		if err != nil {
 			return nil, errors.New("s3: failed to load default AWS config")
 		}
-		if cfg.Region == "" {
-			return nil, errors.New("s3: region is required (set ?region=... or AWS_REGION)")
-		}
-		client = awss3.NewFromConfig(cfg, func(o *awss3.Options) {
-			o.UsePathStyle = p.PathStyle
-			if p.Endpoint != "" {
-				o.BaseEndpoint = aws.String(p.Endpoint)
-			}
-		})
 	}
+	if cfg.Region == "" {
+		return nil, errors.New("s3: region is required: add ?region=REGION to the URL or set AWS_DEFAULT_REGION")
+	}
+	client := awss3.NewFromConfig(cfg, append([]func(*awss3.Options){func(o *awss3.Options) {
+		o.UsePathStyle = p.PathStyle
+		if p.Endpoint != "" {
+			o.BaseEndpoint = aws.String(p.Endpoint)
+			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+			o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+			o.APIOptions = append(o.APIOptions, unsignAcceptEncoding)
+		}
+	}}, optFns...)...)
 	return NewStore(client, Options{
 		Bucket: p.Bucket,
 		Prefix: p.Prefix,
 		UseACL: p.UseACL,
 	})
+}
+
+// unsignAcceptEncoding keeps Accept-Encoding out of the signature, since a proxy
+// that rewrites it would break it: one middleware removes the header before
+// signing and the other puts it back.
+func unsignAcceptEncoding(stack *middleware.Stack) error {
+	const header = "Accept-Encoding"
+	if _, ok := stack.Finalize.Get("Signing"); !ok {
+		return nil // a presigned URL, which has no Accept-Encoding
+	}
+	var value string // the stack belongs to one call, whose attempts are sequential
+	remove := middleware.FinalizeMiddlewareFunc("origoRemoveAcceptEncoding", func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
+		if req, ok := in.Request.(*smithyhttp.Request); ok {
+			value = req.Header.Get(header)
+			req.Header.Del(header)
+		}
+		return next.HandleFinalize(ctx, in)
+	})
+	restore := middleware.FinalizeMiddlewareFunc("origoRestoreAcceptEncoding", func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
+		if req, ok := in.Request.(*smithyhttp.Request); ok && value != "" {
+			req.Header.Set(header, value)
+		}
+		return next.HandleFinalize(ctx, in)
+	})
+	if err := stack.Finalize.Insert(remove, "Signing", middleware.Before); err != nil {
+		return err
+	}
+	return stack.Finalize.Insert(restore, "Signing", middleware.After)
 }
 
 func (s *Store) fullKey(p string) string {

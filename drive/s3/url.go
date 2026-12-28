@@ -3,6 +3,7 @@ package s3
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -10,10 +11,12 @@ import (
 )
 
 type parsedURL struct {
-	Bucket       string
-	Prefix       string
-	Region       string
-	Endpoint     string
+	Bucket string
+	Prefix string
+	// Region is the one of the URL, or the one its endpoint implies.
+	Region   string
+	Endpoint string
+	// PathStyle is the one of the URL, or the default for its endpoint.
 	PathStyle    bool
 	UseACL       bool
 	AccessKey    string
@@ -37,7 +40,7 @@ func parseURL(rawURL string) (parsedURL, error) {
 	// leaves "key:" as the host, which would make the access key the bucket and
 	// the secret an object key prefix.
 	if strings.Contains(u.Host, ":") {
-		return parsedURL{}, errors.New("s3: URL bucket must not include a port; pass custom endpoints via ?endpoint=http://host:port&path_style=true")
+		return parsedURL{}, errors.New("s3: URL bucket must not include a port; pass custom endpoints via ?endpoint=http://host:port")
 	}
 	bucket := u.Hostname()
 	if bucket == "" || strings.ContainsAny(bucket, " \t\r\n/") {
@@ -73,6 +76,7 @@ func parseURL(rawURL string) (parsedURL, error) {
 	if err != nil {
 		return parsedURL{}, errors.New("s3: invalid query string")
 	}
+	var endpointHost string
 	for k, vals := range q {
 		// An unknown name may be a piece of a badly escaped secret: not quoted.
 		if !slices.Contains(queryParams, k) {
@@ -94,6 +98,7 @@ func parseURL(rawURL string) (parsedURL, error) {
 				return parsedURL{}, errors.New("s3: invalid endpoint URL: use http://host[:port] or https://host[:port]")
 			}
 			out.Endpoint = v
+			endpointHost = strings.ToLower(ep.Hostname())
 		case "path_style":
 			b, err := strconv.ParseBool(v)
 			if err != nil {
@@ -118,10 +123,37 @@ func parseURL(rawURL string) (parsedURL, error) {
 		}
 	}
 
+	if out.Region == "" {
+		out.Region = hostRegion(endpointHost)
+	}
+	if endpointHost != "" && !q.Has("path_style") {
+		out.PathStyle = pathStyleHost(endpointHost)
+	}
 	if out.SessionToken != "" && out.AccessKey == "" {
 		return parsedURL{}, errors.New("s3: session_token requires static credentials in the URL")
 	}
 	return out, nil
+}
+
+// hostRegion returns the region an endpoint's host implies, or "". The label after
+// "s3" is a region only when it has a dash, as in s3.us-west-1.idrivee2.com:
+// s3.internal.example.com names none.
+func hostRegion(host string) string {
+	if strings.HasSuffix(host, ".r2.cloudflarestorage.com") {
+		return "auto"
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) >= 4 && labels[0] == "s3" && strings.Contains(labels[1], "-") {
+		return labels[1]
+	}
+	return ""
+}
+
+// pathStyleHost reports whether bucket.host cannot resolve: host is a single
+// name, such as localhost or a container's, or an IP address.
+func pathStyleHost(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil || !strings.Contains(host, ".")
 }
 
 // cleanPrefix validates and normalizes an optional bucket key prefix.
