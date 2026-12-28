@@ -192,16 +192,16 @@ To report only the slow ones in production, set a listener in `Configure`:
 ```go
 origo.Section[db.Config](cfg).QueryListener = func(ctx context.Context, q db.ExecutedQuery) {
 	if q.Duration > 200*time.Millisecond {
-		slog.WarnContext(ctx, "slow query", "connection", q.Connection, "sql", q.SQL, "took", q.Duration)
+		slog.WarnContext(ctx, "slow query", "connection", q.Connection, "sql", q.SQL, "took", q.Duration, "error", q.ErrorClass)
 	}
 }
 ```
 
-It runs after each successful statement of every connection, including the begin, commit, rollback and savepoints of transactions, and before the call returns, so keep it fast.
+It runs after each statement of every connection, including the begin, commit, rollback and savepoints of transactions, and before the call returns, so keep it fast. It gets failed statements too, such as a slow one that the timeout of its command cut off: `ErrorClass` is then the class of the error, and empty for the others.
 
 Do not query the app's database in the listener: log, or hand the data to a goroutine. After a `begin` the transaction already holds a connection. A query of the listener then waits for another one, which can last forever when the pool is full, and on SQLite a write waits for the transaction's lock until the busy timeout and fails.
 
-Some statements reach neither the log nor the listener: those that `origo/queue`, `cache/database` and `session/database` run for themselves, such as polling, and the begin, the commit and the version table of `database/migrate`. The statements inside a migration are reported.
+The statements of `cache/database` and `session/database` are among them, so a test that counts queries sees them too when the cache or the sessions are in the database. Those that `origo/queue` runs for itself, such as polling, reach neither the log nor the listener, nor do the begin, the commit and the version table of `database/migrate`. The statements inside a migration are reported.
 
 ## Keep related writes together
 

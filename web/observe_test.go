@@ -32,7 +32,7 @@ func failOrder(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 func newObserved(t *testing.T, cfg web.Config) (http.Handler, *observetest.Recorder) {
 	t.Helper()
 	rec := &observetest.Recorder{}
-	app := boot.NewWith(core.App{}, map[any]any{observe.Key{}: []observe.Observer{rec}}, nil, web.New(cfg))
+	app := boot.NewWith(core.App{}, map[any]any{observe.Key{}: []observe.Observer{rec}}, nil, nil, web.New(cfg))
 	app.HTTP("GET /orders/{id}").Command(showOrder)
 	app.HTTP("POST /orders").Command(failOrder)
 	app.HTTP("GET /dir/").Handler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

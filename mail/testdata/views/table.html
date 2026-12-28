@@ -1,0 +1,5 @@
+{{template "mail::table" (render "items" .)}}
+{{define "items"}}<table>
+<tr><th>Item</th><th>Qty</th></tr>
+{{range .Items}}<tr><td>{{.Name}}</td><td>{{.Qty}}</td></tr>
+{{end}}</table>{{end}}

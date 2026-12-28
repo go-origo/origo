@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
@@ -58,7 +59,7 @@ func (r *reports) check(t *testing.T, ctx context.Context, name string, f func(c
 	var got []string
 	for _, q := range r.queries {
 		got = append(got, q.SQL)
-		if q.Duration <= 0 || q.Dialect != dialect || q.Connection != "default" {
+		if q.ErrorClass != "" || q.Duration <= 0 || q.Dialect != dialect || q.Connection != "default" {
 			t.Errorf("%s: reported %+v", name, q)
 		}
 	}
@@ -223,15 +224,21 @@ func testQueryLog(t *testing.T, tg Target) {
 		if err := db.SelectOne(ctx, &n, "SELECT title FROM posts WHERE title = $1", secret); err == nil {
 			t.Error("text scanned into an integer")
 		}
+		// A query that the timeout of its command cuts off.
+		cut, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		defer cancel()
+		if err := db.SelectOne(cut, &n, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n"); err == nil {
+			t.Error("an endless query ended")
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	for i, want := range []string{"", ` error="SQLSTATE 23505"`, "", ` error="database error"`} {
-		if len(lines) != 4 {
-			t.Fatalf("%d lines, want 4:\n%s", len(lines), &out)
+	for i, want := range []string{"", ` error="SQLSTATE 23505"`, "", ` error="database error"`, ` error="deadline exceeded"`} {
+		if len(lines) != 5 {
+			t.Fatalf("%d lines, want 5:\n%s", len(lines), &out)
 		}
 		dialect, class, _ := strings.Cut(lines[i], " dialect=")
 		if !strings.Contains(dialect, "level=DEBUG msg=query sql=") || !strings.Contains(dialect, " duration_ms=") || !strings.HasSuffix(class, want) || want == "" && strings.Contains(class, "error=") {
@@ -242,12 +249,17 @@ func testQueryLog(t *testing.T, tg Target) {
 	if strings.Contains(out.String(), secret) || strings.Contains(ops, secret) {
 		t.Errorf("a bound value leaked into the log\n%s\nor the operations\n%s", &out, ops)
 	}
+	var classes []string
 	for _, q := range r.queries {
-		if strings.Contains(q.SQL, secret) {
-			t.Errorf("a bound value leaked into %s", q.SQL)
+		if strings.Contains(q.SQL+q.ErrorClass, secret) {
+			t.Errorf("a bound value leaked into %+v", q)
 		}
+		classes = append(classes, q.ErrorClass)
 	}
-	if len(r.queries) < 2 || strings.Count(ops, " error=") != 2 {
+	if want := []string{"", "SQLSTATE 23505", "", "database error", "deadline exceeded"}; len(classes) < len(want) || !slices.Equal(classes[len(classes)-len(want):], want) {
+		t.Errorf("the listener got the error classes %q, want %q at the end", classes, want)
+	}
+	if len(r.queries) < 2 || strings.Count(ops, " error=") != 3 {
 		t.Errorf("the listener got %d queries; operations:\n%s", len(r.queries), ops)
 	}
 }

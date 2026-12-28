@@ -15,13 +15,16 @@ type ExecutedQuery struct {
 	// SQL is the statement with its placeholders, never the bound values.
 	// Literals written into raw SQL are part of it.
 	SQL string
-	// Duration is the time until the statement completed, or until its rows
+	// Duration is the time until the statement completed or failed, or until its rows
 	// closed for one that returns rows.
 	Duration time.Duration
 	// Dialect is the SQL dialect of the connection.
 	Dialect Dialect
 	// Connection is "default" or a name of Config.Connections.
 	Connection string
+	// ErrorClass is "" for a statement that completed, else what kind of error it had,
+	// such as "SQLSTATE 23505" or "deadline exceeded", never its message.
+	ErrorClass string
 }
 
 // Reporter reports the statements of one connection: to the observers of the
@@ -31,9 +34,11 @@ type Reporter struct {
 	Connection string
 	// Listener may be nil.
 	Listener func(ctx context.Context, q ExecutedQuery)
+	// Class names what kind of error err is, for ErrorClass.
+	Class func(err error) string
 	// Log writes the debug line. Package db sets it, so that the line comes from
 	// that package for loggers with a level for each package.
-	Log func(ctx context.Context, q ExecutedQuery, err error)
+	Log func(ctx context.Context, q ExecutedQuery)
 }
 
 // Statement is a statement that started. End of the zero value does nothing.
@@ -80,10 +85,13 @@ func (s Statement) End(ctx context.Context, err error) {
 	if s.end != nil {
 		s.end(err)
 	}
-	if s.log {
-		s.r.Log(s.ctx, q, err) //nolint:contextcheck // derived from ctx by the observers
+	if err != nil && (s.log || s.listen) {
+		q.ErrorClass = s.r.Class(err)
 	}
-	if s.listen && err == nil {
+	if s.log {
+		s.r.Log(s.ctx, q) //nolint:contextcheck // derived from ctx by the observers
+	}
+	if s.listen {
 		s.r.Listener(context.WithValue(ctx, listening{}, true), q)
 	}
 }

@@ -174,7 +174,14 @@ func TestFailedStatements(t *testing.T) {
 	}
 	var got []string
 	observed := &observetest.Recorder{}
-	h := newObservedHarness(t, rec, observed, listen(&got))
+	h := newObservedHarness(t, rec, observed, func(c *db.Config) {
+		c.QueryListener = func(_ context.Context, q db.ExecutedQuery) {
+			if q.ErrorClass != "" {
+				q.SQL += ": " + q.ErrorClass
+			}
+			got = append(got, q.SQL)
+		}
+	})
 	_ = h.run(func(ctx context.Context) error {
 		if _, err := db.Exec(ctx, "INSERT INTO posts VALUES ($1)", "secret"); !errors.Is(err, db.ErrConflict) {
 			t.Errorf("insert: %v", err)
@@ -202,15 +209,16 @@ func TestFailedStatements(t *testing.T) {
 		}
 		return nil
 	})
-	wantSQL(t, got, "begin", "SAVEPOINT origo_sp_1", "rollback", "begin")
-	wantSQL(t, classes(out),
+	want := []string{
 		"INSERT INTO posts VALUES ($1): SQLSTATE 23505",
 		"SELECT bad: database error",
 		"SELECT text: database error",
 		"begin", "SAVEPOINT origo_sp_1", "RELEASE SAVEPOINT origo_sp_1: database error", "rollback",
 		"begin", "commit: database error",
 		"DELETE FROM posts: canceled",
-	)
+	}
+	wantSQL(t, classes(out), want...)
+	wantSQL(t, got, want...)
 	lines := strings.Join(observed.Take(), "\n")
 	if want := `< query INSERT sql=INSERT INTO posts VALUES ($1) dialect=postgres connection=default error="db: conflict: the statement failed (SQLSTATE 23505)"`; !strings.Contains(lines, want) {
 		t.Errorf("no %s in:\n%s", want, lines)
