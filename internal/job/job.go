@@ -6,10 +6,12 @@
 // A module names its job <module>.deliver and binds it in origo.Module.Setup:
 //
 //	Setup: func(app *core.App, st *state) error {
-//		if chain := job.Bind(app, "sms.deliver", job.Options{Attempts: 3}); chain != nil {
-//			chain.Command(st.deliver)
-//			st.queued = true
+//		chain, err := job.Bind(app, "sms.deliver", job.Options{Attempts: 3})
+//		if chain == nil || err != nil {
+//			return err
 //		}
+//		chain.Command(st.deliver)
+//		st.queued = true
 //		return nil
 //	}
 //
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Options configure a job.
@@ -37,8 +40,15 @@ type Options struct {
 }
 
 // Bind starts the chain of a job, for the module to close with Command. It returns nil
-// in an app without the queue channel.
-var Bind = func(app *core.App, name string, o Options) *core.App { return nil }
+// in an app without the queue channel, and an error when the app has that channel from a
+// release of origo/queue that does not set Bind: the module would do the work itself, once,
+// without telling anyone.
+var Bind = func(app *core.App, name string, o Options) (*core.App, error) {
+	if app.HasChannel(channel.Key{}, "queue") {
+		return nil, fmt.Errorf("the app has a queue channel, but its origo/queue is too old to run the job %q: update github.com/go-origo/origo/queue", name)
+	}
+	return nil, nil
+}
 
 // Dispatch queues a job that Bind bound, after delay at the earliest. Inside a database
 // transaction it joins the transaction.
