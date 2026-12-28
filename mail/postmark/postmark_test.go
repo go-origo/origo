@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -150,6 +151,57 @@ func TestRecipientLimit(t *testing.T) {
 		if !errors.Is(err, mail.ErrDelivery) || !errors.Is(err, mail.ErrRejected) || errors.Is(err, mail.ErrInvalidMessage) || len(s.all()) != 0 {
 			t.Errorf("%+v: %v, %d requests", tt, err, len(s.all()))
 		}
+	}
+}
+
+func TestTagLimits(t *testing.T) {
+	entries := func(n int) map[string]string {
+		m := map[string]string{}
+		for i := range n {
+			m["k"+strconv.Itoa(i)] = "v"
+		}
+		return m
+	}
+	for _, tt := range []struct {
+		name     string
+		tags     []string
+		metadata map[string]string
+		want     string // in the error, or empty for a message that is sent
+	}{
+		{"longest", []string{strings.Repeat("\u00eb", 1000), strings.Repeat("\u00eb", 20)}, map[string]string{"k": strings.Repeat("\u00eb", 80)}, ""},
+		{"most entries", []string{"order", "k0", "extra"}, entries(9), ""},
+		{"first tag", []string{strings.Repeat("a", 1001)}, nil, "1000 characters"},
+		{"second tag", []string{"order", "a long second tag that has spaces"}, nil, "20 characters"},
+		{"metadata name", nil, map[string]string{strings.Repeat("a", 21): "v"}, "20 characters"},
+		{"metadata value", nil, map[string]string{"k": strings.Repeat("a", 81)}, "values of at most 80"},
+		{"metadata entries", nil, entries(11), "10 metadata entries"},
+		{"tags and metadata together", []string{"order", "extra"}, entries(10), "10 metadata entries"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := accepting(t)
+			m := message()
+			m.Tags, m.Metadata = tt.tags, tt.metadata
+			err := transport(t, s).Send(t.Context(), m)
+			if tt.want == "" {
+				if err != nil || len(s.all()) != 1 {
+					t.Fatalf("%v, %d requests", err, len(s.all()))
+				}
+				return
+			}
+			if !errors.Is(err, mail.ErrDelivery) || !errors.Is(err, mail.ErrRejected) || errors.Is(err, mail.ErrInvalidMessage) ||
+				!strings.Contains(err.Error(), tt.want) || len(s.all()) != 0 {
+				t.Fatalf("%v, %d requests", err, len(s.all()))
+			}
+		})
+	}
+}
+
+// Postmark delivers to the active recipients, so an error would make a queue or a failover
+// send the email to them again.
+func TestSomeRecipientsInactive(t *testing.T) {
+	s := newServer(t, http.StatusOK, `{"To":"to@example.com,old@example.com","MessageID":"b7bc2f4a-e38e-4336-af7d-e6c392c2f817","ErrorCode":0,"Message":"Message OK, but will not deliver to these inactive addresses: old@example.com"}`)
+	if err := transport(t, s).Send(t.Context(), message()); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -23,14 +23,18 @@
 // and each other one a metadata entry whose value is "true", next to those of
 // Message.Metadata. An attachment with a ContentID is inline, for cid: references.
 //
-// A message with more than 50 recipients, To, Cc and Bcc together, fails before
-// any request with a *mail.Error of kind mail.ErrDelivery that matches
-// mail.ErrRejected, not mail.ErrInvalidMessage, so a failover mailer still tries
-// its next mailer.
+// Postmark's limits are 50 recipients, To, Cc and Bcc together, a first tag of 1000
+// characters, and 10 metadata entries, whose names, and so each tag after the
+// first, have at most 20 characters and whose values have at most 80. A message
+// outside them fails before any request with a *mail.Error of kind mail.ErrDelivery
+// that matches mail.ErrRejected, not mail.ErrInvalidMessage, so a failover mailer
+// still tries its next mailer.
 //
 // Failed sends return a *mail.Error of kind mail.ErrDelivery that also matches
-// mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, such as for an
-// inactive recipient, and wraps an *APIError with the status and the error code.
+// mail.ErrUnauthorized, mail.ErrRateLimited or mail.ErrRejected, and wraps an
+// *APIError with the status and the error code. A message is rejected when all its
+// recipients are inactive, after a bounce or a spam complaint; when only some are,
+// Postmark accepts it, skips those, and Send returns nil.
 //
 // Sends are never retried here. Postmark has no idempotency key, so after a
 // timeout or a lost connection nobody knows whether it accepted the message: a
@@ -49,6 +53,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/go-origo/origo/mail"
 	"github.com/go-origo/origo/mail/internal/api"
@@ -63,6 +68,11 @@ const DefaultBaseURL = "https://api.postmarkapp.com"
 const (
 	defaultStream = "outbound"
 	maxRecipients = 50
+	// The limits of the tag and of the metadata, in characters.
+	maxTag           = 1000
+	maxMetadata      = 10
+	maxMetadataName  = 20
+	maxMetadataValue = 80
 	// codeBadToken is Postmark's error code for a token it does not know.
 	codeBadToken = 10
 )
@@ -191,13 +201,13 @@ func addresses(addrs []mail.Address) string {
 
 // tags returns the tag of msg and its metadata, with the tags after the first.
 // Postmark refuses metadata names that differ only in case.
-func tags(msg mail.Message) (string, map[string]string) {
-	if len(msg.Tags) == 0 {
-		return "", msg.Metadata
+func tags(msg mail.Message) (tag string, metadata map[string]string, err error) {
+	metadata = maps.Clone(msg.Metadata)
+	if len(msg.Tags) > 0 {
+		tag = msg.Tags[0]
 	}
-	metadata := maps.Clone(msg.Metadata)
-	for _, t := range msg.Tags[1:] {
-		if t == msg.Tags[0] || slices.ContainsFunc(slices.Collect(maps.Keys(metadata)), func(k string) bool { return strings.EqualFold(k, t) }) {
+	for _, t := range msg.Tags {
+		if t == tag || slices.ContainsFunc(slices.Collect(maps.Keys(metadata)), func(k string) bool { return strings.EqualFold(k, t) }) {
 			continue
 		}
 		if metadata == nil {
@@ -205,11 +215,28 @@ func tags(msg mail.Message) (string, map[string]string) {
 		}
 		metadata[t] = "true"
 	}
-	return msg.Tags[0], metadata
+	if utf8.RuneCountInString(tag) > maxTag {
+		return "", nil, api.Unsupported(Name, fmt.Sprintf("Postmark accepts a tag of at most %d characters", maxTag))
+	}
+	if len(metadata) > maxMetadata {
+		return "", nil, api.Unsupported(Name, fmt.Sprintf("Postmark accepts at most %d metadata entries, each tag after the first included", maxMetadata))
+	}
+	for name, value := range metadata {
+		if utf8.RuneCountInString(name) > maxMetadataName || utf8.RuneCountInString(value) > maxMetadataValue {
+			return "", nil, api.Unsupported(Name, fmt.Sprintf("Postmark accepts metadata names, which each tag after the first is too, of at most %d characters, and values of at most %d", maxMetadataName, maxMetadataValue))
+		}
+	}
+	return tag, metadata, nil
 }
 
-func (t *Transport) payload(msg mail.Message) payload {
-	tag, metadata := tags(msg)
+func (t *Transport) payload(msg mail.Message) (payload, error) {
+	if len(msg.Recipients()) > maxRecipients {
+		return payload{}, api.Unsupported(Name, fmt.Sprintf("Postmark accepts at most %d recipients, To, Cc and Bcc together", maxRecipients))
+	}
+	tag, metadata, err := tags(msg)
+	if err != nil {
+		return payload{}, err
+	}
 	p := payload{
 		From:          api.Address(msg.From),
 		To:            addresses(msg.To),
@@ -240,7 +267,7 @@ func (t *Transport) payload(msg mail.Message) payload {
 		}
 		p.Attachments = append(p.Attachments, att)
 	}
-	return p
+	return p, nil
 }
 
 // Send delivers msg with one POST /email request.
@@ -248,10 +275,11 @@ func (t *Transport) Send(ctx context.Context, msg mail.Message) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if len(msg.Recipients()) > maxRecipients {
-		return api.Unsupported(Name, fmt.Sprintf("Postmark accepts at most %d recipients, To, Cc and Bcc together", maxRecipients))
+	p, err := t.payload(msg)
+	if err != nil {
+		return err
 	}
-	resp, err := t.api.Post(ctx, http.Header{"X-Postmark-Server-Token": {t.token}}, t.payload(msg))
+	resp, err := t.api.Post(ctx, http.Header{"X-Postmark-Server-Token": {t.token}}, p)
 	if err != nil || resp == nil {
 		return err
 	}
