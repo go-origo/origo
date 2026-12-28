@@ -201,6 +201,15 @@ func (g *guard[U]) set(user *U, remembered bool, token string) {
 	g.user, g.remembered, g.token = user, remembered, token
 }
 
+func (g *guard[U]) refresh(user *U) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.user != nil && user != nil && (*g.user).AuthIdentifier() == (*user).AuthIdentifier() {
+		c := *user
+		g.user = &c
+	}
+}
+
 func (g *guard[U]) userID() string {
 	if user := g.currentUser(); user != nil {
 		return (*user).AuthIdentifier()
@@ -297,8 +306,8 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 		err := cache.Hit(ctx, throttle, key, *limit)
 		if e, ok := errors.AsType[cache.TooManyAttempts](err); ok {
 			seconds := max(e.RetryAfter, 1)
-			dispatch(ctx, LoginThrottled{Login: login, IP: core.ClientAddr(ctx).String(), RetryAfter: time.Duration(seconds) * time.Second})
-			return g.invalid(fmt.Sprintf(throttled, seconds))
+			dispatch(ctx, LoginThrottled{Login: login, IP: clientIP(ctx), RetryAfter: time.Duration(seconds) * time.Second})
+			return g.st.invalid(fmt.Sprintf(throttled, seconds))
 		}
 		if err != nil {
 			return err
@@ -311,7 +320,7 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 	}
 	if !valid {
 		dispatch(ctx, LoginFailed[U]{User: user, Login: login})
-		return g.invalid(failed)
+		return g.st.invalid(failed)
 	}
 	if err := g.login(ctx, user, remember); err != nil {
 		return err
@@ -323,8 +332,12 @@ func (g *guard[U]) attempt(ctx context.Context, login, password string, remember
 }
 
 // invalid is a validation error on the login field. Laravel answers those with 422.
-func (g *guard[U]) invalid(message string) error {
-	err := core.ValidationErrors(core.FieldError{Field: g.st.cfg.Username, Message: message})
+func (st *state) invalid(message string) error {
+	return invalidField(st.cfg.Username, message)
+}
+
+func invalidField(field, message string) error {
+	err := core.ValidationErrors(core.FieldError{Field: field, Message: message})
 	if e, ok := errors.AsType[*core.Error](err); ok {
 		e.Tag = `http:"status=422"`
 	}
@@ -618,8 +631,10 @@ func (g *guard[U]) rememberToken(ctx context.Context, user U) string {
 
 // fingerprint ties a session or a remember cookie to the password it was opened with.
 // The stored hash has a random salt, so its SHA-256 says nothing about the password.
-func fingerprint(user Authenticatable) string {
-	sum := sha256.Sum256([]byte(user.AuthPassword()))
+func fingerprint(user Authenticatable) string { return hashToken(user.AuthPassword()) }
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 

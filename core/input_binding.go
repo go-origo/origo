@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"math"
@@ -265,6 +266,10 @@ func (f fieldSource) set(v reflect.Value, raw channel.Raw) error {
 		return nil
 	}
 	if raw.JSON != nil {
+		// json:",string" writes the number as a string. A plain number is read too.
+		if f.quoted && len(raw.JSON) > 0 && raw.JSON[0] == '"' {
+			return channel.UnmarshalJSON(raw.JSON, v.Addr().Interface(), json.StringifyNumbers(true))
+		}
 		return channel.UnmarshalJSONStrict(raw.JSON, v.Addr().Interface())
 	}
 	if raw.HasSingle {
