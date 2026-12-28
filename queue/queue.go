@@ -77,7 +77,9 @@
 // A module such as origo/mail binds a job of its own, "mail.deliver" for mail.Queue, when
 // the app has this channel. It waits in DefaultQueue, in the queue that the module's
 // configuration names, or, when Config.Queues has no DefaultQueue, in the first of its
-// queues by name.
+// queues by name. Processes with different QUEUE_QUEUES can so choose different queues, and
+// the job then waits for a worker of the other one: name the queue in all of them, such as
+// with MAIL_QUEUE.
 //
 // Tests record the dispatched jobs, without a database, with queuetest.Isolate.
 package queue
