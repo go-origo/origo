@@ -40,6 +40,9 @@ func (o oneUser) Find(_ context.Context, id string) (*user, error) {
 func (o oneUser) FindForLogin(ctx context.Context, login string) (*user, error) {
 	return o.Find(ctx, login)
 }
+func (o oneUser) FindByEmail(ctx context.Context, email string) (*user, error) {
+	return o.Find(ctx, email)
+}
 func (oneUser) UpdatePassword(context.Context, *user, string) (bool, error) { return true, nil }
 func (oneUser) UpdateRememberToken(context.Context, *user, string) error    { return nil }
 
