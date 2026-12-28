@@ -13,6 +13,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/auth/passkeys/internal/device"
+	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
 )
 
@@ -103,6 +104,31 @@ func TestConfiguration(t *testing.T) {
 				t.Errorf("deploy:check has %d warnings, want %d:\n%s", got, tc.warnings, &out)
 			}
 		})
+	}
+}
+
+func TestLimits(t *testing.T) {
+	for _, tc := range []struct {
+		limit cache.Limit
+		ok    bool
+	}{
+		{cache.Limit{}, true},
+		{cache.Limit{Max: 30, Per: time.Minute}, true},
+		{cache.Limit{Max: 30}, false},
+		{cache.Limit{Per: time.Minute}, false},
+		{cache.Limit{Max: -1, Per: time.Minute}, false},
+	} {
+		for name, set := range map[string]func(*Config){
+			"Throttle":      func(c *Config) { c.Throttle = tc.limit },
+			"GuestThrottle": func(c *Config) { c.GuestThrottle = tc.limit },
+		} {
+			_, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Configure: func(cfg *origo.Config, _ *origo.Env) {
+				set(origo.Section[Config](cfg))
+			}})
+			if tc.ok != (err == nil) || err != nil && !strings.Contains(err.Error(), "Config."+name+" must") {
+				t.Errorf("New with %s %+v = %v", name, tc.limit, err)
+			}
+		}
 	}
 }
 

@@ -264,6 +264,12 @@ func validate(c Config) error {
 	if c.Timeout < time.Millisecond {
 		errs = append(errs, errors.New("PASSKEYS_TIMEOUT must be positive"))
 	}
+	if badLimit(c.Throttle) {
+		errs = append(errs, errors.New("passkeys.Config.Throttle must allow at least 1 call and have a duration, or be cache.Limit{} for no limit"))
+	}
+	if badLimit(c.GuestThrottle) {
+		errs = append(errs, errors.New("passkeys.Config.GuestThrottle must allow at least 1 call and have a duration, or be cache.Limit{} for no limit"))
+	}
 	return errors.Join(errs...)
 }
 
@@ -271,6 +277,8 @@ func notOrigin(s string) bool {
 	u, err := url.Parse(s)
 	return err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == ""
 }
+
+func badLimit(l cache.Limit) bool { return l != (cache.Limit{}) && (l.Max < 1 || l.Per <= 0) }
 
 // throttle counts a call. The limits are those of the routes of laravel/passkeys.
 func (c Config) throttle(ctx context.Context) error {
