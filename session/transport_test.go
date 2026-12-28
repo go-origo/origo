@@ -27,13 +27,13 @@ import (
 // serve runs an app on a real HTTP server, whose connections can be hijacked.
 func serve(t *testing.T, cfg *web.Config, routes func(*core.App)) *httptest.Server {
 	t.Helper()
-	return serveWith(t, origo.NewEnv(nil), nil, cfg, routes)
+	return serveWith(t, origo.NewEnv(nil), nil, cfg, &ws.Config{}, routes)
 }
 
-func serveWith(t *testing.T, env *origo.Env, clock func() time.Time, cfg *web.Config, routes func(*core.App)) *httptest.Server {
+func serveWith(t *testing.T, env *origo.Env, clock func() time.Time, cfg *web.Config, wsCfg *ws.Config, routes func(*core.App)) *httptest.Server {
 	t.Helper()
 	app, err := origo.New(origo.Options[core.App]{
-		Env: env, Config: origo.Config{HTTP: cfg, WS: &ws.Config{}, Clock: clock}, Routes: routes,
+		Env: env, Config: origo.Config{HTTP: cfg, WS: wsCfg, Clock: clock}, Routes: routes,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +210,9 @@ func TestWebSocketSessionExpires(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
-			srv := serveWith(t, origo.NewEnv(env), clock.Now, &web.Config{}, func(a *core.App) {
+			checks := make(chan struct{}, 2) // of the handshake, then of the connection
+			wsCfg := &ws.Config{ConnectionKeys: func(context.Context) []string { checks <- struct{}{}; return nil }}
+			srv := serveWith(t, origo.NewEnv(env), clock.Now, &web.Config{}, wsCfg, func(a *core.App) {
 				a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 					if err := session.SetUser(ctx, "7"); err != nil {
 						t.Error(err)
@@ -230,6 +232,8 @@ func TestWebSocketSessionExpires(t *testing.T) {
 			if reply := wsCall(t, conn, `{"id":1,"method":"me"}`); !strings.Contains(reply, `"V":"7"`) {
 				t.Fatalf("before expiry reply = %s", reply)
 			}
+			<-checks
+			<-checks // one that came after the expiry would close the connection
 			clock.Travel(2 * time.Hour)
 			if reply := wsCall(t, conn, `{"id":2,"method":"me"}`); !strings.Contains(reply, `"V":""`) {
 				t.Fatalf("after expiry reply = %s", reply)
@@ -273,7 +277,7 @@ type hookStore struct {
 }
 
 func (h *hookStore) Read(ctx context.Context, id string) ([]byte, bool, error) {
-	h.reads.Add(1)
+	defer h.reads.Add(1) // when done: loggedIn returns after the connection's own reads
 	if f := h.hook.Load(); f != nil {
 		if err := (*f)(ctx); err != nil {
 			return nil, false, err
@@ -618,7 +622,7 @@ func TestLogoutDuringTheHandshake(t *testing.T) {
 func TestCookieDriverLogoutClosesTheConnection(t *testing.T) {
 	quiet(t)
 	env := origo.NewEnv(map[string]string{"SESSION_DRIVER": "cookie", "SESSION_KEY": key1})
-	srv := serveWith(t, env, nil, &web.Config{}, func(a *core.App) {
+	srv := serveWith(t, env, nil, &web.Config{}, &ws.Config{}, func(a *core.App) {
 		a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if err := session.SetUser(ctx, "7"); err != nil {
 				t.Error(err)
@@ -644,11 +648,11 @@ func TestCookieDriverLogoutClosesTheConnection(t *testing.T) {
 
 // Whatever the store can do, the connections of all the user's sessions close, and
 // those of other users stay.
-func TestDestroyOtherSessionsClosesTheirConnections(t *testing.T) {
+func TestDestroySessionsClosesTheirConnections(t *testing.T) {
 	quiet(t)
 	for name, env := range drivers(t) {
 		t.Run(name, func(t *testing.T) {
-			srv := serveWith(t, origo.NewEnv(env), nil, &web.Config{}, func(a *core.App) {
+			srv := serveWith(t, origo.NewEnv(env), nil, &web.Config{}, &ws.Config{}, func(a *core.App) {
 				a.HTTP("POST /login/{user}").Command(func(ctx context.Context, in struct {
 					User string `json:"user"`
 				}) (core.NoOutput, core.NoErrors) {
@@ -656,6 +660,12 @@ func TestDestroyOtherSessionsClosesTheirConnections(t *testing.T) {
 						t.Error(err)
 					}
 					return core.NoOutput{}, nil
+				})
+				a.HTTP("POST /revoke/{user}").Command(func(ctx context.Context, in struct {
+					User string `json:"user"`
+				}) (core.NoOutput, core.NoErrors) {
+					err := session.DestroyUserSessions(ctx, in.User)
+					return core.NoOutput{}, err
 				})
 				a.HTTP("POST /password").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 					user := session.UserID(ctx)
@@ -683,6 +693,13 @@ func TestDestroyOtherSessionsClosesTheirConnections(t *testing.T) {
 			}
 			expectRevoked(t, laptop)
 			expectRevoked(t, phone)
+			expectUser(t, other, "me", "8")
+
+			_, laptop = connect("7") // a request without a session closes them too
+			if res := request(t, http.MethodPost, srv.URL+"/revoke/7", ""); res.StatusCode != http.StatusNoContent {
+				t.Fatalf("revoke = %s", res.Status)
+			}
+			expectRevoked(t, laptop)
 			expectUser(t, other, "me", "8")
 		})
 	}
