@@ -240,6 +240,7 @@ func (e *leased) run(ctx context.Context, r Reserved, done func()) {
 		outcome, err = Snoozed, errStale
 	}
 	logFailed(ctx, at, outcome, err)
+	logPutOff(ctx, at, outcome, wait, err)
 	// The time limit of the job does not cut what follows it.
 	rest, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
 	defer cancel()

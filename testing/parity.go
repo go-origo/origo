@@ -103,6 +103,9 @@ func Parity[I, O any](t testing.TB, c *Client, cmd *core.Command[I, O], in I, op
 	if view, ok := info.For("http"); ok && c.httpHandler != nil && info.RawHTTPHandler(channel.Key{}) == nil {
 		checked++
 		res := runHTTPParity(pc.ctx, t, c, info, view, idx)
+		if info.Output().HeaderOnly && res.Err == nil {
+			res.Body, _ = channel.MarshalJSON(res.Headers.Get("Location"))
+		}
 		compareOutcome(t, "http", want, normalizeResultOutcome(t, res))
 	}
 	if view, ok := info.For("cli"); ok && c.hasCLI {

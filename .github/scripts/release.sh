@@ -3,15 +3,16 @@
 # release.yml requires:
 #
 #   1. tag vX.Y.Z on main (CI there must have passed);
-#   2. PR making grpc, hash, cache, session, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
+#   2. PR making grpc, hash, cache, sms, session, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
 #   4. PR making the modules that also require one of those (cache/redis,
 #      cache/database, mail/ses, drive/s3, session/database, session/redis,
-#      queue and auth) and examples require the new versions, merged once its
+#      queue, auth and webhook) and examples require the new versions, merged once its
 #      checks and their Release runs pass;
-#   5. tag <module>/vX.Y.Z for each of the eight on that merge commit;
-#   6. steps 4 and 5 again for queue/redis, which requires queue.
+#   5. tag <module>/vX.Y.Z for each of the nine on that merge commit;
+#   6. steps 4 and 5 again for queue/redis, which requires queue, and auth/passkeys, which
+#      requires auth.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -37,11 +38,11 @@ fi
 
 cd "$(dirname "$0")/../.."
 root=github.com/go-origo/origo
-nested=(grpc hash cache mail drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
+nested=(grpc hash cache mail sms drive session broker/redis broker/postgres database/postgres database/sqlite database/migrate cmd/origo)
 # These also require a module of nested: siblings says which.
-drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth)
-# This one requires a module of drivers.
-last=(queue/redis)
+drivers=(cache/redis cache/database mail/ses drive/s3 session/database session/redis queue auth webhook)
+# These also require a module of drivers.
+last=(queue/redis auth/passkeys)
 
 # siblings DIR: the nested modules that DIR requires besides the root.
 siblings() {
@@ -52,8 +53,10 @@ siblings() {
 	drive/s3) echo drive ;;
 	session/database | session/redis) echo session ;;
 	queue/redis) echo queue ;;
-	queue) echo database/postgres database/sqlite database/migrate ;;
+	queue) echo mail database/postgres database/sqlite database/migrate ;;
 	auth) echo hash cache session ;;
+	webhook) echo hash ;;
+	auth/passkeys) echo hash cache session auth ;;
 	examples) echo grpc database/postgres database/migrate ;;
 	esac
 }

@@ -41,6 +41,7 @@ func TestBuiltinDeployCheck(t *testing.T) {
 		"error deploy-config: API_SECRET is missing",
 		`warning deploy-env: APP_ENV is "staging"`,
 		"warning deploy-version",
+		"warning deploy-url: APP_URL is not set",
 		"warning deploy-cli-yes",
 		"warning deploy-addr",
 		"warning deploy-docs",
@@ -64,7 +65,7 @@ func TestBuiltinDeployCheck(t *testing.T) {
 		MCP:  &mcp.Config{Path: "/mcp", AllowedHosts: []string{"api.example.com"}, RequireInitialize: true},
 		WS:   &ws.Config{AllowedHosts: []string{"api.example.com"}},
 	}
-	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1.2.3", "API_SECRET": secret}
+	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1.2.3", "APP_URL": "https://api.example.com", "API_SECRET": secret}
 	if _, code, out, errOut := runBuiltin(t, deployOptions(vars, ready), "deploy:check"); code != 0 || out != "ready for production\n" {
 		t.Fatalf("ready config = %d %q %s", code, out, errOut)
 	}
@@ -82,7 +83,7 @@ func TestBuiltinDeployCheck(t *testing.T) {
 func TestBuiltinDeployCheckEnvFile(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "production.env")
-	if err := os.WriteFile(file, []byte("APP_ENV=production\nAPP_VERSION=1\nAPI_SECRET=x\nHTTP_ADDR=:80\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("APP_ENV=production\nAPP_VERSION=1\nAPP_URL=https://api.example.com\nAPI_SECRET=x\nHTTP_ADDR=:80\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	o := deployOptions(nil, Config{HTTP: &web.Config{CrossOrigin: http.NewCrossOriginProtection()}})
@@ -109,5 +110,23 @@ func TestModuleDeploy(t *testing.T) {
 	_, _, out, _ := runBuiltin(t, o, "deploy:check")
 	if !strings.Contains(out, "warning deploy-module: lifea: pool without TLS") || len(log.get()) != 0 {
 		t.Fatalf("module deploy (calls %v):\n%s", log.get(), out)
+	}
+}
+
+// What a module uses is information: it comes last and never fails, even with --strict.
+func TestModuleUses(t *testing.T) {
+	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1", "API_SECRET": "x"}
+	o := deployOptions(vars, Config{HTTP: &web.Config{Addr: ":80", CrossOrigin: http.NewCrossOriginProtection()}})
+	message := ""
+	o.Configure = func(cfg *Config, _ *Env) {
+		c := Section[lifeAConfig](cfg)
+		c.UsesMessage, c.DeployMessage = "postmark", message
+	}
+	if _, code, out, _ := runBuiltin(t, o, "deploy:check", "--strict"); code != 0 || out != "ready for production\ninfo deploy-uses: lifea: postmark\n" {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	message = "clear text"
+	if _, code, out, _ := runBuiltin(t, o, "deploy:check", "--strict"); code != 1 || out != "warning deploy-module: lifea: clear text\ninfo deploy-uses: lifea: postmark\n" {
+		t.Fatalf("exit %d:\n%s", code, out)
 	}
 }

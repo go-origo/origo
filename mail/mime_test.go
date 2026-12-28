@@ -27,6 +27,7 @@ func TestMIME(t *testing.T) {
 	}{{"plain", "plain = café", "", false}, {"html", "", "<b>café</b>", false}, {"alternative", "plain = café", "<b>café</b>", false}, {"mixed", "plain = café", "<b>café</b>", true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := testMessage()
+			msg.ID = "order-42"
 			msg.Text = tc.text
 			msg.HTML = tc.html
 			if tc.attachments {
@@ -43,6 +44,9 @@ func TestMIME(t *testing.T) {
 			}
 			if m.Header.Get("Bcc") != "" || m.Header.Get("Reply-To") == "" || m.Header.Get("Date") != now.Format(time.RFC1123Z) {
 				t.Fatalf("headers: %v", m.Header)
+			}
+			if got := m.Header.Get("Message-ID"); got != "<order-42@example.com>" {
+				t.Fatalf("Message-ID = %q", got)
 			}
 			if bytes.Index(raw, []byte("X-Alpha:")) > bytes.Index(raw, []byte("X-Zed:")) {
 				t.Fatal("headers not sorted")

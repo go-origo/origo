@@ -350,6 +350,7 @@ func (w *worker) Work(ctx context.Context, rj *river.Job[payload]) error {
 		}
 	}
 	logFailed(ctx, at, outcome, err)
+	logPutOff(ctx, at, outcome, wait, err)
 	w.st.ended(after, w.job, rj.Args.data, at, outcome, time.Since(start), err)
 	switch outcome {
 	case Succeeded, Skipped:
@@ -366,6 +367,14 @@ func logFailed(ctx context.Context, at Attempt, o Outcome, err error) {
 	if err != nil && (o == Retrying || o == Failed) {
 		slog.ErrorContext(ctx, "queue: job failed", "job", at.Job, "id", at.ID,
 			"attempt", at.Number, "of", at.Max, "final", o == Failed, "error", err)
+	}
+}
+
+// logPutOff warns about a job that waits because a provider refused it, maybe for days: no
+// command or event shows that with its reason.
+func logPutOff(ctx context.Context, at Attempt, o Outcome, wait time.Duration, err error) {
+	if o == Snoozed && retryAfter(err) > 0 {
+		slog.WarnContext(ctx, "queue: job put off", "job", at.Job, "id", at.ID, "wait", wait, "error", err)
 	}
 }
 
@@ -429,13 +438,15 @@ func (st *state) attempt(ctx context.Context, j *job, data []byte, at Attempt) (
 	if discard, ok := errors.AsType[*river.JobCancelError](err); ok {
 		return Failed, 0, cmp.Or(errors.Unwrap(discard), err)
 	}
-	if pub != nil {
-		if pub.Base() == core.CategoryInvalid {
-			return Failed, 0, err
-		}
-		if wait := retryAfter(pub); pub.Base() == core.CategoryLimited && wait > 0 {
-			return Snoozed, wait, err
-		}
+	if permanent(err) || pub != nil && pub.Base() == core.CategoryInvalid {
+		return Failed, 0, err
+	}
+	wait = retryAfter(err)
+	if wait <= 0 && pub != nil && pub.Base() == core.CategoryLimited {
+		wait = retryAfterHeader(pub)
+	}
+	if wait > 0 {
+		return Snoozed, wait, err
 	}
 	return Retrying, 0, err
 }
@@ -454,8 +465,52 @@ func readable(err error) (out error) {
 	return err
 }
 
-// retryAfter returns the Retry-After header of a failure, which is in seconds.
-func retryAfter(e *core.Error) time.Duration {
+// permanent reports whether err, or the first error it wraps that can tell, has a
+// Permanent method that returns true. Joined errors must all be permanent, since a retry
+// may fix the others.
+func permanent(err error) bool {
+	switch err := err.(type) {
+	case interface{ Permanent() bool }:
+		return err.Permanent()
+	case interface{ Unwrap() error }:
+		return permanent(err.Unwrap())
+	case interface{ Unwrap() []error }:
+		errs := err.Unwrap()
+		return len(errs) > 0 && !slices.ContainsFunc(errs, func(err error) bool { return !permanent(err) })
+	}
+	return false
+}
+
+// retryAfter returns what the RetryAfter method of err says, or that of the first error it
+// wraps that has one, and 0 without a wait. Of joined errors, those that are not permanent
+// must all ask to wait, since a retry may fix the others now: the shortest wait counts.
+func retryAfter(err error) time.Duration {
+	switch err := err.(type) {
+	case interface{ RetryAfter() time.Duration }:
+		return max(err.RetryAfter(), 0)
+	case interface{ Unwrap() error }:
+		return retryAfter(err.Unwrap())
+	case interface{ Unwrap() []error }:
+		var shortest time.Duration
+		for _, err := range err.Unwrap() {
+			if permanent(err) {
+				continue
+			}
+			wait := retryAfter(err)
+			if wait == 0 {
+				return 0
+			}
+			if shortest == 0 || wait < shortest {
+				shortest = wait
+			}
+		}
+		return shortest
+	}
+	return 0
+}
+
+// retryAfterHeader returns the Retry-After header of a failure, which is in seconds.
+func retryAfterHeader(e *core.Error) time.Duration {
 	for _, f := range e.Headers() {
 		if _, name, _ := channel.Tag(f.Tag, "http"); strings.EqualFold(name, "Retry-After") {
 			if v := e.Value(f); v.CanInt() {
