@@ -162,16 +162,45 @@ func TestRequestID(t *testing.T) {
 	logtest.AssertLogged(t, logs, slog.LevelDebug, "GET /fail 500")
 }
 
-// The ID that the app's own middleware chose stays.
-func TestRequestIDOfTheApp(t *testing.T) {
+// The app's own middleware is inside: its lines and the responses it writes have
+// the ID and a request line, and its RequestID keeps the ID.
+func TestMiddlewareOfTheApp(t *testing.T) {
 	t.Parallel()
 	o := options(nil)
 	o.Config.HTTP.Middleware = []func(http.Handler) http.Handler{
-		middleware.RequestID(middleware.WithRequestIDHeader("X-Trace"), middleware.WithRequestIDGenerator(func() string { return "own" })),
+		middleware.RequestID(middleware.WithRequestIDHeader("X-Trace")),
+		func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				slog.WarnContext(r.Context(), "too many requests")
+				w.WriteHeader(http.StatusTooManyRequests)
+			})
+		},
 	}
 	o, logs := logtest.Isolate(o)
-	origotest.New(t, o).HTTP("GET /missing", origotest.Header("X-Request-Id", "theirs")).Header("X-Trace", "own").Header("X-Request-Id", "")
-	logtest.AssertLogged(t, logs, slog.LevelDebug, "GET /missing 404", "request_id", "own")
+	origotest.New(t, o).HTTP("POST /orders", origotest.Header("X-Request-Id", "req-1")).
+		Status(http.StatusTooManyRequests).Header("X-Request-Id", "req-1").Header("X-Trace", "req-1")
+	logtest.AssertLogged(t, logs, slog.LevelWarn, "too many requests", "request_id", "req-1")
+	logtest.AssertLogged(t, logs, slog.LevelDebug, "POST /orders 429", "request_id", "req-1")
+}
+
+// origo names a failed command as its other lines do, on every channel.
+func TestFailedCommandHasOneName(t *testing.T) {
+	t.Parallel()
+	o := options(nil)
+	o.Routes = func(a *core.App) { a.HTTP("POST /refunds").CLI("refund").Command(refund) }
+	o, logs := logtest.Isolate(o)
+	c := origotest.New(t, o)
+	c.HTTP("POST /refunds").Status(http.StatusInternalServerError)
+	c.CLI("refund")
+	for _, channel := range []string{"http", "cli"} {
+		logtest.AssertLogged(t, logs, slog.LevelInfo, "refunding", "command", "logtest_test.refund", "channel", channel)
+		logtest.AssertLogged(t, logs, slog.LevelError, "command failed", "command", "logtest_test.refund", "channel", channel, "error", "bank is down")
+	}
+}
+
+func refund(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+	slog.InfoContext(ctx, "refunding")
+	return core.NoOutput{}, errors.New("bank is down")
 }
 
 // Every app has its own lines, also when tests run in parallel.

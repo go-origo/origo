@@ -32,8 +32,9 @@ func from(ctx context.Context) values {
 //
 //	ctx = log.With(ctx, "tenant", tenant.ID, "plan", tenant.Plan)
 //
-// A new value replaces the one ctx already has for its key. An attribute of the
-// line itself wins over one of the same key here.
+// A new value replaces the one ctx already has for its key. What the line itself
+// has wins over an attribute of the same key here, so time, level, msg and
+// message never show one.
 func With(ctx context.Context, args ...any) context.Context {
 	v := from(ctx)
 	v.attrs = slices.Clone(v.attrs)

@@ -7,24 +7,14 @@ import (
 	"net/http"
 
 	"github.com/go-origo/origo"
-	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/web/middleware"
 )
 
-// requests gives each HTTP request an ID, unless the app's own middleware did,
-// and logs a line when it ends.
+// requests gives each HTTP request an ID and logs a line when it ends.
 func requests(*state) func(http.Handler) http.Handler {
 	withID := middleware.RequestID(middleware.WithIncomingRequestIDHeader("X-Request-Id"))
 	return func(next http.Handler) http.Handler {
-		next = middleware.Logger(slog.New(requestLine{}))(next)
-		identified := withID(next)
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if channel.RequestID(r.Context()) != "" {
-				next.ServeHTTP(w, r)
-				return
-			}
-			identified.ServeHTTP(w, r)
-		})
+		return withID(middleware.Logger(slog.New(requestLine{}))(next))
 	}
 }
 

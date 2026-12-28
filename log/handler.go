@@ -31,6 +31,7 @@ func (h handler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h handler) Handle(ctx context.Context, record slog.Record) error {
+	record = sameCommand(ctx, record)
 	attrs := h.attrs(ctx, record)
 	switch {
 	case len(attrs) == 0:
@@ -73,8 +74,12 @@ func (h handler) group(apply func(slog.Handler) slog.Handler) slog.Handler {
 	return h
 }
 
+// lineKeys are the keys that each line has in one of the formats.
+var lineKeys = []string{slog.TimeKey, slog.LevelKey, slog.MessageKey, "message"}
+
 // attrs returns what With added to ctx, then the command, channel and request of
-// ctx, without the keys that the line already has.
+// ctx, without the keys that the line already has: many parsers would read the
+// last value of a repeated key.
 func (h handler) attrs(ctx context.Context, record slog.Record) []slog.Attr {
 	if ctx == nil {
 		return nil
@@ -94,7 +99,7 @@ func (h handler) attrs(ctx context.Context, record slog.Record) []slog.Attr {
 		return nil
 	}
 	return slices.DeleteFunc(attrs, func(a slog.Attr) bool {
-		if slices.Contains(h.keys, a.Key) {
+		if slices.Contains(lineKeys, a.Key) || slices.Contains(h.keys, a.Key) {
 			return true
 		}
 		found := false
@@ -106,6 +111,36 @@ func (h handler) attrs(ctx context.Context, record slog.Record) []slog.Attr {
 		}
 		return found
 	})
+}
+
+// sameCommand gives a line of origo about the running command, such as "command
+// failed", the name that the command has on its other lines instead of its address.
+func sameCommand(ctx context.Context, record slog.Record) slog.Record {
+	running := core.Current(ctx).Command
+	if running == nil {
+		return record
+	}
+	found := false
+	record.Attrs(func(a slog.Attr) bool {
+		found = isAddress(a, running)
+		return !found
+	})
+	if !found {
+		return record
+	}
+	out := slog.NewRecord(record.Time, record.Level, record.Message, record.PC)
+	record.Attrs(func(a slog.Attr) bool {
+		if isAddress(a, running) {
+			a.Value = slog.StringValue(commandName(running))
+		}
+		out.AddAttrs(a)
+		return true
+	})
+	return out
+}
+
+func isAddress(a slog.Attr, c *core.Info) bool {
+	return a.Key == "command" && a.Value.Kind() == slog.KindString && a.Value.String() == c.String()
 }
 
 // commandName is the function of the command, such as "orders.Place", or its

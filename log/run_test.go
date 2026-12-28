@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json/v2"
+	"fmt"
 	stdlog "log"
 	"log/slog"
 	"net/http"
@@ -27,8 +28,38 @@ import (
 func child(t *testing.T, args ...string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], append([]string{"-test.run=^TestRun$", "--"}, args...)...)
-	cmd.Env = append(os.Environ(), "ORIGO_TEST_RUN=1")
+	cmd.Env = append(os.Environ(), "ORIGO_TEST_RUN=1", "ORIGO_TEST_LEVEL=info,web/middleware=debug")
 	return cmd
+}
+
+// serve runs the server of cmd until path answered and returns its log.
+func serve(t *testing.T, cmd *exec.Cmd, path string) string {
+	t.Helper()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.AfterFunc(30*time.Second, func() { _ = cmd.Process.Kill() })
+	defer timeout.Stop()
+	var got strings.Builder
+	for lines := bufio.NewScanner(out); lines.Scan(); {
+		got.WriteString(lines.Text() + "\n")
+		if addr, ok := strings.CutPrefix(lines.Text(), "ready "); ok {
+			if resp, err := http.Get("http://" + addr + path); err == nil { // a panic closes the connection
+				_ = resp.Body.Close()
+			}
+			if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Error(err)
+	}
+	return got.String()
 }
 
 type ping struct {
@@ -38,11 +69,23 @@ type ping struct {
 func runApp() {
 	os.Args = append(os.Args[:1], os.Args[slices.Index(os.Args, "--")+1:]...)
 	origo.Run(origo.Options[core.App]{
-		Env: origo.NewEnv(map[string]string{"LOG_CHANNEL": "stdout", "LOG_LEVEL": "info,web/middleware=debug"}),
+		Env: origo.NewEnv(map[string]string{"LOG_CHANNEL": "stdout", "LOG_LEVEL": os.Getenv("ORIGO_TEST_LEVEL")}),
 		Config: origo.Config{
-			HTTP: &web.Config{Addr: "127.0.0.1:0", DisableStartupMessage: true},
-			CLI:  &cli.Config{},
-			MCP:  &mcp.Config{},
+			HTTP: &web.Config{
+				Addr:                  "127.0.0.1:0",
+				DisableStartupMessage: true,
+				OnReady:               func(addr string) { fmt.Println("ready " + addr) },
+				Middleware: []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == "/panic" {
+							panic("in a middleware")
+						}
+						next.ServeHTTP(w, r)
+					})
+				}},
+			},
+			CLI: &cli.Config{},
+			MCP: &mcp.Config{},
 		},
 		Routes: func(a *core.App) {
 			a.CLI("ping").MCP("ping").HTTP("GET /ping").Command(func(ctx context.Context, _ core.NoInput) (ping, core.NoErrors) {
@@ -113,37 +156,19 @@ func TestRun(t *testing.T) {
 
 	// Without arguments the app serves, and its log is on standard output.
 	t.Run("serve", func(t *testing.T) {
+		got := serve(t, child(t), "/ping")
+		checkLog(t, got, "http")
+		if want := `level=DEBUG msg="GET /ping 200" method=GET path=/ping status=200 duration_ms=`; !strings.Contains(got, want) {
+			t.Errorf("no %s in\n%s", want, got)
+		}
+	})
+
+	t.Run("a panic in a middleware is a warning", func(t *testing.T) {
 		cmd := child(t)
-		out, err := cmd.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := cmd.Start(); err != nil {
-			t.Fatal(err)
-		}
-		timeout := time.AfterFunc(30*time.Second, func() { _ = cmd.Process.Kill() })
-		defer timeout.Stop()
-		var got strings.Builder
-		for lines := bufio.NewScanner(out); lines.Scan(); {
-			got.WriteString(lines.Text() + "\n")
-			if _, addr, ok := strings.Cut(lines.Text(), "level=INFO msg=listening addr="); ok {
-				resp, err := http.Get("http://" + addr + "/ping")
-				if err != nil {
-					t.Error(err)
-				} else {
-					_ = resp.Body.Close()
-				}
-				if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-					t.Error(err)
-				}
-			}
-		}
-		if err := cmd.Wait(); err != nil {
-			t.Error(err)
-		}
-		checkLog(t, got.String(), "http")
-		if want := `level=DEBUG msg="GET /ping 200" method=GET path=/ping status=200 duration_ms=`; !strings.Contains(got.String(), want) {
-			t.Errorf("no %s in\n%s", want, got.String())
+		cmd.Env = append(cmd.Env, "ORIGO_TEST_LEVEL=warning")
+		got := serve(t, cmd, "/panic")
+		if !strings.Contains(got, `level=WARN msg="http: panic serving`) || !strings.Contains(got, "in a middleware") || strings.Contains(got, "level=INFO") {
+			t.Errorf("log = %s", got)
 		}
 	})
 }

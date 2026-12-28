@@ -136,6 +136,25 @@ func TestJSONKeys(t *testing.T) {
 	}
 }
 
+// An attribute of ctx can't change what a parser reads as the level or message
+// of a line. json.Unmarshal fails on a repeated name.
+func TestContextNeverRepeatsALineKey(t *testing.T) {
+	ctx := With(t.Context(), "level", "gold", "message", "theirs", "msg", "theirs", "time", "noon", "tenant", 7)
+	cfg := dailyConfig(t, JSON)
+	l := open(t, cfg)
+	l.InfoContext(ctx, "placed")
+	l.WithGroup("g").InfoContext(ctx, "placed", "level", "inner")
+	for _, line := range lines(t, cfg.Path) {
+		got := parseJSON(t, line)
+		if got["level"] != "info" || got["message"] != "placed" || got["tenant"] != 7.0 || got["time"] == "noon" || got["msg"] != nil {
+			t.Errorf("line = %s", line)
+		}
+	}
+	if v, ok := Value(ctx, "level"); !ok || v.String() != "gold" {
+		t.Errorf("Value = %v, %v", v, ok)
+	}
+}
+
 // The attributes of ctx stay at the top level and never repeat a key.
 func TestContextAttributes(t *testing.T) {
 	ctx := With(channel.WithRequestID(t.Context(), "req-1"), "tenant", 7)
@@ -497,6 +516,19 @@ func TestDriversAndHandler(t *testing.T) {
 	}
 	if err := app.Close(t.Context()); err == nil || !strings.Contains(err.Error(), "close failed") || len(closed) != 1 {
 		t.Errorf("Close = %v, closed %v", err, closed)
+	}
+}
+
+type hanging struct{ slog.Handler }
+
+func (hanging) Close() error { select {} }
+
+func TestStopKeepsTheDeadline(t *testing.T) {
+	st := &state{closers: []io.Closer{hanging{}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := stop(ctx, st); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("stop = %v", err)
 	}
 }
 

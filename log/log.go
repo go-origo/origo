@@ -2,8 +2,8 @@
 // command it belongs to.
 //
 // Importing the package is the setup. [origo.Run] then makes the logger of the
-// app slog's default, so the app, origo and every library that uses log/slog
-// write to the same channels. [origo.New] never changes the default:
+// app slog's default, so that what the app, origo and other libraries log
+// through it goes to the same channels. [origo.New] never changes the default:
 //
 //	import _ "github.com/go-origo/origo/log"
 //
@@ -13,6 +13,12 @@
 //	ctx = log.With(ctx, "tenant", tenant.ID)
 //	slog.InfoContext(ctx, "order placed", "order", order.ID)
 //	// time=... level=INFO msg="order placed" order=42 tenant=7 command=orders.Place channel=http request_id=...
+//
+// Call slog.Default and slog.With where the app logs, never earlier: a logger
+// kept from before Run set the default, in a package variable, Configure or the
+// Start of a module, still belongs to the log package. Its lines, errors too,
+// arrive here with the level info and their attributes as part of the message,
+// and LOG_LEVEL=warning drops them.
 //
 // # Environment
 //
@@ -49,7 +55,11 @@
 // follows each request, with the method, path (never the query), status,
 // duration_ms and bytes. It has the level info when APP_ENV is local and debug
 // elsewhere, where a proxy usually logs requests; LOG_LEVEL=info,web/middleware=debug
-// turns it on. Do not add web/middleware.Logger as well.
+// turns it on.
+//
+// This happens around web.Config.Middleware, so the lines and responses of the
+// app's own middleware are covered; only what web.Config.CrossOrigin rejects is
+// not. The app needs neither RequestID nor Logger of web/middleware.
 //
 // Tests capture lines with origo/log/logtest.
 package log
@@ -101,11 +111,15 @@ type Channel struct {
 //	origo.Section[log.Config](cfg).Drivers = []log.Driver{{Name: "vendor", Open: openVendor}}
 //	// LOG_CHANNEL=stderr,vendor
 type Driver struct {
-	// Name is the name of the channel in LOG_CHANNEL: lower case letters, digits, - and _.
+	// Name is the name of the channel in LOG_CHANNEL: lower case letters, digits,
+	// - and _. An app that takes the name out of LOG_CHANNEL also takes
+	// LOG_<NAME>_LEVEL out of its .env file, where a variable that no channel
+	// reads fails startup.
 	Name string
 	// Open returns the handler of the channel, which gets only records that
 	// reach level or the level of their package. It must not log. A handler that
-	// is an io.Closer is closed when the app stops, after the other modules.
+	// is an io.Closer is closed when the app stops, after the other modules. Run
+	// gives all modules together 30 seconds and does not wait longer for Close.
 	Open func(level slog.Level) (slog.Handler, error)
 }
 
@@ -395,4 +409,14 @@ func (st *state) close() error {
 	return errors.Join(errs...)
 }
 
-func stop(_ context.Context, st *state) error { return st.close() }
+// stop gives up on a driver whose Close outlasts ctx, which Close does not take.
+func stop(ctx context.Context, st *state) error {
+	closed := make(chan error, 1)
+	go func() { closed <- st.close() }()
+	select {
+	case err := <-closed:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("closing the channels: %w", ctx.Err())
+	}
+}
