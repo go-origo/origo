@@ -243,6 +243,60 @@ func TestChangeSubscription(t *testing.T) {
 	})
 }
 
+// Two checkouts open at the same time can both be paid: the price does not tell them apart.
+func TestChangeOneOfTheSamePrice(t *testing.T) {
+	c, pay := startFake(t, nil)
+	c.subscribe(pay, bob, "pro")
+	c.subscribe(pay, ana, "pro")
+	c.subscribe(pay, ana, "pro")
+	other := c.subscription(bob).ID
+	c.run(func(ctx context.Context) error {
+		account := billing.For(ana)
+		for name, change := range map[string]func(context.Context, ...string) error{"Cancel": account.Cancel, "CancelNow": account.CancelNow} {
+			if err := change(ctx, "pro"); err == nil || !strings.Contains(err.Error(), "ID") {
+				t.Errorf("%s of one of two = %v, want an error that asks for the ID", name, err)
+			}
+			if err := change(ctx, other); !errors.Is(err, billing.ErrNoSubscription) {
+				t.Errorf("%s of somebody else's = %v, want ErrNoSubscription", name, err)
+			}
+		}
+		get := func() (first, second billing.Subscription) {
+			t.Helper()
+			subs, err := account.Subscriptions(ctx)
+			if err != nil || len(subs) != 2 {
+				t.Fatalf("Subscriptions = %+v, %v, want two", subs, err)
+			}
+			return subs[1], subs[0]
+		}
+		first, second := get()
+		if err := account.Cancel(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if first, second = get(); !first.OnGracePeriod() || second.Canceled() {
+			t.Errorf("after Cancel the subscriptions are %+v and %+v", first, second)
+		}
+		if err := account.Resume(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := account.Swap(ctx, "team", second.ID); err != nil {
+			t.Fatal(err)
+		}
+		if first, second = get(); first.Canceled() || !first.HasPrice("pro") || !second.HasPrice("team") {
+			t.Errorf("after Resume and Swap the subscriptions are %+v and %+v", first, second)
+		}
+		if err := account.CancelNow(ctx, first.ID); err != nil {
+			t.Fatal(err)
+		}
+		if first, second = get(); !first.Ended() || second.Ended() {
+			t.Errorf("after CancelNow the subscriptions are %+v and %+v", first, second)
+		}
+		return nil
+	})
+	if bobs := c.subscription(bob); bobs.Canceled() {
+		t.Errorf("the subscription of somebody else is %+v", bobs)
+	}
+}
+
 func TestInvoices(t *testing.T) {
 	c, pay := startFake(t, nil)
 	c.subscribe(pay, ana, "pro")

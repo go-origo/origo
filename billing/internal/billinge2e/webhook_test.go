@@ -28,7 +28,7 @@ type stub struct {
 	mu      sync.Mutex
 	created int
 	subs    func(ctx context.Context) ([]billing.Subscription, error)
-	cancel  func()
+	cancel  func(billing.Subscription)
 }
 
 func (s *stub) answer(subs func(context.Context) ([]billing.Subscription, error)) {
@@ -65,9 +65,13 @@ func (s *stub) Subscriptions(ctx context.Context, _ string) ([]billing.Subscript
 	return subs(ctx)
 }
 
-func (s *stub) Cancel(context.Context, billing.Subscription, bool) error { s.cancel(); return nil }
-func (*stub) Resume(context.Context, billing.Subscription) error         { return nil }
-func (*stub) Swap(context.Context, billing.Subscription, string) error   { return nil }
+func (s *stub) Cancel(_ context.Context, sub billing.Subscription, _ bool) error {
+	s.cancel(sub)
+	return nil
+}
+
+func (*stub) Resume(context.Context, billing.Subscription) error       { return nil }
+func (*stub) Swap(context.Context, billing.Subscription, string) error { return nil }
 func (*stub) Invoices(context.Context, string) ([]billing.Invoice, error) {
 	return nil, billing.ErrUnavailable
 }
@@ -301,7 +305,7 @@ func TestChangeWithoutTheReadAfterIt(t *testing.T) {
 	canceled := active("price_1")
 	canceled[0].EndsAt = new(time.Now().Add(24 * time.Hour))
 	p.answer(func(context.Context) ([]billing.Subscription, error) { return active("price_1"), nil })
-	p.cancel = func() {
+	p.cancel = func(billing.Subscription) {
 		p.answer(func(context.Context) ([]billing.Subscription, error) { return nil, billing.ErrUnavailable })
 	}
 	c.run(func(ctx context.Context) error { return billing.For(ana).Cancel(ctx) })
@@ -318,6 +322,25 @@ func TestChangeWithoutTheReadAfterIt(t *testing.T) {
 	})
 	if s := c.subscription(ana); !s.OnGracePeriod() {
 		t.Errorf("after Cancel again the app has %+v", s)
+	}
+}
+
+// An incomplete subscription next to the active one has the same price.
+func TestCancelNowNextToAnIncomplete(t *testing.T) {
+	c, p, _ := startStub(t, nil)
+	c.HTTP("GET /customer", as(ana)).OK()
+	subs := append(active("price_1"), billing.Subscription{ID: "sub_2", Status: billing.StatusIncomplete, Prices: []string{"price_1"}, CreatedAt: time.Now()})
+	p.answer(func(context.Context) ([]billing.Subscription, error) { return subs, nil })
+	var canceled []string
+	p.cancel = func(s billing.Subscription) { canceled = append(canceled, s.ID) }
+	c.run(func(ctx context.Context) error {
+		if err := billing.For(ana).CancelNow(ctx, "pro"); err == nil {
+			t.Error("CancelNow chose one of two")
+		}
+		return billing.For(ana).CancelNow(ctx, "sub_1")
+	})
+	if !slices.Equal(canceled, []string{"sub_1"}) {
+		t.Errorf("canceled %q, want sub_1", canceled)
 	}
 }
 
