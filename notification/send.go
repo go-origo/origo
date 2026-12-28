@@ -154,6 +154,7 @@ func (st *state) prepare(ctx context.Context, d Delivery, m Messages, user any) 
 		}
 	}
 	add := func(c Channel, message any) {
+		d := d
 		d.Channel = c.name
 		if slices.ContainsFunc(items, func(i item) bool { return i.Channel == c.name }) {
 			failed = append(failed, complete(d, &Error{Kind: ErrInvalid, Detail: "the notification has two messages for this channel"}, nil))

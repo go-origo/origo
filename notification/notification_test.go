@@ -216,6 +216,7 @@ func TestNothingSentOnInvalid(t *testing.T) {
 		text string
 	}{
 		"unknown message":   {ana, on(42), notification.ErrUnknownChannel, "no channel of the app sends a int: add its Channel to notification.Config.Channels (available: broadcast, inbox, mail, slack, webhook)"},
+		"after an email":    {ana, says{m: notification.Messages{Mail: email, Channels: []any{42}}}, notification.ErrUnknownChannel, "notification notification_test.says to"},
 		"nil message":       {ana, on(nil), notification.ErrUnknownChannel, ""},
 		"unknown route":     {notification.Route("slak", public), on(slack.Message{Text: "x"}), notification.ErrUnknownChannel, `unknown channel "slak"`},
 		"two messages":      {hook(public), on(webhook.Message{}, webhook.Message{}), notification.ErrInvalid, "two messages"},
