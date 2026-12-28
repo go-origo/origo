@@ -237,6 +237,11 @@ jobs:
         # skip a shell that is missing.
         run: sudo apt-get install -y --no-install-recommends fish && fish --version && pwsh --version && bash --version | head -1
 
+      - name: Set up Bun for the TypeScript client tests
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
       # database/sqlite and database/internal/sqlitetest run here too: SQLite
       # needs no service.
       - name: Test gRPC, examples, database and Redis modules against local modules

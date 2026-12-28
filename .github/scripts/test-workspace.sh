@@ -63,6 +63,17 @@ if [ -n "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
 	DATABASE_URL="$ORIGO_TEST_POSTGRES_DSN" go test -race -shuffle=on -count=1 ./examples/blogapp/...
 fi
 
+# The client of origo client:ts, type-checked and run with Bun, also against
+# examples/todoapp. TypeScript comes from the npm registry.
+if command -v bun >/dev/null 2>&1; then
+	ORIGO_TEST_BUN=1 go test -count=1 -run '^(TestTypeScript|TestClientTSTodoapp)$' ./internal/tsclient ./cmd/origo
+elif [ -n "${CI:-}" ]; then
+	echo "bun is required in CI" >&2
+	exit 1
+else
+	echo "skipping the TypeScript client (bun is not installed)" >&2
+fi
+
 # Projects generated with --with=db or grpc download pgx, goose and grpc-go.
 # They are modules of their own, outside this workspace.
 GOWORK=off ORIGO_TEST_GENERATED_DEPS=1 go test -count=1 -run 'Builds' ./internal/scaffold/...
