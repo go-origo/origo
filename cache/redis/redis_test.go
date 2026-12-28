@@ -17,6 +17,7 @@ import (
 	"github.com/go-origo/origo/cache/cachetest"
 	"github.com/go-origo/origo/cache/redis"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/cron"
 )
 
 // testURL is the server of the integration tests, which skip without it.
@@ -200,4 +201,78 @@ func TestInvalidURL(t *testing.T) {
 			t.Errorf("New with an invalid URL = %v, want an error that names CACHE_URL and hides it", err)
 		}
 	}
+}
+
+// Two instances schedule the same jobs: each interval gets one run, and a job that one
+// instance runs is not started by the other.
+func TestCronLocksAcrossInstances(t *testing.T) {
+	url, prefix := testURL(t), t.Name()+time.Now().Format(time.RFC3339Nano)+":"
+	job := &cronJob{entered: make(chan struct{}), leave: make(chan struct{})}
+	start := func() *core.App {
+		app, err := origo.New(origo.Options[core.App]{
+			Env:    origo.NewEnv(map[string]string{"CACHE_DRIVER": "redis", "CACHE_URL": url, "CACHE_PREFIX": prefix}),
+			Config: origo.Config{Cron: &cron.Config{}},
+			Configure: func(cfg *origo.Config, _ *origo.Env) {
+				origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
+			},
+			Routes: func(a *core.App) {
+				a.Cron("@every 300ms", cron.OnOneRunner()).Command(job.Count)
+				a.Cron("@yearly", cron.WithoutOverlappingFor(time.Minute)).Command(job.Wait)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = app.Close(context.Background()) })
+		return app
+	}
+	first, second := start(), start()
+
+	running := make(chan error, 1)
+	go func() { running <- cron.Trigger(t.Context(), first, first.Commands()[1]) }()
+	<-job.entered
+	if err := cron.Trigger(t.Context(), second, second.Commands()[1]); !errors.Is(err, cron.ErrJobRunning) {
+		t.Errorf("Trigger on the other instance = %v, want ErrJobRunning", err)
+	}
+	close(job.leave)
+	if err := <-running; err != nil {
+		t.Fatal(err)
+	}
+	if err := cron.Trigger(t.Context(), second, second.Commands()[1]); err != nil {
+		t.Errorf("Trigger after the run = %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, app := range []*core.App{first, second} {
+		wg.Go(func() {
+			if err := app.Exec(ctx); err != nil {
+				t.Error(err)
+			}
+		})
+		time.Sleep(100 * time.Millisecond)
+	}
+	wg.Wait()
+	// 2s touch at most 8 intervals of 300ms; without the lock two instances run 12 times.
+	if n := job.count.Load(); n < 1 || n > 8 {
+		t.Fatalf("%d runs in 2s, want one every 300ms", n)
+	}
+}
+
+type cronJob struct {
+	count          atomic.Int32
+	entered, leave chan struct{}
+	once           sync.Once
+}
+
+func (j *cronJob) Count(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	j.count.Add(1)
+	return core.NoOutput{}, nil
+}
+
+func (j *cronJob) Wait(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	j.once.Do(func() { close(j.entered) })
+	<-j.leave
+	return core.NoOutput{}, nil
 }

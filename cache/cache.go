@@ -16,6 +16,8 @@
 // entries: each app, and so each test, starts empty, and several instances of an app do not share values, locks
 // or limits. origo/cache/redis and origo/cache/database are drivers that share
 // them.
+//
+// cron.OnOneRunner and cron.WithoutOverlapping keep their locks here too.
 package cache
 
 import (
@@ -315,7 +317,7 @@ func refreshStale[T any](ctx context.Context, s *state, key string, raw []byte, 
 // deploy reports a store that was configured but is not the one in use.
 func deploy(cfg Config) []string {
 	if cfg.Store == nil && cfg.Driver == Memory && (cfg.URL != "" || len(cfg.Drivers) > 0) {
-		return []string{"CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits"}
+		return []string{"CACHE_DRIVER is memory although another store is configured: instances do not share values, locks or limits, and each of them runs the cron.OnOneRunner jobs"}
 	}
 	return nil
 }

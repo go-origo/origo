@@ -7,6 +7,8 @@ import (
 	"fmt"
 	mathrand "math/rand/v2"
 	"time"
+
+	"github.com/go-origo/origo/internal/runlock"
 )
 
 // ErrLockLost is returned when a lock has expired or changed owners.
@@ -101,7 +103,11 @@ func Lock(ctx context.Context, key string, ttl time.Duration) (*Held, error) {
 // releases a lock that someone else took after this one expired: it returns
 // ErrLockLost, as it does when called twice.
 func (h *Held) Release(ctx context.Context) error {
-	ok, err := h.store.ForgetIf(context.WithoutCancel(ctx), h.key, h.owner)
+	return h.release(context.WithoutCancel(ctx))
+}
+
+func (h *Held) release(ctx context.Context) error {
+	ok, err := h.store.ForgetIf(ctx, h.key, h.owner)
 	if err != nil {
 		return err
 	}
@@ -109,4 +115,41 @@ func (h *Held) Release(ctx context.Context) error {
 		return ErrLockLost
 	}
 	return nil
+}
+
+// cron takes the locks of OnOneRunner and WithoutOverlapping here, without importing
+// this package.
+func init() {
+	runlock.Lock = func(ctx context.Context, key string, ttl time.Duration) (func(context.Context) error, error) {
+		// A store that hung can still take the lock after ctx ended, for nobody. So
+		// the lock ends with ctx until the store confirmed it.
+		first := ttl
+		if deadline, ok := ctx.Deadline(); ok {
+			first = min(ttl, max(time.Until(deadline), time.Millisecond))
+		}
+		h, err := Lock(ctx, key, first)
+		if h == nil || err != nil {
+			return nil, err
+		}
+		if first < ttl {
+			if err := h.Refresh(ctx, ttl); err != nil {
+				return nil, err
+			}
+		}
+		return func(ctx context.Context) error {
+			err := h.release(ctx) // within the deadline of cron
+			if errors.Is(err, ErrLockLost) {
+				return runlock.ErrLost
+			}
+			return err
+		}, nil
+	}
+	runlock.Shared = func(ctx context.Context) bool {
+		s, err := module.From(ctx)
+		if err != nil {
+			return false
+		}
+		_, inProcess := s.store.(*memory)
+		return !inProcess
+	}
 }

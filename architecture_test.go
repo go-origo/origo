@@ -12,7 +12,7 @@ const module = "github.com/go-origo/origo"
 // allowedImports mirrors the dependency rules in AGENTS.md. Every package must
 // be listed, so a new package needs an explicit decision about its boundary.
 var allowedImports = map[string][]string{
-	"":                          {"cli", "core", "cron", "internal/boot", "internal/channel", "internal/manifest", "internal/observe", "internal/term", "mcp", "web", "ws"},
+	"":                          {"cli", "core", "cron", "internal/boot", "internal/channel", "internal/manifest", "internal/observe", "internal/runlock", "internal/term", "mcp", "web", "ws"},
 	"bench/runner":              {},
 	"bench/stress":              {"core", "internal/boot", "internal/channel", "mcp", "web"},
 	"cli":                       {"core", "internal/channel", "internal/term"},
@@ -24,7 +24,7 @@ var allowedImports = map[string][]string{
 	"database/internal/plan":    {"internal/channel", "internal/dbmeta", "internal/observe"},
 	"database/model":            {"core", "database", "database/internal/plan", "internal/dbmeta"},
 	"database/schema":           {"database", "database/internal/plan", "internal/dbmeta"},
-	"cron":                      {"core", "internal/channel"},
+	"cron":                      {"core", "internal/channel", "internal/runlock"},
 	"internal/boot":             {"core", "internal/channel"},
 	"internal/channel":          {},
 	"internal/check":            {"internal/dbmeta", "internal/manifest"},
@@ -34,6 +34,7 @@ var allowedImports = map[string][]string{
 	"internal/manifest":         {"core", "internal/channel", "internal/term"},
 	"internal/observe":          {},
 	"internal/observetest":      {"internal/observe"},
+	"internal/runlock":          {},
 	"internal/scaffold":         {"internal/dbmeta"},
 	"internal/term":             {},
 	"internal/tsclient":         {"internal/channel", "internal/manifest"},
