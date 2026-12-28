@@ -67,9 +67,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // production, no APP_VERSION, variables read from .env, CLI_YES, HTTP on loopback only,
 // the docs UI, no CrossOrigin protection, disabled timeouts, MCP and WebSocket
 // that accept only loopback hosts, MCP without RequireInitialize, and each
-// module's Deploy messages. For an app with cron and origo/cache it then starts the
-// modules and registers the routes, as schedule:list does, to warn about
-// cron.OnOneRunner on the memory cache.
+// module's Deploy messages.
 //
 // openapi:dump writes the HTTP channel's OpenAPI document. proto:dump writes the
 // proto3 files of the gRPC channel (or of any channel that exports files): the
@@ -103,7 +101,7 @@ func Builtin[S any, P interface {
 	case "command:call":
 		err = commandCall[S, P](o, args[1:], stdout, stderr)
 	case "deploy:check":
-		err = deployCheck[S, P](o, args[1:], stdout)
+		err = deployCheck(o, args[1:], stdout)
 	case "openapi:dump":
 		err = openapiDump[S, P](o, args[1:], stdout)
 	case "proto:dump":

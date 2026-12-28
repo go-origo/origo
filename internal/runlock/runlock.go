@@ -13,7 +13,9 @@ var ErrLost = errors.New("runlock: the lock expired before its release")
 
 // Lock takes the lock named key for at most ttl, without waiting. It returns a nil
 // release when another caller holds it. release gives back only the caller's own
-// lock. ctx must carry the app. It is nil in a program without origo/cache.
+// lock. Both stop when their ctx ends, and that of Lock must carry the app. A Lock
+// that failed leaves nothing in the store past the deadline of its ctx. It is nil in
+// a program without origo/cache.
 var Lock func(ctx context.Context, key string, ttl time.Duration) (release func(context.Context) error, err error)
 
 // Shared reports whether other processes see the locks of the app ctx carries:

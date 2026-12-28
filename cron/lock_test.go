@@ -28,6 +28,17 @@ type lockStore struct {
 	taken   []string
 	err     error // of Lock
 	lostErr error // of release
+
+	lockDelay, releaseDelay time.Duration // how long the store takes to answer
+}
+
+// answer waits for d as a slow store does: until ctx ends.
+func answer(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
+	}
+	return ctx.Err()
 }
 
 // useLocks installs a shared store in place of origo/cache.
@@ -39,11 +50,11 @@ func useLocks(t *testing.T) *lockStore {
 }
 
 func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (func(context.Context) error, error) {
+	if err := answer(ctx, s.lockDelay); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -55,11 +66,12 @@ func (s *lockStore) lock(ctx context.Context, key string, ttl time.Duration) (fu
 	s.expires[key], s.owner[key] = time.Now().Add(ttl), owner
 	s.taken = append(s.taken, key)
 	return func(ctx context.Context) error {
+		if err := answer(ctx, s.releaseDelay); err != nil {
+			return err
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		switch {
-		case ctx.Err() != nil:
-			return ctx.Err()
 		case s.lostErr != nil:
 			return s.lostErr
 		case s.owner[key] != owner || !time.Now().Before(s.expires[key]):
@@ -302,11 +314,76 @@ func TestOverlapLockReleased(t *testing.T) {
 	}
 }
 
+// The app stops at 01:00:01, a second after the job was due.
+func TestSlowCacheDoesNotBlockShutdown(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lock, release time.Duration
+		runs, held    int
+		stops         time.Duration
+		failed        bool
+	}{
+		"lock hangs":           {lock: time.Hour, stops: 4 * time.Second, failed: true},
+		"lock comes too late":  {lock: 2 * time.Second, stops: 3 * time.Second},
+		"release hangs":        {release: time.Hour, runs: 1, held: 2, stops: 4 * time.Second, failed: true},
+		"late lock stays held": {lock: 2 * time.Second, release: time.Hour, held: 2, stops: 8 * time.Second, failed: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				locks, r := useLocks(t), &runs{}
+				locks.lockDelay, locks.releaseDelay = tc.lock, tc.release
+				var errs []error
+				stop := serve(t, cron.Config{OnError: func(_ *core.Info, err error) { errs = append(errs, err) }}, func(a *core.App) {
+					a.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+				})
+				time.Sleep(time.Hour + time.Second)
+				asked := time.Now()
+				stop()
+				if got := time.Since(asked); got != tc.stops {
+					t.Errorf("stopped after %s, want %s", got, tc.stops)
+				}
+				if len(r.times()) != tc.runs || len(locks.held()) != tc.held {
+					t.Errorf("runs = %v, locks = %v: want %d and %d", r.times(), locks.held(), tc.runs, tc.held)
+				}
+				if failed := len(errs) == 1 && errors.Is(errs[0], context.DeadlineExceeded); failed != tc.failed || len(errs) > 1 {
+					t.Errorf("errors = %v", errs)
+				}
+			})
+		})
+	}
+}
+
+// logged returns the default logger's output of the test.
+func logged(t *testing.T) *bytes.Buffer {
+	buf, prev := &bytes.Buffer{}, slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return buf
+}
+
+// A process killed during a run leaves its lock behind: the log says so.
+func TestSkippedRunLogsTheLock(t *testing.T) {
+	buf := logged(t)
+	synctest.Test(t, func(t *testing.T) {
+		locks, r := useLocks(t), &runs{}
+		stop := serve(t, cron.Config{}, func(a *core.App) {
+			a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job)
+		})
+		time.Sleep(90 * time.Minute)
+		synctest.Wait()
+		key := locks.taken[0]
+		if release, err := locks.lock(t.Context(), key, 24*time.Hour); err != nil || release == nil {
+			t.Fatal("the lock is still held")
+		}
+		time.Sleep(time.Hour)
+		stop()
+		if len(r.times()) != 1 || strings.Count(buf.String(), "cron job skipped") != 1 || !strings.Contains(buf.String(), key) {
+			t.Fatalf("runs = %v, log = %q: want 02:00 skipped with the lock %s", r.times(), buf.String(), key)
+		}
+	})
+}
+
 func TestRunOutlastsItsLimit(t *testing.T) {
-	var buf bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(prev)
+	buf := logged(t)
 	synctest.Test(t, func(t *testing.T) {
 		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
 		routes := func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlappingFor(30*time.Minute)).Command(r.Job) }
@@ -365,7 +442,7 @@ func TestLockBuildErrors(t *testing.T) {
 		noCache bool
 		want    string
 	}{
-		"no cache": {func(a *core.App) { a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job) }, true, "import github.com/go-origo/origo/cache"},
+		"no cache": {func(a *core.App) { a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job) }, true, "go get github.com/go-origo/origo/cache@latest"},
 		"overlap": {func(a *core.App) {
 			a.Cron("@hourly", cron.Overlap(true), cron.WithoutOverlapping()).Command(r.Job)
 		}, false, "contradict"},

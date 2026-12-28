@@ -210,37 +210,15 @@ func TestScheduleListLocks(t *testing.T) {
 	}
 }
 
-func TestDeployCheckOneRunner(t *testing.T) {
-	const finding = "warning deploy-cron: cron.OnOneRunner"
-	one := func(a *core.App) { a.Cron("@daily", cron.OnOneRunner()).Command((&purgeJob{}).Report) }
-	for name, tc := range map[string]struct {
-		shared bool
-		routes func(*core.App)
-		want   string
-	}{
-		"memory":     {false, one, finding},
-		"shared":     {true, one, ""},
-		"no option":  {false, func(a *core.App) { a.Cron("@daily").Command((&purgeJob{}).Report) }, ""},
-		"no startup": {false, func(a *core.App) { a.Cron("nope").Command((&purgeJob{}).Report) }, "warning deploy-cron: the cron jobs were not checked"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			lockCache(t, tc.shared)
-			log := &lifeLog{}
-			o := scheduleOptions(log, nil)
-			o.Routes = tc.routes
-			_, code, out, _ := runBuiltin(t, o, "deploy:check")
-			if code != 0 || tc.want == "" && strings.Contains(out, "deploy-cron") || !strings.Contains(out, tc.want) {
-				t.Fatalf("deploy:check = %d\n%s", code, out)
-			}
-			if got := log.get(); len(got) != 4 {
-				t.Fatalf("calls = %v, want the modules started and stopped", got)
-			}
-		})
-	}
+// The jobs are known only once the app is built, and deploy:check never starts a
+// module: it may read production's variables on a machine that is not production.
+func TestDeployCheckIgnoresLocks(t *testing.T) {
+	lockCache(t, false)
 	log := &lifeLog{}
 	o := scheduleOptions(log, nil)
-	o.Routes = func(a *core.App) { a.Cron("@daily").Command((&purgeJob{}).Report) }
-	if _, _, out, _ := runBuiltin(t, o, "deploy:check"); strings.Contains(out, "deploy-cron") || len(log.get()) != 0 {
-		t.Fatalf("without origo/cache: calls = %v\n%s", log.get(), out)
+	o.Routes = func(a *core.App) { a.Cron("@daily", cron.OnOneRunner()).Command((&purgeJob{}).Report) }
+	_, code, out, errOut := runBuiltin(t, o, "deploy:check")
+	if code != 0 || len(log.get()) != 0 {
+		t.Fatalf("deploy:check = %d, calls = %v, want no module started\n%s%s", code, log.get(), out, errOut)
 	}
 }

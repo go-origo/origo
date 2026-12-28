@@ -19,6 +19,10 @@ type (
 	overlapLimitKey struct{}
 )
 
+// lockTimeout bounds the calls to the cache before and after a run. It is shorter
+// than web's ShutdownTimeout.
+const lockTimeout = 5 * time.Second
+
 // OnOneRunner lets one copy of the app run the job at each scheduled time:
 //
 //	a.Cron("0 17 * * 5", cron.OnOneRunner()).Command(reports.Weekly)
@@ -26,7 +30,7 @@ type (
 // The first copy to reach the time takes a lock in origo/cache, which the app must
 // import, and the others skip that run. So the copies need a cache store they share,
 // such as Redis or PostgreSQL: the memory store is each process's own, and
-// schedule:list and deploy:check warn about it. The lock stays for an hour after the
+// schedule:list warns about it. The lock stays for an hour after the
 // run started, so that a copy with a slow clock does not run the job again. When the
 // cache fails the job does not run, and Config.OnError gets the error.
 //
@@ -40,6 +44,8 @@ type (
 //
 // The copies know a job by its function and schedule, so Build fails when two jobs
 // have the same ones. Function literals have no name: schedule named functions.
+// Different apps on one cache store need their own CACHE_PREFIX, or a job of one can
+// take the place of a job of the other that has the same name and schedule.
 func OnOneRunner() core.CronOption {
 	return core.NewCronOption(channel.Key{}, oneRunnerKey{}, true)
 }
@@ -49,8 +55,11 @@ func OnOneRunner() core.CronOption {
 // then returns ErrJobRunning. The run holds a lock in origo/cache, which the app must
 // import, on a store the copies share: see OnOneRunner.
 //
-// The lock ends with the run, or after 24 hours if the process died during it.
-// WithoutOverlappingFor sets another limit.
+// The lock ends with the run, or after 24 hours if the process was killed during it,
+// such as by a deploy that does not wait for the run. Until then no copy runs the
+// job, and each skipped run logs the key of the lock: to run the job earlier, delete
+// the entry whose key ends with it from the cache store. WithoutOverlappingFor sets a
+// limit close to the longest run instead.
 func WithoutOverlapping() core.CronOption { return WithoutOverlappingFor(24 * time.Hour) }
 
 // WithoutOverlappingFor is WithoutOverlapping with a lock that ends after d if the
@@ -85,7 +94,7 @@ func jobLocks(cmd *core.Info, loc *time.Location) (locks, error) {
 		return l, nil
 	}
 	if runlock.Lock == nil {
-		return l, errors.New("cron.OnOneRunner and cron.WithoutOverlapping keep their locks in origo/cache: import github.com/go-origo/origo/cache")
+		return l, errors.New("cron.OnOneRunner and cron.WithoutOverlapping keep their locks in origo/cache: import github.com/go-origo/origo/cache, or update it: go get github.com/go-origo/origo/cache@latest")
 	}
 	if overlap, _ := channel.Setting[bool](cmd, overlapKey{}); overlap && ok {
 		return l, errors.New("cron.Overlap(true) and cron.WithoutOverlapping contradict each other: remove one")
@@ -119,17 +128,23 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 	}
 	// A canceled lock call could leave the lock behind, taken by nobody.
 	lockCtx := s.built.AppContext(channel.Key{}, context.WithoutCancel(ctx))
-	release, err := j.lock(lockCtx, slot)
+	taken, ok, err := j.lock(lockCtx, slot)
 	if err != nil {
 		err = fmt.Errorf("cron: the job did not run, its lock failed: %w", err)
 		s.reportError(ctx, j.cmd, err)
 		return err
 	}
-	if release == nil {
+	if !ok {
 		return ErrJobRunning
 	}
+	if ctx.Err() != nil { // the app began to stop while the cache answered
+		if err := giveBack(lockCtx, taken.overlap, taken.runner); err != nil {
+			s.reportError(ctx, j.cmd, fmt.Errorf("cron: the job did not run, but its lock may stay: %w", err))
+		}
+		return ctx.Err()
+	}
 	defer func() {
-		failed := release(lockCtx)
+		failed := giveBack(lockCtx, taken.overlap)
 		if errors.Is(failed, runlock.ErrLost) {
 			slog.WarnContext(ctx, "cron job outlasted its WithoutOverlapping limit: another run may have started",
 				"command", j.cmd.String(), "schedule", j.sched.String(), "limit", j.locks.limit)
@@ -146,23 +161,49 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 	return s.runJob(ctx, j)
 }
 
-// lock takes the locks of j. It returns a nil release when another copy of the app
-// has one of them.
-func (j *job) lock(ctx context.Context, slot time.Time) (release func(context.Context) error, err error) {
-	release = func(context.Context) error { return nil }
+// taken releases the locks a run took, nil for one it does not use. The lock of
+// OnOneRunner is only released when the run does not start.
+type taken struct{ overlap, runner func(context.Context) error }
+
+// lock takes the locks of j. It reports false when another copy of the app has one
+// of them.
+func (j *job) lock(ctx context.Context, slot time.Time) (t taken, ok bool, err error) {
+	lockCtx, cancel := context.WithTimeout(ctx, lockTimeout)
+	defer cancel()
 	// The overlap lock comes first: a time at which an earlier run is in progress
 	// stays open for a copy that reaches it later.
 	if j.locks.limit > 0 {
-		if release, err = runlock.Lock(ctx, j.locks.overlapName(), j.locks.limit); err != nil || release == nil {
-			return nil, err
+		name := j.locks.overlapName()
+		if t.overlap, err = runlock.Lock(lockCtx, name, j.locks.limit); err != nil {
+			return taken{}, false, err
+		}
+		if t.overlap == nil {
+			if !slot.IsZero() {
+				slog.InfoContext(ctx, "cron job skipped: another run holds its WithoutOverlapping lock",
+					"command", j.cmd.String(), "schedule", j.sched.String(), "lock", name)
+			}
+			return taken{}, false, nil
 		}
 	}
 	if j.locks.oneRunner && !slot.IsZero() {
-		// Never released. The other copies reach an @every interval until its end.
-		won, err := runlock.Lock(ctx, j.locks.runnerName(slot), time.Hour+j.sched.every)
-		if err != nil || won == nil {
-			return nil, errors.Join(err, release(ctx))
+		// The other copies reach an @every interval until its end.
+		t.runner, err = runlock.Lock(lockCtx, j.locks.runnerName(slot), time.Hour+j.sched.every)
+		if err != nil || t.runner == nil {
+			return taken{}, false, errors.Join(err, giveBack(ctx, t.overlap))
 		}
 	}
-	return release, nil
+	return t, true, nil
+}
+
+// giveBack calls the releases that are not nil.
+func giveBack(ctx context.Context, releases ...func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, lockTimeout)
+	defer cancel()
+	var errs []error
+	for _, release := range releases {
+		if release != nil {
+			errs = append(errs, release(ctx))
+		}
+	}
+	return errors.Join(errs...)
 }
