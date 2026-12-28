@@ -350,6 +350,9 @@ func TestAPIErrors(t *testing.T) {
 			if !ok || apiErr.StatusCode != tt.status || apiErr.Name != tt.apiName || apiErr.RetryAfter != tt.retry {
 				t.Fatalf("APIError: %+v", apiErr)
 			}
+			if e, ok := errors.AsType[*mail.Error](err); !ok || e.RetryAfter() != tt.retry {
+				t.Errorf("RetryAfter of %v, want %s", err, tt.retry)
+			}
 			msg := err.Error()
 			if !strings.Contains(msg, tt.detail) {
 				t.Errorf("message %q does not contain %q", msg, tt.detail)

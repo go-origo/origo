@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{{block "lang" .}}{{or config.Mail.Lang "en"}}{{end}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -49,7 +49,7 @@ body { margin: 0; padding: 0; background-color: #ffffff; }
 <tr>
 <td class="fine-print" style="padding-top: 24px; border-top: 1px solid #e4e4e7; color: #71717b; font-size: 14px; line-height: 1.6;">
 {{block "subcopy" .}}{{end}}
-{{block "footer" .}}{{with config.App.Name}}{{template "mail::footer" (print "© " . ". All rights reserved.")}}{{end}}{{end}}
+{{block "footer" .}}{{with config.App.Name}}{{$lang := or config.Mail.Lang "en"}}{{if eq (slice (print $lang "-") 0 3) "en-"}}{{template "mail::footer" (print "© " . ". All rights reserved.")}}{{else}}{{template "mail::footer" (print "© " .)}}{{end}}{{end}}{{end}}
 </td>
 </tr>
 </table>

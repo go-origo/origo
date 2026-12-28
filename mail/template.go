@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"iter"
 	"maps"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
@@ -92,7 +93,7 @@ func (v *view) execute(w io.Writer, data any) error {
 // viewConfig is what the function config returns to templates.
 type viewConfig struct {
 	App  origo.AppConfig
-	Mail struct{ LogoURL string }
+	Mail struct{ LogoURL, Lang string }
 }
 
 // library is the parsed files of one kind, HTML or text, by the name that includes them.
@@ -179,6 +180,11 @@ func (ts *templateSet) compile(fsys fs.FS) error {
 		return nil
 	}, html, text); err != nil {
 		return err
+	}
+	for _, lib := range []library{html, text} {
+		if err := lib.checkIncludes(); err != nil {
+			return err
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(html)) {
 		trees, err := html.trees(name)
@@ -343,6 +349,47 @@ func (l library) trees(name string) (map[string]*parse.Tree, error) {
 	return trees, nil
 }
 
+// checkIncludes refuses a file that includes a name which no file, block or component has.
+// A file that another one includes may be a layout, which leaves blocks to its views: only
+// the views that no file includes must define them all.
+func (l library) checkIncludes() error {
+	included := map[*templateFile]bool{}
+	for _, f := range l {
+		for _, ref := range f.refs {
+			if g := l[ref.name]; g != nil && g != f && f.blocks[ref.name] == nil {
+				included[g] = true
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(l)) {
+		view := l[name]
+		trees, err := l.trees(name)
+		if err != nil {
+			return err
+		}
+		for _, f := range l.filesOf(view) {
+			for _, ref := range f.refs {
+				isComponent := strings.HasPrefix(ref.name, componentPrefix)
+				if trees[ref.name] != nil || !isComponent && (included[view] || strings.HasPrefix(name, componentPrefix)) {
+					continue
+				}
+				if f != view {
+					return fmt.Errorf("%s does not define the block %q, which %s needs", view.id(), ref.name, f.id())
+				}
+				return fmt.Errorf("%s includes %q, but no file, block or component has this name", f.id(), ref.name)
+			}
+		}
+	}
+	return nil
+}
+
+// filesOf returns f and the files it includes.
+func (l library) filesOf(f *templateFile) []*templateFile {
+	v := &viewFiles{blocks: map[string]*parse.Tree{}, owners: map[string]*templateFile{}}
+	l.collect(v, f)
+	return v.files
+}
+
 // checkNames refuses a view that includes a file with the name of one of its blocks: the
 // block would run instead, and a block that means to include that file would include
 // itself without end. A file alone may use its own blocks as it likes.
@@ -420,10 +467,11 @@ func renderer(execute func(w io.Writer, name string, data any) error, defined fu
 
 func (ts *templateSet) funcs(isText bool) htmltmpl.FuncMap {
 	return htmltmpl.FuncMap{
-		"dict":   dict,
-		"isText": func() bool { return isText },
-		"mso":    mso,
-		"config": func() viewConfig { return ts.config },
+		"dict":      dict,
+		"buttonURL": buttonURL,
+		"isText":    func() bool { return isText },
+		"mso":       mso,
+		"config":    func() viewConfig { return ts.config },
 	}
 }
 
@@ -444,6 +492,28 @@ func dict(pairs ...any) (map[string]any, error) {
 	return values, nil
 }
 
+// languageTag matches a tag such as en or pt-BR.
+var languageTag = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
+
+// buttonURL returns the URL of a button. It fails instead of letting html/template replace
+// the URL or a mail go out with a button that leads nowhere, and never quotes the URL.
+func buttonURL(label, link any) (any, error) {
+	if s := fmt.Sprint(label); label == nil || strings.TrimSpace(s) == "" {
+		return nil, sourceError("the button has no Label")
+	}
+	if link == nil || fmt.Sprint(link) == "" {
+		return nil, sourceError("the button has no URL")
+	}
+	if _, ok := link.(htmltmpl.URL); ok {
+		return link, nil
+	}
+	u, err := url.Parse(fmt.Sprint(link))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https" || u.Host == "") && (u.Scheme != "mailto" || u.Opaque == "") {
+		return nil, sourceError("the URL of the button is not a whole http, https or mailto URL: pass a link to an app as a template.URL of html/template")
+	}
+	return link, nil
+}
+
 // mso returns markup that only Outlook on Windows shows.
 func mso(markup string) htmltmpl.HTML {
 	return htmltmpl.HTML("<!--[if mso]>" + markup + "<![endif]-->") //nolint:gosec // documented as unescaped, for literals of the template
@@ -455,7 +525,7 @@ func (st *state) viewsOf(ctx context.Context) *templateSet {
 	if ts := st.templates; ts != nil {
 		ts.bindOnce.Do(func() {
 			ts.config.App, _ = origo.AppOf(ctx)
-			ts.config.Mail.LogoURL = st.logoURL
+			ts.config.Mail.LogoURL, ts.config.Mail.Lang = st.logoURL, st.lang
 		})
 	}
 	return st.templates

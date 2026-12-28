@@ -5,10 +5,14 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 	"uuid"
 
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/commit"
 	"github.com/go-origo/origo/mail"
 	"github.com/go-origo/origo/mail/mailtest"
@@ -111,6 +115,21 @@ func TestQueueWithoutTheQueueChannel(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// oldQueue is the queue channel of an origo/queue that does not know internal/job.
+type oldQueue struct{}
+
+func (oldQueue) Name() string                          { return "queue" }
+func (oldQueue) Attach(channel.Key, *core.Built) error { return nil }
+
+func TestQueueWithAnOldQueueModule(t *testing.T) {
+	_, err := origo.New(origo.Options[core.App]{
+		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{oldQueue{}}},
+	})
+	if err == nil || !strings.Contains(err.Error(), "mail.deliver") || !strings.Contains(err.Error(), "update github.com/go-origo/origo/queue") {
+		t.Errorf("New = %v, want an error, since Queue would send inline", err)
 	}
 }
 

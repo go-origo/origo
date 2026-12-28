@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"flag"
+	htmltmpl "html/template"
 	"io/fs"
 	"log/slog"
 	"maps"
@@ -183,8 +184,8 @@ func (failing) Fails() (string, error) { return "", errors.New("s3cret") }
 func TestViewErrors(t *testing.T) {
 	templates := fstest.MapFS{
 		"fails.html":         {Data: []byte("<p>\n{{index .Codes \"x\" \"y\"}}</p>")},
-		"empty.html":         {Data: []byte(`{{template "mail::layout" .}}`)},
-		"misspelt.html":      {Data: []byte(`{{template "mail::buton" .}}`)},
+		"empty.html":         {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}{{end}}`)},
+		"button.html":        {Data: []byte(`{{template "mail::button" .}}`)},
 		"odd.html":           {Data: []byte(`{{template "mail::button" (dict "Label")}}`)},
 		"unquoted.html":      {Data: []byte(`{{template "mail::button" (dict 1 2)}}`)},
 		"other.html":         {Data: []byte(`{{define "content"}}private to other{{end}}`)},
@@ -192,7 +193,7 @@ func TestViewErrors(t *testing.T) {
 		"missingfield.html":  {Data: []byte(`{{.Title}}`)},
 		"method.html":        {Data: []byte(`{{.Fails}}`)},
 		"nilpointer.html":    {Data: []byte(`{{.Item.Name}}`)},
-		"unknownblock.html":  {Data: []byte(`{{render "x" .}}`)},
+		"unknownblock.html":  {Data: []byte(`{{render . .}}`)},
 		"endless.html":       {Data: []byte(`{{define "a"}}{{render "b" .}}{{end}}{{define "b"}}{{render "a" .}}{{end}}{{render "a" .}}`)},
 		"endless.txt":        {Data: []byte(`{{define "a"}}{{render "a" .}}{{end}}{{render "a" .}}`)},
 		"views/welcome.html": {Data: []byte(`Hi`)},
@@ -203,23 +204,26 @@ func TestViewErrors(t *testing.T) {
 		kind error
 		want string
 	}{
-		"missing view":      {mail.Message{View: "nope"}, mail.ErrTemplate, `mail render: view "nope" not found: add nope.html to Config.Templates (check its go:embed line)`},
-		"missing text view": {mail.Message{TextView: "nope"}, mail.ErrTemplate, `mail render: text view "nope" not found: add nope.txt to Config.Templates (check its go:embed line)`},
-		"view in directory": {mail.Message{View: "welcome.html"}, mail.ErrTemplate, `view "welcome.html" not found: did you mean "views/welcome"?`},
-		"view with a file":  {mail.Message{View: "fails.html"}, mail.ErrTemplate, `view "fails.html" not found: leave out the extension: "fails"`},
-		"missing field":     {mail.Message{View: "missingfield", Data: struct{ Name string }{"s3cret"}}, mail.ErrTemplate, `at missingfield.html:1:2 <.Title>: can't evaluate field Title in type struct { Name string }`},
-		"failing method":    {mail.Message{View: "method", Data: failing{}}, mail.ErrTemplate, `at method.html:1:2 <.Fails>`},
-		"nil pointer":       {mail.Message{View: "nilpointer", Data: map[string]*item{"Item": nil}}, mail.ErrTemplate, `<.Item.Name>: nil pointer evaluating *mail_test.item.Name`},
-		"unknown block":     {mail.Message{View: "unknownblock"}, mail.ErrTemplate, `<render "x" .>: no such template`},
-		"endless render":    {mail.Message{View: "endless"}, mail.ErrTemplate, `<render "a" .>: render nests more than 100 deep: does the block render itself?`},
-		"endless text":      {mail.Message{TextView: "endless"}, mail.ErrTemplate, `<render "a" .>: render nests more than 100 deep: does the block render itself?`},
-		"view and HTML":     {mail.Message{View: "empty", HTML: "<p>"}, mail.ErrInvalidMessage, "mail validate: message has both a View and HTML"},
-		"execution":         {mail.Message{View: "fails", Data: data}, mail.ErrTemplate, `mail render: execute HTML template "fails" at fails.html:2:2 <index .Codes "x" "y">`},
-		"text execution":    {mail.Message{TextView: "failsinside", Data: data}, mail.ErrTemplate, `mail render: execute text template "failsinside" at failsinside.txt:1:23 <.Secret.Missing>: can't evaluate field Missing in type interface {}`},
-		"no content":        {mail.Message{View: "empty"}, mail.ErrTemplate, `no such template "content"`},
-		"unknown component": {mail.Message{View: "misspelt"}, mail.ErrTemplate, `no such template "mail::buton"`},
-		"odd dict":          {mail.Message{View: "odd"}, mail.ErrTemplate, `execute HTML template "odd" at odd.html:1:27 <dict "Label">: dict takes names and values in pairs, but the number of its arguments is odd`},
-		"dict without name": {mail.Message{View: "unquoted"}, mail.ErrTemplate, `execute HTML template "unquoted" at unquoted.html:1:27 <dict 1 2>: dict takes a string as a name, not int`},
+		"missing view":           {mail.Message{View: "nope"}, mail.ErrTemplate, `mail render: view "nope" not found: add nope.html to Config.Templates (check its go:embed line)`},
+		"missing text view":      {mail.Message{TextView: "nope"}, mail.ErrTemplate, `mail render: text view "nope" not found: add nope.txt to Config.Templates (check its go:embed line)`},
+		"view in directory":      {mail.Message{View: "welcome.html"}, mail.ErrTemplate, `view "welcome.html" not found: did you mean "views/welcome"?`},
+		"view with a file":       {mail.Message{View: "fails.html"}, mail.ErrTemplate, `view "fails.html" not found: leave out the extension: "fails"`},
+		"missing field":          {mail.Message{View: "missingfield", Data: struct{ Name string }{"s3cret"}}, mail.ErrTemplate, `at missingfield.html:1:2 <.Title>: can't evaluate field Title in type struct { Name string }`},
+		"failing method":         {mail.Message{View: "method", Data: failing{}}, mail.ErrTemplate, `at method.html:1:2 <.Fails>`},
+		"nil pointer":            {mail.Message{View: "nilpointer", Data: map[string]*item{"Item": nil}}, mail.ErrTemplate, `<.Item.Name>: nil pointer evaluating *mail_test.item.Name`},
+		"unknown block":          {mail.Message{View: "unknownblock", Data: "x"}, mail.ErrTemplate, `<render . .>: no such template`},
+		"endless render":         {mail.Message{View: "endless"}, mail.ErrTemplate, `<render "a" .>: render nests more than 100 deep: does the block render itself?`},
+		"endless text":           {mail.Message{TextView: "endless"}, mail.ErrTemplate, `<render "a" .>: render nests more than 100 deep: does the block render itself?`},
+		"view and HTML":          {mail.Message{View: "empty", HTML: "<p>"}, mail.ErrInvalidMessage, "mail validate: message has both a View and HTML"},
+		"execution":              {mail.Message{View: "fails", Data: data}, mail.ErrTemplate, `mail render: execute HTML template "fails" at fails.html:2:2 <index .Codes "x" "y">`},
+		"text execution":         {mail.Message{TextView: "failsinside", Data: data}, mail.ErrTemplate, `mail render: execute text template "failsinside" at failsinside.txt:1:23 <.Secret.Missing>: can't evaluate field Missing in type interface {}`},
+		"button without a label": {mail.Message{View: "button", Data: map[string]any{"URL": "https://s3cret.example.com"}}, mail.ErrTemplate, `the button has no Label`},
+		"button without a URL":   {mail.Message{View: "button", Data: map[string]any{"Label": "Pay", "URL": ""}}, mail.ErrTemplate, `the button has no URL`},
+		"button to an app":       {mail.Message{View: "button", Data: map[string]any{"Label": "Pay", "URL": "shopapp://s3cret"}}, mail.ErrTemplate, `the URL of the button is not a whole http, https or mailto URL`},
+		"button with a script":   {mail.Message{View: "button", Data: map[string]any{"Label": "Pay", "URL": "javascript:s3cret"}}, mail.ErrTemplate, `the URL of the button is not a whole http, https or mailto URL`},
+		"button to a path":       {mail.Message{View: "button", Data: map[string]any{"Label": "Pay", "URL": "/s3cret"}}, mail.ErrTemplate, `the URL of the button is not a whole http, https or mailto URL`},
+		"odd dict":               {mail.Message{View: "odd"}, mail.ErrTemplate, `execute HTML template "odd" at odd.html:1:27 <dict "Label">: dict takes names and values in pairs, but the number of its arguments is odd`},
+		"dict without name":      {mail.Message{View: "unquoted"}, mail.ErrTemplate, `execute HTML template "unquoted" at unquoted.html:1:27 <dict 1 2>: dict takes a string as a name, not int`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := deliver(t, nil, templates, tt.msg)
@@ -249,6 +253,11 @@ func TestBrokenTemplatesFailTheStart(t *testing.T) {
 		"partial named as a block":        {nil, fstest.MapFS{"footer.html": {Data: []byte("Shop Inc.")}, "v.html": {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}{{end}}{{define "footer"}}{{template "mail::footer" (render "footer" .)}}{{end}}`)}}, `v.html includes "footer", which is both the file footer.html and a block of mail::layout: rename the file or move it to a directory, such as partials/`},
 		"partial hidden by a block":       {nil, fstest.MapFS{"header.html": {}, "v.html": {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}{{template "header" .}}{{end}}`)}}, `v.html includes "header", which is both the file header.html and a block of mail::layout`},
 		"component with a hidden partial": {nil, fstest.MapFS{"footer.html": {}, "vendor/mail/footer.html": {Data: []byte(`{{template "footer" .}}`)}, "v.html": {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}{{end}}`)}}, `vendor/mail/footer.html includes "footer", which is both the file footer.html and a block of mail::layout`},
+		"misspelt component":              {nil, fstest.MapFS{"v.html": {Data: []byte(`{{if .}}{{template "mail::buton" .}}{{end}}`)}}, `v.html includes "mail::buton", but no file, block or component has this name`},
+		"misspelt in a layout":            {nil, fstest.MapFS{"base.html": {Data: []byte(`{{template "mail::heder"}}{{template "content" .}}`)}, "v.html": {Data: []byte(`{{template "base" .}}{{define "content"}}{{end}}`)}}, `"mail::heder"`},
+		"misspelt partial":                {nil, fstest.MapFS{"v.txt": {Data: []byte(`{{template "partials/addr" .}}`)}, "partials/address.txt": {}}, `v.txt includes "partials/addr", but no file, block or component has this name`},
+		"no content":                      {nil, fstest.MapFS{"v.html": {Data: []byte(`{{template "mail::layout" .}}`)}}, `v.html does not define the block "content", which mail::layout needs`},
+		"language":                        {map[string]string{"MAIL_LANG": `it"`}, nil, "MAIL_LANG must be a language tag, such as en or pt-BR"},
 		"logo":                            {map[string]string{"MAIL_LOGO_URL": "/secret/logo.png"}, nil, "MAIL_LOGO_URL must be an http or https URL"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -328,6 +337,33 @@ func TestFilesNamedAsBlocks(t *testing.T) {
 	}
 }
 
+func TestLanguage(t *testing.T) {
+	for _, tt := range []struct{ env, block, lang, footer string }{
+		{"", "", "en", "© Shop. All rights reserved."},
+		{"en-GB", "", "en-GB", "© Shop. All rights reserved."},
+		{"it", "", "it", "© Shop"},
+		{"it", `{{define "lang"}}fr{{end}}`, "fr", "© Shop"},
+	} {
+		msg, err := deliver(t, map[string]string{"MAIL_LANG": tt.env}, fstest.MapFS{
+			"view.html": {Data: []byte(`{{template "mail::layout" .}}{{define "content"}}<p>Body</p>{{end}}` + tt.block)},
+		}, mail.Message{View: "view"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(msg.HTML, `<html lang="`+tt.lang+`">`) || msg.Text != "Shop\n\nBody\n\n"+tt.footer {
+			t.Errorf("MAIL_LANG=%s: text %q, HTML:\n%s", tt.env, msg.Text, msg.HTML)
+		}
+	}
+}
+
+func TestButtonToAnApp(t *testing.T) {
+	msg, err := deliver(t, nil, fstest.MapFS{"b.html": {Data: []byte(`{{template "mail::button" (dict "Label" "Open" "URL" .)}}`)}},
+		mail.Message{View: "b", Data: htmltmpl.URL("shopapp://orders/1")})
+	if err != nil || !strings.Contains(msg.HTML, `href="shopapp://orders/1"`) || msg.Text != "Open: shopapp://orders/1" {
+		t.Errorf("text %q, %v, HTML:\n%s", msg.Text, err, msg.HTML)
+	}
+}
+
 // An empty block replaces that of the layout, which must not run unescaped instead.
 func TestEmptyBlock(t *testing.T) {
 	msg, err := deliver(t, nil, fstest.MapFS{
@@ -348,7 +384,7 @@ func TestHostileData(t *testing.T) {
 	hostile.Name = script + "\r\n\r\n==="
 	hostile.ETA = script
 	hostile.Items = []item{{script, 1}}
-	hostile.URL = "javascript:alert(1)"
+	hostile.URL = "https://example.com/?a=\"" + script
 	for _, view := range []string{"order-shipped", "button", "panel", "table", "subcopy", "account/closed"} {
 		msg, err := deliver(t, nil, views(t), mail.Message{View: view, Data: hostile})
 		if err != nil {
@@ -360,9 +396,6 @@ func TestHostileData(t *testing.T) {
 		// Plain text runs nothing: it shows the data as it is, in one line.
 		if strings.Contains(msg.Text, "&lt;") || strings.Contains(msg.Text, "\n\n===") {
 			t.Errorf("%s: text:\n%s", view, msg.Text)
-		}
-		if view == "button" && (strings.Contains(msg.Text, "javascript") || !strings.Contains(msg.Text, "Pay")) {
-			t.Errorf("text of a button without a usable URL: %q", msg.Text)
 		}
 	}
 }
@@ -449,10 +482,19 @@ func TestRenderWithComponents(t *testing.T) {
 }
 
 func TestLogBodies(t *testing.T) {
-	for _, level := range []slog.Level{slog.LevelInfo, slog.LevelDebug} {
+	for _, tt := range []struct {
+		env        string
+		level      slog.Level
+		text, html bool
+	}{
+		{"local", slog.LevelInfo, true, false},
+		{"testing", slog.LevelDebug, true, true},
+		{"production", slog.LevelDebug, false, false},
+		{"", slog.LevelDebug, false, false},
+	} {
 		var buf bytes.Buffer
-		err := run(t, func(c *mail.Config) {
-			c.Logger = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level}))
+		err := runIn(t, tt.env, func(c *mail.Config) {
+			c.Logger = slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: tt.level}))
 		}, func(ctx context.Context) {
 			m := valid()
 			m.Text, m.HTML = "", `<p><a href="https://example.com/reset">Reset</a></p>`
@@ -464,11 +506,11 @@ func TestLogBodies(t *testing.T) {
 			t.Fatal(err)
 		}
 		lines := slices.Collect(strings.Lines(buf.String()))
-		if !strings.Contains(lines[0], `"text":"Reset: https://example.com/reset"`) || strings.Contains(lines[0], `"html"`) {
-			t.Errorf("%v: first line %s", level, lines[0])
+		if text := strings.Contains(lines[0], `"text":"Reset: https://example.com/reset"`); text != tt.text {
+			t.Errorf("APP_ENV=%s: first line %s", tt.env, lines[0])
 		}
-		if html := strings.Contains(buf.String(), `"html":`); html != (level == slog.LevelDebug) {
-			t.Errorf("%v: HTML logged = %v: %s", level, html, buf.String())
+		if html := strings.Contains(buf.String(), `"html":`); html != tt.html || !tt.text && strings.Contains(buf.String(), "example.com/reset") {
+			t.Errorf("APP_ENV=%s at %v: %s", tt.env, tt.level, buf.String())
 		}
 	}
 }
