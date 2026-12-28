@@ -407,6 +407,10 @@ func pick(mc MailerConfig, drivers []Driver) (string, error) {
 	if mc.Driver == Log || mc.Driver == Failover {
 		return mc.Driver, nil
 	}
+	if strings.Contains(mc.Driver, "://") {
+		// Do not quote it: the URL holds a key or a password.
+		return "", errors.New("the driver is a URL: set it as MAIL_URL, or MAIL_<NAME>_URL for a named mailer, and leave the driver unset")
+	}
 	scheme, _, ok := strings.Cut(mc.URL, "://")
 	scheme = strings.ToLower(scheme)
 	ok = ok && scheme != "" && len(scheme) <= 32 && strings.Trim(scheme, "abcdefghijklmnopqrstuvwxyz0123456789+.-") == ""
@@ -428,17 +432,19 @@ func pick(mc MailerConfig, drivers []Driver) (string, error) {
 	case mc.URL == "":
 		return "", errors.New("neither a driver nor a URL is set")
 	case !ok:
-		return "", fmt.Errorf("the URL does not start with the name of its driver, as smtp:// does (%s)", available(drivers))
+		return "", fmt.Errorf("the URL does not start with the name of its driver, as smtp:// does (%s)", available(drivers, SMTP, "smtps"))
 	}
-	return "", fmt.Errorf("no driver for the URL scheme %q (%s)", scheme, available(drivers))
+	return "", fmt.Errorf("no driver for the URL scheme %q (%s)", scheme, available(drivers, SMTP, "smtps"))
 }
 
-func available(drivers []Driver) string {
-	names := []string{Log, SMTP, Failover}
+// available lists the names builtin and those of drivers, for an error about a name that is
+// none of them.
+func available(drivers []Driver, builtin ...string) string {
+	names := builtin
 	for _, d := range drivers {
 		names = append(names, d.Name)
 	}
-	return "available: " + strings.Join(names, ", ") + "; a provider driver such as resend.Driver or ses.Driver must be added to mail.Config.Drivers in Configure"
+	return "available: " + strings.Join(names, ", ") + "; a provider driver such as postmark.Driver, resend.Driver or ses.Driver must be added to mail.Config.Drivers in Configure"
 }
 
 func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
@@ -490,7 +496,7 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 			}
 			return nil
 		}
-		return fmt.Errorf("%s: unknown driver %q (%s)", label, driver, available(cfg.Drivers))
+		return fmt.Errorf("%s: unknown driver %q (%s)", label, driver, available(cfg.Drivers, Log, SMTP, Failover))
 	}
 }
 

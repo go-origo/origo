@@ -49,8 +49,11 @@ func TestURLChoosesDriver(t *testing.T) {
 		{"driver without a URL", "api", "", "", `driver "api" requires a URL`},
 		{"another driver's URL", "api", "other://secret", "", `driver is "api" but the scheme of the URL is that of driver "other"`},
 		{"smtp with another driver's URL", "smtp", "api://secret", "", `driver is "smtp"`},
-		{"driver not listed", "", "resend://secret", "", `no driver for the URL scheme "resend" (available: log, smtp, failover, api, other;`},
-		{"log is no scheme", "", "log://secret", "", `no driver for the URL scheme "log"`},
+		{"driver not listed", "", "resend://secret", "", `no driver for the URL scheme "resend" (available: smtp, smtps, api, other; a provider driver such as postmark.Driver`},
+		{"log is no scheme", "", "log://secret", "", `no driver for the URL scheme "log" (available: smtp, smtps, api, other;`},
+		{"URL as the driver", "api://secret", "", "", "the driver is a URL: set it as"},
+		{"URL as the driver and as the URL", "api://secret", "api://secret", "", "the driver is a URL: set it as"},
+		{"unknown driver", "carrier", "", "", `unknown driver "carrier" (available: log, smtp, failover, api, other;`},
 		{"no scheme", "", "user:secret@smtp.example.com:587", "", "the URL does not start with the name of its driver"},
 		{"no scheme before the slashes", "", "secret pass://x", "", "the URL does not start with the name of its driver"},
 	} {
