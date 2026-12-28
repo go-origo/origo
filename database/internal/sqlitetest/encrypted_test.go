@@ -35,6 +35,7 @@ type Account struct {
 	GitHubToken hash.Encrypted[string]      `db:"github_token" json:"-"`
 	Codes       *hash.Encrypted[[]string]   `json:"-"`
 	Hook        *hash.Encrypted[DeployHook] `json:"-"`
+	DeletedAt   model.DeletedAt             `json:"-"`
 }
 
 type Team struct {
@@ -111,6 +112,7 @@ func eachAccounts(t *testing.T, env map[string]string, f func(t *testing.T, run 
 						t.Text("github_token")
 						t.Text("codes").Nullable()
 						t.Text("hook").Nullable()
+						t.SoftDeletes()
 					}))
 			})
 			f(t, run)
@@ -288,10 +290,22 @@ func TestEncryptedColumnReads(t *testing.T) {
 				t.Errorf("Pluck of NULL without a pointer = %v", err)
 			}
 
-			// Each encryption differs, so a comparison finds nothing.
-			for _, v := range []any{"ghp_ana", hash.NewEncrypted("ghp_ana")} {
-				if n, err := model.Query[Account]().Where(db.Eq("github_token", v)).Count(ctx); n != 0 || err != nil {
-					t.Errorf("Where on the column with a %T = %d, %v", v, n, err)
+			// Each encryption differs, so Eq would find nothing and Ne every row.
+			for name, p := range map[string]db.Predicate{
+				"Eq":        db.Eq("github_token", "ghp_ana"),
+				"Encrypted": db.Eq("github_token", hash.NewEncrypted("ghp_ana")),
+				"Ne":        db.Ne("accounts.github_token", "ghp_ana"),
+				"Not":       db.And(db.Eq("id", 1), db.Not(db.In("github_token", "ghp_ana"))),
+				"Like":      db.StartsWith("github_token", "ghp_"),
+				"column":    db.Eq("name", db.Col("github_token")),
+			} {
+				_, count := model.Query[Account]().Where(p).Count(ctx)
+				_, del := model.Query[Account]().Where(p).Delete(ctx)
+				_, has := model.Query[Team]().WhereHas("accounts", p).Count(ctx)
+				for _, err := range []error{count, del, has} {
+					if !errors.Is(err, db.ErrInvalidPredicate) || !strings.Contains(err.Error(), "encrypted") || strings.Contains(err.Error(), "ghp_ana") {
+						t.Errorf("%s on the column = %v, want ErrInvalidPredicate", name, err)
+					}
 				}
 			}
 			if n, err := model.Query[Account]().Where(db.IsNull("codes"), db.NotNull("github_token")).Count(ctx); n != 2 || err != nil {
@@ -313,10 +327,14 @@ func TestEncryptedColumnRotation(t *testing.T) {
 	old := cipher(t, previous, secret)
 	eachAccounts(t, map[string]string{"HASH_KEY": current, "HASH_PREVIOUS_KEYS": previous}, func(t *testing.T, run func(func(context.Context) error)) {
 		run(func(ctx context.Context) error {
-			if err := db.Table(accountsTable).Insert(ctx, db.Values{"name": "ana", "github_token": old}); err != nil {
+			if err := errors.Join(
+				db.Table(accountsTable).Insert(ctx, db.Values{"name": "ana", "github_token": old}),
+				db.Table(accountsTable).Insert(ctx, db.Values{"name": "bea", "github_token": old, "deleted_at": core.Now(ctx)}),
+			); err != nil {
 				return err
 			}
-			for a, err := range model.Query[Account]().Where(db.NotNull("github_token")).LazyByID(ctx, 100) {
+			renewed := 0
+			for a, err := range model.Query[Account]().WithTrashed().Where(db.NotNull("github_token")).LazyByID(ctx, 100) {
 				if err != nil {
 					return err
 				}
@@ -333,8 +351,42 @@ func TestEncryptedColumnRotation(t *testing.T) {
 				if a.GitHubToken.UsesPreviousKey() || a.TeamID != 7 {
 					t.Errorf("after Update: previous key %t, team %d, want false and 7", a.GitHubToken.UsesPreviousKey(), a.TeamID)
 				}
+				renewed++
+			}
+			if renewed != 2 {
+				t.Errorf("renewed %d accounts, want 2", renewed)
+			}
+			all, err := model.Query[Account]().WithTrashed().Get(ctx)
+			if err != nil || slices.ContainsFunc(all, func(a Account) bool { return a.GitHubToken.UsesPreviousKey() }) {
+				t.Errorf("a row still uses the previous key, %v", err)
 			}
 			checkToken(ctx, t, "Update", "ana", secret)
+			return nil
+		})
+	})
+}
+
+// The migration of the README, which encrypts the plain values a column holds.
+func TestEncryptPlainColumn(t *testing.T) {
+	eachAccounts(t, map[string]string{"HASH_KEY": newKey()}, func(t *testing.T, run func(func(context.Context) error)) {
+		run(func(ctx context.Context) error {
+			accounts := db.Table(accountsTable)
+			if err := accounts.Insert(ctx, db.Values{"name": "ana", "github_token": secret}); err != nil {
+				return err
+			}
+			var rows []struct {
+				ID    int64
+				Token string `db:"github_token"`
+			}
+			if err := accounts.Select("id", "github_token").Where(db.NotNull("github_token")).Get(ctx, &rows); err != nil {
+				return err
+			}
+			for _, r := range rows {
+				if _, err := accounts.Where(db.Eq("id", r.ID)).Update(ctx, db.Values{"github_token": hash.NewEncrypted(r.Token)}); err != nil {
+					return err
+				}
+			}
+			checkToken(ctx, t, "the migration", "ana", secret)
 			return nil
 		})
 	})

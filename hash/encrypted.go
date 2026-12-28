@@ -34,8 +34,8 @@ import (
 // Without HASH_KEY, reads and writes of the column fail with ErrNoKey.
 //
 // Two encryptions of a value differ, so the database cannot compare, sort or make
-// unique what it holds: a Where on the column matches no row, except db.IsNull
-// and db.NotNull. To find a row by a secret, store its SHA-256 in another column.
+// unique what it holds: a model query with a Where on the column fails, except with
+// db.IsNull and db.NotNull. db.Table knows no model and matches nothing. To find a row by a secret, store its SHA-256 in another column.
 //
 // The ciphertext is bound to the key and not to its row: who can write to the
 // database can move a value to another row, though not read or change it.
@@ -56,7 +56,8 @@ func NewEncrypted[T any](v T) Encrypted[T] { return Encrypted[T]{Value: v} }
 
 // UsesPreviousKey reports whether the value was read with one of
 // HASH_PREVIOUS_KEYS. Every write uses HASH_KEY, so model.Update of this column with
-// Value renews it; the previous key can go once no row needs it.
+// Value renews it. The previous key can go once no row needs it, soft-deleted ones
+// included: read them with WithTrashed. The README of origo/database has the loop.
 func (e Encrypted[T]) UsesPreviousKey() bool { return e.previousKey }
 
 const redacted = "Encrypted([redacted])"

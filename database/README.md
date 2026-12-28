@@ -191,12 +191,34 @@ client := github(account.GitHubToken.Value)                          // a read d
 
 Set `HASH_KEY` to 32 random bytes in base64 (`openssl rand -base64 32`). A model's writes take the plain value or `hash.NewEncrypted(token)`. `db.Table` and `db.Exec` know no model, so pass them `hash.NewEncrypted(token)`: a plain string is stored as plain text. A field without a pointer cannot read `NULL`.
 
-An `Encrypted` prints as `Encrypted([redacted])`, and the app does not start when the output of a command has one without `json:"-"`. Every encryption gives another text, so a `Where` on the column matches no row, except `db.IsNull` and `db.NotNull`. To find a row by a secret, store its SHA-256 in another column. The ciphertext is not bound to its row, so whoever can write to the database can move a value to another row.
+An `Encrypted` prints as `Encrypted([redacted])`, and the app does not start when the output of a command has one without `json:"-"`. Every encryption gives another text, so a model query with a `Where` on the column fails, except with `db.IsNull` and `db.NotNull`. `db.Table` knows no model, and finds nothing. To find a row by a secret, store its SHA-256 in another column. The ciphertext is not bound to its row, so whoever can write to the database can move a value to another row.
 
-To change the key, move the old one to `HASH_PREVIOUS_KEYS` and set a new `HASH_KEY`. Reads accept both and writes use the new one, so write the column of the rows that still use the old key again, then remove it. `model.Update` writes only that column, while `model.Save` would write the whole record as it was read and undo a change made since:
+A read fails for a value that no key opens, and with it the whole list. So before a column that holds plain values becomes an `Encrypted` field, give it the type `text` and encrypt them in a migration, with `db.Table`, which reads the column as it is. Run it while no copy of the app with the old field is running:
 
 ```go
-for a, err := range model.Query[Account]().Where(db.NotNull("github_token")).LazyByID(ctx, 100) {
+func EncryptGitHubTokens(ctx context.Context) error {
+	var rows []struct {
+		ID    int64
+		Token string `db:"github_token"`
+	}
+	accounts := db.Table("accounts")
+	if err := accounts.Select("id", "github_token").Where(db.NotNull("github_token")).Get(ctx, &rows); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if _, err := accounts.Where(db.Eq("id", r.ID)).Update(ctx, db.Values{"github_token": hash.NewEncrypted(r.Token)}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+```
+
+To change the key, move the old one to `HASH_PREVIOUS_KEYS` and set a new `HASH_KEY` in every copy of the app. Reads accept both and writes use the new one, so write the column of the rows that still use the old key again. `WithTrashed` includes the soft-deleted ones; leave it out for a model without `DeletedAt`. `model.Update` writes only that column, while `model.Save` would write the whole record as it was read and undo a change made since:
+
+```go
+renewed := 0
+for a, err := range model.Query[Account]().WithTrashed().Where(db.NotNull("github_token")).LazyByID(ctx, 100) {
 	if err != nil {
 		return err
 	}
@@ -204,9 +226,12 @@ for a, err := range model.Query[Account]().Where(db.NotNull("github_token")).Laz
 		if err := model.Update(ctx, &a, db.Values{"github_token": a.GitHubToken.Value}); err != nil {
 			return err
 		}
+		renewed++
 	}
 }
 ```
+
+Do the same for every encrypted column, and run it again. Remove the old key only when `renewed` is 0: without it, a value that still uses it is lost.
 
 ## Keep related writes together
 
