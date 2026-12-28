@@ -4,10 +4,8 @@ package users
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/go-origo/origo/auth"
-	"github.com/go-origo/origo/cache"
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/model"
@@ -54,8 +52,7 @@ type LoginInput struct {
 
 // Login logs a browser in.
 func Login(ctx context.Context, in LoginInput) (models.User, core.NoErrors) {
-	err := auth.AttemptThrottled(ctx, in.Email, in.Password, in.Remember, cache.Limit{Max: 5, Per: time.Minute})
-	if err != nil {
+	if err := auth.Attempt(ctx, in.Email, in.Password, in.Remember); err != nil {
 		return models.User{}, err
 	}
 	return *auth.User[models.User](ctx), nil
@@ -78,6 +75,17 @@ func Logout(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) 
 // LogoutDevice logs the user out of this device only.
 func LogoutDevice(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 	err := auth.LogoutCurrentDevice(ctx)
+	return core.NoOutput{}, err
+}
+
+// LogoutOthersInput is the input of LogoutOthers.
+type LogoutOthersInput struct {
+	Password string `json:"password" validate:"required"`
+}
+
+// LogoutOthers logs the user out of every other device.
+func LogoutOthers(ctx context.Context, in LogoutOthersInput) (core.NoOutput, core.NoErrors) {
+	err := auth.LogoutOtherDevices(ctx, in.Password)
 	return core.NoOutput{}, err
 }
 
