@@ -55,6 +55,9 @@ origo hello --name Ada
 {"message":"Hello, Ada!"}
 ```
 
+`origo add` installs and wires the rest, such as `origo add auth` or
+`origo add mail/resend session/redis`; `origo add -h` lists what there is.
+
 Run `origo dev`, then try the same command from another terminal.
 
 ```sh
