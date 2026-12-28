@@ -103,6 +103,9 @@
 // user into a login there. To allow it, list the page around in PASSKEYS_ALLOWED_TOP_ORIGINS;
 // its frame needs the permission publickey-credentials-get too.
 //
+// Guests of one network share a limit of six calls per minute, which is three logins. If many
+// of your users share one, such as an office, raise Config.GuestThrottle.
+//
 // Devices know a user by an ID made with HASH_KEY, or with PASSKEYS_USER_HANDLE_SECRET. The
 // app does not start without either.
 //
@@ -159,15 +162,24 @@ type Config struct {
 	// long as the session, since the autofill of a login page asks for the options when the
 	// page opens and may use them much later.
 	Timeout time.Duration
-	// Throttle limits the calls of each user, or core.ClientNetwork for a guest, to the
-	// functions of both steps together: six per minute by default, and unlimited for
-	// cache.Limit{}.
+	// Throttle limits the calls of each user to the functions of both steps together: six per
+	// minute by default, as in laravel/passkeys, and unlimited for cache.Limit{}.
 	Throttle cache.Limit
+	// GuestThrottle is Throttle for guests, counted for each core.ClientNetwork, with the same
+	// default. A login takes two calls, so three people per minute can log in from one
+	// network: raise it for users who share one, such as an office or a school. Behind a
+	// reverse proxy, put middleware.RealIP in web.Config.Middleware, or all guests share one
+	// count.
+	GuestThrottle cache.Limit
 }
 
 var module = origo.Register(origo.Module[Config, Config]{
-	Name:    "passkeys",
-	Default: Config{Timeout: time.Minute, Throttle: cache.Limit{Max: 6, Per: time.Minute}},
+	Name: "passkeys",
+	Default: Config{
+		Timeout:       time.Minute,
+		Throttle:      cache.Limit{Max: 6, Per: time.Minute},
+		GuestThrottle: cache.Limit{Max: 6, Per: time.Minute},
+	},
 	Env: func(c *Config, env *origo.Env) {
 		c.RelyingPartyID = env.String("RELYING_PARTY_ID", c.RelyingPartyID)
 		if origins := env.List("ALLOWED_ORIGINS"); origins != nil {
@@ -260,16 +272,16 @@ func notOrigin(s string) bool {
 	return err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == ""
 }
 
-// throttle counts a call. The limit is that of the routes of laravel/passkeys.
+// throttle counts a call. The limits are those of the routes of laravel/passkeys.
 func (c Config) throttle(ctx context.Context) error {
-	if c.Throttle == (cache.Limit{}) {
+	limit, key := c.Throttle, "user|"+auth.ID(ctx)
+	if key == "user|" {
+		limit, key = c.GuestThrottle, "network|"+core.ClientNetwork(ctx).String()
+	}
+	if limit == (cache.Limit{}) {
 		return nil
 	}
-	key := "user|" + auth.ID(ctx)
-	if key == "user|" {
-		key = "network|" + core.ClientNetwork(ctx).String()
-	}
-	err := cache.Hit(ctx, "passkeys", key, c.Throttle)
+	err := cache.Hit(ctx, "passkeys", key, limit)
 	e, ok := errors.AsType[cache.TooManyAttempts](err)
 	if !ok {
 		return err

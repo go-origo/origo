@@ -101,7 +101,8 @@ func start(t *testing.T, s setup) *env {
 	o.Configure = func(cfg *origo.Config, e *origo.Env) {
 		configure(cfg, e)
 		if !s.limited {
-			origo.Section[passkeys.Config](cfg).Throttle = cache.Limit{}
+			c := origo.Section[passkeys.Config](cfg)
+			c.Throttle, c.GuestThrottle = cache.Limit{}, cache.Limit{}
 		}
 		if s.configure != nil {
 			s.configure(cfg)
@@ -505,6 +506,23 @@ func TestThrottle(t *testing.T) {
 	}
 	e.HTTP("GET /user/passkeys/options", e.acting(&e.ana)).Status(429)
 	e.HTTP("GET /user/passkeys/options", e.acting(&e.bob)).OK()
+}
+
+func TestGuestThrottle(t *testing.T) {
+	e := start(t, setup{limited: true, configure: func(cfg *origo.Config) {
+		origo.Section[passkeys.Config](cfg).GuestThrottle = cache.Limit{Max: 8, Per: time.Minute}
+	}})
+	d := &device.Device{Origin: origin}
+	e.register(&e.ana, d) // two calls of Ana
+	for range 4 {
+		_, r := e.login(d)
+		r.OK()
+	}
+	e.HTTP(optionsRoute).Status(429)
+	for range 4 {
+		e.HTTP("GET /user/passkeys/options", e.acting(&e.ana)).OK()
+	}
+	e.HTTP("GET /user/passkeys/options", e.acting(&e.ana)).Status(429)
 }
 
 func TestEvents(t *testing.T) {
