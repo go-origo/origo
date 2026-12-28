@@ -61,6 +61,18 @@ func (a Account) CustomerID(ctx context.Context) (string, error) {
 	return c.ProviderID, nil
 }
 
+// SyncCustomerDetails gives the provider the email and the name that BillingCustomer returns
+// now, for the invoices and the receipts. Call it after the user changed one of them: nothing
+// else updates them there. It does nothing for a customer the app has not created at the
+// provider yet.
+func (a Account) SyncCustomerDetails(ctx context.Context) error {
+	st, c, err := a.find(ctx)
+	if err != nil || c == nil {
+		return err
+	}
+	return st.provider.UpdateCustomer(ctx, c.ProviderID, a.customer)
+}
+
 // SubscriptionBuilder describes a subscription to sell. Its methods return a changed copy.
 type SubscriptionBuilder struct {
 	account  Account

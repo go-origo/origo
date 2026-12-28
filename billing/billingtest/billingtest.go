@@ -190,6 +190,13 @@ func unknown(t *testing.T, s *subject) {
 			t.Errorf("Subscriptions(%s) = %+v, %v, want none", id, subs, err)
 		}
 	}
+	details := billing.Customer{ID: "1", Email: "new@example.com", Name: "New name"}
+	if err := s.Provider.UpdateCustomer(t.Context(), s.customer, details); err != nil {
+		t.Errorf("UpdateCustomer = %v", err)
+	}
+	if err := s.Provider.UpdateCustomer(t.Context(), "cus_unknown", details); err == nil {
+		t.Error("UpdateCustomer of an unknown customer succeeded")
+	}
 	if _, err := s.Provider.InvoiceURL(t.Context(), s.customer, "inv_unknown"); !errors.Is(err, billing.ErrInvoiceNotFound) {
 		t.Errorf("InvoiceURL of an unknown invoice = %v, want ErrInvoiceNotFound", err)
 	}

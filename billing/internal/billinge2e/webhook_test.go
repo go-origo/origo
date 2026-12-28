@@ -29,6 +29,7 @@ import (
 type stub struct {
 	mu      sync.Mutex
 	created int
+	updated map[string]billing.Customer // by ID at the provider
 	subs    func(ctx context.Context) ([]billing.Subscription, error)
 	cancel  func(billing.Subscription)
 }
@@ -50,6 +51,16 @@ func (s *stub) CreateCustomer(context.Context, billing.Customer) (string, error)
 	s.mu.Unlock()
 	time.Sleep(10 * time.Millisecond) // for concurrent calls to overlap
 	return id, nil
+}
+
+func (s *stub) UpdateCustomer(_ context.Context, id string, c billing.Customer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.updated == nil {
+		s.updated = map[string]billing.Customer{}
+	}
+	s.updated[id] = c
+	return nil
 }
 
 func (*stub) Checkout(_ context.Context, r billing.CheckoutRequest) (billing.Checkout, error) {
@@ -389,6 +400,26 @@ func TestOneCustomer(t *testing.T) {
 	if n := c.count("billing_customers"); n != 1 {
 		t.Errorf("%d customers are stored", n)
 	}
+}
+
+func TestSyncCustomerDetails(t *testing.T) {
+	c, p, _ := startStub(t, nil)
+	renamed := ana
+	renamed.Email = "new@example.com"
+	update := func(ctx context.Context) error { return billing.For(renamed).SyncCustomerDetails(ctx) }
+	c.run(update)
+	if p.created != 0 || len(p.updated) != 0 {
+		t.Errorf("before a checkout %d customers were created and %v updated", p.created, p.updated)
+	}
+	c.HTTP("GET /customer", as(ana)).OK()
+	c.run(update)
+	if want := (billing.Customer{ID: "1", Email: "new@example.com", Name: "Ana"}); len(p.updated) != 1 || p.updated["cus_1"] != want {
+		t.Errorf("the provider has %v, want %v", p.updated, want)
+	}
+
+	fake, _ := startFake(t, nil)
+	fake.HTTP("POST /subscribe", as(ana)).OK()
+	fake.run(update)
 }
 
 func TestRealDriverTakesOnlyKnownPrices(t *testing.T) {
