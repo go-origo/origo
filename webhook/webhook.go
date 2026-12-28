@@ -179,10 +179,14 @@ func setup(app *core.App, st *state) error {
 		return nil
 	}
 	var errs []error
-	if chain := job.Bind(app, deliverJob, jobOptions(st.cfg.Queue)); chain != nil {
-		chain.Doc(core.Doc{Summary: "Send a webhook to an endpoint"}).Command(st.deliver)
-	} else {
+	chain, err := job.Bind(app, deliverJob, jobOptions(st.cfg.Queue))
+	switch {
+	case err != nil:
+		errs = append(errs, err)
+	case chain == nil:
 		errs = append(errs, errors.New("deliveries need origo/queue: add queue.New() to origo.Config.Channels"))
+	default:
+		chain.Doc(core.Doc{Summary: "Send a webhook to an endpoint"}).Command(st.deliver)
 	}
 	if _, err := hash.Encrypt(app.AppContext(channel.Key{}, context.Background()), nil); err != nil {
 		errs = append(errs, fmt.Errorf("the secrets of endpoints are stored encrypted, with 32 random bytes in base64 (openssl rand -base64 32): %w", err))

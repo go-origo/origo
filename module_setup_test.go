@@ -68,8 +68,8 @@ func TestModuleSetupBindsCommands(t *testing.T) {
 		if app.Build() == nil {
 			t.Error("Build inside Setup succeeded")
 		}
-		if job.Bind(app, "setup.deliver", job.Options{Attempts: 1}) != nil {
-			t.Error("Bind made a job without the queue channel")
+		if chain, err := job.Bind(app, "setup.deliver", job.Options{Attempts: 1}); chain != nil || err != nil {
+			t.Errorf("Bind without the queue channel = %v, %v", chain, err)
 		}
 		app.CLI("setup:hello").Command(func(context.Context, core.NoInput) (string, core.NoErrors) { return "hello", nil })
 		return nil
@@ -85,6 +85,26 @@ func TestModuleSetupBindsCommands(t *testing.T) {
 	}
 	if err := job.Dispatch(t.Context(), "setup.deliver", nil, 0); err == nil || !strings.Contains(err.Error(), "no queue channel") {
 		t.Errorf("Dispatch without the queue module = %v", err)
+	}
+}
+
+// oldQueue is the queue channel of an origo/queue that does not set job.Bind.
+type oldQueue struct{}
+
+func (oldQueue) Name() string                          { return "queue" }
+func (oldQueue) Attach(channel.Key, *core.Built) error { return nil }
+
+func TestModuleJobWithAnOldQueue(t *testing.T) {
+	o := setupOptions(&lifeLog{}, &bytes.Buffer{}, func(app *core.App) error {
+		chain, err := job.Bind(app, "setup.deliver", job.Options{Attempts: 1})
+		if chain != nil {
+			t.Error("Bind made a job")
+		}
+		return err
+	})
+	o.Config.Channels = []core.Channel{oldQueue{}}
+	if _, err := New(o); err == nil || !strings.Contains(err.Error(), `origo: setup: setup: the app has a queue channel, but its origo/queue is too old to run the job "setup.deliver"`) {
+		t.Errorf("New = %v", err)
 	}
 }
 

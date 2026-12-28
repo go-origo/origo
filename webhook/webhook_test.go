@@ -35,12 +35,12 @@ func TestSetup(t *testing.T) {
 	bind := job.Bind
 	defer func() { job.Bind = bind }()
 	var bound job.Options
-	job.Bind = func(app *core.App, name string, o job.Options) *core.App {
+	job.Bind = func(app *core.App, name string, o job.Options) (*core.App, error) {
 		if !app.HasChannel(channel.Key{}, "queue") {
-			return nil
+			return nil, nil
 		}
 		bound = o
-		return app.Queue(name)
+		return app.Queue(name), nil
 	}
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	for _, tt := range []struct {
@@ -76,10 +76,18 @@ func TestSetup(t *testing.T) {
 	}
 }
 
+// The queue channel of a release that does not know the jobs of modules.
+func TestSetupNeedsANewQueue(t *testing.T) {
+	o := options(map[string]string{"HASH_KEY": base64.StdEncoding.EncodeToString(make([]byte, 32))}, &fakeQueue{})
+	if _, err := origo.New(o); err == nil || !strings.Contains(err.Error(), "origo/queue is too old") {
+		t.Errorf("New = %v", err)
+	}
+}
+
 func TestDeployWarnsAboutPrivateAddresses(t *testing.T) {
 	bind := job.Bind
 	defer func() { job.Bind = bind }()
-	job.Bind = func(app *core.App, name string, _ job.Options) *core.App { return app.Queue(name) }
+	job.Bind = func(app *core.App, name string, _ job.Options) (*core.App, error) { return app.Queue(name), nil }
 	for _, allow := range []string{"true", "false"} {
 		o := options(map[string]string{
 			"WEBHOOK_ALLOW_PRIVATE": allow, "HASH_KEY": base64.StdEncoding.EncodeToString(make([]byte, 32)),
