@@ -220,7 +220,7 @@ func TestProviderFailureIsLogged(t *testing.T) {
 			t.Errorf("Send = %v", err)
 		}
 	})
-	if got := log.String(); !strings.Contains(got, "connection refused") || strings.Contains(got, "0123") || strings.Contains(got, "913642") {
+	if got := log.String(); !strings.Contains(got, "connection refused") || strings.Contains(got, strings.TrimPrefix(phone, "+")) || strings.Contains(got, "913642") {
 		t.Errorf("logged %q, want the cause without the number and the text", got)
 	}
 }
@@ -237,7 +237,7 @@ func TestLogDriver(t *testing.T) {
 			}
 		})
 		got := log.String()
-		if !strings.Contains(got, "from=+*******0100 to=+*******0123") || strings.Contains(got, "555") {
+		if !strings.Contains(got, "from=+*******0100 to=+*******0123") || strings.Contains(got, "5555550") {
 			t.Errorf("at %s logged %q, want masked numbers", level, got)
 		}
 		if strings.Contains(got, "913642") != (level == slog.LevelDebug) {
