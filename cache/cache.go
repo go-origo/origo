@@ -16,6 +16,8 @@
 // entries: each app, and so each test, starts empty, and several instances of an app do not share values, locks
 // or limits. origo/cache/redis and origo/cache/database are drivers that share
 // them.
+//
+// cron.OnOneRunner and cron.WithoutOverlapping keep their locks here too.
 package cache
 
 import (

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	mathrand "math/rand/v2"
 	"time"
+
+	"github.com/go-origo/origo/internal/runlock"
 )
 
 // ErrLockLost is returned when a lock has expired or changed owners.
@@ -109,4 +111,30 @@ func (h *Held) Release(ctx context.Context) error {
 		return ErrLockLost
 	}
 	return nil
+}
+
+// cron takes the locks of OnOneRunner and WithoutOverlapping here, without importing
+// this package.
+func init() {
+	runlock.Lock = func(ctx context.Context, key string, ttl time.Duration) (func(context.Context) error, error) {
+		h, err := Lock(ctx, key, ttl)
+		if h == nil || err != nil {
+			return nil, err
+		}
+		return func(ctx context.Context) error {
+			err := h.Release(ctx)
+			if errors.Is(err, ErrLockLost) {
+				return runlock.ErrLost
+			}
+			return err
+		}, nil
+	}
+	runlock.Shared = func(ctx context.Context) bool {
+		s, err := module.From(ctx)
+		if err != nil {
+			return false
+		}
+		_, inProcess := s.store.(*memory)
+		return !inProcess
+	}
 }
