@@ -4,11 +4,11 @@ package routes
 import (
 	"net/http"
 
-	"github.com/go-origo/origo/openapi"
-
+	"github.com/go-origo/origo/auth/internal/authe2e/accounts"
 	"github.com/go-origo/origo/auth/internal/authe2e/app"
 	"github.com/go-origo/origo/auth/internal/authe2e/posts"
 	"github.com/go-origo/origo/auth/internal/authe2e/users"
+	"github.com/go-origo/origo/openapi"
 )
 
 // Register registers every command.
@@ -16,6 +16,8 @@ func Register(a *app.App) {
 	guest := a.Public().Branch()
 	guest.HTTP("POST /register").Command(users.Register)
 	guest.HTTP("POST /login").WS("login").MCP("login").Command(users.Login)
+	guest.HTTP("GET /auth/google").Command(accounts.Google)
+	guest.HTTP("GET /auth/google/callback").Command(accounts.GoogleCallback)
 
 	// The input of these commands takes the user, so they need nothing more.
 	a.HTTP("GET /me").CLI("me").MCP("me").WS("me").Command(users.Me)
