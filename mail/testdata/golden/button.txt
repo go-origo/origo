@@ -1,0 +1,5 @@
+Pay: https://shop.example.com/orders/42?a=1&b=2
+
+Cancel: https://shop.example.com/orders/42?a=1&b=2
+
+Later: https://shop.example.com/orders/42?a=1&b=2
