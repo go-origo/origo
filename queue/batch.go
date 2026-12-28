@@ -47,7 +47,8 @@ type batch struct {
 // Dispatch queues the jobs, all or none, and returns the ID of the batch, for FindBatch
 // and CancelBatch. Its tables come from Migrate. With QUEUE_DRIVER=sync it runs the jobs
 // and the callbacks and returns the ID with their errors; the process keeps the batch in
-// memory for a day. A job whose worker dies during its last
+// memory for a day. With QUEUE_DRIVER=discard it keeps no batch, so FindBatch and
+// CancelBatch return ErrNoBatch for the ID. A job whose worker dies during its last
 // attempt is never counted, so its batch stays unfinished until queue:retry reruns it, or
 // queue:forget or queue:flush deletes it.
 func (b Batch) Dispatch(ctx context.Context) (string, error) {
@@ -149,7 +150,7 @@ type BatchStatus struct {
 }
 
 // ErrNoBatch is the error of FindBatch and CancelBatch for an unknown ID, also that of a
-// batch queue:flush or PruneBatches deleted.
+// batch queue:flush or PruneBatches deleted, or QUEUE_DRIVER=discard dropped.
 var ErrNoBatch = errors.New("queue: no batch has this ID")
 
 // FindBatch returns the progress of a batch.
