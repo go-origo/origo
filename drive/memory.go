@@ -79,17 +79,22 @@ func (m *MemoryStore) Open(ctx context.Context, p string) (io.ReadCloser, FileIn
 		m.mu.RUnlock()
 		return nil, FileInfo{}, fail(ErrNotFound, "", "open", p, "", nil)
 	}
-	cp := slices.Clone(f.data)
 	info := FileInfo{
 		Path:        p,
-		Size:        int64(len(cp)),
+		Size:        int64(len(f.data)),
 		ContentType: f.contentType,
 		ModTime:     f.modTime,
 		Visibility:  f.visibility,
 	}
 	m.mu.RUnlock()
-	return io.NopCloser(bytes.NewReader(cp)), info, nil
+	return memReader{bytes.NewReader(f.data)}, info, nil
 }
+
+// memReader reads the data of a file, which nothing changes: Put replaces it.
+// It can seek, for range requests.
+type memReader struct{ *bytes.Reader }
+
+func (memReader) Close() error { return nil }
 
 // Stat implements Store.
 func (m *MemoryStore) Stat(ctx context.Context, p string) (FileInfo, error) {
