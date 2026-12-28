@@ -36,6 +36,7 @@ var allowedImports = map[string][]string{
 	"internal/observetest":      {"internal/observe"},
 	"internal/scaffold":         {"internal/dbmeta"},
 	"internal/term":             {},
+	"internal/tsclient":         {"internal/channel", "internal/manifest"},
 	"mcp":                       {"core", "internal/channel"},
 	"openapi":                   {},
 	"testing":                   {"", "cli", "core", "internal/channel", "mcp", "web"},

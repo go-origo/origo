@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"reflect"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -28,12 +29,19 @@ import (
 // cannot read increments it.
 const SchemaVersion = 1
 
+// Revision counts what Build has added since version 1 that older readers ignore.
+// A reader that needs an addition checks the manifest's Revision, which is absent
+// in one from origo v0.4.0 or older. Revision 1 added the fields of an error, file,
+// undocumented, shared and null.
+const Revision = 1
+
 // CallChannel names the direct Call view, which Info.Views yields as "".
 const CallChannel = "call"
 
 // Manifest describes one built app.
 type Manifest struct {
 	SchemaVersion int                     `json:"schemaVersion"`
+	Revision      int                     `json:"revision,omitzero"`
 	Origo         string                  `json:"origo"`
 	App           App                     `json:"app"`
 	Channels      []string                `json:"channels"`
@@ -41,6 +49,9 @@ type Manifest struct {
 	Commands      []*Command              `json:"commands"`
 	Events        []*Event                `json:"events"`
 	Defs          map[string]*core.Schema `json:"$defs,omitzero"`
+	// Shared is the package of each $def whose name other packages use too. Their
+	// types are $defs with the package in the name, such as "admin.Todo".
+	Shared map[string]string `json:"shared,omitzero"`
 }
 
 // App is the application's own identity.
@@ -53,20 +64,22 @@ type App struct {
 type Command struct {
 	// ID names the command in this manifest: its function, with "#2", "#3", ... for
 	// later registrations of the same function, or its first binding.
-	ID          string              `json:"id"`
-	Func        string              `json:"func,omitzero"`
-	At          string              `json:"at"`
-	Summary     string              `json:"summary,omitzero"`
-	Description string              `json:"description,omitzero"`
-	OperationID string              `json:"operationId,omitzero"`
-	Tags        []string            `json:"tags,omitzero"`
-	Stream      bool                `json:"stream,omitzero"`
-	Raw         bool                `json:"raw,omitzero"`
-	Listens     []string            `json:"listens,omitzero"`
-	Bindings    map[string]Binding  `json:"bindings"`
-	Inputs      map[string]*Input   `json:"inputs,omitzero"`
-	Output      *Output             `json:"output,omitzero"`
-	Errors      map[string][]*Error `json:"errors,omitzero"`
+	ID          string   `json:"id"`
+	Func        string   `json:"func,omitzero"`
+	At          string   `json:"at"`
+	Summary     string   `json:"summary,omitzero"`
+	Description string   `json:"description,omitzero"`
+	OperationID string   `json:"operationId,omitzero"`
+	Tags        []string `json:"tags,omitzero"`
+	Stream      bool     `json:"stream,omitzero"`
+	Raw         bool     `json:"raw,omitzero"`
+	// Undocumented is a command that web.Undocumented leaves out of the OpenAPI document.
+	Undocumented bool                `json:"undocumented,omitzero"`
+	Listens      []string            `json:"listens,omitzero"`
+	Bindings     map[string]Binding  `json:"bindings"`
+	Inputs       map[string]*Input   `json:"inputs,omitzero"`
+	Output       *Output             `json:"output,omitzero"`
+	Errors       map[string][]*Error `json:"errors,omitzero"`
 }
 
 // Binding is where a channel exposes a command.
@@ -115,12 +128,17 @@ type Output struct {
 	Schema   *core.Schema `json:"schema,omitzero"`
 	Headers  []string     `json:"headers,omitzero"`
 	Statuses []int        `json:"statuses,omitzero"`
+	// File is a result that HTTP sends as it is, with the command's Content-Type,
+	// and not as JSON.
+	File bool `json:"file,omitzero"`
 }
 
 // Error is a failure a channel can report.
 type Error struct {
 	Category string `json:"category"`
 	Code     string `json:"code"`
+	// Schema describes the failure's own fields, an object, if it has any.
+	Schema *core.Schema `json:"schema,omitzero"`
 }
 
 // Event is an event clients can subscribe to, or that a command listens to.
@@ -147,9 +165,10 @@ type Source struct {
 func Build(src Source) *Manifest {
 	b := src.Built
 	k := channel.Key{}
-	schemas := b.Schemas("#/$defs/")
+	schemas := b.Schemas("#/$defs/").WithNulls()
 	m := &Manifest{
 		SchemaVersion: SchemaVersion,
+		Revision:      Revision,
 		Origo:         Version(),
 		App:           src.App,
 		Modules:       slices.Sorted(slices.Values(src.Modules)),
@@ -203,6 +222,16 @@ func Build(src Source) *Manifest {
 	}
 	if defs := schemas.Named(); len(defs) > 0 {
 		m.Defs = defs
+		for name := range defs {
+			first, ok := strings.CutPrefix(name, schemas.Package(name)+".")
+			if !ok || defs[first] == nil {
+				continue
+			}
+			if m.Shared == nil {
+				m.Shared = map[string]string{}
+			}
+			m.Shared[first] = schemas.Package(first)
+		}
 	}
 	return m
 }
@@ -225,6 +254,7 @@ func command(info *core.Info, schemas *core.Schemas, ids *idSet) *Command {
 			c.Bindings[ch] = Binding{Method: info.Method(ch), Address: a}
 		}
 	}
+	c.Undocumented, _ = channel.Setting[bool](info, channel.UndocumentedKey{})
 	c.ID = ids.add(cmp.Or(info.Func, info.String()))
 	if c.Raw {
 		return c
@@ -260,7 +290,7 @@ func command(info *core.Info, schemas *core.Schemas, ids *idSet) *Command {
 		c.Inputs[name] = in
 		var errs []*Error
 		for _, e := range v.Errors {
-			errs = append(errs, &Error{Category: string(e.Category), Code: e.Code})
+			errs = append(errs, &Error{Category: string(e.Category), Code: e.Code, Schema: payload(e, schemas)})
 		}
 		slices.SortFunc(errs, func(a, b *Error) int {
 			return cmp.Or(strings.Compare(a.Category, b.Category), strings.Compare(a.Code, b.Code))
@@ -274,6 +304,25 @@ func command(info *core.Info, schemas *core.Schemas, ids *idSet) *Command {
 	}
 	c.Output = output(info, schemas)
 	return c
+}
+
+// payload describes the fields a failure adds to its code and message. A channel
+// writes all of them, whatever their json options.
+func payload(e *core.Error, schemas *core.Schemas) *core.Schema {
+	fields := e.Body()
+	if len(fields) == 0 {
+		return nil
+	}
+	s := schemas.Object(fields)
+	s.Required = nil
+	for _, f := range fields {
+		if f.Type.Kind() == reflect.Pointer {
+			s.Properties[f.Name] = &core.Schema{OneOf: []*core.Schema{s.Properties[f.Name], {Type: "null"}}}
+		}
+		s.Required = append(s.Required, f.Name)
+	}
+	slices.Sort(s.Required)
+	return s
 }
 
 func output(info *core.Info, schemas *core.Schemas) *Output {
@@ -290,6 +339,9 @@ func output(info *core.Info, schemas *core.Schemas) *Output {
 	}
 	for _, h := range o.Headers {
 		out.Headers = append(out.Headers, h.Name)
+		if strings.EqualFold(h.Name, "Content-Type") {
+			out.File = o.Result == reflect.TypeFor[[]byte]() || o.Result == reflect.TypeFor[string]()
+		}
 	}
 	if out.Schema == nil && out.Headers == nil && out.Statuses == nil {
 		return nil

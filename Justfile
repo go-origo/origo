@@ -412,6 +412,20 @@ openapi-codegen-check:
     EOF
     bunx -p typescript tsc --noEmit --strict --moduleResolution bundler --module esnext --target esnext "$tmpdir/client.ts"
 
+[doc("Type-check the client of origo client:ts and call examples/todoapp with it from Bun.")]
+[group("Testing")]
+client-ts-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! command -v bun >/dev/null 2>&1; then
+        echo "bun not found in PATH. Install bun first." >&2
+        exit 1
+    fi
+    tmpdir=$(mktemp -d)
+    trap 'rm -rf "$tmpdir"' EXIT
+    GOWORK=off go -C "$tmpdir" work init "$PWD" "$PWD/cmd/origo" "$PWD/examples"
+    GOWORK="$tmpdir/go.work" ORIGO_TEST_BUN=1 go test -count=1 -run '^(TestTypeScript|TestClientTSTodoapp)$' ./internal/tsclient ./cmd/origo
+
 [doc("Release vX.Y.Z end to end: tag the root, bump and tag grpc and database modules, bump examples, merging each PR once its checks pass.")]
 [group("Release")]
 release version:
