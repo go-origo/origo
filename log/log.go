@@ -58,7 +58,10 @@
 // A line follows each request, with the method, path (never the query), status,
 // duration_ms and bytes. It has the level info when APP_ENV is local and debug
 // elsewhere, where a proxy usually logs requests; LOG_LEVEL=info,web/middleware=debug
-// turns it on.
+// turns it on. A panic outside a command, such as in a middleware, is an error line
+// "request panicked" with the ID, value and stack; when nothing was sent yet, the
+// line of its request has the status 500. The panic then goes on to net/http, which
+// closes the connection and logs it without the ID.
 //
 // This happens around web.Config.Middleware, so the lines and responses of the
 // app's own middleware are covered; only what web.Config.CrossOrigin rejects is

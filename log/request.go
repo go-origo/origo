@@ -2,9 +2,11 @@ package log
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/web/middleware"
@@ -14,8 +16,29 @@ import (
 func requests(*state) func(http.Handler) http.Handler {
 	withID := middleware.RequestID(middleware.WithIncomingRequestIDHeader("X-Request-Id"))
 	return func(next http.Handler) http.Handler {
-		return withID(middleware.Logger(slog.New(requestLine{}))(next))
+		return withID(middleware.Logger(slog.New(requestLine{}))(panics(next)))
 	}
+}
+
+// panics logs a panic with the ID of its request, which the "http: panic serving"
+// line of net/http does not have, and lets it go on. A panic in a command never
+// gets here: core logs it.
+func panics(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		defer func() {
+			p := recover()
+			if p == nil {
+				return
+			}
+			if err, ok := p.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+				slog.ErrorContext(ctx, "request panicked", "method", r.Method, "path", r.URL.Path,
+					slog.Group("panic", "value", p, "stack", string(debug.Stack())))
+			}
+			panic(p)
+		}()
+		next.ServeHTTP(w, r)
+	})
 }
 
 // requestLine passes the record of middleware.Logger to slog's default logger

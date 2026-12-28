@@ -62,6 +62,12 @@ func serve(t *testing.T, cmd *exec.Cmd, path string) string {
 	return got.String()
 }
 
+// requestID returns the request_id of a line of the text format.
+func requestID(line string) string {
+	_, after, _ := strings.Cut(line, " request_id=")
+	return strings.TrimSpace(after)
+}
+
 type ping struct {
 	Pong string `json:"pong"`
 }
@@ -79,6 +85,9 @@ func runApp() {
 					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						if r.URL.Path == "/panic" {
 							panic("in a middleware")
+						}
+						if r.URL.Path == "/abort" {
+							panic(http.ErrAbortHandler)
 						}
 						next.ServeHTTP(w, r)
 					})
@@ -160,6 +169,31 @@ func TestRun(t *testing.T) {
 		checkLog(t, got, "http")
 		if want := `level=DEBUG msg="GET /ping 200" method=GET path=/ping status=200 duration_ms=`; !strings.Contains(got, want) {
 			t.Errorf("no %s in\n%s", want, got)
+		}
+	})
+
+	t.Run("a panic in a middleware has a request line and an ID", func(t *testing.T) {
+		got := serve(t, child(t), "/panic")
+		var ids []string
+		for line := range strings.Lines(got) {
+			switch {
+			case strings.Contains(line, `level=ERROR msg="request panicked" method=GET path=/panic panic.value="in a middleware" panic.stack=`) && strings.Contains(line, "run_test.go"),
+				strings.Contains(line, `level=DEBUG msg="GET /panic 500" method=GET path=/panic status=500 duration_ms=`):
+				ids = append(ids, requestID(line))
+			}
+		}
+		if len(ids) != 2 || ids[0] == "" || ids[0] != ids[1] {
+			t.Errorf("IDs of the two lines = %q\n%s", ids, got)
+		}
+		if !strings.Contains(got, `level=WARN msg="http: panic serving`) {
+			t.Errorf("the panic did not reach net/http:\n%s", got)
+		}
+	})
+
+	t.Run("an aborted request is no panic", func(t *testing.T) {
+		got := serve(t, child(t), "/abort")
+		if strings.Contains(got, "panic") || !strings.Contains(got, `msg="GET /abort 500"`) {
+			t.Errorf("log = %s", got)
 		}
 	})
 
