@@ -77,7 +77,9 @@ func (f *flow) google(ctx context.Context, login pendingLogin, issued *tokens) (
 	}, nil
 }
 
-// consumers is the tenant of the personal accounts, whose addresses Microsoft verifies.
+// consumers is the tenant of the personal accounts. Microsoft counts the address of one as
+// verified in its definition of xms_edov:
+// https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference
 const consumers = "9188040d-6c67-4c5b-b112-36a304b66dad"
 
 func (f *flow) microsoft(ctx context.Context, login pendingLogin, issued *tokens) (*Profile, error) {

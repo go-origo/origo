@@ -457,7 +457,7 @@ func TestOptions(t *testing.T) {
 }
 
 func TestOnlyConfiguredProviders(t *testing.T) {
-	e := start(t, map[string]string{"SOCIAL_GOOGLE_CLIENT_ID": "client"}, nil)
+	e := start(t, nil, nil)
 	e.browser.HTTP("GET /auth/google").Status(404).Code("not_found")
 	if !strings.Contains(e.log.String(), "set SOCIAL_GOOGLE_CLIENT_ID and SOCIAL_GOOGLE_CLIENT_SECRET") {
 		t.Errorf("the log has %s", e.log.String())
@@ -550,6 +550,8 @@ func TestConfiguration(t *testing.T) {
 		{"unknown driver", map[string]string{"SOCIAL_DRIVER": "secret-name"}, nil, "SOCIAL_DRIVER is unknown"},
 		{"redirect", map[string]string{"SOCIAL_GITHUB_REDIRECT_URI": "ftp://secret-name"}, nil, "SOCIAL_GITHUB_REDIRECT_URI"},
 		{"GitHub", map[string]string{"SOCIAL_GITHUB_URL": "secret-name"}, nil, "SOCIAL_GITHUB_URL"},
+		{"no secret", map[string]string{"SOCIAL_GOOGLE_CLIENT_ID": "secret-name"}, nil, "SOCIAL_GOOGLE_CLIENT_ID and SOCIAL_GOOGLE_CLIENT_SECRET go together"},
+		{"no ID", map[string]string{"SOCIAL_MICROSOFT_CLIENT_SECRET": "secret-name"}, nil, "SOCIAL_MICROSOFT_CLIENT_ID and SOCIAL_MICROSOFT_CLIENT_SECRET go together"},
 		{"added provider", nil, func(c *social.Config) {
 			c.Providers = map[social.Provider]social.OAuth2{"GitLab/": {RedirectURI: "secret-name"}}
 		}, "User function"},
@@ -558,6 +560,35 @@ func TestConfiguration(t *testing.T) {
 			_, err := origo.New(options(&env{}, tt.vars, tt.configure))
 			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error(), "secret-name")) {
 				t.Errorf("origo.New = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestDeployCheck(t *testing.T) {
+	provider := func(url string) func(*social.Config) {
+		return func(c *social.Config) { c.Providers = map[social.Provider]social.OAuth2{"gitlab": gitlab(url)} }
+	}
+	for _, tt := range []struct {
+		name, github string
+		configure    func(*social.Config)
+		want         []string
+	}{
+		{"https", "https://git.example.com", provider("https://gitlab.example.com"), nil},
+		{"GitHub", "http://git.example.com", nil, []string{"SOCIAL_GITHUB_URL is http://"}},
+		{"added provider", "", provider("http://gitlab.example.com"), []string{`the provider "gitlab"`}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr strings.Builder
+			origo.Builtin(options(&env{}, map[string]string{"SOCIAL_GITHUB_URL": tt.github}, tt.configure), []string{"deploy:check"}, &stdout, &stderr)
+			got := stdout.String() + stderr.String()
+			if len(tt.want) == 0 && strings.Contains(got, "travel unencrypted") {
+				t.Errorf("deploy:check has %s", got)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(got, want) {
+					t.Errorf("deploy:check has %s, want %s", got, want)
+				}
 			}
 		})
 	}

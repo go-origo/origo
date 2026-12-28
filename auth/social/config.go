@@ -86,6 +86,7 @@ var module = origo.Register(origo.Module[Config, *Config]{
 	},
 	Defaults: func(c *Config, app origo.AppConfig) { c.env = app.Env },
 	Validate: validate,
+	Deploy:   deploy,
 	Start:    func(c Config) (*Config, error) { return &c, nil },
 	Middleware: func(c *Config) func(http.Handler) http.Handler {
 		if c.Driver != Local {
@@ -120,6 +121,10 @@ func validate(c Config) error {
 		add("SOCIAL_DRIVER=local lets anybody log in as anybody: it needs APP_ENV=local or APP_ENV=testing")
 	}
 	for i, client := range []Client{c.Google, c.GitHub, c.Microsoft} {
+		if (client.ClientID == "") != (client.ClientSecret == "") {
+			name := builtins[i].variable()
+			add("SOCIAL_%s_CLIENT_ID and SOCIAL_%s_CLIENT_SECRET go together: set both, or none to leave the provider out", name, name)
+		}
 		if !validRedirectURI(client.RedirectURI) {
 			add("SOCIAL_%s_REDIRECT_URI must be a path, such as /auth/callback, or an absolute http or https URL", builtins[i].variable())
 		}
@@ -143,6 +148,21 @@ func validate(c Config) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// deploy warns about the addresses that get the client secret, the code and the tokens.
+func deploy(c Config) []string {
+	var problems []string
+	if strings.HasPrefix(c.GitHubURL, "http://") {
+		problems = append(problems, "SOCIAL_GITHUB_URL is http://, so the client secret and the tokens travel unencrypted: use https://")
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Providers)) {
+		p := c.Providers[name]
+		if strings.HasPrefix(p.AuthorizeURL, "http://") || strings.HasPrefix(p.TokenURL, "http://") {
+			problems = append(problems, fmt.Sprintf("the provider %q in Config.Providers has an http:// URL, so its client secret and tokens travel unencrypted: use https://", name))
+		}
+	}
+	return problems
 }
 
 func validName(p Provider) bool {

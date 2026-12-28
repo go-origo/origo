@@ -60,21 +60,37 @@ func toFrontend(ctx context.Context, path string) (core.Redirect, core.NoErrors)
 // userOf finds the user by provider and ID. It never logs in to an account that was made
 // another way because the e-mail is the same.
 func userOf(ctx context.Context, profile *social.Profile) (*models.User, error) {
+	user, err := find(ctx, profile)
+	if !errors.Is(err, db.ErrNotFound) {
+		return user, err
+	}
+	created, err := create(ctx, profile)
+	if errors.Is(err, errEmailTaken) {
+		// Another first login of the same person may have made the account meanwhile.
+		if user, findErr := find(ctx, profile); !errors.Is(findErr, db.ErrNotFound) {
+			return user, findErr
+		}
+	}
+	return created, err
+}
+
+func find(ctx context.Context, profile *social.Profile) (*models.User, error) {
 	account, err := model.Query[models.SocialAccount]().
 		Where(db.Eq("provider", profile.Provider), db.Eq("provider_id", profile.ID)).First(ctx)
-	if err == nil {
-		user, err := model.Find[models.User](ctx, account.UserID)
-		return &user, err
-	}
-	if !errors.Is(err, db.ErrNotFound) {
+	if err != nil {
 		return nil, err
 	}
+	user, err := model.Find[models.User](ctx, account.UserID)
+	return &user, err
+}
+
+func create(ctx context.Context, profile *social.Profile) (*models.User, error) {
 	email := profile.VerifiedEmail()
 	if email == "" {
 		return nil, errNoEmail
 	}
 	user := models.User{Name: cmp.Or(profile.Name, email), Email: email}
-	err = db.Transaction(ctx, func(ctx context.Context) error {
+	err := db.Transaction(ctx, func(ctx context.Context) error {
 		if err := model.Create(ctx, &user); errors.Is(err, db.ErrConflict) {
 			return errEmailTaken
 		} else if err != nil {

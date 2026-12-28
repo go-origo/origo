@@ -2,6 +2,7 @@ package authe2e_test
 
 import (
 	"net/url"
+	"sync"
 	"testing"
 
 	"github.com/go-origo/origo/auth/social"
@@ -54,4 +55,27 @@ func TestLoginWithGoogle(t *testing.T) {
 
 	// Nobody knows a password of the account Google made.
 	c.HTTP("POST /login", origotest.JSON(users.LoginInput{Email: "eva@example.com", Password: "x"})).Status(422)
+}
+
+// Several first logins of one person at once end in one account.
+func TestFirstLoginsAtOnce(t *testing.T) {
+	o, fake := socialtest.Isolate(options(setup{}))
+	o, _ = dbtest.Isolate(t, o)
+	c := origotest.New(t, o)
+	c.CLI("migrate", "--yes").OK()
+	for _, id := range []string{"1", "2", "3", "4", "5"} {
+		fake.Login(social.Google, social.Profile{ID: id, Email: id + "@example.com", EmailVerified: true})
+		var wg sync.WaitGroup
+		for range 6 {
+			b := sessiontest.NewBrowser(c)
+			callback, err := url.Parse(b.HTTP("GET /auth/google").Status(302).Headers.Get("Location"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			wg.Go(func() {
+				b.HTTP("GET "+callback.RequestURI()).Status(302).Header("Location", "http://localhost:8080/home")
+			})
+		}
+		wg.Wait()
+	}
 }
