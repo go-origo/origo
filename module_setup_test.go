@@ -48,7 +48,7 @@ func setupOptions(log *lifeLog, out *bytes.Buffer, do func(*core.App) error) Opt
 	return Options[setupApp]{
 		App:    setupApp{Ext: setupExt[setupApp]{log: log}},
 		Env:    NewEnv(nil),
-		Config: Config{CLI: &cli.Config{Out: out}},
+		Config: Config{App: AppConfig{Name: "shop"}, CLI: &cli.Config{Out: out}},
 		Configure: func(cfg *Config, _ *Env) {
 			*Section[setupConfig](cfg) = setupConfig{Log: log, Do: do}
 		},
@@ -61,6 +61,9 @@ func TestModuleSetupBindsCommands(t *testing.T) {
 	a, err := New(setupOptions(log, out, func(app *core.App) error {
 		if !app.HasChannel(channel.Key{}, "cli") || app.HasChannel(channel.Key{}, "queue") {
 			t.Error("HasChannel does not follow Config")
+		}
+		if c, err := AppOf(app.AppContext(channel.Key{}, context.Background())); err != nil || c.Name != "shop" {
+			t.Errorf("AppOf in Setup = %+v, %v", c, err)
 		}
 		if app.Build() == nil {
 			t.Error("Build inside Setup succeeded")

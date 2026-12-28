@@ -32,6 +32,7 @@ var allowedImports = map[string][]string{
 	"internal/dbmeta":           {},
 	"internal/job":              {"core"},
 	"internal/manifest":         {"core", "internal/channel", "internal/term"},
+	"internal/safehttp":         {},
 	"internal/scaffold":         {"internal/dbmeta"},
 	"internal/term":             {},
 	"mcp":                       {"core", "internal/channel"},
