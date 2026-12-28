@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -66,7 +67,7 @@ type tooMany struct {
 	After                 int `http:"header=Retry-After"`
 }
 
-func TestAttemptsAndHooks(t *testing.T) { onEach(t, testAttemptsAndHooks) }
+func TestAttemptsAndHooks(t *testing.T) { onEvery(t, testAttemptsAndHooks) }
 
 func testAttemptsAndHooks(t *testing.T, on target) {
 	var l trace
@@ -113,14 +114,62 @@ func testAttemptsAndHooks(t *testing.T, on target) {
 	}
 }
 
-func TestDispatchManyAndUniqueBy(t *testing.T) { onEach(t, testDispatchManyAndUniqueBy) }
+// broken is an error that panics when it is nil inside, which is easy to return by mistake.
+type broken struct{ text string }
+
+func (b *broken) Error() string { return b.text }
+
+func TestJobsThatPanic(t *testing.T) { onEvery(t, testJobsThatPanic) }
+
+// testJobsThatPanic: a job that breaks in a way the framework does not expect fails like
+// any other, and the process works on.
+func testJobsThatPanic(t *testing.T, on target) {
+	var l trace
+	h := start(t, on, true, func(a *core.App) {
+		steps(&l, nil)(a)
+		breaks := func(name, text string, run func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)) {
+			a.Queue(name, queue.Attempts(2), queue.Backoff(0), queue.OnFailure(func(_ context.Context, _ core.NoInput, err error) error {
+				if !strings.Contains(err.Error(), text) {
+					t.Errorf("OnFailure of %s = %v, want %q", name, err, text)
+				}
+				l.add(name + " gave up")
+				return nil
+			})).Command(run)
+		}
+		breaks("nil", "*queue_test.broken", func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			var b *broken
+			return core.NoOutput{}, b
+		})
+		breaks("abort", "abort Handler", func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			panic(http.ErrAbortHandler)
+		})
+		outcomes(&l)(a)
+	})
+	h.must(func(ctx context.Context) error {
+		return errors.Join(
+			queue.Job[core.NoInput]("nil").Dispatch(ctx, core.NoInput{}),
+			queue.Job[core.NoInput]("abort").Dispatch(ctx, core.NoInput{}),
+		)
+	})
+	h.serve()
+	eventually(t, "both jobs", func() bool { return l.count("nil failed") == 1 && l.count("abort failed") == 1 })
+	h.must(func(ctx context.Context) error { return stepJob.Dispatch(ctx, step{Name: "after"}) })
+	eventually(t, "the job after them", func() bool { return l.count("after") == 1 })
+	for _, want := range []string{"nil retrying", "abort retrying", "nil gave up", "abort gave up"} {
+		if l.count(want) != 1 {
+			t.Errorf("%q happened %d times: %q", want, l.count(want), l.all())
+		}
+	}
+}
+
+func TestDispatchManyAndUniqueBy(t *testing.T) { onEvery(t, testDispatchManyAndUniqueBy) }
 
 func testDispatchManyAndUniqueBy(t *testing.T, on target) {
 	h := start(t, on, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
 	count := func(ctx context.Context, want int64) {
 		t.Helper()
-		if n, err := db.Table("river_job").Count(ctx); err != nil || n != want {
-			t.Errorf("%d jobs, %v, want %d", n, err, want)
+		if n := stored(ctx, t); n != want {
+			t.Errorf("%d jobs, want %d", n, want)
 		}
 	}
 	h.must(func(ctx context.Context) error {
@@ -163,7 +212,7 @@ func testDispatchManyAndUniqueBy(t *testing.T, on target) {
 	}
 }
 
-func TestDebounce(t *testing.T) { onEach(t, testDebounce) }
+func TestDebounce(t *testing.T) { onEvery(t, testDebounce) }
 
 func testDebounce(t *testing.T, on target) {
 	var l trace
@@ -200,7 +249,7 @@ func testDebounce(t *testing.T, on target) {
 	}
 }
 
-func TestChain(t *testing.T) { onEach(t, testChain) }
+func TestChain(t *testing.T) { onEvery(t, testChain) }
 
 func testChain(t *testing.T, on target) {
 	var l trace
@@ -346,7 +395,7 @@ func testQueuedListener(t *testing.T, on target) {
 	eventually(t, "the queued listener", func() bool { return queued.Load() == 1 })
 }
 
-func TestMaintenance(t *testing.T) { onEach(t, testMaintenance) }
+func TestMaintenance(t *testing.T) { onEvery(t, testMaintenance) }
 
 func testMaintenance(t *testing.T, on target) {
 	var l trace
@@ -407,7 +456,7 @@ func testMaintenance(t *testing.T, on target) {
 	run(`"deleted": 2`, "queue:clear", "--queue=default", "--yes")
 }
 
-func TestRetrySkipsADuplicate(t *testing.T) { onEach(t, testRetrySkipsADuplicate) }
+func TestRetrySkipsADuplicate(t *testing.T) { onEvery(t, testRetrySkipsADuplicate) }
 
 func testRetrySkipsADuplicate(t *testing.T, on target) {
 	h := start(t, on, true, steps(&trace{}, nil))
