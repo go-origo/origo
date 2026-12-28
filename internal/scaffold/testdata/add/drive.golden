@@ -1,11 +1,10 @@
 create .env
+create storage/.gitignore
 update .env.example
     DRIVE_DRIVER=local
     DRIVE_ROOT=storage/app
     # Signs temporary URLs: openssl rand -base64 32 makes one.
     DRIVE_SIGNING_KEY=
-update .gitignore
-    /storage/
 update bootstrap/bootstrap.go
     _ "github.com/go-origo/origo/drive" // DRIVE_* configures it
 run go get github.com/go-origo/origo/drive@v0.5.0
@@ -29,6 +28,10 @@ DRIVE_ROOT=storage/app
 # Signs temporary URLs: openssl rand -base64 32 makes one.
 DRIVE_SIGNING_KEY=(generated)
 
+-- storage/.gitignore --
+*
+!.gitignore
+
 -- .env.example --
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
@@ -44,13 +47,6 @@ DRIVE_DRIVER=local
 DRIVE_ROOT=storage/app
 # Signs temporary URLs: openssl rand -base64 32 makes one.
 DRIVE_SIGNING_KEY=
-
--- .gitignore --
-.env
-/demo
-*.test
-coverage.out
-/storage/
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its type, its configuration and its

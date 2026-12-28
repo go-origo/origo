@@ -1,4 +1,5 @@
 create .env
+create storage/.gitignore
 update .env.example
     DRIVE_DRIVER=local
     DRIVE_ROOT=storage/app
@@ -6,8 +7,6 @@ update .env.example
     DRIVE_SIGNING_KEY=
     # DRIVE_DRIVER=s3
     # DRIVE_URL=s3://my-bucket?region=eu-central-1
-update .gitignore
-    /storage/
 update bootstrap/bootstrap.go
     origo.Section[drive.Config](cfg).Drivers = []drive.Driver{s3.Driver}
 run go get github.com/go-origo/origo/drive@v0.5.0 github.com/go-origo/origo/drive/s3@v0.5.0
@@ -35,6 +34,10 @@ DRIVE_SIGNING_KEY=(generated)
 # DRIVE_DRIVER=s3
 # DRIVE_URL=s3://my-bucket?region=eu-central-1
 
+-- storage/.gitignore --
+*
+!.gitignore
+
 -- .env.example --
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
@@ -53,13 +56,6 @@ DRIVE_SIGNING_KEY=
 
 # DRIVE_DRIVER=s3
 # DRIVE_URL=s3://my-bucket?region=eu-central-1
-
--- .gitignore --
-.env
-/demo
-*.test
-coverage.out
-/storage/
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its type, its configuration and its

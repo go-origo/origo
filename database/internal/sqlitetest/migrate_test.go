@@ -2,6 +2,7 @@ package sqlitetest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"os"
@@ -51,10 +52,16 @@ func newFile(t *testing.T) string {
 // newApp returns an app on url, with the migrate commands for opts.
 func newApp(t *testing.T, url string, opts migrate.Options) *testApp {
 	t.Helper()
+	return newAppIn(t, "", url, opts)
+}
+
+// newAppIn is newApp with APP_ENV.
+func newAppIn(t *testing.T, env, url string, opts migrate.Options) *testApp {
+	t.Helper()
 	a := &testApp{}
 	app, err := origo.New(origo.Options[core.App]{
 		Config: origo.Config{CLI: &cli.Config{Out: &a.out, Err: &a.out, In: strings.NewReader("")}},
-		Env:    origo.NewEnv(map[string]string{"DATABASE_URL": url}),
+		Env:    origo.NewEnv(map[string]string{"DATABASE_URL": url, "APP_ENV": env}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
 			c.Drivers = []db.Driver{sqlite.Driver}
@@ -316,9 +323,70 @@ func TestSeedRollbackAndSelection(t *testing.T) {
 	}
 }
 
+// Without an environment, or in production, migrate asks and here nobody answers. The
+// environment is APP_ENV unless Options names one, and --yes works in all of them.
+func TestMigrateAsks(t *testing.T) {
+	for _, c := range []struct {
+		app, option string
+		asks        string
+	}{
+		{"", "", "Write to the unnamed environment's database?"},
+		{"production", "", "Write to the production database?"},
+		{"local", "", ""},
+		{"", "local", ""},
+		{"local", "production", "Write to the production database?"},
+	} {
+		opts := migrate.Options{Migrations: []migrate.Migration{createPosts}, Environment: c.option}
+		a := newAppIn(t, c.app, newFile(t), opts)
+		for _, args := range [][]string{{"migrate"}, {"db:seed"}} {
+			a.out.Reset()
+			if err := a.app.Exec(context.Background(), args...); (err != nil) != (c.asks != "") || !strings.Contains(a.out.String(), c.asks) {
+				t.Errorf("%+v: %s: %v\n%s", c, args, err, a.out.String())
+			}
+			if err := a.app.Exec(context.Background(), append(args, "--yes")...); err != nil {
+				t.Errorf("%+v: %s --yes: %v", c, args, err)
+			}
+		}
+	}
+}
+
+// migrate:fresh runs where APP_ENV is disposable, and asks there too.
+func TestFreshTakesTheEnvironmentOfTheApp(t *testing.T) {
+	for env, runs := range map[string]bool{"local": true, "staging": false, "production": false, "": false} {
+		a := newAppIn(t, env, newFile(t), migrate.Options{Migrations: []migrate.Migration{createPosts}, Disposable: []string{"local", "production", ""}})
+		if err := a.app.Exec(context.Background(), "migrate:fresh"); err == nil || !strings.Contains(a.out.String(), "Drop every table of the "+cmp.Or(env, "unnamed environment's")+" schema") {
+			t.Errorf("%q: without an answer: %v\n%s", env, err, a.out.String())
+		}
+		if err := a.app.Exec(context.Background(), "migrate:fresh", "--yes"); (err == nil) != runs {
+			t.Errorf("%q: %v", env, err)
+		}
+	}
+}
+
+// The command says what the database answered to the migration that failed, and the
+// errors of the package still do not.
+func TestFailedMigrationSaysWhy(t *testing.T) {
+	broken := migrate.Migration{Name: "2026_01_03_000000_broken", Run: func(ctx context.Context) error {
+		return schema.Table(ctx, "nowhere", func(t *schema.Blueprint) { t.String("note").Nullable() })
+	}}
+	var reported error
+	opts := migrate.Options{Migrations: []migrate.Migration{createPosts, broken}, Environment: "testing", Disposable: []string{"testing"},
+		OnFailure: func(_ context.Context, f migrate.Failure) { reported = f.Err }}
+	a := newApp(t, newFile(t), opts)
+	for _, args := range [][]string{{"migrate"}, {"migrate:fresh", "--yes"}} {
+		err := a.app.Exec(context.Background(), args...)
+		if err == nil || !strings.Contains(err.Error(), "migration 2026_01_03_000000_broken failed: ") || !strings.Contains(err.Error(), "no such table: nowhere") {
+			t.Errorf("%s: %v", args, err)
+		}
+		if reported == nil || strings.Contains(reported.Error(), "no such table") {
+			t.Errorf("%s: OnFailure got %v", args, reported)
+		}
+	}
+}
+
 func TestFreshRefusalsAndRun(t *testing.T) {
-	for _, url := range []string{newFile(t), sqlite.Memory} {
-		base := migrate.Options{Migrations: []migrate.Migration{createPosts, seedPost}, FreshSchema: "main", Disposable: []string{"testing"}}
+	for url, schema := range map[string]string{newFile(t): "", sqlite.Memory: "main"} {
+		base := migrate.Options{Migrations: []migrate.Migration{createPosts, seedPost}, FreshSchema: schema, Disposable: []string{"testing"}}
 		for _, env := range []string{"", "production", "staging"} {
 			o := base
 			o.Environment = env
@@ -333,7 +401,7 @@ func TestFreshRefusalsAndRun(t *testing.T) {
 		if err := a.run(t, func(ctx context.Context) error { _, err := migrate.Fresh(ctx, o); return err }); !errors.Is(err, migrate.ErrRefused) {
 			t.Fatalf("FreshSchema public: %v", err)
 		}
-		o.FreshSchema = "main"
+		o.FreshSchema = schema
 		a = newApp(t, url, o)
 		if err := a.run(t, func(ctx context.Context) error {
 			// A table outside the migrations, referenced by another, and a

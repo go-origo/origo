@@ -25,7 +25,11 @@ import (
 func TestSQLiteConcurrentDispatches(t *testing.T) {
 	const callers, each = 20, 10
 	var ran, busy atomic.Int64
-	h := start(t, onSQLite(t), true, func(a *core.App) {
+	on := onSQLite(t)
+	// SQLite does not serve waiting writers in order: on a slow machine one of 20 can wait
+	// longer than the default 5 seconds.
+	on.url += "?busy_timeout=60000"
+	h := start(t, on, true, func(a *core.App) {
 		a.Queue("emails.welcome").Command(func(ctx context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			ran.Add(1)
 			return core.NoOutput{}, nil

@@ -207,7 +207,7 @@ func flagValues(cmd string, f *flag.Flag, prefix, value string) completion {
 	var choices []string
 	switch {
 	case f.Name == "with" && cmd == "new":
-		choices = scaffold.Channels
+		choices = scaffold.Features
 	case f.Name == "with" && cmd == "make:command":
 		choices = scaffold.CommandChannels
 	case f.Name == "with" && cmd == "make:resource":

@@ -210,6 +210,18 @@ func TestFilesArePrivate(t *testing.T) {
 	}
 }
 
+// TestMissingDirectory checks that the driver names the directory, which SQLite does not.
+func TestMissingDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "storage")
+	conn, err := sqlite.Driver.Connect("sqlite://" + filepath.ToSlash(filepath.Join(dir, "app.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Connect(t.Context()); err == nil || !strings.Contains(err.Error(), "does not exist: "+dir) {
+		t.Errorf("Connect = %v, want it to name %s", err, dir)
+	}
+}
+
 // TestMemoryOutlivesIdleConnections checks that an in-memory database keeps
 // its data while the pool closes every idle connection, and that two apps
 // on sqlite://:memory: have databases of their own.

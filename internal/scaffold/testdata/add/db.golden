@@ -8,8 +8,10 @@ update app/app.go
 update bootstrap/bootstrap.go
     App: app.App{Migrations: migrate.New[app.App](migrate.Options{
     Migrations: migrations.All,
-    // Environment is empty, so migrate asks before it writes; set it from
-    // your deployment, such as "local", once you know where the app runs.
+    // migrate asks before it writes where APP_ENV is production or not set. Only
+    // where it is listed here may migrate:fresh drop every table; on PostgreSQL that
+    // also needs FreshSchema, such as "public".
+    Disposable: []string{"local"},
     })},
     c := origo.Section[db.Config](cfg)
     // Models lists every model: origo make:model prints the line to add,
@@ -108,8 +110,10 @@ func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
 		App: app.App{Migrations: migrate.New[app.App](migrate.Options{
 			Migrations: migrations.All,
-			// Environment is empty, so migrate asks before it writes; set it from
-			// your deployment, such as "local", once you know where the app runs.
+			// migrate asks before it writes where APP_ENV is production or not set. Only
+			// where it is listed here may migrate:fresh drop every table; on PostgreSQL that
+			// also needs FreshSchema, such as "public".
+			Disposable: []string{"local"},
 		})},
 		Config: config.Origo(),
 		// Configure is where modules take their settings: .env and the process

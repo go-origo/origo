@@ -118,14 +118,23 @@ func (a *adder) database() (postgres, sqlite bool) {
 	if postgres || sqlite {
 		return postgres, sqlite
 	}
-	body, _, err := a.textFile(exampleFile)
-	if err != nil {
-		return false, false
+	scheme := a.scheme()
+	return scheme == "postgres", scheme == "sqlite"
+}
+
+// scheme is the driver DATABASE_URL names in .env or else .env.example, sqlite or postgres,
+// or "".
+func (a *adder) scheme() string {
+	for _, name := range []string{envFile, exampleFile} {
+		body, _, err := a.textFile(name)
+		if err != nil {
+			continue
+		}
+		if m := databaseScheme.FindSubmatch(body); m != nil {
+			return strings.TrimSuffix(string(m[1]), "ql")
+		}
 	}
-	if m := databaseScheme.FindSubmatch(body); m != nil {
-		return string(m[1]) != "sqlite", string(m[1]) == "sqlite"
-	}
-	return false, false
+	return ""
 }
 
 // ignore adds pattern to .gitignore unless it is there, and reports whether it did.

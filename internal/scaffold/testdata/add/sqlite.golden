@@ -1,19 +1,19 @@
 create .env
 create app/migrations.go
 create database/migrations/migrations.go
+create storage/.gitignore
 update .env.example
-    # A file in the working directory, created on first use.
-    DATABASE_URL=sqlite://demo.db
-update .gitignore
-    /demo.db*
+    # A file in storage, created on first use.
+    DATABASE_URL=sqlite://storage/app.db
 update app/app.go
     Migrations
 update bootstrap/bootstrap.go
     App: app.App{Migrations: migrate.New[app.App](migrate.Options{
     Migrations: migrations.All,
-    // Environment is empty, so migrate asks before it writes; set it from
-    // your deployment, such as "local", once you know where the app runs.
-    FreshSchema: "main", // the database itself, for migrate:fresh
+    // migrate asks before it writes where APP_ENV is production or not set. Only
+    // where it is listed here may migrate:fresh drop every table; on PostgreSQL that
+    // also needs FreshSchema, such as "public".
+    Disposable: []string{"local"},
     })},
     c := origo.Section[db.Config](cfg)
     // Models lists every model: origo make:model prints the line to add,
@@ -40,8 +40,8 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 
-# A file in the working directory, created on first use.
-DATABASE_URL=sqlite://demo.db
+# A file in storage, created on first use.
+DATABASE_URL=sqlite://storage/app.db
 
 -- app/migrations.go --
 package app
@@ -64,6 +64,10 @@ import "github.com/go-origo/origo/database/migrate"
 // Once a migration has run anywhere, keep its name and body unchanged.
 var All = []migrate.Migration{}
 
+-- storage/.gitignore --
+*
+!.gitignore
+
 -- .env.example --
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
@@ -75,15 +79,8 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 
-# A file in the working directory, created on first use.
-DATABASE_URL=sqlite://demo.db
-
--- .gitignore --
-.env
-/demo
-*.test
-coverage.out
-/demo.db*
+# A file in storage, created on first use.
+DATABASE_URL=sqlite://storage/app.db
 
 -- app/app.go --
 // Package app declares the app type: origo core plus the extensions it uses.
@@ -121,9 +118,10 @@ func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
 		App: app.App{Migrations: migrate.New[app.App](migrate.Options{
 			Migrations: migrations.All,
-			// Environment is empty, so migrate asks before it writes; set it from
-			// your deployment, such as "local", once you know where the app runs.
-			FreshSchema: "main", // the database itself, for migrate:fresh
+			// migrate asks before it writes where APP_ENV is production or not set. Only
+			// where it is listed here may migrate:fresh drop every table; on PostgreSQL that
+			// also needs FreshSchema, such as "public".
+			Disposable: []string{"local"},
 		})},
 		Config: config.Origo(),
 		// Configure is where modules take their settings: .env and the process

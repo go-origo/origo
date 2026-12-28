@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -20,7 +21,9 @@ var CommandChannels = []string{"http", "cli", "mcp", "ws", "grpc"}
 type MakeCommand struct {
 	// Ref is <package dir>.<Func>, such as todos.Complete or internal/todos.Complete,
 	// with the directory relative to the module root.
-	Ref     string
+	Ref string
+	// With lists the channels to bind it to, some of CommandChannels, and those of
+	// DefaultChannels the app has when nil.
 	With    []string
 	Summary string
 }
@@ -67,7 +70,7 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	c := Command{
 		Package: pkgName, Import: m.Path + "/" + dir, Alias: pkgName != base,
 		Func: name, Input: name + "Input", Output: name + "Output",
-		Summary: mc.Summary, Example: true, NewPackage: t.isNew, Group: findGroup(m.Root),
+		Summary: mc.Summary, Example: true, NewPackage: t.isNew, Group: findGroup(m.Root), Auth: hasAuth(m.Root),
 	}
 	if c.Summary == "" {
 		c.Summary = "does " + strings.Join(words(name), " ")
@@ -81,9 +84,9 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 	if len(clash) > 0 {
 		return nil, fmt.Errorf("%s already declares %s", dir, strings.Join(clash, ", "))
 	}
-	with := mc.With
+	with, left := mc.With, false
 	if with == nil {
-		with = DefaultChannels
+		with, left = defaultChannels(m)
 	}
 	for _, ch := range with {
 		switch ch {
@@ -106,8 +109,34 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 		return nil, err
 	}
 	p.Next = fmt.Sprintf("Register it in routes.Register, importing %q:\n\n\t%s\n", c.Import, c.Bind())
+	if p.After = c.authNote(); left {
+		p.After += "The command line, which has no logged-in user, is left out: --with=http,cli binds it too.\n"
+	}
+	if p.After != "" {
+		p.Next += "\n" + p.After
+	}
 	p.Registrations = []Registration{c.registration()}
 	return p, nil
+}
+
+// defaultChannels are those of DefaultChannels that the app of m configures, or all of them
+// when origo.Config is not where origo new puts it. With auth, a command that clients reach
+// goes behind WithAuth, which refuses the command line, so CLI is left to --with, and
+// reported.
+func defaultChannels(m Module) (with []string, leftCLI bool) {
+	_, src, err := newTree(m.Root).find("config", ConfigOrigo)
+	if err != nil {
+		return DefaultChannels, false
+	}
+	keys, err := configKeys(src)
+	if err != nil {
+		return DefaultChannels, false
+	}
+	with = slices.DeleteFunc(slices.Clone(DefaultChannels), func(ch string) bool { return !keys[strings.ToUpper(ch)] })
+	if i := slices.Index(with, "cli"); i >= 0 && len(with) > 1 && hasAuth(m.Root) {
+		return slices.Delete(with, i, i+1), true
+	}
+	return with, false
 }
 
 func cutLast(s, sep string) (string, string, bool) {

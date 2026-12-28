@@ -118,6 +118,9 @@ var defaults = Config{
 // name the defaults, never the configured values.
 func deploy(c Config) []string {
 	var warns []string
+	if c.Key == "" {
+		warns = append(warns, "HASH_KEY is not set: Encrypt fails, and with it a login of origo/auth with remember")
+	}
 	switch c.Driver {
 	case Argon2id:
 		d := defaults.Argon2
