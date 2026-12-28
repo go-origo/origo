@@ -341,13 +341,14 @@ func TestAddByHandTwice(t *testing.T) {
 `}},
 		"app": {[]string{"queue", "auth"}, "app/app.go", [2]string{"type App struct", "type App = Demo\n\ntype Demo struct"}, 3,
 			[2]string{"core.Core[App]\n", "core.Core[App]\n\tMigrations\n\tqueue.Console[App]\n\tauth.Auth[App, models.User]\n"}},
-		"a named Configure": {[]string{"sqlite", "auth", "broker/redis", "mail/resend"}, "bootstrap/bootstrap.go", named, 5, [2]string{"func unused() {", `func configure(cfg *origo.Config, env *origo.Env) {
+		"a named Configure": {[]string{"sqlite", "auth", "broker/redis", "mail/resend"}, "bootstrap/bootstrap.go", named, 6, [2]string{"func unused() {", `func configure(cfg *origo.Config, env *origo.Env) {
 	c := origo.Section[db.Config](cfg)
 	c.Models = append(c.Models, model.Of[models.User]())
 	c.Drivers = append(c.Drivers, sqlite.Driver)
 	s, m := origo.Section[session.Config](cfg), origo.Section[mail.Config](cfg)
 	s.Drivers, m.Drivers = append(s.Drivers, sessiondb.Driver), append(m.Drivers, resend.Driver)
 	broker(cfg, env)
+	frontend(cfg)
 }
 
 func unused() {`}},
@@ -598,6 +599,10 @@ func TestAddAuth(t *testing.T) {
 	t.Run("the app changed since", func(t *testing.T) {
 		dir, m := newApp(t, "http", "cli")
 		add(t, m, "auth")
+		if err := os.Remove(filepath.Join(dir, "bootstrap", "frontend.go")); err != nil {
+			t.Fatal(err)
+		}
+		rewrite(t, dir, "bootstrap/bootstrap.go", "frontend(cfg)\n", "")
 		// Registration is closed, the files have other names and a command takes the user.
 		accounts := readFile(t, dir, "accounts/accounts.go")
 		writeTestFile(t, dir, "accounts/login.go", accounts)

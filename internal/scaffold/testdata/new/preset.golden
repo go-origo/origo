@@ -10,6 +10,7 @@ create accounts/accounts_test.go
 create app/app.go
 create app/migrations.go
 create bootstrap/bootstrap.go
+create bootstrap/frontend.go
 create config/origo.go
 create database/migrations/2026_12_28_090000_create_sessions_table.go
 create database/migrations/2026_12_28_090001_create_users_table.go

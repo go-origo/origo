@@ -34,12 +34,14 @@ func TestAccounts(t *testing.T) {
 {{- end}}
 	}
 {{- end}}
+	const frontend = "http://localhost:5173"
 	opts := bootstrap.Options()
 	// The whole environment of the app, whatever this machine sets.
 	opts.Env = origo.NewEnv(map[string]string{
-		"APP_ENV":      "testing",
-		"DATABASE_URL": {{if .PostgreSQL}}database{{else}}"sqlite://:memory:"{{end}},
-		"HASH_KEY":     "b25seSBmb3IgdGVzdHMsIG5ldmVyIGZvciBhbiBhcHA=", // encrypts nothing real
+		"APP_ENV":          "testing",
+		"APP_FRONTEND_URL": frontend,
+		"DATABASE_URL":     {{if .PostgreSQL}}database{{else}}"sqlite://:memory:"{{end}},
+		"HASH_KEY":         "b25seSBmb3IgdGVzdHMsIG5ldmVyIGZvciBhbiBhcHA=", // encrypts nothing real
 	})
 	opts, _ = dbtest.Isolate(t, opts)
 	c := origotest.New(t, opts)
@@ -59,6 +61,11 @@ func TestAccounts(t *testing.T) {
 	c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
 	loggedIn := c.HTTP("POST {{.Prefix}}/login", origotest.JSON(accounts.LoginInput{Email: "Ada@Example.com", Password: ada.Password})).OK()
 	c.HTTP("GET {{.Prefix}}/me", session(t, loggedIn)).OK().JSON("name", "Ada")
+
+	// The pages of the frontend may log in too, and those of another origin can't.
+	bob := accounts.RegisterInput{Name: "Bob", Email: "bob@example.com", Password: "correct horse"}
+	c.HTTP("POST {{.Prefix}}/register", origotest.JSON(bob), origotest.Header("Origin", "https://evil.example.com")).Status(http.StatusForbidden)
+	c.HTTP("POST {{.Prefix}}/register", origotest.JSON(bob), origotest.Header("Origin", frontend)).OK().Header("Access-Control-Allow-Credentials", "true")
 }
 
 // session sends the session cookie r set.

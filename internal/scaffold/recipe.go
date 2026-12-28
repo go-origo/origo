@@ -210,6 +210,7 @@ var Recipes = []Recipe{
 			{Path: "models/user.go", Name: "auth/user.go.tmpl"},
 			{Path: "accounts/accounts.go", Name: "auth/accounts.go.tmpl"},
 			{Path: "accounts/accounts_test.go", Name: "auth/accounts_test.go.tmpl"},
+			{Path: "bootstrap/frontend.go", Name: "auth/frontend.go.tmpl", Declares: "frontend"},
 		},
 		Migrations: []MakeMigration{{Name: "create_users_table", fields: []field{
 			{Blueprint: `String("name")`}, {Blueprint: `String("email").Unique()`},
@@ -226,7 +227,9 @@ var Recipes = []Recipe{
 		finish: finishAuth,
 		Next: `POST {{.Prefix}}/register, POST {{.Prefix}}/login, POST {{.Prefix}}/logout and GET {{.Prefix}}/me are in accounts/. Run origo migrate first. ` +
 			"A new command takes the user with `ext:\"auth\"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:\n\n" +
-			`	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080{{.Prefix}}/register`,
+			`	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080{{.Prefix}}/register
+
+A frontend on an origin of its own logs in once APP_FRONTEND_URL is its address.`,
 	},
 	{
 		Name: "docker",

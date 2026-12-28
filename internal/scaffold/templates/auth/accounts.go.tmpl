@@ -40,16 +40,22 @@ func Register(ctx context.Context, in RegisterInput) (models.User, core.Err[Emai
 		return models.User{}, err
 	}
 	user := models.User{Name: in.Name, Email: in.Email, Password: hashed}
-	if err := model.Create(ctx, &user); errors.Is(err, db.ErrConflict) {
-		return models.User{}, EmailTaken{}
-	} else if err != nil {
+	// A login that is refused, such as that of a page on a foreign origin, leaves no account.
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if err := model.Create(ctx, &user); errors.Is(err, db.ErrConflict) {
+			return EmailTaken{}
+		} else if err != nil {
+			return err
+		}
+		if err := auth.Event[auth.Registered[models.User]]().Dispatch(ctx, auth.Registered[models.User]{User: user}); err != nil {
+			return err
+		}
+		return auth.Login(ctx, &user, false)
+	})
+	if err != nil {
 		return models.User{}, err
 	}
-	if err := auth.Event[auth.Registered[models.User]]().Dispatch(ctx, auth.Registered[models.User]{User: user}); err != nil {
-		return models.User{}, err
-	}
-	err = auth.Login(ctx, &user, false)
-	return user, err
+	return user, nil
 }
 
 // LoginInput is the input of Login.

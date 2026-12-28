@@ -582,6 +582,19 @@ func finishAuth(a *adder, again bool) (bool, error) {
 			return false, err
 		}
 	}
+	_, boot, err := readPackage(filepath.Join(a.m.Root, "bootstrap"))
+	if err != nil {
+		return false, err
+	}
+	if !again || boot["frontend"] { // the app may have removed it
+		trusts, err := a.register(Registration{
+			Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: "frontend(cfg)", Unless: []string{"{{.Module}}/bootstrap.frontend"},
+		})
+		if err != nil {
+			return false, err
+		}
+		changed = changed || trusts
+	}
 	if a.commandsField {
 		a.manual = append(a.manual, `App embeds migrate.Commands[App], a field that hides Core.Commands from origotest.New, so accounts/accounts_test.go does not compile.
 Embed an alias in app instead, and set it in bootstrap as App: app.App{Migrations: migrate.New[app.App](...)}:

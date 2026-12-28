@@ -44,6 +44,9 @@ curl -b cookies localhost:8080/api/me
 
 Every command that clients reach says who may call it, or the app does not start: it takes the
 user in a field with `ext:"auth"`, or goes behind `WithAuth()` or `Public()` in `routes/`.
+
+A frontend on an origin of its own, such as `http://localhost:5173` of Vite, can log users in once
+`APP_FRONTEND_URL` is its address: `bootstrap/frontend.go` trusts it. Without that it gets a 403.
 {{- end}}
 {{- if .DB}}
 

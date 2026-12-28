@@ -2,6 +2,7 @@ create .env
 create accounts/accounts.go
 create accounts/accounts_test.go
 create app/migrations.go
+create bootstrap/frontend.go
 create database/migrations/2026_12_28_090000_create_sessions_table.go
 create database/migrations/2026_12_28_090001_create_users_table.go
 create database/migrations/migrations.go
@@ -34,6 +35,7 @@ update bootstrap/bootstrap.go
     }
     origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver}
     model.Of[models.User](),
+    frontend(cfg)
 update routes/routes.go
     api.Public().HTTP("POST /register").
     Doc(core.Doc{Summary: "Creates an account and logs it in"}).
@@ -58,6 +60,8 @@ session/database: SESSION_DRIVER=database selects it: see .env.example. Run orig
 auth: POST /api/register, POST /api/login, POST /api/logout and GET /api/me are in accounts/. Run origo migrate first. A new command takes the user with `ext:"auth"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:
 
 	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080/api/register
+
+A frontend on an origin of its own logs in once APP_FRONTEND_URL is its address.
 
 -- .env --
 # Copy to .env for local settings; "origo env:check" compares the two.
@@ -121,16 +125,22 @@ func Register(ctx context.Context, in RegisterInput) (models.User, core.Err[Emai
 		return models.User{}, err
 	}
 	user := models.User{Name: in.Name, Email: in.Email, Password: hashed}
-	if err := model.Create(ctx, &user); errors.Is(err, db.ErrConflict) {
-		return models.User{}, EmailTaken{}
-	} else if err != nil {
+	// A login that is refused, such as that of a page on a foreign origin, leaves no account.
+	err = db.Transaction(ctx, func(ctx context.Context) error {
+		if err := model.Create(ctx, &user); errors.Is(err, db.ErrConflict) {
+			return EmailTaken{}
+		} else if err != nil {
+			return err
+		}
+		if err := auth.Event[auth.Registered[models.User]]().Dispatch(ctx, auth.Registered[models.User]{User: user}); err != nil {
+			return err
+		}
+		return auth.Login(ctx, &user, false)
+	})
+	if err != nil {
 		return models.User{}, err
 	}
-	if err := auth.Event[auth.Registered[models.User]]().Dispatch(ctx, auth.Registered[models.User]{User: user}); err != nil {
-		return models.User{}, err
-	}
-	err = auth.Login(ctx, &user, false)
-	return user, err
+	return user, nil
 }
 
 // LoginInput is the input of Login.
@@ -192,12 +202,14 @@ func TestAccounts(t *testing.T) {
 	if database == "" {
 		t.Skip("set DATABASE_URL to run it")
 	}
+	const frontend = "http://localhost:5173"
 	opts := bootstrap.Options()
 	// The whole environment of the app, whatever this machine sets.
 	opts.Env = origo.NewEnv(map[string]string{
-		"APP_ENV":      "testing",
-		"DATABASE_URL": database,
-		"HASH_KEY":     "b25seSBmb3IgdGVzdHMsIG5ldmVyIGZvciBhbiBhcHA=", // encrypts nothing real
+		"APP_ENV":          "testing",
+		"APP_FRONTEND_URL": frontend,
+		"DATABASE_URL":     database,
+		"HASH_KEY":         "b25seSBmb3IgdGVzdHMsIG5ldmVyIGZvciBhbiBhcHA=", // encrypts nothing real
 	})
 	opts, _ = dbtest.Isolate(t, opts)
 	c := origotest.New(t, opts)
@@ -217,6 +229,11 @@ func TestAccounts(t *testing.T) {
 	c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: ada.Email, Password: "wrong"})).Status(http.StatusUnprocessableEntity)
 	loggedIn := c.HTTP("POST /api/login", origotest.JSON(accounts.LoginInput{Email: "Ada@Example.com", Password: ada.Password})).OK()
 	c.HTTP("GET /api/me", session(t, loggedIn)).OK().JSON("name", "Ada")
+
+	// The pages of the frontend may log in too, and those of another origin can't.
+	bob := accounts.RegisterInput{Name: "Bob", Email: "bob@example.com", Password: "correct horse"}
+	c.HTTP("POST /api/register", origotest.JSON(bob), origotest.Header("Origin", "https://evil.example.com")).Status(http.StatusForbidden)
+	c.HTTP("POST /api/register", origotest.JSON(bob), origotest.Header("Origin", frontend)).OK().Header("Access-Control-Allow-Credentials", "true")
 }
 
 // session sends the session cookie r set.
@@ -239,6 +256,36 @@ import "github.com/go-origo/origo/database/migrate"
 // Migrations adds migrate, migrate:status, db:seed and migrate:fresh to the CLI. It is an
 // alias so that the field in App is not called Commands, which would hide Core.Commands.
 type Migrations = migrate.Commands[App]
+
+-- bootstrap/frontend.go --
+package bootstrap
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/session"
+	"github.com/go-origo/origo/web"
+)
+
+// frontend lets the pages of APP_FRONTEND_URL log users in and use their session, when they
+// have an origin of their own. Of the other origins none may call the app then; without the
+// variable all may, but never with a session.
+func frontend(cfg *origo.Config) {
+	u, err := url.Parse(cfg.App.FrontendURL)
+	if err != nil || cfg.HTTP == nil {
+		return
+	}
+	origin := strings.ToLower(u.Scheme + "://" + u.Host)
+	trusted := http.NewCrossOriginProtection()
+	if trusted.AddTrustedOrigin(origin) != nil {
+		return // it is not set, or the app does not start and says what is wrong with it
+	}
+	origo.Section[session.Config](cfg).CrossOrigin = trusted
+	cfg.HTTP.CORS = web.CORSConfig{AllowedOrigins: []string{origin}, AllowCredentials: true}
+}
 
 -- database/migrations/2026_12_28_090000_create_sessions_table.go --
 package migrations
@@ -407,6 +454,7 @@ func Options() origo.Options[app.App] {
 				c.Drivers = []db.Driver{postgres.Driver}
 			}
 			origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver}
+			frontend(cfg)
 		},
 		Routes: routes.Register,
 	}

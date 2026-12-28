@@ -1,0 +1,28 @@
+package bootstrap
+
+import (
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/session"
+	"github.com/go-origo/origo/web"
+)
+
+// frontend lets the pages of APP_FRONTEND_URL log users in and use their session, when they
+// have an origin of their own. Of the other origins none may call the app then; without the
+// variable all may, but never with a session.
+func frontend(cfg *origo.Config) {
+	u, err := url.Parse(cfg.App.FrontendURL)
+	if err != nil || cfg.HTTP == nil {
+		return
+	}
+	origin := strings.ToLower(u.Scheme + "://" + u.Host)
+	trusted := http.NewCrossOriginProtection()
+	if trusted.AddTrustedOrigin(origin) != nil {
+		return // it is not set, or the app does not start and says what is wrong with it
+	}
+	origo.Section[session.Config](cfg).CrossOrigin = trusted
+	cfg.HTTP.CORS = web.CORSConfig{ {{- if ne .Prefix "/api"}}Paths: []string{"{{.Prefix}}/*"}, {{end}}AllowedOrigins: []string{origin}, AllowCredentials: true}
+}
