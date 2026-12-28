@@ -243,7 +243,7 @@ fuzz fuzztime="3s":
     #!/usr/bin/env bash
     set -euo pipefail
     found=0
-    for module in . grpc hash cache mail sms drive image httpclient session log queue auth tracing webhook auth/passkeys examples; do
+    for module in . grpc hash cache mail sms drive image httpclient session database/search log queue auth tracing webhook auth/passkeys examples; do
         packages=$(go -C "$module" list ./...)
         for pkg in $packages; do
             targets=$(go -C "$module" test -list='^Fuzz' "$pkg")

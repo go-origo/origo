@@ -11,7 +11,7 @@ name: Release
 #      database/sqlite/vX.Y.Z, database/migrate/vX.Y.Z and cmd/origo/vX.Y.Z
 #      on that commit.
 #   4. cache/redis, cache/database, mail/ses, drive/s3, session/database,
-#      session/redis, queue, auth, webhook and examples also require some of those modules
+#      session/redis, database/search, queue, auth, webhook and examples also require some of those modules
 #      (siblings in release.sh lists which): go get the root and them at
 #      vX.Y.Z in each, and merge.
 #   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
@@ -52,6 +52,7 @@ on:
       - "database/postgres/v*"
       - "database/sqlite/v*"
       - "database/migrate/v*"
+      - "database/search/v*"
       - "cmd/origo/v*"
 
 permissions:
@@ -88,6 +89,20 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # Disposable server for the database/search tests, which read only
+      # ORIGO_TEST_MEILISEARCH_URL.
+      meilisearch:
+        image: getmeili/meilisearch:v1.60.2
+        env:
+          MEILI_MASTER_KEY: origo-test-key
+          MEILI_NO_ANALYTICS: "true"
+        ports:
+          - 7700:7700
+        options: >-
+          --health-cmd "curl -fs http://localhost:7700/health"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -119,6 +134,7 @@ jobs:
           GOWORK: "off"
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
           ORIGO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          ORIGO_TEST_MEILISEARCH_URL: http://:origo-test-key@127.0.0.1:7700
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
