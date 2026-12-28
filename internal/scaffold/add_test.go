@@ -484,6 +484,14 @@ func TestAddEnv(t *testing.T) {
 			t.Error("the key was replaced")
 		}
 	})
+	t.Run("a quoted empty key", func(t *testing.T) {
+		for _, empty := range []string{`""`, "''", `"" `} {
+			dir, m := newApp(t, "http")
+			writeTestFile(t, dir, ".env", "HASH_KEY="+empty+"\nOTHER=1\n")
+			add(t, m, "hash")
+			secret(t, dir)
+		}
+	})
 	t.Run("a key from before", func(t *testing.T) {
 		dir, m := newApp(t, "http")
 		add(t, m, "hash")
@@ -499,8 +507,21 @@ func TestAddEnv(t *testing.T) {
 		if env := readFile(t, dir, ".env"); !strings.Contains(env, "\nSESSION_DRIVER=memory\n") {
 			t.Errorf(".env:\n%s", env)
 		}
-		add(t, m, "auth") // keeps the driver the app has
-		if env := readFile(t, dir, ".env"); !strings.Contains(env, "\nSESSION_DRIVER=memory\n") || strings.Contains(env, "=database\n") {
+		// auth brings a table for them, so a restart no longer logs anybody out.
+		var out strings.Builder
+		add(t, m, "auth").Print(&out)
+		if !strings.Contains(out.String(), "SESSION_DRIVER=database, was memory") {
+			t.Errorf("the output does not tell:\n%s", out.String())
+		}
+		for _, name := range []string{".env", ".env.example"} {
+			if env := readFile(t, dir, name); !strings.Contains(env, "\nSESSION_DRIVER=database\n") || strings.Contains(env, "memory") {
+				t.Errorf("%s:\n%s", name, env)
+			}
+		}
+		// Who goes back to memory stays there.
+		writeTestFile(t, dir, ".env", "SESSION_DRIVER=memory\n")
+		add(t, m, "auth")
+		if env := readFile(t, dir, ".env"); !strings.Contains(env, "SESSION_DRIVER=memory\n") {
 			t.Errorf(".env:\n%s", env)
 		}
 		dir, m = newApp(t, "http", "cli")
@@ -560,7 +581,7 @@ func TestAddAuth(t *testing.T) {
 			}
 		}
 		routes := readFile(t, dir, "routes/routes.go")
-		from, to := strings.Index(routes, `	api.Public().HTTP("POST /register")`), strings.Index(routes, `	api.Public().HTTP("POST /login")`)
+		from, to := strings.Index(routes, `	api.Public().With(accounts.LimitRegister).HTTP("POST /register")`), strings.Index(routes, `	api.Public().HTTP("POST /login")`)
 		writeTestFile(t, dir, "routes/routes.go", routes[:from]+"	api.HTTP(\"GET /mine\").Command(hello.Mine)\n"+routes[to:])
 		writeTestFile(t, dir, "hello/mine.go", "package hello\n\ntype MineInput struct {\n\tUser *models.User `ext:\"auth\"`\n}\n\nfunc Mine(_ context.Context, in MineInput) (string, core.NoErrors) { return \"\", nil }\n")
 		nothing(t, m, "auth")
@@ -573,7 +594,7 @@ func TestAddAuth(t *testing.T) {
 	t.Run("the first HTTP commands", func(t *testing.T) {
 		dir, m := newApp(t, "cli")
 		p := add(t, m, "auth")
-		if routes := readFile(t, dir, "routes/routes.go"); len(p.Manual) > 0 || !strings.Contains(routes, "\tapi := a.HTTP(\"/api\").Branch()\n\tapi.Public().HTTP(\"POST /register\").") {
+		if routes := readFile(t, dir, "routes/routes.go"); len(p.Manual) > 0 || !strings.Contains(routes, "\tapi := a.HTTP(\"/api\").Branch()\n\tapi.Public().With(accounts.LimitRegister).HTTP(\"POST /register\").") {
 			t.Errorf("%s\nroutes.go:\n%s", p.Manual, routes)
 		}
 	})
@@ -582,7 +603,7 @@ func TestAddAuth(t *testing.T) {
 		rewrite(t, dir, "routes/routes.go", `api := a.HTTP("/api").Branch()`, "")
 		rewrite(t, dir, "routes/routes.go", "api.HTTP(", "a.HTTP(")
 		p := add(t, m, "auth")
-		if routes := readFile(t, dir, "routes/routes.go"); len(p.Manual) > 0 || !strings.Contains(routes, `a.Public().HTTP("POST /register").`) ||
+		if routes := readFile(t, dir, "routes/routes.go"); len(p.Manual) > 0 || !strings.Contains(routes, `a.Public().With(accounts.LimitRegister).HTTP("POST /register").`) ||
 			!strings.Contains(readFile(t, dir, "accounts/accounts_test.go"), `c.HTTP("GET /me")`) {
 			t.Errorf("%s\nroutes.go:\n%s", p.Manual, routes)
 		}

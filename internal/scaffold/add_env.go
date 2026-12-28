@@ -141,6 +141,38 @@ func (a *adder) ignore(pattern string) (bool, error) {
 	return true, a.appendLines(ignoreFile, pattern)
 }
 
+// emptyValue matches what follows the = of an empty variable, quoted or not.
+var emptyValue = regexp.MustCompile(`^(?:""|'')?[ \t]*$`)
+
+// The comments of SESSION_DRIVER in .env.example.
+const (
+	memorySessions   = "memory ends the sessions when the app restarts"
+	databaseSessions = "database keeps the sessions in a table"
+)
+
+var memoryDriver = regexp.MustCompile(`(?m)^([ \t]*(?:export[ \t]+)?SESSION_DRIVER[ \t]*[=:][ \t]*)["']?memory["']?([ \t\r]*)$`)
+
+// sessionsInDatabase switches an app that got SESSION_DRIVER=memory from the session recipe
+// to the table that auth comes with, so that a restart logs nobody out.
+func (a *adder) sessionsInDatabase() error {
+	for _, name := range []string{exampleFile, envFile} {
+		body, exists, err := a.textFile(name)
+		if err != nil {
+			a.manual = append(a.manual, fmt.Sprintf("%v.\nSet SESSION_DRIVER=database in it, or every restart logs the users out.\n", err))
+			continue
+		}
+		if !exists || !memoryDriver.Match(body) {
+			continue
+		}
+		body = memoryDriver.ReplaceAll(body, []byte("${1}database${2}"))
+		body = bytes.Replace(body, []byte("# "+memorySessions+"."), []byte("# "+databaseSessions+"."), 1)
+		if err := a.tree.change(name, body, "SESSION_DRIVER=database, was memory"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // dotenv sets the variables of recipes in .env: those it lacks, and an empty one that has
 // a generated value. A new .env starts as a copy of .env.example.
 func (a *adder) dotenv(recipes []Recipe) error {
@@ -197,7 +229,7 @@ func (a *adder) dotenv(recipes []Recipe) error {
 				body = append(slices.Clip(body), '\n')
 			}
 			body = append(slices.Clip(body), v.Name+"="+value+"\n"...)
-		case v.Generate != nil && at[2] == at[3]:
+		case v.Generate != nil && emptyValue.Match(body[at[2]:at[3]]):
 			body = slices.Concat(body[:at[2]], []byte(value), body[at[3]:])
 		default:
 			continue
