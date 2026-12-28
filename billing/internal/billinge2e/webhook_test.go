@@ -208,6 +208,16 @@ func TestPaidCheckoutOfAnUnknownCustomer(t *testing.T) {
 	}
 }
 
+// The app opens every checkout for a customer, so one without a customer is not its own, and its
+// reference can be that of an order of the app.
+func TestPaidCheckoutWithoutACustomer(t *testing.T) {
+	c, _, got := startStub(t, nil)
+	c.send(billing.Event{ID: "evt_1", Type: "completed", Checkout: &billing.CompletedCheckout{ID: "chk_1", Price: "price_2", Reference: "42"}}).OK()
+	if n := c.count("billing_events"); n != 0 || len(got.completed) != 0 || len(got.received) != 0 {
+		t.Errorf("%d events were recorded, %+v completed and %q received", n, got.completed, got.received)
+	}
+}
+
 func TestUnavailableProvider(t *testing.T) {
 	c, p, got := startStub(t, nil)
 	c.HTTP("GET /customer", as(ana)).OK()
