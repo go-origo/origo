@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	osexec "os/exec"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -365,6 +366,88 @@ func TestDatabaseCachePrunesInBatches(t *testing.T) {
 		if n := rowCount(t, ctx, "cache"); n != 1 {
 			t.Errorf("%d rows left, want the live one", n)
 		}
+	})
+}
+
+// Writes delete expired rows once an hour, a batch at a time, also in a transaction.
+func TestDatabaseCachePrunesOnWrites(t *testing.T) {
+	limit := cache.Limit{Max: 1, Per: time.Minute}
+	for name, target := range sessionTargets(t) {
+		t.Run(name, func(t *testing.T) {
+			clock := origotest.FreezeTime(time.Now())
+			o := cacheOptions(target.url)
+			o.Config.Clock = clock.Now
+			_, run := cacheApp(t, o)
+			run(func(ctx context.Context) {
+				left := func(want int64) {
+					t.Helper()
+					if n := rowCount(t, ctx, "cache"); n != want {
+						t.Errorf("%d rows, want %d", n, want)
+					}
+				}
+				insert := `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+					INSERT INTO cache (key, value, expires_at) SELECT 'old' || i, `
+				if target.driver.Dialect == db.SQLite {
+					insert += `x'31', i FROM n`
+				} else {
+					insert += `'1', now() - interval '1 second' FROM n`
+				}
+				must(t, cachedb.CreateTable(ctx), cache.Put(ctx, "live", 1, 3*time.Hour), exec(ctx, insert))
+				clock.Travel(59 * time.Minute)
+				must(t, cache.Put(ctx, "live", 1, 3*time.Hour))
+				left(1501)
+				clock.Travel(time.Minute)
+				must(t, cache.Hit(ctx, "login", "ann", limit))
+				left(502)
+				must(t, db.Transaction(ctx, func(tx context.Context) error { return cache.Hit(tx, "login", "bob", limit) }))
+				left(3)
+				if v, ok, err := cache.Get[int](ctx, "live"); v != 1 || !ok || err != nil {
+					t.Errorf("Get = %d, %v, %v", v, ok, err)
+				}
+			})
+		})
+	}
+}
+
+func TestDatabaseCacheWithoutItsTable(t *testing.T) {
+	for name, target := range sessionTargets(t) {
+		t.Run(name, func(t *testing.T) {
+			_, run := cacheApp(t, cacheOptions(target.url))
+			run(func(ctx context.Context) {
+				_, _, get := cache.Get[int](ctx, "k")
+				_, prune := cachedb.Prune(ctx, "nope")
+				for _, err := range []error{get, prune, cache.Put(ctx, "k", 1, time.Hour)} {
+					if _, ok := errors.AsType[*db.Error](err); !ok || !strings.Contains(err.Error(), "CreateTable") {
+						t.Errorf("error = %v, want a db.Error with a hint", err)
+					}
+				}
+				canceled, cancel := context.WithCancel(ctx)
+				cancel()
+				if err := cache.Put(canceled, "k", 1, time.Hour); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "CreateTable") {
+					t.Errorf("canceled = %v", err)
+				}
+			})
+		})
+	}
+}
+
+// In a transaction the calls follow its rule, as the package doc says.
+func TestDatabaseCacheIsOneOperationOfTheTransaction(t *testing.T) {
+	_, run := cacheApp(t, cacheOptions(newFile(t)))
+	run(func(ctx context.Context) {
+		must(t, cachedb.CreateTable(ctx), exec(ctx, `CREATE TABLE posts (id integer)`), exec(ctx, `INSERT INTO posts VALUES (1)`))
+		must(t, db.Transaction(ctx, func(tx context.Context) error {
+			for _, err := range db.CursorRows[struct{ ID int64 }](tx, db.Table("posts")) {
+				if err != nil {
+					return err
+				}
+				if _, err := cache.Increment(tx, "n", 1, time.Hour); !errors.Is(err, db.ErrInvalidQuery) {
+					t.Errorf("Increment while a cursor is read = %v, want ErrInvalidQuery", err)
+				}
+			}
+			_, err := cache.Increment(tx, "n", 1, time.Hour)
+			return err
+		}))
 	})
 }
 

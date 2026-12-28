@@ -10,8 +10,9 @@
 //	{Name: "2026_01_01_000000_create_cache_table", Run: database.CreateTable}
 //
 // It works on PostgreSQL and SQLite, on the default connection also with a ctx of
-// db.Connection. Expired rows read as missing; Prune deletes them, from a cron job
-// for example. The two differ in a db.Transaction and in their clock:
+// db.Connection. Expired rows read as missing, and writes delete them about once an
+// hour, so no scheduled task is needed; Prune deletes them right away. The two differ
+// in a db.Transaction and in their clock:
 //
 //   - On PostgreSQL every statement runs outside the transaction of its ctx
 //     (db.Outside), so a rollback undoes neither a lock taken in it, nor the calls a
@@ -21,8 +22,11 @@
 //   - On SQLite, which has one writer at a time, a statement outside the transaction
 //     would wait for it, so it joins it: a rollback also undoes the lock, the count or
 //     the value, and nobody else can write until the transaction ends. Take a lock
-//     before the transaction it protects, and release it after. Expiry follows the
-//     clock of the app (core.Now), to the millisecond.
+//     before the transaction it protects, and release it after. Count a limit (Hit,
+//     Throttle) before the transaction too, or a failed login that rolls back is not
+//     counted. As every statement of a transaction, the calls run one at a time: not
+//     from several goroutines, nor while a cursor of the transaction is read. Expiry
+//     follows the clock of the app (core.Now), to the millisecond.
 //
 // It is a separate module, so that the cache module does not depend on the
 // database packages.
@@ -31,8 +35,10 @@ package database
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-origo/origo/cache"
@@ -81,10 +87,18 @@ func columns(t *schema.Blueprint, expiry func(name string) *schema.Column) {
 }
 
 // store is a cache.Store on one table, with its statements built once.
-type store struct{ postgres, sqlite statements }
+type store struct {
+	postgres, sqlite statements
+	// pruned is when a write last deleted expired rows, in Unix seconds: 0 before the
+	// first write.
+	pruned atomic.Int64
+}
 
 type statements struct {
-	get, put, add, swap, update, forget, forgetIf, prune string
+	get, put, add, swap, update, forget, forgetIf string
+	// prune deletes the expired rows, on SQLite up to pruneBatch of them; pruneSome
+	// always deletes up to pruneBatch.
+	prune, pruneSome string
 }
 
 func open(table string) (*store, error) {
@@ -101,7 +115,13 @@ func open(table string) (*store, error) {
 		sqlite: build(t, `$3`, func(n int) string { return "$" + strconv.Itoa(n) }),
 	}
 	s.postgres.prune = `DELETE FROM ` + t + ` WHERE expires_at <= clock_timestamp()`
-	s.sqlite.prune = `DELETE FROM ` + t + ` WHERE key IN (SELECT key FROM ` + t + ` WHERE expires_at <= $1 LIMIT ` + strconv.Itoa(pruneBatch) + `)`
+	expired := `SELECT key FROM ` + t + ` WHERE expires_at <= `
+	limit := ` LIMIT ` + strconv.Itoa(pruneBatch)
+	// Locking the rows keeps one that another call renews meanwhile. now() can use the
+	// index, unlike clock_timestamp().
+	s.postgres.pruneSome = `DELETE FROM ` + t + ` WHERE key = ANY(ARRAY(` + expired + `now()` + limit + ` FOR UPDATE SKIP LOCKED))`
+	s.sqlite.prune = `DELETE FROM ` + t + ` WHERE key IN (` + expired + `$1` + limit + `)`
+	s.sqlite.pruneSome = s.sqlite.prune
 	return s, nil
 }
 
@@ -180,9 +200,23 @@ func (c call) now(args ...any) []any {
 func (c call) exec(query string, args ...any) (int64, error) {
 	res, err := db.Exec(c.ctx, query, args...)
 	if err != nil {
-		return 0, err
+		return 0, c.failed(err)
 	}
 	return res.RowsAffected()
+}
+
+// failed adds a hint to the error of a missing table, which names no table. SQLite
+// has no SQLSTATE for it.
+func (c call) failed(err error) error {
+	noTable := "42P01"
+	if c.sqlite {
+		noTable = ""
+	}
+	e, ok := errors.AsType[*db.Error](err)
+	if !ok || e.Kind != nil || e.SQLState != noTable || c.ctx.Err() != nil {
+		return err
+	}
+	return fmt.Errorf("cache: the database store failed; does its table exist (see CreateTable of cache/database)? %w", err)
 }
 
 type row struct{ Value []byte }
@@ -193,15 +227,18 @@ func (c call) get(key string) ([]byte, bool, error) {
 	if errors.Is(err, db.ErrNotFound) {
 		return nil, false, nil
 	}
-	return r.Value, err == nil, err
+	return r.Value, err == nil, c.failed(err)
 }
 
-func (c call) compareAndSwap(key string, old, value []byte, ttl time.Duration) (bool, error) {
+func (s *store) compareAndSwap(c call, key string, old, value []byte, ttl time.Duration) (bool, error) {
 	query, args := c.add, []any{key, value, c.expiry(ttl)}
 	if old != nil {
 		query, args = c.swap, append(args, old)
 	}
 	n, err := c.exec(query, c.now(args...)...)
+	if n > 0 {
+		s.prune(c)
+	}
 	return n > 0, err
 }
 
@@ -220,8 +257,11 @@ func (s *store) Put(ctx context.Context, key string, value []byte, ttl time.Dura
 	if err != nil {
 		return err
 	}
-	_, err = c.exec(c.put, key, value, c.expiry(ttl))
-	return err
+	if _, err := c.exec(c.put, key, value, c.expiry(ttl)); err != nil {
+		return err
+	}
+	s.prune(c)
+	return nil
 }
 
 // CompareAndSwap implements cache.Store.
@@ -230,7 +270,7 @@ func (s *store) CompareAndSwap(ctx context.Context, key string, old, value []byt
 	if err != nil {
 		return false, err
 	}
-	return c.compareAndSwap(key, old, value, ttl)
+	return s.compareAndSwap(c, key, old, value, ttl)
 }
 
 // Increment implements cache.Store: it reads the counter and swaps it, and tries
@@ -251,7 +291,7 @@ func (s *store) Increment(ctx context.Context, key string, by int64, ttl time.Du
 		var done bool
 		sum := by
 		if !ok {
-			done, err = c.compareAndSwap(key, nil, strconv.AppendInt(nil, by, 10), ttl)
+			done, err = s.compareAndSwap(c, key, nil, strconv.AppendInt(nil, by, 10), ttl)
 		} else {
 			n, perr := strconv.ParseInt(string(raw), 10, 64)
 			sum = n + by
@@ -292,15 +332,31 @@ func (s *store) ForgetIf(ctx context.Context, key string, value []byte) (bool, e
 	return n > 0, err
 }
 
-// On SQLite, Prune deletes this many rows per statement and pauses in between, so
-// that other writers get their turn.
 const (
+	// pruneEvery is how often writes delete expired rows.
+	pruneEvery = time.Hour
+	// pruneBatch keeps a statement short, so that it delays neither the write it
+	// follows nor other writers.
 	pruneBatch = 1000
+	// prunePause is when other writers of SQLite get their turn.
 	prunePause = 10 * time.Millisecond
 )
 
-// Prune deletes the expired rows of table and returns how many it deleted. Run
-// it now and then, such as from a daily cron job: expired rows only take space.
+// prune deletes expired rows after a write, once an hour. While a full batch says that
+// more are left, the next write goes on. The write does not depend on it, so an error
+// waits for the next hour.
+func (s *store) prune(c call) {
+	now, last := core.Now(c.ctx).Unix(), s.pruned.Load()
+	if last != 0 && now-last < int64(pruneEvery/time.Second) || !s.pruned.CompareAndSwap(last, now) || last == 0 {
+		return
+	}
+	if n, err := c.exec(c.pruneSome, c.now()...); err == nil && n == pruneBatch {
+		s.pruned.Store(last)
+	}
+}
+
+// Prune deletes the expired rows of table and returns how many it deleted. Writes
+// already do so about once an hour; use it to free their space right away.
 func Prune(ctx context.Context, table string) (int64, error) {
 	s, err := open(table)
 	if err != nil {
