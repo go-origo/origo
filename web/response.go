@@ -3,9 +3,9 @@ package web
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"reflect"
@@ -90,14 +90,14 @@ func putBuffer(b *bytes.Buffer) {
 
 func isContentType(f core.Field) bool { return strings.EqualFold(f.Name, "Content-Type") }
 
-func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.ResponseHeader) error {
+func (e *endpoint) reply(ctx context.Context, w http.ResponseWriter, out any, hdrs []channel.ResponseHeader) error {
 	info := e.out
 	status := e.status
 	if n := info.Status(out); n != 0 {
 		status = n
 	}
 	if info.Statuses != nil && !slices.Contains(info.Statuses, status) {
-		slog.Error("the status isn't in the tag of the output", "command", e.cmd.String(), "status", status)
+		e.cmd.ReportFailure(channel.Key{}, ctx, "http", "invalid output", fmt.Errorf("the status %d isn't in the tag of the output", status))
 		return core.Internal
 	}
 	var payload []byte
@@ -136,7 +136,7 @@ func (e *endpoint) reply(w http.ResponseWriter, out any, hdrs []channel.Response
 			buf := getBuffer()
 			defer putBuffer(buf)
 			if err := channel.WriteResultJSON(buf, result, info.NoDuration); err != nil { // before the status
-				slog.Error("the output can't be JSON", "command", e.cmd.String(), "error", err)
+				e.cmd.ReportFailure(channel.Key{}, ctx, "http", "the output can't be JSON", err)
 				return core.Internal
 			}
 			payload, setJSONContentType = buf.Bytes(), true

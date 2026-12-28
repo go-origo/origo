@@ -189,7 +189,7 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 	taken, ok, err := j.lock(lockCtx, slot)
 	if err != nil {
 		err = fmt.Errorf("cron: the job did not run, its lock failed: %w", err)
-		s.reportError(ctx, j.cmd, err)
+		s.reportError(ctx, j.cmd, err, core.Internal)
 		return err
 	}
 	if !ok {
@@ -197,7 +197,7 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 	}
 	if ctx.Err() != nil { // the app began to stop while the cache answered
 		if err := giveBack(lockCtx, taken.overlap, taken.runner); err != nil {
-			s.reportError(ctx, j.cmd, fmt.Errorf("cron: the job did not run, but its lock may stay: %w", err))
+			s.reportError(ctx, j.cmd, fmt.Errorf("cron: the job did not run, but its lock may stay: %w", err), core.Internal)
 		}
 		return ctx.Err()
 	}

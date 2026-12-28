@@ -210,7 +210,7 @@ func (e *endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ran {
 		w.Header().Del("Content-Length") // the handler's, for a body it never wrote
 	}
-	e.writeErrorWithHeaders(w, err, sink.snapshot()[applied:])
+	e.writeErrorWithHeaders(r.Context(), w, err, sink.snapshot()[applied:])
 }
 
 // serveMatched runs a typed endpoint with captures from the trie, if present.
@@ -235,9 +235,9 @@ func (e *endpoint) serveMatched(w http.ResponseWriter, r *http.Request, fastPara
 	}
 	out, hdrs, err := e.cmd.RunWithHeaders(channel.Key{}, r.Context(), "http", req)
 	if err == nil {
-		err = e.reply(w, out, hdrs)
+		err = e.reply(r.Context(), w, out, hdrs)
 	}
 	if err != nil {
-		e.writeErrorWithHeaders(w, err, hdrs)
+		e.writeErrorWithHeaders(r.Context(), w, err, hdrs)
 	}
 }

@@ -95,7 +95,7 @@ func (m *method) run(ctx context.Context, in *dynamicpb.Message) (any, error) {
 	out, err := m.cmd.Run(channel.Key{}, ctx, "grpc", m.channelRequest(ctx, in, &h))
 	if headers := h.take(); len(headers) > 0 {
 		if headerErr := grpc.SetHeader(ctx, headers); headerErr != nil {
-			slog.ErrorContext(ctx, "gRPC response headers failed", "command", m.cmd.String(), "error", headerErr)
+			m.cmd.ReportFailure(channel.Key{}, ctx, "grpc", "gRPC response headers failed", headerErr)
 			if err == nil {
 				return nil, status.Error(codes.Internal, "internal error")
 			}
@@ -124,7 +124,7 @@ func (m *method) encode(ctx context.Context, result any) (*dynamicpb.Message, er
 		value = value.Elem()
 	}
 	if err := encodeMessage(reply, m.output, value, 0); err != nil {
-		slog.ErrorContext(ctx, "gRPC response encoding failed", "command", m.cmd.String(), "error", err)
+		m.cmd.ReportFailure(channel.Key{}, ctx, "grpc", "gRPC response encoding failed", err)
 		return nil, status.Error(codes.Internal, "internal error")
 	}
 	return reply, nil
@@ -152,7 +152,7 @@ func (m *method) handleStream(_ any, stream grpc.ServerStream) error {
 	sendHeaders := func() {
 		if headers := h.take(); len(headers) > 0 {
 			if err := stream.SetHeader(headers); err != nil {
-				slog.ErrorContext(ctx, "gRPC response headers failed", "command", m.cmd.String(), "error", err)
+				m.cmd.ReportFailure(channel.Key{}, ctx, "grpc", "gRPC response headers failed", err)
 			}
 		}
 	}
@@ -160,7 +160,7 @@ func (m *method) handleStream(_ any, stream grpc.ServerStream) error {
 		sendHeaders()
 		reply, err := m.encode(ctx, item)
 		if err != nil {
-			return core.Internal // encode logged it
+			return core.Internal // encode reported it
 		}
 		return stream.SendMsg(reply)
 	})

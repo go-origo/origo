@@ -2,12 +2,12 @@ package passkeys
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
-// The events of the package. An error of a listener is logged and stops nothing. Name one
+// The events of the package. An error of a listener is reported and stops nothing. Name one
 // with Event:
 //
 //	a.On(passkeys.Event[passkeys.Registered[models.User]]()).Command(listeners.MailAboutPasskey)
@@ -45,6 +45,6 @@ func Event[E event]() core.Event[E] {
 
 func dispatch[E event](ctx context.Context, e E) {
 	if err := Event[E]().Dispatch(ctx, e); err != nil {
-		slog.ErrorContext(ctx, "passkeys: a listener failed", "event", e.eventName(), "error", err)
+		core.ReportFailure(channel.Key{}, ctx, "passkeys: a listener failed", err, "event", e.eventName())
 	}
 }

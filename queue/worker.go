@@ -211,6 +211,9 @@ func (e *leased) run(ctx context.Context, r Reserved, done func()) {
 	at := Attempt{ID: r.ID, Job: r.Job, Queue: r.Queue, Number: r.Attempt, Max: r.Max}
 	var b body
 	var next ready
+	// What to report err with, or nil when the job declares it.
+	reporting := context.WithValue(ctx, attemptKey{}, at)
+	unexpected := reporting
 	outcome, wait, err := Retrying, time.Duration(0), channel.UnmarshalJSON(r.Payload, &b)
 	if err == nil && len(b.Chain) > 0 {
 		// Before the job runs: a worker of an older release may not have the next one.
@@ -224,7 +227,7 @@ func (e *leased) run(ctx context.Context, r Reserved, done func()) {
 		if j.timeout != NoTimeout {
 			run, cancel = context.WithTimeout(ctx, j.timeout)
 		}
-		outcome, wait, err = st.attempt(run, j, b.Input, at)
+		outcome, wait, unexpected, err = st.attempt(run, j, b.Input, at)
 		cancel()
 	}
 	if outcome == Retrying && r.Attempt >= r.Max {
@@ -236,10 +239,11 @@ func (e *leased) run(ctx context.Context, r Reserved, done func()) {
 	switch {
 	case serr != nil: // the job runs again once its lease ends
 		outcome, err = Retrying, errors.Join(fmt.Errorf("queue: store how the job ended: %w", serr), err)
+		unexpected = reporting
 	case !held:
 		outcome, err = Snoozed, errStale
 	}
-	logFailed(ctx, at, outcome, err)
+	st.logFailure(ctx, unexpected, j, at, outcome, err)
 	logPutOff(ctx, at, outcome, wait, err)
 	// The time limit of the job does not cut what follows it.
 	rest, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)

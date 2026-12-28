@@ -57,7 +57,11 @@ type Raw struct {
 // Request supplies input values and transport hooks for a single command invocation from a channel.
 type Request struct {
 	// OnRawError observes errors before translation and replaces core error logging.
+	// Released channel modules set it; OnError replaces it.
 	OnRawError func(error)
+	// OnError gets the error of the command before translation, with the ctx of the
+	// invocation. The channel then reports it itself, with core.Info.ReportFailure.
+	OnError func(context.Context, error)
 	// Read retrieves a normal input field by its canonical json name.
 	Read func(field string) (Raw, bool, error)
 	// ReadBody lazily returns raw JSON object bytes when all inputs come from the JSON body.
@@ -126,8 +130,7 @@ type ConfigReader interface {
 type CloseKey struct{}
 
 // ClockKey is the app value under which origo stores the app's clock, a
-// func() time.Time, when origo.Config.Clock sets one. core.Now reads it,
-// also as a ctx value that a channel sets for callbacks outside an invocation.
+// func() time.Time, when origo.Config.Clock sets one. core.Now reads it.
 type ClockKey struct{}
 
 // AppEnvKey is the app value with origo.AppConfig.Env, a string.
@@ -151,6 +154,15 @@ type ConnectionSession struct {
 	// Check returns the ctx to read the session from and whether it still holds, or an
 	// error when that can't be told.
 	Check func(context.Context) (context.Context, bool, error)
+}
+
+// ReportersKey is the app value under which origo stores the app's Reporters.
+type ReportersKey struct{}
+
+// Reporters is what the app does with the errors that core reports.
+type Reporters struct {
+	Ignore func(error) bool // nil ignores none
+	Report []func(context.Context, error)
 }
 
 // CloseConnectionsKey is the app value under which origo stores the func(context.Context,

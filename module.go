@@ -98,6 +98,10 @@ type Module[C, T any] struct {
 	// the database driver and host. about calls it once the app is built. It must
 	// never include a secret: no password, key or token. It may be nil.
 	Describe func(state T) string
+	// Report returns a function that receives every error the app reports, after the log
+	// line and Config.Errors.Report, such as the one of an error tracker. ctx is that of
+	// Errors.Report. Both functions may be nil.
+	Report func(state T) func(ctx context.Context, err error)
 	// Observe returns an observer of the app's HTTP requests, commands and SQL
 	// statements, such as one that traces them. The observers of several modules
 	// nest in module order. Its type is internal, so only origo's own modules can
@@ -198,6 +202,13 @@ func (r *Registered[C, T]) describe(state any) string {
 	return r.m.Describe(state.(T))
 }
 
+func (r *Registered[C, T]) report(state any) func(context.Context, error) {
+	if r.m.Report == nil {
+		return nil
+	}
+	return r.m.Report(state.(T))
+}
+
 func (r *Registered[C, T]) observer(state any) observe.Observer {
 	if r.m.Observe == nil {
 		return nil
@@ -248,6 +259,7 @@ type module interface {
 	uses(cfg any) string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
+	report(state any) func(context.Context, error)
 	mounts(state any) []web.Mount
 	observer(state any) observe.Observer
 	logger(state any) *slog.Logger
@@ -392,10 +404,10 @@ func unreadModuleVars(env *Env) error {
 // keyed by module, for Registered.From, plus the app's close function under
 // channel.CloseKey. When a Start fails, the modules that did start are stopped
 // again and their errors are joined after the start failures. It adds the modules'
-// HTTP middleware and mounts to cfg.HTTP.
+// HTTP middleware and mounts to cfg.HTTP, and their Report hooks to that of cfg.Errors.
 func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
-	values := make(map[any]any, len(mods)+2)
+	values := make(map[any]any, len(mods)+3)
 	c := &closer{}
 	// A panic in a Start keeps its identity; the modules already started
 	// are stopped first.
@@ -410,6 +422,10 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	var mounts []web.Mount
 	var observers []observe.Observer
 	var loggerOf string
+	reporters := channel.Reporters{Ignore: cfg.Errors.Ignore}
+	if cfg.Errors.Report != nil {
+		reporters.Report = append(reporters.Report, cfg.Errors.Report)
+	}
 	for _, m := range mods {
 		v, err := m.start(cfg.sections[m.config()])
 		if err != nil {
@@ -432,6 +448,9 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			}
 		} else if stop != nil {
 			c.stops = append(c.stops, stop)
+		}
+		if report := m.report(v); report != nil {
+			reporters.Report = append(reporters.Report, report)
 		}
 		if cfg.HTTP != nil {
 			switch mw := m.middleware(v); {
@@ -475,6 +494,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	}
 	values[appConfigKey{}] = cfg.App
 	values[channel.AppEnvKey{}] = cfg.App.Env
+	values[channel.ReportersKey{}] = reporters
 	c.app = cfg.App
 	c.clock = cfg.Clock
 	return values, c, nil

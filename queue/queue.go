@@ -125,9 +125,15 @@
 // as a warning. Nothing limits how often a job waits so, and the event Processed reports
 // each time as Snoozed.
 //
-// OnFailure runs when a job is given up. The queue:failed and queue:retry commands of
-// Console list and rerun what is left. The error text is stored with the job. Failed jobs
-// are kept until queue:flush deletes them: run it with --older from a cron job.
+// OnFailure runs when a job is given up.
+//
+// An attempt that runs again only logs a warning. The error that ends the job is logged
+// and reported, as origo.Config.Errors says, unless the job declares it. With the default of
+// 25 Attempts that is after about three weeks, so QUEUE_REPORT_FIRST_FAILURE=true reports the
+// error of the first attempt too. The text of an error is stored
+// with the job: the queue:failed and queue:retry commands of Console list and rerun what is
+// left. Failed jobs are kept until queue:flush deletes them: run it with --older from a
+// cron job.
 //
 // # Events, chains and batches
 //
@@ -195,6 +201,9 @@ type Config struct {
 	// Attempts is how often a job runs before it is given up, 25 by default (about
 	// three weeks). QUEUE_ATTEMPTS. Attempts on a job overrides it.
 	Attempts int
+	// ReportFirstFailure also reports the error of the first attempt of a job that runs again,
+	// not only the one that ends it. QUEUE_REPORT_FIRST_FAILURE.
+	ReportFirstFailure bool
 	// Timeout cancels the ctx of a job that runs longer, 1 minute by default;
 	// NoTimeout disables it. QUEUE_TIMEOUT. Timeout on a job overrides it.
 	Timeout time.Duration
@@ -227,6 +236,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 		c.URL = env.String("URL", c.URL)
 		c.Prefix = env.String("PREFIX", c.Prefix)
 		c.Attempts = env.Int("ATTEMPTS", c.Attempts)
+		c.ReportFirstFailure = env.Bool("REPORT_FIRST_FAILURE", c.ReportFirstFailure)
 		c.Timeout = env.Duration("TIMEOUT", c.Timeout)
 		c.PollInterval = env.Duration("POLL_INTERVAL", c.PollInterval)
 		c.ShutdownTimeout = env.Duration("SHUTDOWN_TIMEOUT", c.ShutdownTimeout)

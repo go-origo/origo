@@ -8,7 +8,9 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,15 +68,35 @@ type harness struct {
 	run *core.Command[core.NoInput, core.NoOutput]
 	f   func(context.Context) error
 	out bytes.Buffer
+
+	mu       sync.Mutex
+	reported []jobReport
 }
 
-func start(t *testing.T, on target, tables bool, routes func(*core.App)) *harness {
+// jobReport is an error the app reported, with the attempt it belongs to.
+type jobReport struct {
+	err error
+	at  queue.Attempt
+}
+
+func (h *harness) reports() []jobReport {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.reported)
+}
+
+func start(t *testing.T, on target, tables bool, routes func(*core.App), env ...string) *harness {
 	t.Helper()
 	h := &harness{t: t}
-	o := options(map[string]string{
+	vars := map[string]string{
 		"DATABASE_URL": on.url, "QUEUE_DRIVER": on.queue, "QUEUE_POLL_INTERVAL": "100ms", "QUEUE_SHUTDOWN_TIMEOUT": "10s", "QUEUE_QUEUES": "default=4,idle=0",
 		"DATABASE_CONNECTIONS": "other", "DATABASE_OTHER_URL": on.url,
-	}, func(a *core.App) {
+	}
+	for _, v := range env {
+		name, value, _ := strings.Cut(v, "=")
+		vars[name] = value
+	}
+	o := options(vars, func(a *core.App) {
 		routes(a)
 		queue.Register(a)
 		h.run = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -85,6 +107,12 @@ func start(t *testing.T, on target, tables bool, routes func(*core.App)) *harnes
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		origo.Section[db.Config](cfg).Drivers = []db.Driver{on.driver}
 		origo.Section[queue.Config](cfg).Store = on.store
+		cfg.Errors.Report = func(ctx context.Context, err error) {
+			at, _ := queue.AttemptOf(ctx)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			h.reported = append(h.reported, jobReport{err, at})
+		}
 	}
 	o, _ = dbtest.Isolate(t, o)
 	app, err := origo.New(o)

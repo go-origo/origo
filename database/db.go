@@ -37,7 +37,6 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"net/url"
 	"slices"
@@ -48,6 +47,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/internal/plan"
+	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/commit"
 )
 
@@ -128,8 +128,8 @@ type Config struct {
 	// models are checked on first use with the same rules.
 	Models []Model
 	// AfterCommitError receives the errors of AfterCommit callbacks and of
-	// event deliveries, which run after the commit succeeded. Nil logs them
-	// with log/slog.
+	// event deliveries, which run after the commit succeeded. Nil logs and
+	// reports them, as origo.Config.Errors says.
 	AfterCommitError func(ctx context.Context, err error)
 	// MaxPageSize caps the page size Paginate and the other pagination
 	// functions accept, at most and by default 1000.
@@ -698,7 +698,7 @@ func (st *state) reportError(ctx context.Context, err error) {
 		st.report(ctx, err)
 		return
 	}
-	slog.ErrorContext(ctx, "db: after-commit work failed", "error", err)
+	core.ReportFailure(channel.Key{}, ctx, "db: after-commit work failed", err)
 }
 
 // DialectOf returns the dialect of the connection ctx selects, for code

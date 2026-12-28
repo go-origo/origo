@@ -40,7 +40,7 @@ func endOp(end func(error, ...slog.Attr), err *error) {
 	if p := recover(); p != nil {
 		perr, ok := p.(error)
 		if !ok {
-			perr = panicError(p)
+			perr = newPanicError(p)
 		}
 		end(perr)
 		panic(p)

@@ -32,7 +32,9 @@ type runCtx struct {
 	running    *Running
 	hdrs       atomic.Pointer[headerState]
 	remoteAddr string
-	memory     atomic.Pointer[sync.Map] // of CallMemory
+	// reported lists the errors passed to Report. Only the outermost invocation has any.
+	reported atomic.Pointer[reportedError]
+	memory   atomic.Pointer[sync.Map] // of CallMemory
 }
 
 // CallMemory returns what the call ctx belongs to keeps under key until it ends, and
