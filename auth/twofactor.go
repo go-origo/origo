@@ -35,8 +35,19 @@ const (
 // ErrTwoFactorRequired is what Attempt, AttemptThrottled and LoginWithTwoFactor return when
 // the user still has to enter a code: see CompleteTwoFactorChallenge. It is no failure, so a
 // command that returns it answers HTTP with status 200 and {"two_factor":true}, as Laravel for
-// Go does, in place of its output. The OpenAPI document does not have this answer: to put it
-// there, check for the error with errors.Is and return an output of your own.
+// Go does, in place of its output. Neither the OpenAPI document nor the TypeScript client of
+// origo client:ts knows this answer, so a client of theirs takes it for the output. With one
+// of them, return the same answer in an output of your own:
+//
+//	type LoginOutput struct {
+//		User      *models.User `json:"user,omitzero"`
+//		TwoFactor bool         `json:"two_factor,omitzero"`
+//	}
+//
+//	err := auth.Attempt(ctx, in.Email, in.Password, in.Remember)
+//	if errors.Is(err, auth.ErrTwoFactorRequired) {
+//		return LoginOutput{TwoFactor: true}, nil
+//	}
 //
 // It is an error for db.Transaction, though, which rolls back: do not call Attempt inside one.
 // The rollback would undo a password hash that Attempt renewed for new hash settings, and the
