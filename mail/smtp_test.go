@@ -33,7 +33,7 @@ func TestParseSMTPURL(t *testing.T) {
 				t.Fatalf("options %+v: %v", o, e)
 			}
 			tr := smtpTransport{opt: o}
-			if got := tr.describe(); got != o.scheme+" ("+net.JoinHostPort(tc.host, tc.port)+")" {
+			if got := tr.opt.describe(); got != o.scheme+" ("+net.JoinHostPort(tc.host, tc.port)+")" {
 				t.Fatal(got)
 			}
 		})

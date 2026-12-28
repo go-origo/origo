@@ -86,35 +86,72 @@
 //
 // # Drivers
 //
-// Built-in drivers are "log" (the default for local development, which writes the
+// Built-in drivers are "log" (the default, for local development, which writes the
 // recipients, the subject and the text of each message to the log), "smtp" (stdlib
 // net/smtp with mandatory STARTTLS by default or implicit TLS via smtps://), and
 // "failover" (tries named mailers in order).
 //
+// MAIL_URL alone chooses the mailer: its scheme, smtp, smtps or the name of one of
+// Config.Drivers, is the driver. The same is true of the MAIL_<NAME>_URL of a named mailer.
+// Without MAIL_URL the driver is log. MAIL_DRIVER is needed only for failover, for a URL
+// whose scheme is not the name of its driver, and to log in spite of a URL. deploy:check
+// and about show the mailer in use.
+//
+// # SMTP
+//
+// These need no driver of their own. Percent-encode reserved characters of a user or a
+// password, such as @ as %40.
+//
+// Mailpit is a local inbox without an account, at http://localhost:8025, that needs
+// tls=none:
+//
+//	docker run -d -p 8025:8025 -p 1025:1025 axllent/mailpit
+//
+//	MAIL_URL=smtp://localhost:1025?tls=none
+//
+// Mailtrap, whose sandbox catches the mail of a staging server, with the user and the
+// password that the sandbox shows, and which delivers with an API token:
+//
+//	MAIL_URL=smtp://USER:PASSWORD@sandbox.smtp.mailtrap.io:2525
+//	MAIL_URL=smtp://api:TOKEN@live.smtp.mailtrap.io:587
+//
+// SendGrid, whose user is the word apikey:
+//
+//	MAIL_URL=smtp://apikey:SG.xxxxxxxx@smtp.sendgrid.net:587
+//
+// Mailgun, whose tags are the header X-Mailgun-Tag in Message.Headers:
+//
+//	MAIL_URL=smtp://postmaster%40mg.example.com:PASSWORD@smtp.mailgun.org:587
+//
 // # Providers
 //
-// A provider driver needs two steps: import it and add it to Config.Drivers,
-// then select it by name in the environment. MAIL_DRIVER alone is not enough.
+// A driver for the API of a provider needs two steps: import it and add it to
+// Config.Drivers, then set its URL. List each driver that the app may use in any
+// environment: only the one that MAIL_URL chooses is opened.
 //
 //	import (
 //		"github.com/go-origo/origo/mail"
-//		"github.com/go-origo/origo/mail/resend" // in this module
-//		"github.com/go-origo/origo/mail/ses"    // a nested module: go get it
+//		"github.com/go-origo/origo/mail/postmark" // in this module
+//		"github.com/go-origo/origo/mail/resend"   // in this module
+//		"github.com/go-origo/origo/mail/ses"      // a nested module: go get it
 //	)
 //
 //	Configure: func(cfg *origo.Config, env *origo.Env) {
-//		origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver, ses.Driver}
+//		origo.Section[mail.Config](cfg).Drivers = []mail.Driver{postmark.Driver, resend.Driver, ses.Driver}
 //	},
+//
+// Postmark, with the token of a server in the URL:
+//
+//	MAIL_URL=postmark://SERVER_TOKEN
+//	MAIL_FROM_ADDRESS=noreply@example.com
 //
 // Resend, with its API key in the URL:
 //
-//	MAIL_DRIVER=resend
 //	MAIL_URL=resend://re_xxxxxxxx
 //	MAIL_FROM_ADDRESS=noreply@example.com
 //
 // Amazon SES, with the credentials of the standard AWS chain, never in the URL:
 //
-//	MAIL_DRIVER=ses
 //	MAIL_URL=ses://default?region=eu-west-1
 //	MAIL_FROM_ADDRESS=noreply@example.com
 //
@@ -124,9 +161,7 @@
 //	MAIL_DRIVER=failover
 //	MAIL_FAILOVER=resend,ses
 //	MAIL_MAILERS=resend,ses
-//	MAIL_RESEND_DRIVER=resend
 //	MAIL_RESEND_URL=resend://re_xxxxxxxx
-//	MAIL_SES_DRIVER=ses
 //	MAIL_SES_URL=ses://default?region=eu-west-1
 //	MAIL_FROM_ADDRESS=noreply@example.com
 //
@@ -184,6 +219,8 @@ type MailableTransport interface {
 // Driver opens a Transport for a URL without connecting: inspection commands
 // such as route:list open it too. Its error must never quote url.
 type Driver struct {
+	// Name is the value of MAIL_DRIVER, and the scheme of the URLs that select the
+	// driver without it.
 	Name string
 	Open func(url string) (Transport, error)
 	// Validate checks url without side effects, so that New, env:check and
@@ -192,13 +229,15 @@ type Driver struct {
 	// error should show the expected form. Nil only requires a non-empty url.
 	Validate func(url string) error
 	// Deploy returns deploy:check warnings for a valid url, such as a
-	// clear-text endpoint; each follows the mailer's label ("MAIL_DRIVER: ").
+	// clear-text endpoint; each follows the variable that selects the driver
+	// ("MAIL_URL: ").
 	// Its warnings must never quote url. Nil warns about nothing.
 	Deploy func(url string) []string
 }
 
 // MailerConfig configures one named mailer in Config.Mailers.
 type MailerConfig struct {
+	// Driver is optional with a URL, whose scheme names it, as in Config.Driver.
 	Driver    string
 	URL       string
 	Failover  []string
@@ -208,17 +247,20 @@ type MailerConfig struct {
 // Config is the mail module configuration. Override it in bootstrap with
 // origo.Section[mail.Config](cfg).
 type Config struct {
-	// Driver selects the default mailer (MAIL_DRIVER): Log (default), SMTP,
-	// Failover, or the name of one of Drivers.
+	// Driver selects the default mailer (MAIL_DRIVER): Log, SMTP, Failover, or the
+	// name of one of Drivers. Empty is the driver that the scheme of URL names or,
+	// without a URL, Log. A URL of another driver than this one fails New and Run,
+	// except for Log and Failover, which take no URL and ignore it.
 	Driver string
 	// URL is the address the default driver uses (MAIL_URL), such as
-	// smtp://user:pass@smtp.example.com:587. Errors never quote it.
+	// smtp://user:pass@smtp.example.com:587. Its scheme, smtp, smtps or the name of
+	// one of Drivers, selects the driver when Driver is empty. Errors never quote it.
 	URL string
 	// Failover lists named mailers tried in order when Driver is Failover (MAIL_FAILOVER).
 	Failover []string
 	// Mailers defines additional named mailers selected with Use(name).
-	// Environment variables: MAIL_MAILERS=a,b with MAIL_<NAME>_DRIVER,
-	// MAIL_<NAME>_URL, and MAIL_<NAME>_FAILOVER.
+	// Environment variables: MAIL_MAILERS=a,b with MAIL_<NAME>_URL,
+	// MAIL_<NAME>_DRIVER, and MAIL_<NAME>_FAILOVER.
 	Mailers map[string]MailerConfig
 	// From is the default sender applied when a Message omits From
 	// (MAIL_FROM_ADDRESS, MAIL_FROM_NAME).
@@ -268,7 +310,6 @@ type Config struct {
 var module = origo.Register(origo.Module[Config, *state]{
 	Name: "mail",
 	Default: Config{
-		Driver:             Log,
 		Timeout:            DefaultTimeout,
 		MaxAttachmentBytes: DefaultMaxAttachmentBytes,
 	},
@@ -305,18 +346,19 @@ var module = origo.Register(origo.Module[Config, *state]{
 	Setup:    setup,
 	Stop:     stop,
 	Deploy:   deploy,
-	Describe: describe,
+	Uses:     uses,
+	Describe: func(st *state) string { return st.desc },
 })
 
 type mailerEntry struct {
 	transport Transport
 	closer    io.Closer
-	desc      string
 }
 
 type state struct {
 	defaultMailer mailerEntry
 	mailers       map[string]mailerEntry
+	desc          string
 	from          Address
 	replyTo       Address
 	alwaysTo      Address
@@ -350,11 +392,70 @@ func findDriver(name string, drivers []Driver) (*Driver, bool) {
 	return nil, false
 }
 
+// defaultMailer returns the default mailer of cfg, which logs unless it is configured.
+func defaultMailer(cfg Config) MailerConfig {
+	mc := MailerConfig{Driver: cfg.Driver, URL: cfg.URL, Failover: cfg.Failover, Transport: cfg.Transport}
+	if mc.Driver == "" && mc.URL == "" {
+		mc.Driver = Log
+	}
+	return mc
+}
+
+// pick returns the name of the driver of mc: its Driver or, when that is empty, the one that
+// the scheme of its URL names.
+func pick(mc MailerConfig, drivers []Driver) (string, error) {
+	if mc.Driver == Log || mc.Driver == Failover {
+		return mc.Driver, nil
+	}
+	if strings.Contains(mc.Driver, "://") {
+		// Do not quote it: the URL holds a key or a password.
+		return "", errors.New("the driver is a URL: set it as MAIL_URL, or MAIL_<NAME>_URL for a named mailer, and leave the driver unset")
+	}
+	scheme, _, ok := strings.Cut(mc.URL, "://")
+	scheme = strings.ToLower(scheme)
+	ok = ok && scheme != "" && len(scheme) <= 32 && strings.Trim(scheme, "abcdefghijklmnopqrstuvwxyz0123456789+.-") == ""
+	var named string
+	if ok {
+		if scheme == "smtp" || scheme == "smtps" {
+			named = SMTP
+		} else if i := slices.IndexFunc(drivers, func(d Driver) bool { return strings.EqualFold(d.Name, scheme) }); i >= 0 {
+			named = drivers[i].Name
+		}
+	}
+	switch {
+	case mc.Driver != "" && named != "" && named != mc.Driver:
+		return "", fmt.Errorf("driver is %q but the scheme of the URL is that of driver %q: remove the driver or change one of them", mc.Driver, named)
+	case mc.Driver != "":
+		return mc.Driver, nil
+	case named != "":
+		return named, nil
+	case mc.URL == "":
+		return "", errors.New("neither a driver nor a URL is set")
+	case !ok:
+		return "", fmt.Errorf("the URL does not start with the name of its driver, as smtp:// does (%s)", available(drivers, SMTP, "smtps"))
+	}
+	return "", fmt.Errorf("no driver for the URL scheme %q (%s)", scheme, available(drivers, SMTP, "smtps"))
+}
+
+// available lists the names builtin and those of drivers, for an error about a name that is
+// none of them.
+func available(drivers []Driver, builtin ...string) string {
+	names := builtin
+	for _, d := range drivers {
+		names = append(names, d.Name)
+	}
+	return "available: " + strings.Join(names, ", ") + "; a provider driver such as postmark.Driver, resend.Driver or ses.Driver must be added to mail.Config.Drivers in Configure"
+}
+
 func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 	if mc.Transport != nil {
 		return nil
 	}
-	switch mc.Driver {
+	driver, err := pick(mc, cfg.Drivers)
+	if err != nil {
+		return fmt.Errorf("%s: %w", label, err)
+	}
+	switch driver {
 	case Log:
 		return nil
 	case SMTP:
@@ -376,7 +477,7 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 		}
 		return nil
 	default:
-		if d, ok := findDriver(mc.Driver, cfg.Drivers); ok {
+		if d, ok := findDriver(driver, cfg.Drivers); ok {
 			if d.Open == nil {
 				return fmt.Errorf("%s: driver %q has nil Open", label, d.Name)
 			}
@@ -395,11 +496,7 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 			}
 			return nil
 		}
-		names := []string{Log, SMTP, Failover}
-		for _, d := range cfg.Drivers {
-			names = append(names, d.Name)
-		}
-		return fmt.Errorf("%s: unknown driver %q (available: %s); a provider driver such as resend.Driver or ses.Driver must be added to mail.Config.Drivers in Configure", label, mc.Driver, strings.Join(names, ", "))
+		return fmt.Errorf("%s: unknown driver %q (%s)", label, driver, available(cfg.Drivers, Log, SMTP, Failover))
 	}
 }
 
@@ -468,11 +565,7 @@ func validate(cfg Config) error {
 			errs = append(errs, errors.New("MAIL_LOGO_URL must be an http or https URL"))
 		}
 	}
-	def := MailerConfig{Driver: cfg.Driver, URL: cfg.URL, Failover: cfg.Failover, Transport: cfg.Transport}
-	if def.Driver == "" && def.Transport == nil {
-		def.Driver = Log
-	}
-	if err := validateMailerConfig("default mailer", def, cfg); err != nil {
+	if err := validateMailerConfig("default mailer", defaultMailer(cfg), cfg); err != nil {
 		errs = append(errs, err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.Mailers)) {
@@ -499,28 +592,32 @@ func validate(cfg Config) error {
 
 func openLeaf(mc MailerConfig, cfg Config) (mailerEntry, error) {
 	if mc.Transport != nil {
-		return mailerEntry{transport: mc.Transport, desc: "custom"}, nil
+		return mailerEntry{transport: mc.Transport}, nil
 	}
-	switch mc.Driver {
-	case Log, "":
-		return mailerEntry{transport: &logTransport{logger: cfg.Logger}, desc: Log}, nil
+	driver, err := pick(mc, cfg.Drivers)
+	if err != nil {
+		return mailerEntry{}, err
+	}
+	switch driver {
+	case Log:
+		return mailerEntry{transport: &logTransport{logger: cfg.Logger}}, nil
 	case SMTP:
 		t, err := openSMTP(mc.URL)
 		if err != nil {
 			return mailerEntry{}, err
 		}
-		return mailerEntry{transport: t, desc: t.describe()}, nil
+		return mailerEntry{transport: t}, nil
 	default:
-		d, ok := findDriver(mc.Driver, cfg.Drivers)
+		d, ok := findDriver(driver, cfg.Drivers)
 		if !ok {
-			return mailerEntry{}, fmt.Errorf("unknown mail driver %q", mc.Driver)
+			return mailerEntry{}, fmt.Errorf("unknown mail driver %q", driver)
 		}
 		tr, err := d.Open(mc.URL)
 		if err != nil {
 			return mailerEntry{}, err
 		}
 		cl, _ := tr.(io.Closer)
-		return mailerEntry{transport: tr, closer: cl, desc: d.Name}, nil
+		return mailerEntry{transport: tr, closer: cl}, nil
 	}
 }
 
@@ -547,6 +644,7 @@ func start(cfg Config) (*state, error) {
 		templates: ts,
 		logoURL:   cfg.LogoURL,
 		now:       clockOf(cfg.Now),
+		desc:      uses(cfg),
 		queue:     cfg.Queue,
 	}
 	cleanup := func() {
@@ -571,7 +669,6 @@ func start(cfg Config) (*state, error) {
 			}
 			entry := mailerEntry{
 				transport: &failoverTransport{names: slices.Clone(mc.Failover), chain: chain, timeout: timeout},
-				desc:      "failover(" + strings.Join(mc.Failover, ",") + ")",
 			}
 			st.mailers[name] = entry
 			return entry, nil
@@ -591,10 +688,7 @@ func start(cfg Config) (*state, error) {
 		}
 	}
 
-	def := MailerConfig{Driver: cfg.Driver, URL: cfg.URL, Failover: cfg.Failover, Transport: cfg.Transport}
-	if def.Driver == "" && def.Transport == nil {
-		def.Driver = Log
-	}
+	def := defaultMailer(cfg)
 	if def.Transport == nil && def.Driver == Failover {
 		chain := make([]Transport, 0, len(def.Failover))
 		for _, target := range def.Failover {
@@ -602,7 +696,6 @@ func start(cfg Config) (*state, error) {
 		}
 		st.defaultMailer = mailerEntry{
 			transport: &failoverTransport{names: slices.Clone(def.Failover), chain: chain, timeout: timeout},
-			desc:      "failover(" + strings.Join(def.Failover, ",") + ")",
 		}
 	} else {
 		entry, err := openLeaf(def, cfg)
@@ -628,12 +721,32 @@ func stop(_ context.Context, st *state) error {
 	return errors.Join(errs...)
 }
 
-func describe(st *state) string {
-	if len(st.mailers) == 0 {
-		return st.defaultMailer.desc
+// uses names the default mailer and the named ones, or returns "" when the URL of the default
+// one says no valid driver.
+func uses(cfg Config) string {
+	mc := defaultMailer(cfg)
+	desc := "custom"
+	if mc.Transport == nil {
+		driver, err := pick(mc, cfg.Drivers)
+		if err != nil {
+			return ""
+		}
+		desc = driver
+		switch driver {
+		case SMTP:
+			opt, err := parseSMTPURL(mc.URL)
+			if err != nil {
+				return ""
+			}
+			desc = opt.describe()
+		case Failover:
+			desc = "failover(" + strings.Join(mc.Failover, ",") + ")"
+		}
 	}
-	names := slices.Sorted(maps.Keys(st.mailers))
-	return st.defaultMailer.desc + " (mailers: " + strings.Join(names, ", ") + ")"
+	if len(cfg.Mailers) > 0 {
+		desc += " (mailers: " + strings.Join(slices.Sorted(maps.Keys(cfg.Mailers)), ", ") + ")"
+	}
+	return desc
 }
 
 func deploy(cfg Config) []string {
@@ -644,29 +757,33 @@ func deploy(cfg Config) []string {
 	if cfg.AlwaysTo.Email != "" {
 		warns = append(warns, "MAIL_ALWAYS_TO is set: all outgoing messages are rerouted to a single address")
 	}
-	checkMailer := func(label, driver, rawURL string, hasCustom bool) {
-		if hasCustom {
+	checkMailer := func(prefix string, mc MailerConfig) {
+		driver, err := pick(mc, cfg.Drivers)
+		if err != nil || mc.Transport != nil {
 			return
 		}
+		label := prefix + "DRIVER"
+		if mc.Driver == "" {
+			label = prefix + "URL"
+		}
 		switch driver {
-		case "", Log:
+		case Log:
 			warns = append(warns, label+" uses the log driver: emails are logged, with their text, instead of delivered")
 		case SMTP:
-			if w := smtpDeployWarning(label, rawURL); w != "" {
+			if w := smtpDeployWarning(label, mc.URL); w != "" {
 				warns = append(warns, w)
 			}
 		default:
 			if d, ok := findDriver(driver, cfg.Drivers); ok && d.Deploy != nil {
-				for _, w := range d.Deploy(rawURL) {
+				for _, w := range d.Deploy(mc.URL) {
 					warns = append(warns, label+": "+w)
 				}
 			}
 		}
 	}
-	checkMailer("MAIL_DRIVER", cfg.Driver, cfg.URL, cfg.Transport != nil)
+	checkMailer("MAIL_", defaultMailer(cfg))
 	for _, name := range slices.Sorted(maps.Keys(cfg.Mailers)) {
-		mc := cfg.Mailers[name]
-		checkMailer("MAIL_"+strings.ToUpper(name)+"_DRIVER", mc.Driver, mc.URL, mc.Transport != nil)
+		checkMailer("MAIL_"+strings.ToUpper(name)+"_", cfg.Mailers[name])
 	}
 	return warns
 }

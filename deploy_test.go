@@ -113,3 +113,21 @@ func TestModuleDeploy(t *testing.T) {
 		t.Fatalf("module deploy (calls %v):\n%s", log.get(), out)
 	}
 }
+
+// What a module uses is information: it comes last and never fails, even with --strict.
+func TestModuleUses(t *testing.T) {
+	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1", "API_SECRET": "x"}
+	o := deployOptions(vars, Config{HTTP: &web.Config{Addr: ":80", CrossOrigin: http.NewCrossOriginProtection()}})
+	message := ""
+	o.Configure = func(cfg *Config, _ *Env) {
+		c := Section[lifeAConfig](cfg)
+		c.UsesMessage, c.DeployMessage = "postmark", message
+	}
+	if _, code, out, _ := runBuiltin(t, o, "deploy:check", "--strict"); code != 0 || out != "ready for production\ninfo deploy-uses: lifea: postmark\n" {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	message = "clear text"
+	if _, code, out, _ := runBuiltin(t, o, "deploy:check", "--strict"); code != 1 || out != "warning deploy-module: lifea: clear text\ninfo deploy-uses: lifea: postmark\n" {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+}
