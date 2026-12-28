@@ -129,6 +129,47 @@ func TestCronOverlapLock(t *testing.T) {
 	}
 }
 
+// A copy killed during a run leaves its lock, which schedule:clear-cache releases from
+// a process of its own.
+func TestScheduleClearCache(t *testing.T) {
+	store := shared{cache.NewMemory(time.Now)}
+	builtin := func(name string) string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if _, code := origo.Builtin(scheduled(&jobs{}, store), []string{name}, &out, &errOut); code != 0 {
+			t.Fatalf("%s = %d: %s", name, code, errOut.String())
+		}
+		return out.String()
+	}
+	other, err := origo.New(scheduled(&jobs{}, store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	killed, err := origo.New(scheduled(&jobs{during: func(ctx context.Context) {
+		if out := builtin("schedule:list"); strings.Count(out, "[locked]") != 1 || !strings.Contains(out, "jobs.Sync [locked]") {
+			t.Errorf("schedule:list during a run:\n%s", out)
+		}
+		if out := builtin("schedule:clear-cache"); !strings.HasPrefix(out, "Overlap lock cleared for `") || !strings.HasSuffix(out, "jobs.Sync`.\n") {
+			t.Errorf("schedule:clear-cache printed %q", out)
+		}
+		if err := cron.Trigger(ctx, other, other.Commands()[1]); err != nil {
+			t.Errorf("Trigger after schedule:clear-cache = %v", err)
+		}
+	}}, store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cron.Trigger(t.Context(), killed, killed.Commands()[1]); err != nil {
+		t.Fatal(err)
+	}
+	if out := builtin("schedule:clear-cache"); out != "No overlap locks found.\n" {
+		t.Errorf("schedule:clear-cache without locks printed %q", out)
+	}
+	if out := builtin("schedule:list"); strings.Contains(out, "[locked]") {
+		t.Errorf("schedule:list without locks:\n%s", out)
+	}
+}
+
 // hanging never answers a release: it waits for its ctx.
 type hanging struct{ cache.Store }
 

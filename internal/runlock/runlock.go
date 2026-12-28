@@ -21,3 +21,7 @@ var Lock func(ctx context.Context, key string, ttl time.Duration) (release func(
 // Shared reports whether other processes see the locks of the app ctx carries:
 // false for a store in the process's memory. Package cache sets it with Lock.
 var Shared func(ctx context.Context) bool
+
+// Held reports whether some caller holds the lock named key, and Clear releases it
+// whoever holds it, reporting whether it did. Package cache sets them with Lock.
+var Held, Clear func(ctx context.Context, key string) (bool, error)

@@ -117,8 +117,8 @@ func (h *Held) release(ctx context.Context) error {
 	return nil
 }
 
-// cron takes the locks of OnOneRunner and WithoutOverlapping here, without importing
-// this package.
+// cron takes, shows and clears the locks of OnOneRunner and WithoutOverlapping here,
+// without importing this package.
 func init() {
 	runlock.Lock = func(ctx context.Context, key string, ttl time.Duration) (func(context.Context) error, error) {
 		// A store that hung can still take the lock after ctx ended, for nobody. So
@@ -143,6 +143,26 @@ func init() {
 			}
 			return err
 		}, nil
+	}
+	runlock.Held = func(ctx context.Context, key string) (bool, error) {
+		s, err := module.From(ctx)
+		if err != nil {
+			return false, err
+		}
+		_, held, err := s.store.Get(ctx, s.lockKey(key))
+		return held, err
+	}
+	runlock.Clear = func(ctx context.Context, key string) (bool, error) {
+		s, err := module.From(ctx)
+		if err != nil {
+			return false, err
+		}
+		owner, held, err := s.store.Get(ctx, s.lockKey(key))
+		if !held || err != nil {
+			return false, err
+		}
+		// Not Forget: a run may have ended and another begun since Get.
+		return s.store.ForgetIf(ctx, s.lockKey(key), owner)
 	}
 	runlock.Shared = func(ctx context.Context) bool {
 		s, err := module.From(ctx)

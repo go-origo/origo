@@ -22,7 +22,7 @@ import (
 
 // builtins are the commands every app answers before its own, even without a CLI
 // channel. A CLI command whose first word is one of them fails New and Run.
-var builtins = []string{"about", "command:call", "deploy:check", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:list", "schedule:run"}
+var builtins = []string{"about", "command:call", "deploy:check", "env:check", "event:list", "manifest:dump", "openapi:dump", "proto:dump", "route:list", "route:show", "schedule:clear-cache", "schedule:list", "schedule:run"}
 
 // Builtin answers the inspection commands every app has, for a main that calls New
 // instead of Run:
@@ -45,6 +45,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 //	openapi:dump  [-o file]
 //	proto:dump    [-o dir] [--force]
 //	schedule:list [--json]
+//	schedule:clear-cache
 //	schedule:run  <job>
 //
 // Inspecting runs project code: like New it reads the environment, runs Configure,
@@ -76,8 +77,11 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // --force.
 //
 // schedule:list shows the cron jobs with their next run; an @every job has none
-// until the scheduler starts. It warns when cron.OnOneRunner or
-// cron.WithoutOverlapping lock on the memory cache. schedule:run runs one job now,
+// until the scheduler starts. It marks a job [locked] while its
+// cron.WithoutOverlapping lock is held, and warns when cron.OnOneRunner or
+// cron.WithoutOverlapping lock on the memory cache. schedule:clear-cache releases the
+// WithoutOverlapping locks of every job, after a crash left one behind: run it only
+// then, as it also releases the locks of jobs that still run. schedule:run runs one job now,
 // through the cron channel as the scheduler would, with the modules started: it is
 // the only built-in that runs the app's own code, and it exits with the job's status.
 //
@@ -109,6 +113,8 @@ func Builtin[S any, P interface {
 		err = protoDump[S, P](o, args[1:], stdout)
 	case "schedule:list":
 		err = scheduleList[S, P](o, args[1:], stdout, stderr)
+	case "schedule:clear-cache":
+		err = scheduleClearCache[S, P](o, args[1:], stdout)
 	case "schedule:run":
 		err = scheduleRun[S, P](o, args[1:], stdout)
 	case "about":

@@ -158,6 +158,8 @@ Commands every app has:
   proto:dump     write the gRPC .proto files (-o dir)
   schedule:list  list the cron jobs and their next run
   schedule:run   run one cron job now, with the modules started
+  schedule:clear-cache
+                 release the overlap locks of the cron jobs after a crash
 
 Any other command is the app's own, such as "origo migrate:status".
 

@@ -33,6 +33,7 @@ type scheduledJob struct {
 
 	OnOneRunner        bool `json:"onOneRunner,omitzero"`
 	WithoutOverlapping bool `json:"withoutOverlapping,omitzero"`
+	Locked             bool `json:"locked,omitzero"` // the lock of WithoutOverlapping is held
 }
 
 // options lists the options that lock the job, for the table.
@@ -66,6 +67,12 @@ func scheduleList[S any, P interface {
 		if err != nil {
 			return err
 		}
+		var locked []*core.Info
+		if len(jobs) > 0 {
+			if locked, err = cron.Locked(context.Background(), any(a).(cron.App)); err != nil {
+				return err
+			}
+		}
 		ids := manifest.IDs(built)
 		now := scheduleNow()
 		if c.clock != nil {
@@ -75,6 +82,7 @@ func scheduleList[S any, P interface {
 			r := scheduledJob{
 				ID: shortID(m, ids[j.Command]), Schedule: j.Schedule.String(), Overlap: j.Overlap,
 				OnOneRunner: j.OnOneRunner, WithoutOverlapping: j.WithoutOverlapping,
+				Locked: slices.Contains(locked, j.Command),
 			}
 			if loc := j.Schedule.Location(); loc != nil {
 				r.Location = loc.String()
@@ -126,9 +134,44 @@ func scheduleList[S any, P interface {
 		if options {
 			next = r.options() + "\t" + next
 		}
-		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", term.Sanitize(r.ID), term.Sanitize(r.Schedule), next)
+		job := term.Sanitize(r.ID)
+		if r.Locked {
+			job += " [locked]"
+		}
+		_, _ = fmt.Fprintf(tw, "%s\t%s\t%s\n", job, term.Sanitize(r.Schedule), next)
 	}
 	return tw.Flush()
+}
+
+func scheduleClearCache[S any, P interface {
+	*S
+	Build() error
+}](o Options[S], args []string, w io.Writer) error {
+	pos, err := parse(flags("schedule:clear-cache"), args, w)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usage("takes no arguments, got %q", pos[0])
+	}
+	return withApp[S, P](o, func(a *S, built *core.Built, m *manifest.Manifest) error {
+		jobs, err := appJobs(a, built)
+		if err != nil {
+			return err
+		}
+		var cleared []*core.Info
+		if len(jobs) > 0 {
+			cleared, err = cron.ClearLocks(context.Background(), any(a).(cron.App))
+		}
+		ids := manifest.IDs(built)
+		for _, cmd := range cleared {
+			_, _ = fmt.Fprintf(w, "Overlap lock cleared for `%s`.\n", term.Sanitize(shortID(m, ids[cmd])))
+		}
+		if err == nil && len(cleared) == 0 {
+			_, err = fmt.Fprintln(w, "No overlap locks found.")
+		}
+		return err
+	})
 }
 
 func scheduleRun[S any, P interface {

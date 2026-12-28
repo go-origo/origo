@@ -57,9 +57,9 @@ func OnOneRunner() core.CronOption {
 //
 // The lock ends with the run, or after 24 hours if the process was killed during it,
 // such as by a deploy that does not wait for the run. Until then no copy runs the
-// job, and each skipped run logs the key of the lock: to run the job earlier, delete
-// the entry whose key ends with it from the cache store. WithoutOverlappingFor sets a
-// limit close to the longest run instead.
+// job, and each skipped run logs the key of the lock. The command schedule:clear-cache
+// releases it earlier: see ClearLocks. WithoutOverlappingFor sets a limit close to the
+// longest run instead.
 func WithoutOverlapping() core.CronOption { return WithoutOverlappingFor(24 * time.Hour) }
 
 // WithoutOverlappingFor is WithoutOverlapping with a lock that ends after d if the
@@ -71,6 +71,54 @@ func WithoutOverlapping() core.CronOption { return WithoutOverlappingFor(24 * ti
 // lock ends, and the run that outlasted it logs a warning.
 func WithoutOverlappingFor(d time.Duration) core.CronOption {
 	return core.NewCronOption(channel.Key{}, overlapLimitKey{}, d)
+}
+
+// ClearLocks releases the WithoutOverlapping locks of every job of the app and returns
+// the jobs that had one, also with an error, which stops it. The command
+// schedule:clear-cache calls it:
+//
+//	origo schedule:clear-cache
+//
+// Use it only to recover from a process killed during a run. Nothing tells its lock
+// from that of a run still in progress, which loses its lock too: another copy may
+// then start the job, and the run logs a warning at its end. The locks of OnOneRunner
+// stay.
+func ClearLocks(ctx context.Context, app App) ([]*core.Info, error) {
+	return overlapLocks(ctx, app, runlock.Clear)
+}
+
+// Locked returns the jobs whose WithoutOverlapping lock is held, by a run on any copy
+// of the app or by one that was killed. schedule:list marks them.
+func Locked(ctx context.Context, app App) ([]*core.Info, error) {
+	return overlapLocks(ctx, app, runlock.Held)
+}
+
+// overlapLocks returns the jobs for whose overlap lock f reports true.
+func overlapLocks(ctx context.Context, app App, f func(context.Context, string) (bool, error)) ([]*core.Info, error) {
+	s, err := scheduler(app)
+	if err != nil {
+		return nil, err
+	}
+	var found []*core.Info
+	for _, j := range s.jobs {
+		if j.locks.limit == 0 {
+			continue
+		}
+		if f == nil {
+			return nil, errors.New("cron: this version of origo/cache cannot show or clear locks: go get github.com/go-origo/origo/cache@latest")
+		}
+		// One limit per call: the time for all of them grows with the jobs.
+		callCtx, cancel := context.WithTimeout(s.built.AppContext(channel.Key{}, ctx), lockTimeout)
+		ok, err := f(callCtx, j.locks.overlapName())
+		cancel()
+		if err != nil {
+			return found, fmt.Errorf("cron: the cache failed on the lock of %s (%s): %w", cmp.Or(j.cmd.Func, j.cmd.String()), j.sched, err)
+		}
+		if ok {
+			found = append(found, j.cmd)
+		}
+	}
+	return found, nil
 }
 
 // locks are the locks a job takes in origo/cache.
@@ -146,7 +194,7 @@ func (s *Scheduler) runLocked(ctx context.Context, j *job, slot time.Time) (err 
 	defer func() {
 		failed := giveBack(lockCtx, taken.overlap)
 		if errors.Is(failed, runlock.ErrLost) {
-			slog.WarnContext(ctx, "cron job outlasted its WithoutOverlapping limit: another run may have started",
+			slog.WarnContext(ctx, "cron job lost its WithoutOverlapping lock, by outlasting the limit or to schedule:clear-cache: another run may have started",
 				"command", j.cmd.String(), "schedule", j.sched.String(), "limit", j.locks.limit)
 			return
 		}
