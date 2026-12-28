@@ -15,6 +15,8 @@ name: Release
 #      (siblings in release.sh lists which): go get the root and them at
 #      vX.Y.Z in each, and merge.
 #   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
+#      billing requires only the root, and gets its first tag once a real
+#      provider proves its Provider interface (release.sh leaves it out until then).
 #      The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.
@@ -37,6 +39,7 @@ on:
       - "session/redis/v*"
       - "queue/v*"
       - "auth/v*"
+      - "billing/v*"
       - "broker/redis/v*"
       - "broker/postgres/v*"
       - "database/postgres/v*"
@@ -112,7 +115,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | session/* | queue/* | auth/* | broker/*) modules=("${tag%/v*}") ;;
+            database/* | cmd/* | hash/* | cache/* | mail/* | drive/* | session/* | queue/* | auth/* | billing/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
