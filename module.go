@@ -59,7 +59,8 @@ type Module[C, T any] struct {
 	// Setup binds commands of the module's own, such as a background job that delivers
 	// what the module queues. It runs once per app, after the Setup of the app's
 	// extensions and before Routes, with the state Start returned. Its commands are
-	// outside every branch of the app. An error fails New and Run. It may be nil.
+	// outside every branch of the app, and OnBuild hooks see them too. An error fails
+	// New and Run. It may be nil.
 	Setup func(app *core.App, state T) error
 	// Stop releases the state Start returned. It may be nil. It runs once per app,
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or

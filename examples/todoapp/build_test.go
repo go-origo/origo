@@ -232,6 +232,7 @@ func TestBuildErrors(t *testing.T) {
 	}, func(a *app.App) {
 		a.Public().HTTP("POST /tree").Command(echo[tree])
 		a.HTTP("POST /embedded").Command(echo[embedded])
+		a.Command(ok) // clients do not reach it, as the job of a module
 		a.Rule("positive", func(string, string) error { return nil }) // same name, other type: an overload
 	})
 	if err != nil {
