@@ -51,8 +51,9 @@
 //
 // A call on a WebSocket connection, a queued job and a cron job each start a trace
 // of their own. An HTTP or gRPC request with a W3C traceparent header continues
-// the trace of its caller; Config.IgnoreIncomingTraces turns that off for a service
-// that is open to the internet.
+// the trace of its caller, which also decides whether it is kept. For a service that
+// is open to the internet, turn that off with OTEL_IGNORE_INCOMING_TRACES=true:
+// deploy:check warns until the variable is set.
 //
 // # What leaves the app
 //
@@ -81,6 +82,11 @@
 //     default. parentbased_traceidratio with 0.1 keeps one in ten.
 //   - OTEL_SDK_DISABLED: true records nothing.
 //
+// Two more are origo's:
+//
+//   - OTEL_IGNORE_INCOMING_TRACES: true starts a new trace for each request.
+//   - OTEL_SHUTDOWN_TIMEOUT: how long the app waits for the last spans as it stops.
+//
 // The other standard variables, such as OTEL_EXPORTER_OTLP_TIMEOUT or
 // OTEL_BSP_MAX_QUEUE_SIZE, are read by OpenTelemetry itself, without a prefix and only
 // from the process environment: the .env file may hold them, but they do nothing
@@ -92,7 +98,7 @@
 // minute. A collector that is too slow for the traffic drops spans without a warning,
 // once OTEL_BSP_MAX_QUEUE_SIZE of them (2048 by default) wait: raise it, or keep fewer
 // traces with OTEL_TRACES_SAMPLER. When the app stops, it waits up to 5 seconds for
-// the last spans.
+// the last spans, and 1 second after a CLI command.
 //
 // Tests check spans with origo/tracing/tracingtest.
 package tracing

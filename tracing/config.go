@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -53,12 +54,20 @@ type Config struct {
 	// to 1 (OTEL_TRACES_SAMPLER_ARG).
 	SamplerRatio float64
 	// IgnoreIncomingTraces starts a new trace for each request, whatever its
-	// traceparent header says. Set it for a service that is open to the internet,
-	// where a client could otherwise choose trace IDs and what is sampled.
+	// traceparent header says (OTEL_IGNORE_INCOMING_TRACES). Set it for a service that
+	// is open to the internet, where a client could otherwise choose trace IDs, hide
+	// its requests from the traces or have more of them kept than Sampler does. When
+	// only services you trust reach the app, OTEL_IGNORE_INCOMING_TRACES=false says so
+	// to deploy:check.
 	IgnoreIncomingTraces bool
+	// ShutdownTimeout is how long the app waits as it stops for the last spans to be
+	// exported (OTEL_SHUTDOWN_TIMEOUT). Zero means 5 seconds, and 1 second after a CLI
+	// command.
+	ShutdownTimeout time.Duration
 
 	envErrs []error
 	grpc    bool // the environment asks for OTLP over gRPC
+	decided bool // the environment says whether to ignore incoming traces
 }
 
 // ignored are the other standard variables, without OTEL_. OpenTelemetry reads those
@@ -105,6 +114,10 @@ func readEnv(c *Config, env *origo.Env) {
 	c.ServiceName = env.String("SERVICE_NAME", c.ServiceName)
 	c.pairs(&c.ResourceAttributes, env, "RESOURCE_ATTRIBUTES")
 	c.Sampler = strings.ToLower(env.String("TRACES_SAMPLER", c.Sampler))
+	if v, ok := env.Lookup("IGNORE_INCOMING_TRACES"); ok && v != "" {
+		c.IgnoreIncomingTraces, c.decided = env.Bool("IGNORE_INCOMING_TRACES", c.IgnoreIncomingTraces), true
+	}
+	c.ShutdownTimeout = env.Duration("SHUTDOWN_TIMEOUT", c.ShutdownTimeout)
 	if arg := env.String("TRACES_SAMPLER_ARG", ""); arg != "" {
 		ratio, err := strconv.ParseFloat(arg, 64)
 		if err != nil {
@@ -163,17 +176,26 @@ func validate(c Config) error {
 	if !(c.SamplerRatio >= 0 && c.SamplerRatio <= 1) { // also refuses NaN
 		errs = append(errs, errors.New("OTEL_TRACES_SAMPLER_ARG (Config.SamplerRatio) must be a number from 0 to 1"))
 	}
+	if c.ShutdownTimeout < 0 {
+		errs = append(errs, errors.New("OTEL_SHUTDOWN_TIMEOUT (Config.ShutdownTimeout) must not be negative"))
+	}
 	return errors.Join(errs...)
 }
 
 func deploy(c Config) []string {
-	if c.Provider != nil || !c.exports() {
+	if !c.exports() {
 		return nil
 	}
-	if c.Exporter == Console {
-		return []string{"OTEL_TRACES_EXPORTER=console prints every trace to stderr: send them to a collector with otlp"}
-	}
 	var warnings []string
+	if !c.IgnoreIncomingTraces && !c.decided {
+		warnings = append(warnings, "a request continues the trace of its traceparent header, so any client can choose what is traced: set OTEL_IGNORE_INCOMING_TRACES=true, or false when only services you trust reach the app")
+	}
+	if c.Provider != nil {
+		return warnings
+	}
+	if c.Exporter == Console {
+		return append(warnings, "OTEL_TRACES_EXPORTER=console prints every trace to stderr: send them to a collector with otlp")
+	}
 	if u, err := url.Parse(c.Endpoint); err == nil && u.Scheme == "http" && len(c.Headers) > 0 && !loopback(u.Hostname()) {
 		warnings = append(warnings, "OTEL_EXPORTER_OTLP_ENDPOINT is http, so the OTEL_EXPORTER_OTLP_HEADERS are sent without TLS")
 	}

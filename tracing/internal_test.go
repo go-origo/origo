@@ -9,11 +9,13 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc/metadata"
 
 	"github.com/go-origo/origo"
@@ -80,6 +82,8 @@ func TestInvalidConfig(t *testing.T) {
 		"OTEL_TRACES_SAMPLER=secret":                                    "must be always_on",
 		"OTEL_TRACES_SAMPLER_ARG=secret":                                "from 0 to 1",
 		"OTEL_TRACES_SAMPLER_ARG=NaN":                                   "from 0 to 1",
+		"OTEL_IGNORE_INCOMING_TRACES=perhaps":                           "OTEL_IGNORE_INCOMING_TRACES",
+		"OTEL_SHUTDOWN_TIMEOUT=-1s":                                     "must not be negative",
 		"OTEL_SERVICE_NAMES=shop":                                       "the otel module has no such variable",
 	} {
 		_, err := configure(t, env)
@@ -120,9 +124,71 @@ func TestDeploy(t *testing.T) {
 		{Config{Endpoint: "https://otlp.example.com/v1/traces", Headers: headers}, ""},
 		{Config{}, ""},
 	} {
+		tt.cfg.IgnoreIncomingTraces = true
 		got := strings.Join(deploy(tt.cfg), "\n")
 		if tt.want == "" && got != "" || !strings.Contains(got, tt.want) || strings.Contains(got, "secret") {
 			t.Errorf("%+v: %q, want %q", tt.cfg, got, tt.want)
+		}
+	}
+}
+
+func TestIgnoreIncomingTraces(t *testing.T) {
+	const export = "OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318\n"
+	for env, want := range map[string]struct{ ignores, warns bool }{
+		"":                                      {false, false}, // nothing is recorded
+		export:                                  {false, true},
+		"OTEL_TRACES_EXPORTER=console":          {false, true},
+		export + "OTEL_IGNORE_INCOMING_TRACES=": {false, true},
+		export + "OTEL_IGNORE_INCOMING_TRACES=true":  {true, false},
+		export + "OTEL_IGNORE_INCOMING_TRACES=false": {false, false},
+	} {
+		c, err := configure(t, env)
+		if err != nil {
+			t.Fatalf("%s: %v", env, err)
+		}
+		warns := strings.Contains(strings.Join(deploy(c), "\n"), "set OTEL_IGNORE_INCOMING_TRACES=true")
+		if c.IgnoreIncomingTraces != want.ignores || warns != want.warns {
+			t.Errorf("%s: ignores %t, warns %t", env, c.IgnoreIncomingTraces, warns)
+		}
+	}
+	if got := deploy(Config{Provider: noop.NewTracerProvider()}); len(got) != 1 {
+		t.Errorf("an own provider: %q", got)
+	}
+}
+
+// stopping is a provider that keeps how long its Shutdown may take.
+type stopping struct {
+	trace.TracerProvider
+	left time.Duration
+}
+
+func (p *stopping) Shutdown(ctx context.Context) error {
+	deadline, _ := ctx.Deadline()
+	p.left = time.Until(deadline)
+	return nil
+}
+
+// Only an app that serves waits long for a collector: a script runs many commands.
+func TestShutdownTimeout(t *testing.T) {
+	for name, tt := range map[string]struct {
+		timeout time.Duration
+		op      *observe.Op
+		want    time.Duration
+	}{
+		"cli":        {0, command("hello", "cli"), time.Second},
+		"queue":      {0, command("send", "queue"), 5 * time.Second},
+		"request":    {0, &observe.Op{Kind: observe.Request, Name: "GET /"}, 5 * time.Second},
+		"configured": {3 * time.Second, command("hello", "cli"), 3 * time.Second},
+	} {
+		p := &stopping{TracerProvider: noop.NewTracerProvider()}
+		s, err := start(Config{Provider: p, ShutdownTimeout: tt.timeout})
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Start(t.Context(), tt.op)
+		s.stop(t.Context())
+		if p.left > tt.want || p.left < tt.want-500*time.Millisecond {
+			t.Errorf("%s: waits %v, want %v", name, p.left, tt.want)
 		}
 	}
 }

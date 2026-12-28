@@ -26,6 +26,7 @@ func (s *state) Start(ctx context.Context, op *observe.Op) context.Context {
 	tracer := s.tracerFor(ctx)
 	switch op.Kind {
 	case observe.Request:
+		s.serving()
 		if r, ok := op.Data.(*http.Request); ok {
 			ctx = s.incoming(ctx, r.Header.Values)
 		}
@@ -45,8 +46,17 @@ func (s *state) Start(ctx context.Context, op *observe.Op) context.Context {
 	return ctx
 }
 
+func (s *state) serving() {
+	if !s.serves.Load() { // no write that every request shares
+		s.serves.Store(true)
+	}
+}
+
 func (s *state) startCommand(ctx context.Context, tracer trace.Tracer, op *observe.Op) context.Context {
 	ch := text(op, "channel")
+	if ch != "" && ch != "cli" {
+		s.serving()
+	}
 	if ch == "grpc" {
 		md, _ := metadata.FromIncomingContext(ctx)
 		ctx = s.incoming(ctx, md.Get)

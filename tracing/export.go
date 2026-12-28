@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
@@ -27,8 +28,13 @@ import (
 // scope names origo as the source of the spans.
 const scope = "github.com/go-origo/origo/tracing"
 
-// stopTimeout bounds the export of the last spans when the app stops.
-const stopTimeout = 5 * time.Second
+// What bounds the export of the last spans when the app stops, without a
+// Config.ShutdownTimeout. A collector that is down must not hold up a script that runs
+// commands of the app one after the other.
+const (
+	stopTimeout    = 5 * time.Second
+	cliStopTimeout = time.Second
+)
 
 var samplers = map[string]func(ratio float64) sdktrace.Sampler{
 	"always_on":    func(float64) sdktrace.Sampler { return sdktrace.AlwaysSample() },
@@ -44,6 +50,8 @@ type state struct {
 	// output is the exporter or the console.
 	output sdktrace.TracerProviderOption
 	warn   *warner
+	// serves is set once the app has done anything else than run a CLI command.
+	serves atomic.Bool
 
 	// open runs at the first span, since the name of the app is known only then.
 	open     sync.Once
@@ -120,7 +128,15 @@ func (s *state) stop(ctx context.Context) {
 	if s.shutdown == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, stopTimeout)
+	timeout := s.cfg.ShutdownTimeout
+	switch {
+	case timeout > 0:
+	case s.serves.Load():
+		timeout = stopTimeout
+	default:
+		timeout = cliStopTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := s.shutdown(ctx); err != nil {
 		s.warn.log("tracing: the app stopped before its last spans were exported", err)
