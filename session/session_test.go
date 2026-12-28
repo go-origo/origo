@@ -1034,6 +1034,7 @@ type authSession interface {
 	Peek(key string) (user string, raw []byte)
 	Vary()
 	Drop() error
+	Ignore()
 }
 
 func TestPeekIsNoUse(t *testing.T) {
@@ -1063,6 +1064,28 @@ func TestPeekIsNoUse(t *testing.T) {
 		}
 	}
 	a.do(b, get("status")).OK().JSON("V", "saved")
+}
+
+// A request that another credential authenticates does not extend the session or start one.
+func TestIgnore(t *testing.T) {
+	store := &fakeStore{records: map[string]session.Record{}}
+	a := newApp(t, nil, func(c *session.Config) { c.Store, c.SaveUninitialized = store, true })
+	b := sessiontest.NewBrowser(a.Client)
+	nothing := func(context.Context) (any, error) { return nil, nil }
+	ignore := func(ctx context.Context) (any, error) {
+		ctx.Value(channel.BrowserSessionKey{}).(authSession).Ignore()
+		return nil, nil
+	}
+	a.do(b, ignore).OK().Header("Set-Cookie", "").Header("Vary", "")
+	if len(store.records) != 0 {
+		t.Errorf("%d sessions were started", len(store.records))
+	}
+	a.do(b, nothing).OK()
+	a.clock.Travel(time.Hour)
+	a.do(b, ignore).OK().Header("Set-Cookie", "").Header("Vary", "")
+	if r := a.do(b, nothing).OK(); r.Headers.Get("Set-Cookie") == "" {
+		t.Error("a request that uses the session did not extend it")
+	}
 }
 
 // A dropped session is gone, but nothing tells the browser: another request may just have

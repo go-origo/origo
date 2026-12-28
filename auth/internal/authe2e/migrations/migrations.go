@@ -4,6 +4,7 @@ package migrations
 import (
 	"context"
 
+	"github.com/go-origo/origo/auth"
 	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/schema"
 )
@@ -30,4 +31,5 @@ var All = []migrate.Migration{
 			t.Timestamps()
 		})
 	}},
+	{Name: "2027_01_05_090100_create_personal_access_tokens_table", Run: auth.CreateTokensTable},
 }

@@ -39,7 +39,8 @@ func (RequestGuard[U]) requestGuard() {}
 // It runs for the commands that take the user or are behind WithAuth, before their
 // middleware. Without a session Attempt, Login, Logout, LogoutCurrentDevice,
 // LogoutOtherDevices, UpdatePassword and ConfirmPassword return an error, and nobody passes
-// RequirePassword.
+// RequirePassword; a personal access token is enough only for UpdatePassword. With
+// Config.Tokens it does not run for a request with an Authorization header.
 func Via[U Authenticatable, I any](user func(ctx context.Context, in I) (*U, error)) RequestGuard[U] {
 	return RequestGuard[U]{}.Or(user)
 }
@@ -83,17 +84,39 @@ type lookup[U any] func(ctx context.Context) (*U, error)
 
 const maxGuards = 4
 
-// requestGuards are all the guards. The missing ones are nil.
-type requestGuards[U Authenticatable] struct {
-	First  lookup[U] `ext:"auth.guard1"`
-	Second lookup[U] `ext:"auth.guard2"`
-	Third  lookup[U] `ext:"auth.guard3"`
-	Fourth lookup[U] `ext:"auth.guard4"`
+// authorization is where a client sends its token. The CLI has none on purpose.
+type authorization struct {
+	Header *string `http:"header=Authorization" ws:"header=Authorization" mcp:"header=Authorization" grpc:"header=authorization"`
 }
 
-func (m RequestGuard[U]) install(app *core.App) error {
+// authorizationHeader returns the Authorization header of the call, or nil without one.
+type authorizationHeader func(ctx context.Context) (*string, error)
+
+// requestGuards are all the guards. The missing ones are nil.
+type requestGuards[U Authenticatable] struct {
+	Header authorizationHeader `ext:"auth.authorization"`
+	First  lookup[U]           `ext:"auth.guard1"`
+	Second lookup[U]           `ext:"auth.guard2"`
+	Third  lookup[U]           `ext:"auth.guard3"`
+	Fourth lookup[U]           `ext:"auth.guard4"`
+}
+
+func (m RequestGuard[U]) install(app *core.App, tokens bool) error {
 	if len(m.guards) > maxGuards {
 		return fmt.Errorf("auth.Config.Guard has %d request guards: use at most %d, and look in several places inside one", len(m.guards), maxGuards)
+	}
+	if tokens {
+		core.LateResolver(channel.Key{}, app, "auth.authorization", func(bind func(context.Context) (authorization, error)) authorizationHeader {
+			return func(ctx context.Context) (*string, error) {
+				in, err := bind(ctx)
+				if e, ok := errors.AsType[*core.Error](err); ok && e.Category == core.CategoryInvalid {
+					return new("Bearer ,"), nil // several headers are no token, but not nothing
+				}
+				return in.Header, err
+			}
+		})
+	} else {
+		app.Decorate("auth.authorization", authorizationHeader(nil))
 	}
 	for _, add := range m.guards {
 		add(app)
@@ -106,7 +129,7 @@ func (m RequestGuard[U]) install(app *core.App) error {
 
 // user finds the user of the call once, in the hook of auth.Auth: Calls the command makes
 // share the box.
-func (r requestGuards[U]) user(ctx context.Context) (*U, error) {
+func (r requestGuards[U]) user(ctx context.Context, users Users[U]) (*U, error) {
 	b, _ := ctx.Value(boxKey{}).(*box)
 	if b == nil {
 		return nil, errors.New("auth: a hook that runs before those of auth.Auth takes the user: embed auth.Auth before the extension that adds the hook")
@@ -116,7 +139,18 @@ func (r requestGuards[U]) user(ctx context.Context) (*U, error) {
 	done, load := b.done || g != nil && g.acting, b.load
 	b.mu.Unlock()
 	if !done {
-		for _, find := range []lookup[U]{r.First, r.Second, r.Third, r.Fourth} {
+		guards := []lookup[U]{r.First, r.Second, r.Third, r.Fourth}
+		if r.Header != nil {
+			header, err := r.Header(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if header != nil {
+				g = tokenGuard(ctx, users)
+				guards, load = nil, func(ctx context.Context) error { return g.authenticate(ctx, *header) }
+			}
+		}
+		for _, find := range guards {
 			if find == nil {
 				break
 			}
