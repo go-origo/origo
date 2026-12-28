@@ -27,7 +27,7 @@ func (m *memoryUsers) Find(_ context.Context, id string) (*user, error) {
 	if u, ok := m.users[id]; ok {
 		return &u, nil
 	}
-	return nil, nil
+	return nil, auth.ErrUserNotFound
 }
 
 func (m *memoryUsers) FindForLogin(ctx context.Context, login string) (*user, error) {

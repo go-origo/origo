@@ -49,6 +49,10 @@ type Module[C, T any] struct {
 	Default C
 	// Env reads the module's variables; names are relative to the module prefix. It may be nil.
 	Env func(cfg *C, env *Env)
+	// Defaults runs after Env and Configure and before Validate, with the app's
+	// final AppConfig, so that a module fills in what depends on the app, such as
+	// its address or its environment. It may be nil.
+	Defaults func(cfg *C, app AppConfig)
 	// Validate checks the final configuration without side effects: no
 	// connection, file or goroutine. New and Run call it for every module before
 	// any Start, and env:check and deploy:check report its errors without
@@ -57,6 +61,12 @@ type Module[C, T any] struct {
 	// Start returns the state commands use from the final configuration, which
 	// Validate accepted. When it fails, it releases whatever it acquired itself.
 	Start func(cfg C) (T, error)
+	// Setup binds commands of the module's own, such as a background job that delivers
+	// what the module queues. It runs once per app, after the Setup of the app's
+	// extensions and before Routes, with the state Start returned. Its commands are
+	// outside every branch of the app, and OnBuild hooks see them too. An error fails
+	// New and Run. It may be nil.
+	Setup func(app *core.App, state T) error
 	// Stop releases the state Start returned. It may be nil. It runs once per app,
 	// in reverse start order: from Core.Close, after origo.Run's Run returns, or
 	// when a later Start, Routes or Build fails during New.
@@ -71,9 +81,13 @@ type Module[C, T any] struct {
 	// message each, for deploy:check: such as a database URL without TLS. It
 	// runs without Start, and its messages must never quote a value. It may be nil.
 	Deploy func(cfg C) []string
+	// Uses says in a few words what the final configuration selects, such as the
+	// mail driver, for deploy:check to show without a Start. It must never include a
+	// secret, and is "" for a configuration that selects nothing valid. It may be nil.
+	Uses func(cfg C) string
 	// Describe summarizes the started state in a few words for about, such as
-	// the database driver and host. It must never include a secret: no password,
-	// key or token. It may be nil.
+	// the database driver and host. about calls it once the app is built. It must
+	// never include a secret: no password, key or token. It may be nil.
 	Describe func(state T) string
 	// Logger returns the logger that Run passes to slog.SetDefault once every
 	// module started, as origo/log's. New never changes the default. A logger that
@@ -117,6 +131,13 @@ func (r *Registered[C, T]) start(cfg any) (any, error) {
 	return r.m.Start(*cfg.(*C))
 }
 
+func (r *Registered[C, T]) setup(app *core.App, state any) error {
+	if r.m.Setup == nil {
+		return nil
+	}
+	return r.m.Setup(app, state.(T))
+}
+
 func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
 	if r.m.Stop == nil {
 		return nil
@@ -126,6 +147,12 @@ func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
 			return fmt.Errorf("origo: %s: stop: %w", r.m.Name, err)
 		}
 		return nil
+	}
+}
+
+func (r *Registered[C, T]) derive(cfg any, app AppConfig) {
+	if r.m.Defaults != nil {
+		r.m.Defaults(cfg.(*C), app)
 	}
 }
 
@@ -164,6 +191,13 @@ func (r *Registered[C, T]) deploy(cfg any) []string {
 	return r.m.Deploy(*cfg.(*C))
 }
 
+func (r *Registered[C, T]) uses(cfg any) string {
+	if r.m.Uses == nil {
+		return ""
+	}
+	return r.m.Uses(*cfg.(*C))
+}
+
 // defaults returns Default with the module's environment variables applied.
 func (r *Registered[C, T]) defaults(env *Env) any {
 	c := r.m.Default
@@ -177,10 +211,13 @@ type module interface {
 	name() string
 	config() reflect.Type
 	defaults(env *Env) any
+	derive(cfg any, app AppConfig)
 	start(cfg any) (any, error)
+	setup(app *core.App, state any) error
 	stopper(state any) func(context.Context) error
 	validate(cfg any) error
 	deploy(cfg any) []string
+	uses(cfg any) string
 	describe(state any) string
 	middleware(state any) func(http.Handler) http.Handler
 	logger(state any) *slog.Logger
@@ -261,6 +298,15 @@ func readModules(cfg *Config, env *Env) {
 	}
 }
 
+// deriveModules runs every module's Defaults on its configuration.
+func deriveModules(cfg *Config) {
+	for _, m := range registered() {
+		if c, ok := cfg.sections[m.config()]; ok {
+			m.derive(c, cfg.App)
+		}
+	}
+}
+
 // validateModules runs every module's Validate on its final configuration.
 func validateModules(cfg *Config) error {
 	var errs []error
@@ -333,7 +379,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 			continue
 		}
 		values[m] = v
-		c.modules = append(c.modules, moduleAbout{Name: m.name(), About: m.describe(v)})
+		c.modules = append(c.modules, func() moduleAbout { return moduleAbout{Name: m.name(), About: m.describe(v)} })
 		stop, logger := m.stopper(v), m.logger(v)
 		if logger != nil {
 			if c.logger != nil {
@@ -369,9 +415,23 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		values[channel.ClockKey{}] = cfg.Clock
 	}
 	values[appConfigKey{}] = cfg.App
+	values[channel.AppEnvKey{}] = cfg.App.Env
 	c.app = cfg.App
 	c.clock = cfg.Clock
 	return values, c, nil
+}
+
+// setupModules runs every module's Setup with its state in values.
+func setupModules(app *core.App, values map[any]any) error {
+	var errs []error
+	for _, m := range registered() {
+		if v, ok := values[m]; ok {
+			if err := m.setup(app, v); err != nil {
+				errs = append(errs, fmt.Errorf("origo: %s: setup: %w", m.name(), err))
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // moduleAbout is a started module as about shows it.
@@ -392,8 +452,9 @@ type closer struct {
 	clock func() time.Time
 	// logger is the Logger of a module, nil without one.
 	logger *slog.Logger
-	// modules describes the started modules, in start order, for about.
-	modules  []moduleAbout
+	// modules describe the started modules, in start order, for about, which calls
+	// them once the app is built.
+	modules  []func() moduleAbout
 	once     sync.Once
 	stops    []func(context.Context) error
 	err      error
