@@ -23,6 +23,7 @@ func TestInnermostType(t *testing.T) {
 		{fmt.Errorf("import: %w", errors.Join(typed, errors.New("b"))), "*sentry.fullError"},
 		{&core.PanicError{Value: typed}, "*sentry.fullError"},
 		{&core.PanicError{Value: "boom"}, ""},
+		{&core.PanicError{Value: nilPointer()}, ""},
 		{errors.New("a"), ""},
 		{fmt.Errorf("a %d", 1), ""},
 		{fmt.Errorf("a: %w", errors.New("b")), ""},
@@ -32,4 +33,10 @@ func TestInnermostType(t *testing.T) {
 			t.Errorf("innermostType(%#v) = %q, want %q", c.err, got, c.want)
 		}
 	}
+}
+
+func nilPointer() (err any) {
+	defer func() { err = recover() }()
+	var e *fullError
+	return e.disk
 }

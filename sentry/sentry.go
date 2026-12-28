@@ -243,10 +243,12 @@ func innermostType(err error) string {
 		}
 		if next == nil {
 			t := reflect.TypeOf(err)
+			pkg := t.PkgPath()
 			if t.Kind() == reflect.Pointer {
-				if pkg := t.Elem().PkgPath(); pkg == "errors" || pkg == "fmt" || t == reflect.TypeFor[*core.PanicError]() {
-					return ""
-				}
+				pkg = t.Elem().PkgPath()
+			}
+			if pkg == "errors" || pkg == "fmt" || pkg == "runtime" || t == reflect.TypeFor[*core.PanicError]() {
+				return ""
 			}
 			return t.String()
 		}
