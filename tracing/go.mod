@@ -3,7 +3,7 @@ module github.com/go-origo/origo/tracing
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261229093402-f504746677fe
+	github.com/go-origo/origo v0.4.1-0.20261229095343-26e8383aa373
 	go.opentelemetry.io/otel v1.48.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.48.0
 	go.opentelemetry.io/otel/sdk v1.48.0
