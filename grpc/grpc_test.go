@@ -40,7 +40,10 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-type testApp struct{ core.Core[testApp] }
+type testApp struct {
+	core.Core[testApp]
+	Services[testApp]
+}
 
 type item struct {
 	ID   int32    `json:"id" grpc:"field=2"`

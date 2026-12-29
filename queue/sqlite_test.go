@@ -29,7 +29,7 @@ func TestSQLiteConcurrentDispatches(t *testing.T) {
 	// SQLite does not serve waiting writers in order: on a slow machine one of 20 can wait
 	// longer than the default 5 seconds.
 	on.url += "?busy_timeout=60000"
-	h := start(t, on, true, func(a *core.App) {
+	h := start(t, on, true, func(a *testApp) {
 		a.QUEUE("emails.welcome").Command(func(ctx context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			ran.Add(1)
 			return core.NoOutput{}, nil
@@ -70,11 +70,11 @@ func TestSQLiteConcurrentDispatches(t *testing.T) {
 
 // crashApp is an app of its own in each process, on the database file at path. Its job
 // hangs in the process where hang is set.
-func crashApp(t *testing.T, path string, hang func(), ran *atomic.Int64) (*core.App, func(func(context.Context) error)) {
+func crashApp(t *testing.T, path string, hang func(), ran *atomic.Int64) (*testApp, func(func(context.Context) error)) {
 	t.Helper()
 	var f func(context.Context) error
 	var run *core.Command[core.NoInput, core.NoOutput]
-	o := options(map[string]string{"DATABASE_URL": "sqlite://" + path, "QUEUE_POLL_INTERVAL": "100ms"}, func(a *core.App) {
+	o := options(map[string]string{"DATABASE_URL": "sqlite://" + path, "QUEUE_POLL_INTERVAL": "100ms"}, func(a *testApp) {
 		a.QUEUE("emails.welcome").Command(func(ctx context.Context, _ welcome) (core.NoOutput, core.NoErrors) {
 			if hang != nil {
 				hang()

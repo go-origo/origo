@@ -103,13 +103,6 @@ type (
 	}
 )
 
-// Console is an extension that adds the commands of Register to an app type of its own:
-// embed queue.Console[App] in App.
-type Console[S any] struct{ core.Ext[S] }
-
-// Setup registers the commands.
-func (*Console[S]) Setup(app *core.App) error { Register(app); return nil }
-
 // Validate accepts either an ID or All.
 func (in RetryInput) Validate(context.Context) error {
 	if (in.ID != 0) == in.All {
@@ -118,23 +111,8 @@ func (in RetryInput) Validate(context.Context) error {
 	return nil
 }
 
-// Register adds CLI-only commands to app:
-//
-//   - queue:work works the queues without serving the other channels, with --queue=a,b,
-//     --workers=N, --stop-when-empty, --max-jobs=N and --max-time=1h, after which it lets
-//     running jobs finish and exits;
-//   - queue:stats counts the jobs of each queue;
-//   - queue:failed [--limit=50] lists the jobs that were given up, queue:retry --id=N or
-//     --all queues them again, queue:forget --id=N deletes one, and queue:flush
-//     [--older=48h] deletes all, with the batches that ended. Failed jobs are kept until
-//     then, so run it with --older from a cron job;
-//   - queue:pause and queue:resume --queue=a stop and restart the start of new jobs, on
-//     every worker, within seconds ("*" for all queues);
-//   - queue:clear --queue=a deletes the jobs waiting in a queue.
-//
-// A job of a batch that queue:forget, queue:flush or queue:clear deletes counts as given
-// up: Then does not run, Catch and Finally do, and the other jobs go on.
-func Register(app *core.App) {
+// register adds the commands that Queue documents.
+func register(app *core.App) {
 	app.CLI("queue:work").
 		Doc(core.Doc{Summary: "Run queued jobs until interrupted"}).
 		Command(func(ctx context.Context, in WorkInput) (core.NoOutput, core.Err[NothingToWork]) {

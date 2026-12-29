@@ -49,7 +49,7 @@ type Migrations = migrate.Commands[userApp] // its own name: Commands is a metho
 type userApp struct {
 	core.Core[userApp]
 	Migrations
-	queue.Console[userApp]
+	queue.Queue[userApp]
 }
 
 func bootstrap(env map[string]string, sent *atomic.Int64) origo.Options[userApp] {

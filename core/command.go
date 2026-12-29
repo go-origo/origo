@@ -117,7 +117,7 @@ func prepareDirectInput[I any](ctx context.Context, in I, plan *inputPlan, ch *i
 }
 
 // Command closes the chain with a function whose input and output remain typed.
-func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
+func (e *Ext[S]) Command[I, O any, L Failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
 	var l L
 	n := e.open().n
 	info := &Info{At: n.caller(), Doc: n.doc, Func: funcName(reflect.ValueOf(f)), In: reflect.TypeFor[I](), Out: reflect.TypeFor[O](), n: n, s: n.shared, failed: l.list()}
@@ -195,7 +195,7 @@ func (e *Ext[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Re
 
 // compileExecute binds input and invokes f. Commands and subscriptions share it
 // so input handling, CLI confirmation and error identity stay identical.
-func compileExecute[I, O any, L failures](info *Info, f func(context.Context, I) (O, Result[L])) func(context.Context, source, *call) (O, error) {
+func compileExecute[I, O any, L Failures](info *Info, f func(context.Context, I) (O, Result[L])) func(context.Context, source, *call) (O, error) {
 	noInput := reflect.TypeFor[I]() == noInputT
 	return func(ctx context.Context, src source, c *call) (O, error) {
 		var in I

@@ -25,12 +25,6 @@ func (c *Core[S]) CRON(spec string, opts ...CronOption) *S { return c.Ext.CRON(s
 // WS sets the WebSocket method name or prefix.
 func (c *Core[S]) WS(name string) *S { return c.Ext.WS(name) }
 
-// GRPC sets the gRPC method or service prefix.
-func (c *Core[S]) GRPC(method string) *S { return c.Ext.GRPC(method) }
-
-// QUEUE sets the name or prefix of a queued job.
-func (c *Core[S]) QUEUE(name string, opts ...QueueOption) *S { return c.Ext.QUEUE(name, opts...) }
-
 // ON attaches the chain to a domain event so its Command runs as an in-process listener.
 func (c *Core[S]) ON(event EventSpec) *S { return c.Ext.ON(event) }
 
@@ -50,55 +44,45 @@ func (c *Core[S]) Chain(f func(*App)) *S { return c.Ext.Chain(f) }
 func (c *Core[S]) Branch() *S { return c.Ext.Branch() }
 
 // Before adds a hook before the command for every channel and Call.
-func (c *Core[S]) Before[I any, L failures](f func(context.Context, I) (context.Context, Result[L])) *S {
+func (c *Core[S]) Before[I any, L Failures](f func(context.Context, I) (context.Context, Result[L])) *S {
 	return c.Ext.Before(f)
 }
 
 // With adds middleware for every channel and Call.
-func (c *Core[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (c *Core[S]) With[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.With(m)
 }
 
 // WithHTTP adds HTTP middleware.
-func (c *Core[S]) WithHTTP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (c *Core[S]) WithHTTP[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithHTTP(m)
 }
 
 // WithCLI adds CLI middleware.
-func (c *Core[S]) WithCLI[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (c *Core[S]) WithCLI[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithCLI(m)
 }
 
 // WithMCP adds MCP middleware.
-func (c *Core[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (c *Core[S]) WithMCP[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithMCP(m)
 }
 
 // WithCRON adds cron middleware.
-func (c *Core[S]) WithCRON[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (c *Core[S]) WithCRON[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithCRON(m)
 }
 
 // WithWS adds WebSocket middleware.
-func (c *Core[S]) WithWS[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (c *Core[S]) WithWS[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return c.Ext.WithWS(m)
-}
-
-// WithGRPC adds gRPC middleware.
-func (c *Core[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
-	return c.Ext.WithGRPC(m)
-}
-
-// WithQUEUE adds queue middleware.
-func (c *Core[S]) WithQUEUE[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
-	return c.Ext.WithQUEUE(m)
 }
 
 // Timeout sets a per-invocation deadline on the chain.
 func (c *Core[S]) Timeout(d time.Duration) *S { return c.Ext.Timeout(d) }
 
 // Command closes the chain with a typed command.
-func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
+func (c *Core[S]) Command[I, O any, L Failures](f func(context.Context, I) (O, Result[L])) *Command[I, O] {
 	return c.Ext.Command(f)
 }
 
@@ -106,12 +90,12 @@ func (c *Core[S]) Command[I, O any, L failures](f func(context.Context, I) (O, R
 func (c *Core[S]) Handler(h http.Handler) { c.Ext.Handler(h) }
 
 // Subscribe closes the chain with a client subscription to event authorized by f.
-func (c *Core[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context.Context, I) (O, Result[L])) {
+func (c *Core[S]) Subscribe[I, O any, L Failures](event EventSpec, f func(context.Context, I) (O, Result[L])) {
 	c.Ext.Subscribe(event, f)
 }
 
 // Resolver registers a function for an ext field.
-func (c *Core[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {
+func (c *Core[S]) Resolver[I, V any, L Failures](name string, f func(context.Context, I) (V, Result[L])) {
 	c.Ext.Resolver(name, f)
 }
 

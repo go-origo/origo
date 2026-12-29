@@ -41,7 +41,7 @@ func TestSetup(t *testing.T) {
 			return nil, nil
 		}
 		bound = o
-		return app.QUEUE(name), nil
+		return app.Connect(channel.Key{}, "queue", name), nil
 	}
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	for _, tt := range []struct {
@@ -89,7 +89,9 @@ func TestSetupNeedsANewQueue(t *testing.T) {
 func TestDeployWarnings(t *testing.T) {
 	bind := job.Bind
 	defer func() { job.Bind = bind }()
-	job.Bind = func(app *core.App, name string, _ job.Options) (*core.App, error) { return app.QUEUE(name), nil }
+	job.Bind = func(app *core.App, name string, _ job.Options) (*core.App, error) {
+		return app.Connect(channel.Key{}, "queue", name), nil
+	}
 	for _, tt := range []struct {
 		allow, queue string
 		want         []string

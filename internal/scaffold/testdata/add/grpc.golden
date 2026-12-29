@@ -1,9 +1,26 @@
+update app/app.go
+    grpc.Services[App]
 update bootstrap/bootstrap.go
     grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})
 run go get github.com/go-origo/origo/grpc@v0.5.0
 run go mod tidy
 
 grpc: bind commands in routes.Register with a.GRPC("pkg.v1.Service/Method").
+
+-- app/app.go --
+// Package app declares the app type: origo core plus the extensions it uses.
+package app
+
+import (
+	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/grpc"
+)
+
+// App is the type every command is registered on.
+type App struct {
+	core.Core[App]
+	grpc.Services[App]
+}
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its name, what can call it, the

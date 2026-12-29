@@ -53,16 +53,15 @@ func testAddressForwarders(t *testing.T, useCore bool) {
 			return forwarding(useCore, app.CRON, app.Ext.CRON)(a, CronOption{opt})
 		}},
 		{"ws", "event.send", forwarding(useCore, app.WS, app.Ext.WS)},
-		{"grpc", "events.Service/Send", forwarding(useCore, app.GRPC, app.Ext.GRPC)},
 		{"queue", "emails.welcome", func(a string) *App {
-			return forwarding(useCore, app.QUEUE, app.Ext.QUEUE)(a, QueueOption{opt})
+			return app.Connect(channel.Key{}, "queue", a, ChannelOption{opt})
 		}},
 	} {
 		chain := tc.register(tc.address)
 		if len(chain.n.address) != 1 || chain.n.address[tc.channel] != tc.address {
 			t.Errorf("%s forwarded to %v", tc.channel, chain.n.address)
 		}
-		if tc.channel != "ws" && tc.channel != "grpc" && chain.n.meta[optionKey{}] != "set" {
+		if tc.channel != "ws" && chain.n.meta[optionKey{}] != "set" {
 			t.Errorf("%s option not forwarded: meta %v", tc.channel, chain.n.meta)
 		}
 	}
@@ -81,8 +80,9 @@ func testMiddlewareForwarders(t *testing.T, useCore bool) {
 		{"mcp", forwarding(useCore, app.WithMCP[NoInput, list0], app.Ext.WithMCP[NoInput, list0])},
 		{"cron", forwarding(useCore, app.WithCRON[NoInput, list0], app.Ext.WithCRON[NoInput, list0])},
 		{"ws", forwarding(useCore, app.WithWS[NoInput, list0], app.Ext.WithWS[NoInput, list0])},
-		{"grpc", forwarding(useCore, app.WithGRPC[NoInput, list0], app.Ext.WithGRPC[NoInput, list0])},
-		{"queue", forwarding(useCore, app.WithQUEUE[NoInput, list0], app.Ext.WithQUEUE[NoInput, list0])},
+		{"queue", func(m func(context.Context, NoInput, Next) NoErrors) *App {
+			return app.WithChannel(channel.Key{}, "queue", m)
+		}},
 	} {
 		want := errors.New("middleware marker")
 		chain := tc.register(func(ctx context.Context, _ NoInput, next Next) NoErrors {

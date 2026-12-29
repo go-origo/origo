@@ -94,7 +94,7 @@ var welcome = queue.Job[welcomeInput]("emails.welcome")
 
 type app struct {
 	core.Core[app]
-	queue.Console[app]
+	queue.Queue[app]
 }
 
 func register(ctx context.Context, in welcomeInput) (core.NoOutput, core.NoErrors) {

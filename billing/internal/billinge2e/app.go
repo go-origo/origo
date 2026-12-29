@@ -16,7 +16,9 @@ import (
 	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/postgres"
 	"github.com/go-origo/origo/database/sqlite"
+	"github.com/go-origo/origo/grpc"
 	"github.com/go-origo/origo/mcp"
+	"github.com/go-origo/origo/queue"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
 )
@@ -24,6 +26,8 @@ import (
 // App is the app.
 type App struct {
 	core.Core[App]
+	queue.Queue[App]
+	grpc.Services[App]
 	auth.Auth[App, User]
 	billing.Billing[App, User]
 }

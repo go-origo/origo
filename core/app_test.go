@@ -285,7 +285,7 @@ func TestBuildHooksMustPassBeforeAttach(t *testing.T) {
 
 func TestBuildHookErrorNamesTheJob(t *testing.T) {
 	app := New(App{}, &testChannel{name: "queue"})
-	app.QUEUE("mail.deliver").Command(emptyCommand)
+	app.Connect(channel.Key{}, "queue", "mail.deliver").Command(emptyCommand)
 	app.OnBuild(func(*Info) error { return errors.New("refused") })
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), `job "mail.deliver": refused`) {
 		t.Fatalf("Build = %v", err)
@@ -355,9 +355,9 @@ func TestWSAndGRPCAddresses(t *testing.T) {
 	}
 	cmd := func(context.Context, in) (NoOutput, NoErrors) { return NoOutput{}, nil }
 	app := New(App{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
-	todos := app.WS("todo").GRPC("todo.v1.Todos").Branch()
-	c := todos.WS("get").GRPC("Get").Command(cmd)
-	app.WS("ping").GRPC("health.v1.Health/Check").Command(cmd)
+	todos := app.WS("todo").Connect(channel.Key{}, "grpc", "todo.v1.Todos").Branch()
+	c := todos.WS("get").Connect(channel.Key{}, "grpc", "Get").Command(cmd)
+	app.WS("ping").Connect(channel.Key{}, "grpc", "health.v1.Health/Check").Command(cmd)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}
@@ -373,9 +373,11 @@ func TestWSAndGRPCBuildErrors(t *testing.T) {
 	cmd := func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil }
 	for name, f := range map[string]func(*App){
 		"ws address":   func(a *App) { a.WS("bad name").Command(cmd) },
-		"grpc address": func(a *App) { a.GRPC("todo.v1.Todos/Get/x").Command(cmd) },
-		"grpc prefix":  func(a *App) { a.GRPC("todo/v1").Branch().GRPC("Get").Command(cmd) },
-		"handler ws":   func(a *App) { a.HTTP("GET /x").WS("x").Handler(http.NotFoundHandler()) },
+		"grpc address": func(a *App) { a.Connect(channel.Key{}, "grpc", "todo.v1.Todos/Get/x").Command(cmd) },
+		"grpc prefix": func(a *App) {
+			a.Connect(channel.Key{}, "grpc", "todo/v1").Branch().Connect(channel.Key{}, "grpc", "Get").Command(cmd)
+		},
+		"handler ws": func(a *App) { a.HTTP("GET /x").WS("x").Handler(http.NotFoundHandler()) },
 		"field number": func(a *App) {
 			a.WS("x").Command(func(context.Context, struct {
 				A int `json:"a" grpc:"field=19500"`
@@ -398,7 +400,7 @@ func TestWSAndGRPCWithExtensions(t *testing.T) {
 		OtherExtension[extApp]
 	}
 	app := New(extApp{}, &testChannel{name: "ws"}, &testChannel{name: "grpc"})
-	app.WS("x").GRPC("x.v1.X/Y").WithWS(passThrough).WithGRPC(passThrough).Command(emptyCommand)
+	app.WS("x").Core.Connect(channel.Key{}, "grpc", "x.v1.X/Y").WithWS(passThrough).Core.WithChannel(channel.Key{}, "grpc", passThrough).Command(emptyCommand)
 	requireBuild(t, app)
 }
 

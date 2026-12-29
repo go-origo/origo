@@ -102,9 +102,13 @@ func (Timeout[T]) failure() (Category, reflect.Type) { return CategoryTimeout, r
 func textOf[T any]() string { return errorInfo(reflect.TypeFor[T]()).message }
 
 // Result is the same as error, but its type says which errors a function returns.
-type Result[L failures] interface{ error }
+type Result[L Failures] interface{ error }
 
-type failures interface{ list() []Failure }
+// Failures is the list of errors that a Result declares, such as that of Err[EmailTaken]. An
+// extension names it in a method that takes a command function or a middleware:
+//
+//	func (x *Ext[S]) WithTenant[I any, L core.Failures](m func(context.Context, I, core.Next) core.Result[L]) *S
+type Failures interface{ list() []Failure }
 
 // Failures is the constraint of L in Result[L], for a package whose functions take commands.
 type Failures = failures

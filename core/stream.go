@@ -103,7 +103,7 @@ func (c *StreamCommand[I, T]) Call(ctx context.Context, in I) iter.Seq2[T, error
 // Stream closes the chain with a function that sends typed items through s.
 // Input, validation, Before hooks and resolvers run once when the stream opens;
 // With middleware wraps the whole stream. A Timeout bounds the whole stream too.
-func (e *Ext[S]) Stream[I, T any, L failures](f func(ctx context.Context, in I, s *Stream[T]) Result[L]) *StreamCommand[I, T] {
+func (e *Ext[S]) Stream[I, T any, L Failures](f func(ctx context.Context, in I, s *Stream[T]) Result[L]) *StreamCommand[I, T] {
 	var run func(context.Context, I) (NoOutput, Result[L])
 	if f != nil {
 		run = func(ctx context.Context, in I) (NoOutput, Result[L]) {
@@ -129,7 +129,7 @@ func (e *Ext[S]) Stream[I, T any, L failures](f func(ctx context.Context, in I, 
 }
 
 // Stream closes the chain with a stream command.
-func (c *Core[S]) Stream[I, T any, L failures](f func(ctx context.Context, in I, s *Stream[T]) Result[L]) *StreamCommand[I, T] {
+func (c *Core[S]) Stream[I, T any, L Failures](f func(ctx context.Context, in I, s *Stream[T]) Result[L]) *StreamCommand[I, T] {
 	return c.Ext.Stream(f)
 }
 

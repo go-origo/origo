@@ -75,16 +75,7 @@ func (e UnknownModel) Error() string {
 func (e EngineFailed) Error() string { return e.reason }
 
 // Console is an extension that adds the commands of Register to an app type of its
-// own: embed search.Console[App] in App. When App already embeds another Console,
-// such as queue.Console[App], embed this one by an exported alias:
-//
-//	type SearchCommands = search.Console[App]
-//
-//	type App struct {
-//		core.Core[App]
-//		queue.Console[App]
-//		SearchCommands
-//	}
+// own: embed search.Console[App] in App.
 type Console[S any] struct{ core.Ext[S] }
 
 // Setup registers the commands.

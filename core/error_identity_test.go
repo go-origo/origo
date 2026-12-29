@@ -82,9 +82,9 @@ func TestErrorIdentity(t *testing.T) {
 					case "ws":
 						chain = chain.WithWS(mw).WS("call")
 					case "queue":
-						chain = chain.WithQUEUE(mw).QUEUE("test.call")
+						chain = chain.WithChannel(channel.Key{}, "queue", mw).Connect(channel.Key{}, "queue", "test.call")
 					case "grpc":
-						chain = chain.WithGRPC(mw).GRPC("test.Calls/Call")
+						chain = chain.WithChannel(channel.Key{}, "grpc", mw).Connect(channel.Key{}, "grpc", "test.Calls/Call")
 					}
 					chain.Command(emptyCommand)
 					requireBuild(t, app)

@@ -17,7 +17,7 @@ func TestQueuedListeners(t *testing.T) {
 	event := Event[queuedPayload]("orders.paid")
 	app := New(App{}, &testChannel{name: "queue"})
 	var direct int
-	app.ON(event).QUEUE("orders.invoice").Command(func(context.Context, struct{ queuedPayload }) (NoOutput, NoErrors) {
+	app.ON(event).Connect(channel.Key{}, "queue", "orders.invoice").Command(func(context.Context, struct{ queuedPayload }) (NoOutput, NoErrors) {
 		t.Error("a queued listener ran in the dispatch")
 		return NoOutput{}, nil
 	})

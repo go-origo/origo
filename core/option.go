@@ -20,9 +20,9 @@ type MCPOption struct{ s setting }
 // Package cron makes them; pass them to CRON.
 type CronOption struct{ s setting }
 
-// QueueOption configures the queued job of a chain, such as queue.Attempts(3).
-// Package queue makes them; pass them to QUEUE.
-type QueueOption struct{ s setting }
+// ChannelOption configures the chain of a channel that lives outside this module. The package
+// of the channel gives it a type of its own, such as queue.JobOption, for Ext.Connect.
+type ChannelOption struct{ s setting }
 
 // NewHTTPOption makes an HTTPOption that stores value under key, for Info.Value.
 func NewHTTPOption(_ channel.Key, key, value any) HTTPOption {
@@ -40,16 +40,16 @@ func NewCronOption(_ channel.Key, key, value any) CronOption {
 	return CronOption{setting{key, value}}
 }
 
-// NewQueueOption makes a QueueOption that stores value under key, for Info.Value.
-func NewQueueOption(_ channel.Key, key, value any) QueueOption {
-	return QueueOption{setting{key, value}}
+// NewChannelOption makes a ChannelOption that stores value under key, for Info.Value.
+func NewChannelOption(_ channel.Key, key, value any) ChannelOption {
+	return ChannelOption{setting{key, value}}
 }
 
-func (o HTTPOption) setting() setting  { return o.s }
-func (o CLIOption) setting() setting   { return o.s }
-func (o MCPOption) setting() setting   { return o.s }
-func (o CronOption) setting() setting  { return o.s }
-func (o QueueOption) setting() setting { return o.s }
+func (o HTTPOption) setting() setting    { return o.s }
+func (o CLIOption) setting() setting     { return o.s }
+func (o MCPOption) setting() setting     { return o.s }
+func (o CronOption) setting() setting    { return o.s }
+func (o ChannelOption) setting() setting { return o.s }
 
 func settings[O interface{ setting() setting }](opts []O) []setting {
 	s := make([]setting, len(opts))

@@ -320,8 +320,8 @@ func stored(ctx context.Context, t *testing.T) (n int64) {
 }
 
 // outcomes logs those of queue.Processed.
-func outcomes(l *trace) func(*core.App) {
-	return func(a *core.App) {
+func outcomes(l *trace) func(*testApp) {
+	return func(a *testApp) {
 		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			l.add(r.Attempt.Job + " " + string(r.Outcome))
 			return core.NoOutput{}, nil
@@ -330,7 +330,7 @@ func outcomes(l *trace) func(*core.App) {
 }
 
 func TestStoreWaitsForTheCommit(t *testing.T) {
-	h := start(t, onStore(t, newMemory()), true, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) })
+	h := start(t, onStore(t, newMemory()), true, func(a *testApp) { a.QUEUE("emails.welcome").Command(nop) })
 	h.must(func(ctx context.Context) error {
 		dispatch := func(ctx context.Context) error {
 			err := welcomeJob.Dispatch(ctx, welcome{UserID: 1})
@@ -379,7 +379,7 @@ func TestStoreLeaseIsRenewed(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var runs atomic.Int64
 		m := newMemory()
-		h := start(t, onStore(t, m), false, func(a *core.App) {
+		h := start(t, onStore(t, m), false, func(a *testApp) {
 			a.QUEUE("step", queue.Timeout(queue.NoTimeout)).Command(func(ctx context.Context, _ step) (core.NoOutput, core.NoErrors) {
 				runs.Add(1)
 				time.Sleep(10 * time.Minute)
@@ -404,7 +404,7 @@ func TestStoreLostWorkers(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var l trace
 		m := newMemory()
-		h := start(t, onStore(t, m), false, func(a *core.App) {
+		h := start(t, onStore(t, m), false, func(a *testApp) {
 			a.QUEUE("step", queue.Attempts(2), queue.OnFailure(func(_ context.Context, in step, err error) error {
 				l.add("gave up " + in.Name + ": " + err.Error())
 				return nil
@@ -462,7 +462,7 @@ func TestStoreIsDownForAMoment(t *testing.T) {
 			var l trace
 			m := newMemory()
 			m.late = late
-			h := start(t, onStore(t, m), false, func(a *core.App) {
+			h := start(t, onStore(t, m), false, func(a *testApp) {
 				a.QUEUE("step", queue.Attempts(1), queue.OnFailure(func(_ context.Context, in step, err error) error {
 					l.add("gave up " + in.Name + ": " + err.Error())
 					return nil
@@ -494,7 +494,7 @@ func TestStoreIsDownForAMoment(t *testing.T) {
 func TestStoreJobEndsItsGoroutine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var l trace
-		h := start(t, onStore(t, newMemory()), false, func(a *core.App) {
+		h := start(t, onStore(t, newMemory()), false, func(a *testApp) {
 			a.QUEUE("step").Command(func(ctx context.Context, _ step) (core.NoOutput, core.NoErrors) {
 				if at, _ := queue.AttemptOf(ctx); at.Number == 1 {
 					l.add("exit")
@@ -518,7 +518,7 @@ func TestStoreFailsToSettle(t *testing.T) {
 		var l trace
 		m := newMemory()
 		m.err = errors.New("the server is down")
-		h := start(t, onStore(t, m), false, func(a *core.App) {
+		h := start(t, onStore(t, m), false, func(a *testApp) {
 			steps(&l, nil)(a)
 			a.QUEUE("other").Command(nop)
 			outcomes(&l)(a)
@@ -561,10 +561,9 @@ func TestStoreUnknownJobsWait(t *testing.T) {
 // TestStoreRecordsAStep: queuetest records one job of a chain, and the store has the rest.
 func TestStoreRecordsAStep(t *testing.T) {
 	var l trace
-	o := options(nil, func(a *core.App) {
+	o := options(nil, func(a *testApp) {
 		steps(&l, nil)(a)
 		a.QUEUE("emails.welcome").Command(nop)
-		queue.Register(a)
 	})
 	o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
 	m := newMemory()
@@ -614,7 +613,7 @@ func TestDrivers(t *testing.T) {
 			return closing{newMemory(), &closed}, nil
 		},
 	}
-	with := func(env map[string]string) origo.Options[core.App] {
+	with := func(env map[string]string) origo.Options[testApp] {
 		o := options(env, nil)
 		o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[queue.Config](cfg).Drivers = []queue.Driver{driver}
@@ -660,9 +659,8 @@ func TestPrefixWarning(t *testing.T) {
 	old := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(old) })
 	for prefix, want := range map[string]int{"": 1, "app:": 0} {
-		o := options(map[string]string{"QUEUE_DRIVER": "memory", "QUEUE_URL": "memory://", "QUEUE_PREFIX": prefix}, func(a *core.App) {
+		o := options(map[string]string{"QUEUE_DRIVER": "memory", "QUEUE_URL": "memory://", "QUEUE_PREFIX": prefix}, func(a *testApp) {
 			a.QUEUE("emails.welcome").Command(nop)
-			queue.Register(a)
 		})
 		o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
 		o.Configure = func(cfg *origo.Config, _ *origo.Env) {
