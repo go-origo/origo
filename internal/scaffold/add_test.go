@@ -739,7 +739,7 @@ func TestAddBuilds(t *testing.T) {
 				needsDeps(t, []string{"db"})
 			}
 			t.Setenv("DATABASE_URL", dsn)
-			if dsn == "" { // set but empty is an error
+			if dsn == "" || name == "sqlite" { // set but empty is an error, and SQLite is in memory without it
 				_ = os.Unsetenv("DATABASE_URL")
 			}
 			dir, m := newApp(t, c.with...)

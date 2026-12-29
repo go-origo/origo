@@ -22,6 +22,7 @@ documentation of the installed version with `go doc github.com/go-origo/origo` a
 {{- end}}
 {{- if .DB}}
 | `database/migrations/` | The migrations, listed in `All`. |
+| `tests/` | `tests.New`, which starts the app for a test. |
 {{- end}}
 {{- if .SQLite}}
 | `storage/` | What the app writes, such as its SQLite file. Git ignores it. |
@@ -82,8 +83,11 @@ origo add mail/resend   # a feature or a driver: files, wiring, variables and mo
   edit. While it ran only here, edit it and run `origo migrate:fresh`, which drops every table and
   migrates again{{if .PostgreSQL}} (on PostgreSQL, set `FreshSchema` in `bootstrap/` first){{end}}.
 {{- end}}
+{{- if .DB}}
+- Tests run the app: `tests.New(t)` starts it with a database of its own and calls its commands
+  over each channel, and `origotest.Parity` checks that the channels agree. What every test
+  needs, such as a variable, goes in `tests.New`.
+{{- else}}
 - Tests run the app: `origotest.New(t, bootstrap.Options())` calls its commands over each
   channel, and `origotest.Parity` checks that the channels agree.
-{{- if .DB}} `dbtest.Isolate` gives a
-  test a database of its own.
 {{- end}}

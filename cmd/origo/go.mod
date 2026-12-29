@@ -4,6 +4,6 @@ go 1.27
 
 require (
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/go-origo/origo v0.4.1-0.20261229122159-695d0d81efd9
+	github.com/go-origo/origo v0.4.1-0.20261229131844-5ae2598c2433
 	golang.org/x/sys v0.51.0
 )
