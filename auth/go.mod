@@ -3,7 +3,7 @@ module github.com/go-origo/origo/auth
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228140225-0c05d5bece54
+	github.com/go-origo/origo v0.4.1-0.20261229084755-ab797e400cbc
 	github.com/go-origo/origo/cache v0.4.0
 	github.com/go-origo/origo/hash v0.4.1-0.20261228125750-5536ac1d05ef
 	github.com/go-origo/origo/session v0.4.1-0.20261228140225-0c05d5bece54
