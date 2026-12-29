@@ -48,7 +48,10 @@ type App struct {
 {{- end}}
 func New(t testing.TB, with ...func(*Options)) *App {
 	t.Helper()
-	env := map[string]string{"APP_ENV": "testing"}
+	env := map[string]string{
+		"APP_ENV":      "testing",
+		"QUEUE_DRIVER": "sync", // a job runs as soon as it is dispatched
+	}
 {{- if .SQLite}}
 	env["DATABASE_URL"] = cmp.Or(os.Getenv("DATABASE_URL"), "sqlite://:memory:")
 {{- else}}
