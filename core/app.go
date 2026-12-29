@@ -119,6 +119,7 @@ type node struct {
 	middlewares []*middleware
 	address     map[string]string
 	events      []EventSpec
+	direct      bool // ON, not ConnectEvent, attached an event
 	meta        map[any]any
 	doc         Doc
 	chain       bool
@@ -441,6 +442,14 @@ func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name, nil) }
 // extension of its package: queue.Queue adds QUEUE with it, and grpc.Services adds GRPC.
 func (e *Ext[S]) Connect(_ channel.Key, ch, address string, opts ...ChannelOption) *S {
 	return e.connect(ch, address, settings(opts))
+}
+
+// ConnectEvent is Connect for a channel through which the command runs when event is
+// dispatched: queue.Queue adds ONQUEUED with it.
+func (e *Ext[S]) ConnectEvent(_ channel.Key, event EventSpec, ch, address string, opts ...ChannelOption) *S {
+	x := e.open()
+	x.n.listen(event)
+	return x.connect(ch, address, settings(opts))
 }
 
 // Doc describes the command.

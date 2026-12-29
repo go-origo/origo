@@ -46,6 +46,7 @@ var chainBuilderMethods = map[string]bool{
 	"GRPC":      true,
 	"QUEUE":     true,
 	"ON":        true,
+	"ONQUEUED":  true,
 	"Doc":       true,
 	"Set":       true,
 	"With":      true,

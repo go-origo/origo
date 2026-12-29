@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -182,6 +183,7 @@ func (e *Ext[S]) Command[I, O any, L Failures](f func(context.Context, I) (O, Re
 	if evs := n.allEvents(); len(evs) > 0 {
 		n.listeners = append(n.listeners, &pendingListener{
 			events: evs,
+			direct: slices.ContainsFunc(n.above(), func(a *node) bool { return a.direct }),
 			info:   info,
 			bind:   func(ev EventSpec) (func(any) any, error) { return bindEventListener(cmd, ev) },
 			call: func(ctx context.Context, in any) error {

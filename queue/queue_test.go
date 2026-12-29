@@ -60,8 +60,15 @@ func TestBuildErrors(t *testing.T) {
 			a.QUEUE("x.y", queue.OnFailure(func(context.Context, int, error) error { return nil })).Command(nop)
 		},
 		"a listener of queue.Processed can't be queued": func(a *testApp) {
-			a.ON(queue.Processed).QUEUE("x.y").Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			a.ONQUEUED(queue.Processed, "x.y").Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
+		`use ONQUEUED(event, "x.y")`: func(a *testApp) {
+			a.ON(orderPaid).QUEUE("x.y").Command(func(context.Context, paid) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		},
+		"QUEUE is already in this chain": func(a *testApp) {
+			a.ONQUEUED(orderPaid, "x.y").QUEUE("x.z").Command(func(context.Context, paid) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		},
+		"the event is nil": func(a *testApp) { a.ONQUEUED(nil, "x.y").Command(nop) },
 		"queue can't run a stream command": func(a *testApp) {
 			a.QUEUE("x.y").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })
 		},

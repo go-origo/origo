@@ -329,8 +329,8 @@ func TestSyncListeners(t *testing.T) {
 	}
 	if err := call(t, options(nil, func(a *testApp) {
 		a.ON(orderPaid).Command(listener("plain", nil))
-		a.ON(orderPaid).QUEUE("l.one").Command(listener("one", errMail))
-		a.ON(orderPaid).QUEUE("l.two").Command(listener("two", nil))
+		a.ONQUEUED(orderPaid, "l.one").Command(listener("one", errMail))
+		a.ONQUEUED(orderPaid, "l.two").Command(listener("two", nil))
 	}), func(ctx context.Context) error {
 		if err := orderPaid.Dispatch(ctx, paid{1}); !errors.Is(err, errMail) || err.Error() != `queue: job "l.one": smtp is down` {
 			t.Errorf("Dispatch = %v", err)

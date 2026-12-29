@@ -84,7 +84,7 @@ type eventDefinition struct {
 // Listener failures do not skip later listeners or prevent publication. Dispatch
 // joins listener, encoding and broker errors. Retrying may repeat side effects.
 //
-// A listener that also has a QUEUE address runs as a job of origo/queue instead.
+// A listener bound with ONQUEUED runs as a job of origo/queue instead.
 // Dispatch queues it first, in the database transaction of ctx if there is one, and
 // fails without running anything else when it can't: return that error, so that the
 // transaction rolls back. With QUEUE_DRIVER=sync the job runs at once, and its failure
@@ -100,12 +100,13 @@ type Events struct {
 
 type pendingListener struct {
 	events []EventSpec
+	direct bool // ON attached one of events
 	info   *Info
 	bind   func(ev EventSpec) (input func(payload any) any, err error)
 	call   func(ctx context.Context, in any) error
 }
 
-// queuedListener is a listener with a QUEUE address: Dispatch queues it as a job.
+// queuedListener is a listener bound with ONQUEUED: Dispatch queues it as a job.
 type queuedListener struct {
 	info  *Info
 	input func(payload any) any
@@ -257,21 +258,26 @@ func (e *Ext[S]) Events() *Events {
 }
 
 // ON attaches the chain to a domain event so its Command runs as an in-process
-// listener whenever the event is dispatched. With QUEUE in the same chain it runs as a
+// listener whenever the event is dispatched. ONQUEUED of origo/queue runs it as a
 // background job instead, which survives a crash and is retried: see Events.
 func (e *Ext[S]) ON(event EventSpec) *S {
 	x := e.open()
+	x.n.direct = true
+	x.n.listen(event)
+	return x.self
+}
+
+func (n *node) listen(event EventSpec) {
 	if isNil(event) {
-		x.n.fail("the event is nil")
-		return x.self
+		n.fail("the event is nil")
+		return
 	}
 	name, _, _ := event.eventMeta()
 	if !validEventName(name) {
-		x.n.fail("invalid event name %q: must be non-empty, contain no '/' or whitespace, and not start with '$'", name)
-		return x.self
+		n.fail("invalid event name %q: must be non-empty, contain no '/' or whitespace, and not start with '$'", name)
+		return
 	}
-	x.n.events = append(x.n.events, event)
-	return x.self
+	n.events = append(n.events, event)
 }
 
 func (n *node) allEvents() []EventSpec {
@@ -382,6 +388,10 @@ func (s *shared) validateEvents() error {
 		s.events.listeners = make(map[string][]func(context.Context, any) error)
 	}
 	for _, pl := range s.listeners {
+		if name := pl.info.Address("queue"); name != "" && pl.direct {
+			errs = append(errs, fmt.Errorf("%s: ON and QUEUE can't be in the same chain: use ONQUEUED(event, %q) to run the command as a job when the event is dispatched", pl.info.At, name))
+			continue
+		}
 		perCmd := make(map[string]bool, len(pl.events))
 		for _, ev := range pl.events {
 			name, keyed, payload := ev.eventMeta()

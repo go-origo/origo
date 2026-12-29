@@ -460,7 +460,7 @@ func TestQueuedListener(t *testing.T) { onEach(t, testQueuedListener) }
 func testQueuedListener(t *testing.T, on target) {
 	var queued, direct atomic.Int64
 	h := start(t, on, true, func(a *testApp) {
-		a.ON(orderPaid).QUEUE("orders.invoice").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
+		a.ONQUEUED(orderPaid, "orders.invoice").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
 			if core.Current(ctx).Channel == "queue" {
 				queued.Add(int64(in.Order))
 			}

@@ -137,7 +137,7 @@
 //
 // # Events, chains and batches
 //
-// A listener with a job name, a.ON(orders.Paid).QUEUE("orders.invoice").Command(f), runs
+// A listener bound with a.ONQUEUED(orders.Paid, "orders.invoice").Command(f) runs
 // as a job queued in the transaction that dispatches the event; one that fails on sync does
 // not stop the other listeners. Chain runs jobs one after
 // another, and Batch runs them together and then others. A job of a batch that
@@ -384,7 +384,7 @@ type (
 	failureKey  struct{}
 )
 
-// JobOption configures a job, such as Attempts(3). Pass it to QUEUE.
+// JobOption configures a job, such as Attempts(3). Pass it to QUEUE or ONQUEUED.
 type JobOption core.ChannelOption
 
 func jobOption(key, value any) JobOption {
