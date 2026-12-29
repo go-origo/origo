@@ -80,7 +80,7 @@ func options(env map[string]string, p *provider, routes func(*core.App)) origo.O
 	}
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(vars),
-		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{}), queue.New()}},
+		Config: origo.Config{Channels: []core.Channel{queue.New()}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[mail.Config](cfg).Transport = p
 		},
@@ -92,7 +92,7 @@ func start(t *testing.T, o origo.Options[core.App]) *app {
 	t.Helper()
 	h := &app{t: t}
 	routes := o.Routes
-	o.Channels[0] = cli.New(cli.Config{Out: &h.out})
+	o.Channels = append(slices.Clip(o.Channels), cli.New(cli.Config{Out: &h.out}))
 	o.Routes = func(a *core.App) {
 		if routes != nil {
 			routes(a)
