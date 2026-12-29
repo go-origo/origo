@@ -35,9 +35,12 @@ type target struct {
 	store  queue.Store
 }
 
-// onEach runs a test on a SQLite file, and on PostgreSQL with ORIGO_TEST_POSTGRES_DSN.
+// onEach runs a test on a SQLite file, and on PostgreSQL with ORIGO_TEST_POSTGRES_DSN. These
+// tests mostly wait, so they run in parallel, after those that replace the default logger.
 func onEach(t *testing.T, test func(t *testing.T, on target)) {
+	t.Parallel()
 	t.Run("sqlite", func(t *testing.T) {
+		t.Parallel()
 		test(t, onSQLite(t))
 	})
 	t.Run("postgres", func(t *testing.T) {
@@ -45,6 +48,7 @@ func onEach(t *testing.T, test func(t *testing.T, on target)) {
 		if dsn == "" {
 			t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 		}
+		t.Parallel()
 		test(t, target{dsn, postgres.Driver, "", nil})
 	})
 }

@@ -297,7 +297,10 @@ func TestMemoryStore(t *testing.T) {
 // onEvery is onEach, and the same test on a Store.
 func onEvery(t *testing.T, test func(t *testing.T, on target)) {
 	onEach(t, test)
-	t.Run("store", func(t *testing.T) { test(t, onStore(t, newMemory())) })
+	t.Run("store", func(t *testing.T) {
+		t.Parallel()
+		test(t, onStore(t, newMemory()))
+	})
 }
 
 func onStore(t *testing.T, s queue.Store) target {
