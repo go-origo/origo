@@ -87,6 +87,7 @@ import (
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Go is the built-in driver, the default of IMAGE_DRIVER. It is written in Go and
@@ -127,7 +128,8 @@ type Config struct {
 	// Concurrency is how many images are processed at once (IMAGE_CONCURRENCY).
 	// 0 selects DefaultConcurrency.
 	Concurrency int
-	// Drivers are additional drivers besides Go.
+	// Drivers are additional drivers besides Go. Importing the package of one adds it.
+	// Append one of the app's own, which replaces an imported one with its name.
 	Drivers []Driver
 }
 
@@ -163,9 +165,9 @@ type state struct {
 }
 
 func driver(cfg Config) (Driver, error) {
-	drivers := append([]Driver{{Name: Go, Open: openGo}}, cfg.Drivers...)
-	names := make([]string, len(drivers))
-	for i, d := range drivers {
+	all := append([]Driver{{Name: Go, Open: openGo}}, cfg.Drivers...)
+	names := make([]string, len(all))
+	for i, d := range all {
 		if d.Name == cfg.Driver {
 			if d.Open == nil {
 				return d, fmt.Errorf("the driver %q has no Open", d.Name)
@@ -174,7 +176,7 @@ func driver(cfg Config) (Driver, error) {
 		}
 		names[i] = d.Name
 	}
-	return Driver{}, fmt.Errorf("IMAGE_DRIVER is %q: use %s, or add the driver to image.Config.Drivers in Configure", cfg.Driver, strings.Join(names, ", "))
+	return Driver{}, fmt.Errorf("IMAGE_DRIVER is %q: use %s, or %s", cfg.Driver, strings.Join(names, ", "), drivers.Import("image", cfg.Driver))
 }
 
 func validate(cfg Config) error {

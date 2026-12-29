@@ -21,3 +21,20 @@ func TestDeploy(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployWithoutURL(t *testing.T) {
+	models := make([]Model, 1)
+	for name, c := range map[string]struct {
+		cfg  Config
+		want bool
+	}{
+		"no database":        {Config{}, false},
+		"models":             {Config{Models: models}, true},
+		"a named connection": {Config{Models: models, Connections: map[string]string{"reports": "sqlite://r.db"}}, false},
+		"a URL":              {Config{Models: models, URL: "sqlite://app.db"}, false},
+	} {
+		if got := strings.Contains(strings.Join(deploy(c.cfg), "\n"), "DATABASE_URL is not set"); got != c.want {
+			t.Errorf("%s: warned = %v, want %v", name, got, c.want)
+		}
+	}
+}

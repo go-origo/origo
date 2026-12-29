@@ -69,7 +69,7 @@ func TestBuildErrors(t *testing.T) {
 
 func TestConfigErrors(t *testing.T) {
 	for want, env := range map[string]map[string]string{
-		"DRIVER must be database, sync or discard":   {"QUEUE_DRIVER": "redis"},
+		`_ "github.com/go-origo/origo/queue/redis"`:  {"QUEUE_DRIVER": "redis"},
 		"QUEUE_DRIVER=database needs the default":    {"QUEUE_DRIVER": "database"},
 		"QUEUES must list queues with their workers": {"QUEUE_QUEUES": "default"},
 		"QUEUES names a queue twice":                 {"QUEUE_QUEUES": "a=1,a=2"},

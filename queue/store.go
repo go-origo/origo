@@ -3,10 +3,12 @@ package queue
 import (
 	"context"
 	"time"
+
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Driver opens the Store of a QUEUE_DRIVER that is not built in. Driver packages, such as
-// origo/queue/redis, export one; applications list it in Config.Drivers.
+// origo/queue/redis, export one, which importing them adds to Config.Drivers.
 type Driver struct {
 	// Name is the QUEUE_DRIVER value that selects the driver.
 	Name string
@@ -16,6 +18,14 @@ type Driver struct {
 	// Validate checks url without side effects, for env:check. Its error must not
 	// quote url. It may be nil.
 	Validate func(url string) error
+}
+
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = queue.RegisterDriver(queue.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
 }
 
 // Store keeps jobs outside the app's database, for the worker of this package, which

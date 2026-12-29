@@ -2,7 +2,7 @@
 // limits live in a table of the app's origo/database, so every instance of the
 // app shares them without another server:
 //
-//	origo.Section[cache.Config](cfg).Drivers = []cache.Driver{database.Driver}
+//	import _ "github.com/go-origo/origo/cache/database" // in bootstrap
 //
 // with CACHE_DRIVER=database. CACHE_URL names the table, cache by default, or
 // app.cache. A migration creates it:
@@ -58,7 +58,7 @@ import (
 
 // Driver stores origo/cache in the table of the app's database that CACHE_URL
 // names.
-var Driver = cache.Driver{
+var Driver = cache.RegisterDriver(cache.Driver{
 	Name: "database",
 	Validate: func(table string) error {
 		_, err := open(table)
@@ -71,7 +71,7 @@ var Driver = cache.Driver{
 		}
 		return s, nil
 	},
-}
+})
 
 // CreateTable creates the table cache in a migration. For another name use
 // schema.Create(ctx, name, Table).

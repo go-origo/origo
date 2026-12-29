@@ -134,20 +134,15 @@
 //
 // # Providers
 //
-// A driver for the API of a provider needs two steps: import it and add it to
-// Config.Drivers, then set its URL. List each driver that the app may use in any
-// environment: only the one that MAIL_URL chooses is opened.
+// A driver for the API of a provider needs two steps: import it in bootstrap, then
+// set its URL. Import each driver that the app may use in any environment: only the one that
+// MAIL_URL chooses is opened.
 //
 //	import (
-//		"github.com/go-origo/origo/mail"
-//		"github.com/go-origo/origo/mail/postmark" // in this module
-//		"github.com/go-origo/origo/mail/resend"   // in this module
-//		"github.com/go-origo/origo/mail/ses"      // a nested module: go get it
+//		_ "github.com/go-origo/origo/mail/postmark" // in this module
+//		_ "github.com/go-origo/origo/mail/resend"   // in this module
+//		_ "github.com/go-origo/origo/mail/ses"      // a nested module: go get it
 //	)
-//
-//	Configure: func(cfg *origo.Config, env *origo.Env) {
-//		origo.Section[mail.Config](cfg).Drivers = []mail.Driver{postmark.Driver, resend.Driver, ses.Driver}
-//	},
 //
 // Postmark, with the token of a server in the URL:
 //
@@ -197,6 +192,7 @@ import (
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Built-in driver names accepted by MAIL_DRIVER and MailerConfig.Driver.
@@ -242,6 +238,14 @@ type Driver struct {
 	// ("MAIL_URL: ").
 	// Its warnings must never quote url. Nil warns about nothing.
 	Deploy func(url string) []string
+}
+
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = mail.RegisterDriver(mail.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
 }
 
 // MailerConfig configures one named mailer in Config.Mailers.
@@ -307,6 +311,8 @@ type Config struct {
 	// "pt-BR". Empty is "en". A view in another one defines the block lang.
 	Lang string
 	// Drivers are additional drivers besides Log, SMTP, and Failover.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// Transport replaces the default mailer with a custom Transport (such as
 	// mailtest.Fake). Whoever sets it closes it.
@@ -397,10 +403,10 @@ func validMailerName(name string) bool {
 		strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") == ""
 }
 
-func findDriver(name string, drivers []Driver) (*Driver, bool) {
-	for i := range drivers {
-		if drivers[i].Name == name {
-			return &drivers[i], true
+func findDriver(name string, from []Driver) (*Driver, bool) {
+	for i := range from {
+		if from[i].Name == name {
+			return &from[i], true
 		}
 	}
 	return nil, false
@@ -417,7 +423,7 @@ func defaultMailer(cfg Config) MailerConfig {
 
 // pick returns the name of the driver of mc: its Driver or, when that is empty, the one that
 // the scheme of its URL names.
-func pick(mc MailerConfig, drivers []Driver) (string, error) {
+func pick(mc MailerConfig, from []Driver) (string, error) {
 	if mc.Driver == Log || mc.Driver == Failover {
 		return mc.Driver, nil
 	}
@@ -432,8 +438,8 @@ func pick(mc MailerConfig, drivers []Driver) (string, error) {
 	if ok {
 		if scheme == "smtp" || scheme == "smtps" {
 			named = SMTP
-		} else if i := slices.IndexFunc(drivers, func(d Driver) bool { return strings.EqualFold(d.Name, scheme) }); i >= 0 {
-			named = drivers[i].Name
+		} else if i := slices.IndexFunc(from, func(d Driver) bool { return strings.EqualFold(d.Name, scheme) }); i >= 0 {
+			named = from[i].Name
 		}
 	}
 	switch {
@@ -446,19 +452,19 @@ func pick(mc MailerConfig, drivers []Driver) (string, error) {
 	case mc.URL == "":
 		return "", errors.New("neither a driver nor a URL is set")
 	case !ok:
-		return "", fmt.Errorf("the URL does not start with the name of its driver, as smtp:// does (%s)", available(drivers, SMTP, "smtps"))
+		return "", fmt.Errorf("the URL does not start with the name of its driver, as smtp:// does (%s)", available("", from, SMTP, "smtps"))
 	}
-	return "", fmt.Errorf("no driver for the URL scheme %q (%s)", scheme, available(drivers, SMTP, "smtps"))
+	return "", fmt.Errorf("no driver for the URL scheme %q (%s)", scheme, available(scheme, from, SMTP, "smtps"))
 }
 
-// available lists the names builtin and those of drivers, for an error about a name that is
-// none of them.
-func available(drivers []Driver, builtin ...string) string {
+// available lists the names builtin and those of from, for an error about name, which is none
+// of them.
+func available(name string, from []Driver, builtin ...string) string {
 	names := builtin
-	for _, d := range drivers {
+	for _, d := range from {
 		names = append(names, d.Name)
 	}
-	return "available: " + strings.Join(names, ", ") + "; a provider driver such as postmark.Driver, resend.Driver or ses.Driver must be added to mail.Config.Drivers in Configure"
+	return "available: " + strings.Join(names, ", ") + "; " + drivers.Import("mail", name, "postmark", "resend", "ses")
 }
 
 func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
@@ -510,7 +516,7 @@ func validateMailerConfig(label string, mc MailerConfig, cfg Config) error {
 			}
 			return nil
 		}
-		return fmt.Errorf("%s: unknown driver %q (%s)", label, driver, available(cfg.Drivers, Log, SMTP, Failover))
+		return fmt.Errorf("%s: unknown driver %q (%s)", label, driver, available(driver, cfg.Drivers, Log, SMTP, Failover))
 	}
 }
 

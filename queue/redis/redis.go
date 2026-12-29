@@ -1,7 +1,7 @@
 // Package redis is the Redis driver of origo/queue, on go-redis: jobs in a server of their
 // own, for many of them or for an app without a SQL database. List it in bootstrap:
 //
-//	origo.Section[queue.Config](cfg).Drivers = []queue.Driver{redis.Driver}
+//	import _ "github.com/go-origo/origo/queue/redis" // in bootstrap
 //
 // and set QUEUE_DRIVER=redis and QUEUE_URL=redis://user:password@host:6379/0, or rediss://
 // for TLS. The query takes the options of go-redis's ParseURL, such as pool_size. Jobs,
@@ -49,7 +49,7 @@ import (
 )
 
 // Driver connects origo/queue to Redis.
-var Driver = queue.Driver{
+var Driver = queue.RegisterDriver(queue.Driver{
 	Name: "redis",
 	Validate: func(url string) error {
 		_, err := parse(url)
@@ -63,7 +63,7 @@ var Driver = queue.Driver{
 		client := goredis.NewClient(opts)
 		return &closingStore{Store: NewStore(client, prefix), client: client}, nil
 	},
-}
+})
 
 func parse(url string) (*goredis.Options, error) {
 	opts, err := goredis.ParseURL(url)

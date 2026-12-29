@@ -8,12 +8,7 @@ import (
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/model"
-	"github.com/go-origo/origo/database/postgres"
-	"github.com/go-origo/origo/database/sqlite"
 	"github.com/go-origo/origo/mcp"
-	"github.com/go-origo/origo/session"
-	sessiondb "github.com/go-origo/origo/session/database"
-	sessionredis "github.com/go-origo/origo/session/redis"
 	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/ws"
 
@@ -22,6 +17,12 @@ import (
 	"github.com/go-origo/origo/auth/internal/authe2e/migrations"
 	"github.com/go-origo/origo/auth/internal/authe2e/models"
 	"github.com/go-origo/origo/auth/internal/authe2e/routes"
+
+	// The drivers .env can select.
+	_ "github.com/go-origo/origo/database/postgres"
+	_ "github.com/go-origo/origo/database/sqlite"
+	_ "github.com/go-origo/origo/session/database"
+	_ "github.com/go-origo/origo/session/redis"
 )
 
 // Options returns the whole app for origo.Run.
@@ -35,8 +36,6 @@ func Options() origo.Options[app.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
 			c.Models = []db.Model{model.Of[models.User](), model.Of[models.Post](), model.Of[models.SocialAccount]()}
-			c.Drivers = []db.Driver{sqlite.Driver, postgres.Driver}
-			origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver, sessionredis.Driver}
 			// Without this line users log in with the session only.
 			origo.Section[auth.Config](cfg).Guard = auth.Via(apitokens.User).OrSession()
 		},

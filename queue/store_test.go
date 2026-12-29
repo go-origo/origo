@@ -624,7 +624,7 @@ func TestDrivers(t *testing.T) {
 	for want, env := range map[string]map[string]string{
 		"QUEUE_DRIVER is nats but QUEUE_URL is not set": {"QUEUE_DRIVER": "nats"},
 		"QUEUE_URL: use nats://host":                    {"QUEUE_DRIVER": "nats", "QUEUE_URL": "nats://ada:s3cret@host"},
-		"lists in queue.Config.Drivers":                 {"QUEUE_DRIVER": "s3cret", "QUEUE_URL": "nats://host"},
+		"QUEUE_DRIVER is unknown":                       {"QUEUE_DRIVER": "s3cret", "QUEUE_URL": "nats://host"},
 	} {
 		_, err := origo.New(with(env))
 		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "s3cret") {

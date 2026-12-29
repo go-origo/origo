@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Driver opens a Processor, selected by its name with IMAGE_DRIVER.
@@ -12,6 +14,14 @@ type Driver struct {
 	// Open returns the processor for IMAGE_URL, which is empty when not set. Its
 	// error must never quote url.
 	Open func(url string) (Processor, error)
+}
+
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = image.RegisterDriver(image.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
 }
 
 // Processor carries out a whole Plan at once, so that a native library decodes and

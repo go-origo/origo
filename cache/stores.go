@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // ErrUnknownStore is returned by the methods of a Cache whose store the app does not
@@ -139,7 +140,7 @@ func (c *Config) driver(sc StoreConfig, from source) (*Driver, error) {
 		}
 		return &c.Drivers[i], nil
 	}
-	return nil, fmt.Errorf("%s %q: use one of %s, or add its driver to Config.Drivers", from.setting, sc.Driver, strings.Join(names, ", "))
+	return nil, fmt.Errorf("%s %q: use one of %s, or %s", from.setting, sc.Driver, strings.Join(names, ", "), drivers.Import("cache", sc.Driver, "redis", "database"))
 }
 
 // usesFailover reports whether the default store or a named one tries Failover.

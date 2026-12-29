@@ -1,7 +1,7 @@
 // Package s3 is the S3-compatible object storage driver of origo/drive, built
 // on AWS SDK for Go v2. Register it in bootstrap:
 //
-//	origo.Section[drive.Config](cfg).Drivers = []drive.Driver{s3.Driver}
+//	import _ "github.com/go-origo/origo/drive/s3" // in bootstrap
 //
 // and set the bucket, the endpoint and the keys in the process environment or in
 // .env, as the console of the service shows them. The endpoint is without the
@@ -115,7 +115,7 @@ var awsVars = []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSIO
 
 // Driver connects origo/drive to S3-compatible object storage. Its Open reads the
 // AWS_* variables of the process only; in an app they come from .env too.
-var Driver = drive.Driver{
+var Driver = drive.RegisterDriver(drive.Driver{
 	Name: "s3",
 	Open: func(url string) (drive.Store, error) {
 		vars := make(map[string]string, len(awsVars))
@@ -131,7 +131,7 @@ var Driver = drive.Driver{
 		return err
 	},
 	Deploy: deploy,
-}
+})
 
 // API is the narrow subset of *awss3.Client used by Store.
 type API interface {

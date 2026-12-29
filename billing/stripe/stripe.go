@@ -7,7 +7,7 @@
 //
 // List the driver in the bootstrap, and the environment selects it. No other code changes:
 //
-//	origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
+//	import _ "github.com/go-origo/origo/billing/stripe" // in bootstrap
 //
 //	BILLING_DRIVER=stripe
 //	BILLING_URL=stripe://sk_live_...
@@ -108,8 +108,8 @@ import (
 // Name is the BILLING_DRIVER value that selects the driver.
 const Name = "stripe"
 
-// Driver connects origo/billing to Stripe. List it in billing.Config.Drivers.
-var Driver = billing.Driver{Name: Name, Open: open, Validate: validate, Deploy: deploy}
+// Driver connects origo/billing to Stripe.
+var Driver = billing.RegisterDriver(billing.Driver{Name: Name, Open: open, Validate: validate, Deploy: deploy})
 
 // Param sets a field of the form that creates a Checkout Session, for what origo/billing does
 // not model. Nested fields are written with brackets, as in Stripe's documentation:
