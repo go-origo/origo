@@ -4,8 +4,8 @@ github.com/getsentry/sentry-go v0.50.1 h1:PuPfiBttq/clfGESY13odCzIcXRMOcy3+VIdpx
 github.com/getsentry/sentry-go v0.50.1/go.mod h1:2v8sse8z+We+lVdchGIL0TG/4q/nwsud0EWpvikO5LA=
 github.com/go-errors/errors v1.4.2 h1:J6MZopCL4uSllY1OfXM374weqZFFItUbrImctkmUxIA=
 github.com/go-errors/errors v1.4.2/go.mod h1:sIVyrIiJhuEF+Pj9Ebtd6P/rEYROXFi3BopGUQ5a5Og=
-github.com/go-origo/origo v0.4.1-0.20261229095343-26e8383aa373 h1:8XRsDiOSXHCVE18xbICRiVK8owsw8S7UAzBp8ANIUHs=
-github.com/go-origo/origo v0.4.1-0.20261229095343-26e8383aa373/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.4.1-0.20261229104517-6116e767afbe h1:QF99sTfpKDqCuTi/EQso4rcnBit844aGw+Rw7rvRyzE=
+github.com/go-origo/origo v0.4.1-0.20261229104517-6116e767afbe/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
 github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
 github.com/pingcap/errors v0.11.4 h1:lFuQV/oaUMGcD2tqt+01ROSmJs75VG1ToEOkZIZ4nE4=
