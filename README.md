@@ -1,33 +1,25 @@
-<p align="center">
-  <img src="docs/logo.svg" alt="Origo gopher" width="112" height="112">
+<div align="center">
+
+<img src="docs/logo.svg" alt="Origo gopher" width="180">
+
+<h1>Origo</h1>
+
+<em>Write a typed Go function once and run it over HTTP, CLI, MCP, WebSocket, gRPC or cron.</em>
+
+<p>
+  <a href="https://github.com/go-origo/origo/releases"><img alt="Release" src="https://img.shields.io/github/v/release/go-origo/origo?include_prereleases&label=Release&style=flat-square&labelColor=0A1F28&color=69D7E4&logo=github&logoColor=white"></a>
+  <a href="https://github.com/go-origo/origo/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/go-origo/origo/ci.yml?branch=main&label=CI&style=flat-square&labelColor=0A1F28&color=69D7E4&logo=githubactions&logoColor=white"></a>
+  <a href="go.mod"><img alt="Go 1.27+" src="https://img.shields.io/badge/Go-1.27%2B-69D7E4?style=flat-square&labelColor=0A1F28&logo=go&logoColor=69D7E4"></a>
+  <a href="https://pkg.go.dev/github.com/go-origo/origo"><img alt="Go reference" src="https://img.shields.io/badge/pkg.go.dev-reference-69D7E4?style=flat-square&labelColor=0A1F28&logo=go&logoColor=69D7E4"></a>
+  <a href="go.mod"><img alt="Zero external dependencies" src="https://img.shields.io/badge/Dependencies-0-69D7E4?style=flat-square&labelColor=0A1F28"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-69D7E4?style=flat-square&labelColor=0A1F28"></a>
 </p>
 
-<h1 align="center">Origo</h1>
+[Quickstart](#quickstart) · [How it works](#how-it-works) · [Channels](#channels) · [Examples](#examples) · [Docs](https://go-origo.github.io/website/docs) · [Contributing](CONTRIBUTING.md)
 
-<p align="center">
-  Write a typed Go function once and run it over HTTP, CLI, MCP, WebSocket, or gRPC.<br>
-  You can also schedule it with cron or call it directly from Go.
-</p>
+</div>
 
-<p align="center">
-  <a href="https://github.com/go-origo/origo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/go-origo/origo/ci.yml?branch=main&amp;label=CI&amp;logo=githubactions&amp;logoColor=white" alt="CI"></a>
-  <a href="https://github.com/go-origo/origo/releases"><img src="https://img.shields.io/github/v/release/go-origo/origo?include_prereleases&amp;label=release&amp;color=69D7E4" alt="Release"></a>
-  <a href="go.mod"><img src="https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&amp;logoColor=white" alt="Go 1.27+"></a>
-  <a href="https://pkg.go.dev/github.com/go-origo/origo"><img src="https://img.shields.io/badge/pkg.go.dev-reference-00ADD8?logo=go&amp;logoColor=white" alt="Go Reference"></a>
-  <br>
-  <a href="go.mod"><img src="https://img.shields.io/badge/dependencies-0%20external-69D7E4" alt="Zero external dependencies"></a>
-  <a href="https://go-origo.github.io/website/docs"><img src="https://img.shields.io/badge/docs-online-69D7E4?logo=readthedocs&amp;logoColor=white" alt="Documentation"></a>
-  <a href="https://github.com/go-origo/origo/stargazers"><img src="https://img.shields.io/github/stars/go-origo/origo?logo=github" alt="GitHub stars"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/go-origo/origo?color=blue" alt="MIT license"></a>
-</p>
-
-<p align="center">
-  <a href="#quickstart">Quickstart</a> ·
-  <a href="#how-it-works">How it works</a> ·
-  <a href="#channels">Channels</a> ·
-  <a href="#examples">Examples</a> ·
-  <a href="https://go-origo.github.io/website/docs">Docs</a>
-</p>
+---
 
 ## Features
 

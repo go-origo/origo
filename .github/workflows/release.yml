@@ -3,7 +3,8 @@ name: Release
 # Release order: nested modules require a published root, never a replace.
 # `just release vX.Y.Z` (.github/scripts/release.sh) runs these steps end to end,
 # merging each bump PR once its checks and the Release runs it needs pass.
-#   1. Tag vX.Y.Z on the root (GoReleaser runs only for root tags).
+#   1. Rename the Unreleased section of CHANGELOG.md to vX.Y.Z and merge it, then tag
+#      vX.Y.Z on the root (GoReleaser runs only for root tags).
 #   2. In grpc/, hash/, cache/, mail/, sms/, drive/, image/, httpclient/, session/, sentry/, feature/, tracing/, log/, billing/, ai/, broker/redis/, broker/postgres/, database/postgres/, database/sqlite/, database/migrate/ and cmd/origo/ run
 #      go get github.com/go-origo/origo@vX.Y.Z && go mod tidy, then
 #      GOWORK=off go test ./... in each, and merge the go.mod/go.sum bump.
@@ -179,11 +180,14 @@ jobs:
           go-version: "1.27.5"
           cache: true
 
+      - name: Take the release notes from the changelog
+        run: bash .github/scripts/release-notes.sh "$GITHUB_REF_NAME" < CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: v2.20.4
-          args: release --clean
+          args: release --clean --release-notes=${{ runner.temp }}/notes.md
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
