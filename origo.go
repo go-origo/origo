@@ -262,6 +262,10 @@ type Options[S any] struct {
 	EnvPrefix string
 	// Configure adjusts Config after built-in environment overrides are applied,
 	// receiving the same *Env. Errors recorded on env fail New and Run.
+	//
+	// List the channels in Channels and use Configure only to change their settings, with
+	// Section: a channel that Configure itself adds or replaces does not get the variables
+	// of the environment, such as HTTP_ADDR, and Section does not find one it adds.
 	Configure func(cfg *Config, env *Env)
 	// Routes registers the commands. It may be nil.
 	Routes func(*S)

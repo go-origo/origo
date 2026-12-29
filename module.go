@@ -324,8 +324,8 @@ func registered() []module {
 //		origo.Section[hash.Config](cfg).Rounds = 14
 //	},
 //
-// The configurations of web, cli, mcp, ws and cron are sections too, when Channels lists
-// the channel:
+// The configurations of web, cli, mcp, ws and cron are sections too, when the Channels of
+// the Options list the channel, not when Configure adds it:
 //
 //	origo.Section[web.Config](cfg).Middleware = middleware
 //
