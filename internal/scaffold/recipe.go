@@ -24,8 +24,6 @@ type Recipe struct {
 	Env        []EnvVar
 	// Ignore are lines of .gitignore.
 	Ignore []string
-	// PostgreSQL is set for what does not work on SQLite.
-	PostgreSQL bool
 	// Next is printed once the recipe is added: how to use it.
 	Next string
 	// check, if set, runs first. It reports what the app has of the recipe, or why it can't
@@ -168,10 +166,9 @@ var Recipes = []Recipe{
 		Next: `call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.`,
 	},
 	{
-		Name:       "queue",
-		Needs:      []string{"db"},
-		Modules:    []string{"queue"},
-		PostgreSQL: true,
+		Name:    "queue",
+		Needs:   []string{"db"},
+		Modules: []string{"queue"},
 		Edits: []Registration{
 			channel(`queue.New()`, "queue"),
 			{
@@ -252,14 +249,13 @@ var Recipes = []Recipe{
 	docker run --rm --env-file .env.production {{.Snake}} deploy:check   # what the configuration lacks
 	docker run --rm{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}} migrate --yes  # with a database, before each release
 	docker run{{if .HTTP}} -p 8080:8080{{end}}{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}}
+	docker run --stop-timeout 40{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}} queue:work  # with origo/queue, a worker
 {{- if .SQLite}}
 
-The volume {{.Snake}}-data keeps the database file, which would go away with its container.
-{{- else}}
-	docker run --stop-timeout 40 --env-file .env.production {{.Snake}} queue:work  # with origo/queue, a worker
+The volume {{.Snake}}-data keeps the database file, which would go away with its container. Every container that uses it runs on the same machine.
+{{- end}}
 
 With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too: name every queue there, as in default=0,mail=0.
-{{- end}}
 {{- if .HTTP}}
 
 The app answers health checks at Health of web.Config, /up in an app of origo new.{{end}}`,

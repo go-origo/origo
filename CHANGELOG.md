@@ -13,6 +13,10 @@ What users of origo notice in each release, all modules together. The notes of a
 
 - **Jobs run in the tests of new apps.** `tests.New` of an app made by `origo new` sets `QUEUE_DRIVER=sync`, so a job runs as soon as it is dispatched. It ignores delays and does not retry: test those with `queuetest.Isolate` or `QUEUE_DRIVER=database`. Existing apps keep their `tests/tests.go`.
 
+### Fixes
+
+- `origo add queue` and `origo new --with=sqlite,queue` work in an app on SQLite. They still asked for PostgreSQL, which the queue has not needed since v0.5.0.
+
 ## v0.5.0 - 2026-12-29
 
 ### Breaking changes

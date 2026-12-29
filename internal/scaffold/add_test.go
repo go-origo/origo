@@ -95,9 +95,7 @@ func rewrite(t *testing.T, dir, name, old, new string) {
 
 func TestNewAddRejects(t *testing.T) {
 	_, m := newApp(t, "cli")
-	_, lite := newApp(t, "cli", "sqlite")
 	_, pg := newApp(t, "cli", "db")
-	_, both := newApp(t, "cli", "db", "sqlite")
 	for _, c := range []struct {
 		m        Module
 		features []string
@@ -106,10 +104,7 @@ func TestNewAddRejects(t *testing.T) {
 		{m, nil, "want a feature"},
 		{m, []string{"smtp"}, `unknown feature "smtp"`},
 		{Module{Root: t.TempDir()}, []string{"http"}, "laid out by origo new"},
-		{lite, []string{"queue"}, "queue needs PostgreSQL, and this app is on SQLite"},
-		{m, []string{"sqlite", "queue"}, "queue needs PostgreSQL"},
 		{pg, []string{"sqlite"}, "already has a PostgreSQL database"},
-		{both, []string{"queue"}, "queue needs PostgreSQL, and DATABASE_URL is SQLite: set it"},
 		{m, []string{"broker/redis", "broker/postgres"}, "an app has one broker"},
 	} {
 		if _, err := NewAdd(c.m, c.features, addNow); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -395,20 +390,21 @@ func unused() {`}},
 		if s := strings.Join(p.Manual, "\n"); !strings.Contains(s, "migrations.All") || strings.Contains(s+fmt.Sprint(p.Run), "postgres") {
 			t.Errorf("Manual: %s\n%v", s, p.Run)
 		}
-		if _, err := NewAdd(m, []string{"queue"}, addNow); err == nil || !strings.Contains(err.Error(), "this app is on SQLite") {
-			t.Errorf("queue: %v", err)
+		if s := strings.Join(add(t, m, "queue").Manual, "\n"); !strings.Contains(s, "createQueueTables") && !strings.Contains(s, "migrations.All") || strings.Contains(s, "postgres") {
+			t.Errorf("queue: %s", s)
 		}
 	})
 }
 
-// DATABASE_URL says which of its two drivers an app is on.
+// DATABASE_URL says which of its two drivers an app is on. The queue works on both.
 func TestAddTwoDrivers(t *testing.T) {
 	dir, m := newApp(t, Preset...)
 	nothing(t, m, slices.DeleteFunc(slices.Clone(Preset), func(f string) bool { return f == "db" })...)
-	rewrite(t, dir, ".env", "DATABASE_URL=sqlite://storage/app.db", "DATABASE_URL=postgres://localhost/demo")
 	if p := add(t, m, "queue"); len(p.Manual) > 0 || !strings.Contains(readFile(t, dir, "bootstrap/bootstrap.go"), "queue.New()") {
 		t.Errorf("queue: %s", p.Manual)
 	}
+	rewrite(t, dir, ".env", "DATABASE_URL=sqlite://storage/app.db", "DATABASE_URL=postgres://localhost/demo")
+	nothing(t, m, "queue")
 }
 
 // A line in a comment is not there.
@@ -556,13 +552,10 @@ func TestAddDocker(t *testing.T) {
 		t.Errorf(".dockerignore:\n%s", got)
 	}
 	// The database file outlives its container, for the release step and for the app.
-	for _, command := range []string{"--rm -v demo-data:/home/nonroot --env-file .env.production demo migrate --yes", "-v demo-data:/home/nonroot --env-file .env.production demo\n"} {
+	for _, command := range []string{"--rm -v demo-data:/home/nonroot --env-file .env.production demo migrate --yes", "-v demo-data:/home/nonroot --env-file .env.production demo\n", "--stop-timeout 40 -v demo-data:/home/nonroot --env-file .env.production demo queue:work"} {
 		if !strings.Contains(p.Next, "\tdocker run "+command) {
 			t.Errorf("Next lacks %q: %s", command, p.Next)
 		}
-	}
-	if strings.Contains(p.Next, "queue") {
-		t.Errorf("Next has the queue, which needs PostgreSQL: %s", p.Next)
 	}
 	nothing(t, m, "docker")
 
@@ -730,7 +723,7 @@ func TestAddBuilds(t *testing.T) {
 	}{
 		"channels": {[]string{"cli"}, [][]string{{"http", "mcp", "ws", "cron"}}, "", false, false},
 		"modules":  {nil, [][]string{{"mail/resend", "drive", "session"}, {"cache"}}, `"MAIL_DRIVER": "resend", "MAIL_URL": "resend://re_test", "DRIVE_DRIVER": "local", "DRIVE_ROOT": t.TempDir()`, false, false},
-		"sqlite": {nil, [][]string{{"sqlite", "auth"}, {"mail/ses", "session/database", "session/redis", "cache/redis", "cache/database", "drive/s3", "broker/redis", "grpc"}},
+		"sqlite": {nil, [][]string{{"sqlite", "auth"}, {"queue", "mail/ses", "session/database", "session/redis", "cache/redis", "cache/database", "drive/s3", "broker/redis", "grpc"}},
 			`"SESSION_DRIVER": "database", "CACHE_DRIVER": "redis", "CACHE_URL": "redis://localhost:6379/0", "DATABASE_URL": "sqlite://:memory:"`, true, true},
 		"postgres": {nil, [][]string{{"auth"}, {"queue", "cache/database", "session/database", "broker/postgres"}}, `"CACHE_DRIVER": "database", "CACHE_URL": "cache"`, true, dsn != ""},
 	} {

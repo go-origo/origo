@@ -51,12 +51,6 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 	// Every check comes before the first change.
 	have := map[string]presence{}
 	for _, r := range recipes {
-		if r.PostgreSQL && a.data.SQLite {
-			if postgres, _ := a.database(); postgres {
-				return nil, fmt.Errorf("%s needs PostgreSQL, and DATABASE_URL is SQLite: set it to postgres://... in .env first", r.Name)
-			}
-			return nil, fmt.Errorf("%s needs PostgreSQL, and this app is on SQLite", r.Name)
-		}
 		if r.check != nil {
 			if have[r.Name], err = r.check(a); err != nil {
 				return nil, err
