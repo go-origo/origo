@@ -3,7 +3,7 @@ module github.com/go-origo/origo/database/postgres
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261229091050-b5f05fe0770f
+	github.com/go-origo/origo v0.4.1-0.20261229093402-f504746677fe
 	github.com/jackc/pgx/v5 v5.13.0
 )
 

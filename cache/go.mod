@@ -2,4 +2,4 @@ module github.com/go-origo/origo/cache
 
 go 1.27
 
-require github.com/go-origo/origo v0.4.1-0.20261229092755-24fb56660c9d
+require github.com/go-origo/origo v0.4.1-0.20261229093402-f504746677fe
