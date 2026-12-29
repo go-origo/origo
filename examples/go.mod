@@ -3,7 +3,7 @@ module github.com/go-origo/origo/examples
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.0
+	github.com/go-origo/origo v0.4.1-0.20261229084755-ab797e400cbc
 	github.com/go-origo/origo/database/migrate v0.4.0
 	github.com/go-origo/origo/database/postgres v0.4.0
 	github.com/go-origo/origo/grpc v0.4.0

@@ -265,7 +265,7 @@ func TestMakeMore(t *testing.T) {
 	}{
 		{[]string{"make:event", "--keyed", "todos.Completed"}, "create todos/completed.go\ncreate todos/completed_test.go\n", `"todos.completed/<key>"`},
 		{[]string{"make:middleware", "auth.RequireAdmin"}, "create auth/require_admin.go\ncreate auth/require_admin_test.go\n", "a.With(auth.RequireAdmin)"},
-		{[]string{"make:job", "--schedule=@daily", "todos.Purge"}, "create todos/purge.go\ncreate todos/purge_test.go\n", `a.Cron("@daily")`},
+		{[]string{"make:job", "--schedule=@daily", "todos.Purge"}, "create todos/purge.go\ncreate todos/purge_test.go\n", `a.CRON("@daily")`},
 		{[]string{"make:module", "payments"}, "create payments/payments.go\ncreate payments/payments_test.go\n", "PAYMENTS_URL="},
 	} {
 		code, out, errOut := runOrigo(t, append([]string{"-C", dir, tc.args[0], "--dry-run"}, tc.args[1:]...)...)

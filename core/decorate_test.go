@@ -48,7 +48,7 @@ func TestDecorate(t *testing.T) {
 
 	cmd := app.With(func(ctx context.Context, m mwIn, next Next) NoErrors {
 		return next(context.WithValue(ctx, mwKey{}, m.Cfg.Env))
-	}).HTTP("GET /info").Cron("@every 1m").
+	}).HTTP("GET /info").CRON("@every 1m").
 		Doc(Doc{Summary: "Info", OperationID: "getInfo"}).
 		Command(func(ctx context.Context, input in) (string, NoErrors) {
 			env, _ := ctx.Value(mwKey{}).(string)
@@ -91,14 +91,14 @@ func TestCronAndWithCron(t *testing.T) {
 	type cronCountKey struct{}
 
 	app := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
-	app.WithCron(func(ctx context.Context, _ NoInput, next Next) NoErrors {
+	app.WithCRON(func(ctx context.Context, _ NoInput, next Next) NoErrors {
 		return next(context.WithValue(ctx, cronCountKey{}, "cron-mw"))
-	}).HTTP("GET /run").Cron("@hourly").Command(func(ctx context.Context, _ NoInput) (string, NoErrors) {
+	}).HTTP("GET /run").CRON("@hourly").Command(func(ctx context.Context, _ NoInput) (string, NoErrors) {
 		v, _ := ctx.Value(cronCountKey{}).(string)
 		return Current(ctx).Channel + ":" + v, nil
 	})
 	// Multiple jobs are allowed on the exact same schedule.
-	app.Cron("@hourly").Command(emptyCommand)
+	app.CRON("@hourly").Command(emptyCommand)
 	requireBuild(t, app)
 
 	cmds := app.Commands()
@@ -122,12 +122,12 @@ func TestCronAndWithCron(t *testing.T) {
 	}
 
 	bad := New(App{}, &testChannel{name: "http"})
-	bad.Cron("@hourly").Branch()
+	bad.CRON("@hourly").Branch()
 	bad.Doc(Doc{OperationID: "opOnly"}).Branch().HTTP("GET /op").Command(emptyCommand)
-	bad.Cron("  @hourly").Command(emptyCommand)
-	bad.Cron("").Command(emptyCommand)
-	bad.WithCron(passThrough).HTTP("GET /no-cron").Command(emptyCommand)
-	bad.WithCron((func(context.Context, NoInput, Next) NoErrors)(nil)).Command(emptyCommand)
+	bad.CRON("  @hourly").Command(emptyCommand)
+	bad.CRON("").Command(emptyCommand)
+	bad.WithCRON(passThrough).HTTP("GET /no-cron").Command(emptyCommand)
+	bad.WithCRON((func(context.Context, NoInput, Next) NoErrors)(nil)).Command(emptyCommand)
 	bad.Command(func(context.Context, cronTag) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	err = bad.Build()
 	for _, want := range []string{
@@ -143,7 +143,7 @@ func TestCronAndWithCron(t *testing.T) {
 	}
 
 	noCronCmds := New(App{}, &testChannel{name: "http"}, &testChannel{name: "cron"})
-	noCronCmds.WithCron(passThrough).HTTP("GET /only-http").Command(emptyCommand)
+	noCronCmds.WithCRON(passThrough).HTTP("GET /only-http").Command(emptyCommand)
 	requireError(t, noCronCmds.Build(), "WithCRON has no CRON commands")
 }
 
@@ -291,12 +291,12 @@ func TestErrorIdentityWithCronAndDecorate(t *testing.T) {
 			app.With(func(ctx context.Context, _ NoInput, next Next) NoErrors {
 				got = next(ctx)
 				return got
-			}).WithCron(func(ctx context.Context, in depInput, next Next) Err[identityFailure] {
+			}).WithCRON(func(ctx context.Context, in depInput, next Next) Err[identityFailure] {
 				if in.Dep.Error != nil {
 					return in.Dep.Error
 				}
 				return next(ctx)
-			}).Cron("@every 1m").Command(emptyCommand)
+			}).CRON("@every 1m").Command(emptyCommand)
 			requireBuild(t, app)
 			_, public := app.Commands()[0].Run(channel.Key{}, context.Background(), "cron", channel.Request{})
 			if tc.err == value || tc.err == wrapped {

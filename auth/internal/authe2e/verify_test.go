@@ -133,11 +133,11 @@ func TestEmailVerificationFlowAndMiddleware(t *testing.T) {
 	var sentEvents, verifiedEvents atomic.Int64
 	v := startVerify(t, setup{
 		routes: func(a *app.App) {
-			a.On(auth.Event[auth.EmailVerificationSent[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[models.User]) (core.NoOutput, core.NoErrors) {
+			a.ON(auth.Event[auth.EmailVerificationSent[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[models.User]) (core.NoOutput, core.NoErrors) {
 				sentEvents.Add(1)
 				return core.NoOutput{}, nil
 			})
-			a.On(auth.Event[auth.EmailVerified[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerified[models.User]) (core.NoOutput, core.NoErrors) {
+			a.ON(auth.Event[auth.EmailVerified[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerified[models.User]) (core.NoOutput, core.NoErrors) {
 				verifiedEvents.Add(1)
 				return core.NoOutput{}, nil
 			})
@@ -329,7 +329,7 @@ func TestEmailVerificationTransactionAndConcurrency(t *testing.T) {
 	var verifiedEvents atomic.Int64
 	v := startVerify(t, setup{
 		routes: func(a *app.App) {
-			a.On(auth.Event[auth.EmailVerified[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerified[models.User]) (core.NoOutput, core.NoErrors) {
+			a.ON(auth.Event[auth.EmailVerified[models.User]]()).Command(func(_ context.Context, _ auth.EmailVerified[models.User]) (core.NoOutput, core.NoErrors) {
 				verifiedEvents.Add(1)
 				return core.NoOutput{}, nil
 			})

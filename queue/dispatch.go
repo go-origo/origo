@@ -88,7 +88,7 @@ func Debounce(key string, wait, limit time.Duration) Option {
 }
 
 // Job is the typed name of a job whose command takes a T. Declare it once, next to
-// the command, and bind the command to the same name with Queue.
+// the command, and bind the command to the same name with QUEUE.
 type Job[T any] string
 
 // Name returns the name of the job.
@@ -199,7 +199,7 @@ func (st *state) prepareAll(ps []Pending, later bool) ([]ready, error) {
 func (st *state) prepare(p Pending, later bool) (ready, error) {
 	b := st.jobs[p.job]
 	if b == nil {
-		return ready{}, fmt.Errorf("queue: no command is bound to job %q: bind it with Queue", p.job)
+		return ready{}, fmt.Errorf("queue: no command is bound to job %q: bind it with QUEUE", p.job)
 	}
 	if err := b.cmd.CheckInput(channel.Key{}, "queue", p.in); err != nil {
 		return ready{}, err

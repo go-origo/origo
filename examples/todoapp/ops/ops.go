@@ -64,7 +64,7 @@ func limitMiddleware(maxCalls int) func(context.Context, core.NoInput, core.Next
 func (o *Ops[S]) WithLog() *S { return o.With(logMiddleware) }
 
 // WithCronLog adds cron-scoped execution logging middleware.
-func (o *Ops[S]) WithCronLog() *S { return o.WithCron(cronLogMiddleware) }
+func (o *Ops[S]) WithCronLog() *S { return o.WithCRON(cronLogMiddleware) }
 
 // WithLimit allows maxCalls calls per minute.
 func (o *Ops[S]) WithLimit(maxCalls int) *S { return o.With(limitMiddleware(maxCalls)) }

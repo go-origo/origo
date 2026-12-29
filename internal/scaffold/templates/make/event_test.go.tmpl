@@ -18,7 +18,7 @@ func Test{{.Name}}(t *testing.T) {
 	var dispatch *core.Command[{{.Package}}.{{.Payload}}, core.NoOutput]
 	origotest.New(t, origo.Options[core.App]{
 		Routes: func(a *core.App) {
-			a.On({{.Package}}.{{.Name}}).Command(func(_ context.Context, p {{.Package}}.{{.Payload}}) (core.NoOutput, core.NoErrors) {
+			a.ON({{.Package}}.{{.Name}}).Command(func(_ context.Context, p {{.Package}}.{{.Payload}}) (core.NoOutput, core.NoErrors) {
 				got = append(got, p)
 				return core.NoOutput{}, nil
 			})

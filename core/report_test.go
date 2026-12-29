@@ -123,7 +123,7 @@ func everyChannel(t *testing.T, app *core.App) map[string]func(ctx context.Conte
 func TestEveryChannelReportsOnce(t *testing.T) {
 	var hooks hookLog
 	bind := func(a *core.App, name string) *core.App {
-		return a.HTTP("POST /" + name).CLI(name).MCP(name).WS("x." + name).Cron("@daily")
+		return a.HTTP("POST /" + name).CLI(name).MCP(name).WS("x." + name).CRON("@daily")
 	}
 	app, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
@@ -195,8 +195,8 @@ func TestCronOnErrorHandlesTheError(t *testing.T) {
 			Env:    origo.NewEnv(nil),
 			Config: origo.Config{Cron: &cron.Config{OnError: onError}, Errors: origo.Errors{Report: hooks.hook}},
 			Routes: func(a *core.App) {
-				fails = a.Cron("@daily").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, errDisk }).Info()
-				declares = a.Cron("@daily").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[soldOut]) {
+				fails = a.CRON("@daily").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, errDisk }).Info()
+				declares = a.CRON("@daily").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[soldOut]) {
 					return core.NoOutput{}, soldOut{}
 				}).Info()
 			},
@@ -322,7 +322,7 @@ func TestCronJobCutOffByAShutdownIsReported(t *testing.T) {
 		Env:    origo.NewEnv(nil),
 		Config: origo.Config{Cron: &cron.Config{}, Errors: origo.Errors{Report: hooks.hook}},
 		Routes: func(a *core.App) {
-			a.Cron("@every 1ms").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			a.CRON("@every 1ms").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				started <- struct{}{}
 				<-ctx.Done()
 				return core.NoOutput{}, fmt.Errorf("stopped at 120 of 9000: %w", ctx.Err())

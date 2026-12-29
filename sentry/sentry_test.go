@@ -320,7 +320,7 @@ func TestJobTag(t *testing.T) {
 	o.Config.Channels = []core.Channel{ch}
 	var info *core.Info
 	o.Routes = func(a *core.App) {
-		info = a.Queue("imports.run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		info = a.QUEUE("imports.run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			refresh(ctx)
 			return core.NoOutput{}, nil
 		}).Info()

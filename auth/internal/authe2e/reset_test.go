@@ -482,7 +482,7 @@ func TestPasswordResetEndsSessions(t *testing.T) {
 func TestPasswordResetRolledBack(t *testing.T) {
 	var resets atomic.Int64
 	r := startReset(t, setup{configure: databaseSessions, routes: func(a *app.App) {
-		a.On(auth.Event[auth.PasswordReset[models.User]]()).Command(func(context.Context, auth.PasswordReset[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.PasswordReset[models.User]]()).Command(func(context.Context, auth.PasswordReset[models.User]) (core.NoOutput, core.NoErrors) {
 			resets.Add(1)
 			return core.NoOutput{}, nil
 		})
@@ -561,16 +561,16 @@ func TestPasswordResetEvents(t *testing.T) {
 	}
 	_, options := frozen()
 	r := startReset(t, setup{options: options, routes: func(a *app.App) {
-		a.On(auth.Event[auth.PasswordResetLinkSent[models.User]]()).Command(func(_ context.Context, ev auth.PasswordResetLinkSent[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.PasswordResetLinkSent[models.User]]()).Command(func(_ context.Context, ev auth.PasswordResetLinkSent[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("requested " + ev.User.Name)
 		})
-		a.On(auth.Event[auth.PasswordResetThrottled]()).Command(func(_ context.Context, ev auth.PasswordResetThrottled) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.PasswordResetThrottled]()).Command(func(_ context.Context, ev auth.PasswordResetThrottled) (core.NoOutput, core.NoErrors) {
 			if ev.IP == "" {
 				t.Error("no IP")
 			}
 			return note("throttled " + ev.Login + " " + ev.RetryAfter.String())
 		})
-		a.On(auth.Event[auth.PasswordReset[models.User]]()).Command(func(ctx context.Context, ev auth.PasswordReset[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.PasswordReset[models.User]]()).Command(func(ctx context.Context, ev auth.PasswordReset[models.User]) (core.NoOutput, core.NoErrors) {
 			if ok, err := hash.Check(ctx, newPassword, ev.User.Password); !ok || err != nil {
 				t.Errorf("the event has the old user: %v", err)
 			}

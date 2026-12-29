@@ -99,7 +99,7 @@ type (
 	}
 	// NothingToWork is the failure of queue:work without jobs or workers.
 	NothingToWork struct {
-		core.Invalid[NothingToWork] `message:"nothing to work: bind a command with Queue, name queues of QUEUE_QUEUES, and give them at least one worker; QUEUE_DRIVER=sync and discard keep no jobs"`
+		core.Invalid[NothingToWork] `message:"nothing to work: bind a command with QUEUE, name queues of QUEUE_QUEUES, and give them at least one worker; QUEUE_DRIVER=sync and discard keep no jobs"`
 	}
 )
 

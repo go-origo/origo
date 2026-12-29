@@ -333,7 +333,7 @@ func TestWorkers(t *testing.T) {
 		o := options(url, map[string]string{"NOTIFICATION_SLACK_URL": team, "NOTIFICATION_QUEUE": "slow", "QUEUE_QUEUES": "default=2,slow=5"})
 		o.Config.Channels = []core.Channel{queue.New()}
 		o.Routes = func(a *core.App) {
-			a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+			a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 				mu.Lock()
 				defer mu.Unlock()
 				outcomes[string(r.Outcome)]++
@@ -342,7 +342,7 @@ func TestWorkers(t *testing.T) {
 				}
 				return core.NoOutput{}, nil
 			})
-			a.On(broadcast.Event).Command(func(_ context.Context, p broadcast.Payload) (core.NoOutput, core.NoErrors) {
+			a.ON(broadcast.Event).Command(func(_ context.Context, p broadcast.Payload) (core.NoOutput, core.NoErrors) {
 				mu.Lock()
 				defer mu.Unlock()
 				live = append(live, p)

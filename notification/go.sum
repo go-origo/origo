@@ -1,6 +1,6 @@
-github.com/go-origo/origo v0.4.1-0.20261228152750-8f1b9248687f h1:FBk86HNdBBGkggFq5rUaMXJ/p2CAOu4W0/XMvF3QKJY=
-github.com/go-origo/origo v0.4.1-0.20261228152750-8f1b9248687f/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
-github.com/go-origo/origo/mail v0.4.1-0.20261228152750-8f1b9248687f h1:df/knDIHGua9W6CSIV7HYM6YcXnYUssfzI4HanqOHLg=
-github.com/go-origo/origo/mail v0.4.1-0.20261228152750-8f1b9248687f/go.mod h1:eHNEZP2yFmV6rvWs0y3Kr2DoZNig/FrTyjjM/cK4RcI=
+github.com/go-origo/origo v0.4.1-0.20261229084755-ab797e400cbc h1:Qmk2FSP5pG9rMzUldkNTVrCBcsnS0LKOkFY1vOaWuIQ=
+github.com/go-origo/origo v0.4.1-0.20261229084755-ab797e400cbc/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo/mail v0.4.1-0.20261229084755-ab797e400cbc h1:7zWEsBBjoKJ4oZfa96nwOUyzvJ24Slcp6xQ7bC+Xa1A=
+github.com/go-origo/origo/mail v0.4.1-0.20261229084755-ab797e400cbc/go.mod h1:eHNEZP2yFmV6rvWs0y3Kr2DoZNig/FrTyjjM/cK4RcI=
 golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
 golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=

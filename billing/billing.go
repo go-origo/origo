@@ -74,7 +74,7 @@
 // job joins the transaction that records the checkout, while a listener without one runs after
 // the commit and is not repeated when it fails:
 //
-//	a.On(billing.CheckoutCompleted).Queue("orders.fulfil").Command(orders.Fulfil)
+//	a.ON(billing.CheckoutCompleted).QUEUE("orders.fulfil").Command(orders.Fulfil)
 //
 // Changing the provider does not move the customers: their subscriptions stay at the old one.
 package billing

@@ -39,7 +39,7 @@ func TestSimilarLoginKeepsTheCount(t *testing.T) {
 				var throttled []auth.LoginThrottled
 				e := start(t, setup{options: []origotest.Option{origotest.WithClock(clock)}, routes: func(a *app.App) {
 					validateRoute(a)
-					a.On(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
+					a.ON(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
 						throttled = append(throttled, ev)
 						return core.NoOutput{}, nil
 					})

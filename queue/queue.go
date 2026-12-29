@@ -13,7 +13,7 @@
 //	Channels: []core.Channel{queue.New()}
 //
 //	// routes.Register
-//	a.Queue("emails.welcome", queue.Attempts(5)).Command(emails.SendWelcome)
+//	a.QUEUE("emails.welcome", queue.Attempts(5)).Command(emails.SendWelcome)
 //
 //	// any command
 //	err := emails.Welcome.Dispatch(ctx, emails.WelcomeInput{UserID: id}, queue.Delay(time.Minute))
@@ -21,7 +21,7 @@
 // Dispatch checks the input's validation rules, so a bad one fails the caller and never
 // reaches a worker. Inside db.Transaction the job joins the transaction: a rollback drops
 // it, and no worker sees it before the commit. The worker runs the command through its
-// queue view: Before hooks, middleware (With and WithQueue), resolvers and validation. An
+// queue view: Before hooks, middleware (With and WithQUEUE), resolvers and validation. An
 // InTransform or Validate method runs only there. The input is stored as plain JSON:
 // dispatch the ID of a record, never a secret.
 //
@@ -137,7 +137,7 @@
 //
 // # Events, chains and batches
 //
-// A listener with a job name, a.On(orders.Paid).Queue("orders.invoice").Command(f), runs
+// A listener with a job name, a.ON(orders.Paid).QUEUE("orders.invoice").Command(f), runs
 // as a job queued in the transaction that dispatches the event; one that fails on sync does
 // not stop the other listeners. Chain runs jobs one after
 // another, and Batch runs them together and then others. A job of a batch that
@@ -383,7 +383,7 @@ type (
 )
 
 // On puts the job, or the jobs of a branch, in the named queue of Config.Queues
-// instead of DefaultQueue: a.Queue("emails.welcome", queue.On("mail")).
+// instead of DefaultQueue: a.QUEUE("emails.welcome", queue.On("mail")).
 func On(name string) core.QueueOption { return core.NewQueueOption(channel.Key{}, onKey{}, name) }
 
 // Attempts overrides Config.Attempts for a job or a branch of jobs. With 1 it is never
@@ -467,7 +467,7 @@ type Result struct {
 }
 
 // Processed is the event workers dispatch after each attempt, for metrics and alerts:
-// a.On(queue.Processed).Command(ops.RecordJob). Its listeners run on the worker.
+// a.ON(queue.Processed).Command(ops.RecordJob). Its listeners run on the worker.
 var Processed = core.Event[Result]("queue.processed")
 
 // Discard returns an error that gives up the job at once, whatever attempts it has left:
