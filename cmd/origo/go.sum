@@ -1,6 +1,6 @@
 github.com/fsnotify/fsnotify v1.10.1 h1:b0/UzAf9yR5rhf3RPm9gf3ehBPpf0oZKIjtpKrx59Ho=
 github.com/fsnotify/fsnotify v1.10.1/go.mod h1:TLheqan6HD6GBK6PrDWyDPBaEV8LspOxvPSjC+bVfgo=
-github.com/go-origo/origo v0.5.1-0.20261229151828-c4453fe9505a h1:rndnLH2ypPHqALuXjiqQ5io5kJYDARcA4GMaKAwHlWQ=
-github.com/go-origo/origo v0.5.1-0.20261229151828-c4453fe9505a/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.5.1-0.20261229160151-9bc3b614df51 h1:a8TGDoal4VEjplq0mAFQcWz18xJZn0evnyD41J1/5RE=
+github.com/go-origo/origo v0.5.1-0.20261229160151-9bc3b614df51/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
