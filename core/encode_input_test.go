@@ -31,7 +31,7 @@ type encodeSub struct {
 func TestEncodeInput(t *testing.T) {
 	app := New(App{}, &testChannel{name: "queue"})
 	app.Resolver("hook", func(context.Context, NoInput) (func(), NoErrors) { return func() {}, nil })
-	app.Queue("jobs.one").Command(func(context.Context, encodeIn) (NoOutput, NoErrors) { return NoOutput{}, nil })
+	app.QUEUE("jobs.one").Command(func(context.Context, encodeIn) (NoOutput, NoErrors) { return NoOutput{}, nil })
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}

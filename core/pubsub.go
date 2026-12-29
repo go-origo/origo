@@ -18,7 +18,7 @@ type EventSpec interface {
 }
 
 // Event is a typed domain event with payload T. Dispatch runs registered
-// in-process On listeners and, for events enabled for broadcast, sends the
+// in-process ON listeners and, for events enabled for broadcast, sends the
 // JSON-encoded payload to subscribed clients.
 type Event[T any] string
 
@@ -29,7 +29,7 @@ func (e Event[T]) eventMeta() (string, bool, reflect.Type) {
 	return string(e), false, reflect.TypeFor[T]()
 }
 
-// Dispatch invokes every in-process On listener for e and broadcasts only
+// Dispatch invokes every in-process ON listener for e and broadcasts only
 // if enabled. Pass the command context or a context from WithEvents.
 // See Events for error handling.
 func (e Event[T]) Dispatch(ctx context.Context, payload T) error {
@@ -41,7 +41,7 @@ func (e Event[T]) Dispatch(ctx context.Context, payload T) error {
 }
 
 // KeyedEvent is a typed domain event scoped by a string key (for example a
-// record or room ID). Dispatch runs registered in-process On listeners and,
+// record or room ID). Dispatch runs registered in-process ON listeners and,
 // when enabled for broadcast, publishes to "<name>/<key>".
 type KeyedEvent[T any] string
 
@@ -52,7 +52,7 @@ func (e KeyedEvent[T]) eventMeta() (string, bool, reflect.Type) {
 	return string(e), true, reflect.TypeFor[T]()
 }
 
-// Dispatch invokes every in-process On listener for e and publishes payload to
+// Dispatch invokes every in-process ON listener for e and publishes payload to
 // the broker under "<name>/<key>" if enabled. Pass the command context or
 // a context from WithEvents. See Events for error handling.
 func (e KeyedEvent[T]) Dispatch(ctx context.Context, key string, payload T) error {
@@ -84,7 +84,7 @@ type eventDefinition struct {
 // Listener failures do not skip later listeners or prevent publication. Dispatch
 // joins listener, encoding and broker errors. Retrying may repeat side effects.
 //
-// A listener that also has a Queue address runs as a job of origo/queue instead.
+// A listener that also has a QUEUE address runs as a job of origo/queue instead.
 // Dispatch queues it first, in the database transaction of ctx if there is one, and
 // fails without running anything else when it can't: return that error, so that the
 // transaction rolls back. With QUEUE_DRIVER=sync the job runs at once, and its failure
@@ -105,7 +105,7 @@ type pendingListener struct {
 	call   func(ctx context.Context, in any) error
 }
 
-// queuedListener is a listener with a Queue address: Dispatch queues it as a job.
+// queuedListener is a listener with a QUEUE address: Dispatch queues it as a job.
 type queuedListener struct {
 	info  *Info
 	input func(payload any) any
@@ -247,7 +247,7 @@ func (e *Events) deliver(ctx context.Context, def eventDefinition, name, key str
 	return errors.Join(errs...)
 }
 
-// Events returns the app's Events dispatcher, wired during Build to every On
+// Events returns the app's Events dispatcher, wired during Build to every ON
 // listener and to the application broker.
 func (e *Ext[S]) Events() *Events {
 	if e == nil || e.n == nil {
@@ -256,10 +256,10 @@ func (e *Ext[S]) Events() *Events {
 	return e.n.shared.events
 }
 
-// On attaches the chain to a domain event so its Command runs as an in-process
-// listener whenever the event is dispatched. With Queue in the same chain it runs as a
+// ON attaches the chain to a domain event so its Command runs as an in-process
+// listener whenever the event is dispatched. With QUEUE in the same chain it runs as a
 // background job instead, which survives a crash and is retried: see Events.
-func (e *Ext[S]) On(event EventSpec) *S {
+func (e *Ext[S]) ON(event EventSpec) *S {
 	x := e.open()
 	if isNil(event) {
 		x.n.fail("the event is nil")
@@ -308,7 +308,7 @@ func (e *Ext[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context
 	}
 	n.closed = true
 	if len(n.allEvents()) > 0 {
-		n.fail("Subscribe cannot be combined with On")
+		n.fail("Subscribe cannot be combined with ON")
 		return
 	}
 	if isNil(event) {

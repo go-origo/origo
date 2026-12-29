@@ -369,7 +369,7 @@ func TestPaymentReachesTheQueue(t *testing.T) {
 	routes := o.Routes
 	o.Routes = func(a *billinge2e.App) {
 		routes(a)
-		a.On(billing.CheckoutCompleted).Queue(fulfil.Name()).Command(func(context.Context, billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
+		a.ON(billing.CheckoutCompleted).QUEUE(fulfil.Name()).Command(func(context.Context, billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
 	}
@@ -517,7 +517,7 @@ func TestFakeSendsAgain(t *testing.T) {
 	var completed []string
 	o.Routes = func(a *billinge2e.App) {
 		routes(a)
-		a.On(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
+		a.ON(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
 			completed = append(completed, in.ID)
 			return core.NoOutput{}, nil
 		})

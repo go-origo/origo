@@ -184,8 +184,8 @@ func (e *Ext[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Res
 	return addMiddleware(e, "mcp", m)
 }
 
-// WithCron adds a middleware that runs, and adds inputs and errors, only on Cron.
-func (e *Ext[S]) WithCron[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+// WithCRON adds a middleware that runs, and adds inputs and errors, only on cron.
+func (e *Ext[S]) WithCRON[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "cron", m)
 }
 
@@ -199,7 +199,7 @@ func (e *Ext[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Re
 	return addMiddleware(e, "grpc", m)
 }
 
-// WithQueue adds a middleware that runs, and adds inputs and errors, only on queued jobs.
-func (e *Ext[S]) WithQueue[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+// WithQUEUE adds a middleware that runs, and adds inputs and errors, only on queued jobs.
+func (e *Ext[S]) WithQUEUE[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "queue", m)
 }

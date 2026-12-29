@@ -30,11 +30,11 @@ func TestSQLiteConcurrentDispatches(t *testing.T) {
 	// longer than the default 5 seconds.
 	on.url += "?busy_timeout=60000"
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("emails.welcome").Command(func(ctx context.Context, in welcome) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("emails.welcome").Command(func(ctx context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			ran.Add(1)
 			return core.NoOutput{}, nil
 		})
-		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			if r.Outcome != queue.Succeeded {
 				busy.Add(1)
 			}
@@ -75,7 +75,7 @@ func crashApp(t *testing.T, path string, hang func(), ran *atomic.Int64) (*core.
 	var f func(context.Context) error
 	var run *core.Command[core.NoInput, core.NoOutput]
 	o := options(map[string]string{"DATABASE_URL": "sqlite://" + path, "QUEUE_POLL_INTERVAL": "100ms"}, func(a *core.App) {
-		a.Queue("emails.welcome").Command(func(ctx context.Context, _ welcome) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("emails.welcome").Command(func(ctx context.Context, _ welcome) (core.NoOutput, core.NoErrors) {
 			if hang != nil {
 				hang()
 			}

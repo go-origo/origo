@@ -30,7 +30,7 @@ func healthHandler() http.Handler {
 // workers create todos through the same pipeline.
 func Register(a *app.App, todo *todos.Service) Queue {
 	a.Public().HTTP("GET /healthz").Handler(healthHandler())
-	purge := a.Public().WithCronLog().Cron("@every 1h").
+	purge := a.Public().WithCronLog().CRON("@every 1h").
 		Doc(core.Doc{Summary: "Purge expired todos"}).
 		Command(todo.PurgeExpired)
 

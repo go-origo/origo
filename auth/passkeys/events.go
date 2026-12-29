@@ -10,7 +10,7 @@ import (
 // The events of the package. An error of a listener is reported and stops nothing. Name one
 // with Event:
 //
-//	a.On(passkeys.Event[passkeys.Registered[models.User]]()).Command(listeners.MailAboutPasskey)
+//	a.ON(passkeys.Event[passkeys.Registered[models.User]]()).Command(listeners.MailAboutPasskey)
 //
 // Their JSON leaves the user out, so a listener on a queue gets an empty one.
 type (

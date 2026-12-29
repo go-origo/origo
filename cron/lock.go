@@ -33,7 +33,7 @@ const (
 
 // OnOneRunner lets one copy of the app run the job at each scheduled time:
 //
-//	a.Cron("0 17 * * 5", cron.OnOneRunner()).Command(reports.Weekly)
+//	a.CRON("0 17 * * 5", cron.OnOneRunner()).Command(reports.Weekly)
 //
 // The first copy to reach the time takes a lock in origo/cache, which the app must
 // import, and the others skip that run. So the copies need a cache store they share,
@@ -74,7 +74,7 @@ func WithoutOverlapping() core.CronOption { return WithoutOverlappingFor(24 * ti
 // WithoutOverlappingFor is WithoutOverlapping with a lock that ends after d even if the
 // run is still in progress:
 //
-//	a.Cron("*/5 * * * *", cron.WithoutOverlappingFor(time.Hour)).Command(feeds.Import)
+//	a.CRON("*/5 * * * *", cron.WithoutOverlappingFor(time.Hour)).Command(feeds.Import)
 //
 // d must be longer than the longest run: another copy may start the job once the
 // lock ends, and the run that outlasted it logs a warning.
