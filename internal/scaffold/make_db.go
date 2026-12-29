@@ -1,7 +1,6 @@
 package scaffold
 
 import (
-	"cmp"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -38,8 +37,6 @@ type MakeMigration struct {
 	call, doc     string
 	imports       []Import
 	noTransaction bool
-	// pkg is the package of Dir when it is not on disk yet.
-	pkg string
 }
 
 var (
@@ -95,7 +92,6 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	pkg = cmp.Or(pkg, mm.pkg)
 	data.Package, data.NewPackage = packageName(pkg, mm.Dir), pkg == ""
 	if !token.IsIdentifier(data.Package) {
 		return "", fmt.Errorf("%q: not a usable package name", path.Base(mm.Dir))

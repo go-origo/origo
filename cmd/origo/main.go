@@ -111,11 +111,11 @@ var errLacksModule = errors.New("this version of origo lacks a module the app as
 
 // install runs the go commands of plan in dir until one fails, which it reports. It
 // returns those that did not work or run.
-func (e env) install(ctx context.Context, cmd, dir string, plan *scaffold.Plan) [][]string {
+func (e env) install(ctx context.Context, dir string, plan *scaffold.Plan) [][]string {
 	for i, args := range plan.Run {
 		_, _ = fmt.Fprintf(e.stdout, "run go %s\n", strings.Join(args, " "))
 		if err := e.runGo(ctx, dir, args); err != nil {
-			_, _ = fmt.Fprintf(e.stderr, "origo %s: go %s: %v\nThe files are written: fix the cause, then run what is left under Next.\n", cmd, args[0], err)
+			_, _ = fmt.Fprintf(e.stderr, "origo new: go %s: %v\nThe files are written: fix the cause, then run what is left under Next.\n", args[0], err)
 			return plan.Run[i:]
 		}
 	}
@@ -169,9 +169,6 @@ Commands of origo itself:
   dev            rebuild and restart the app on every change, with --migrate
                  after its migrations (see "origo dev -h")
   make:migration write a migration (see "origo make:migration -h")
-  add            add a feature or driver to an app, such as auth, queue or
-                 mail/resend: files, wiring, variables and modules
-                 (see "origo add -h")
   model:show     describe a model's table, columns, relationships and hooks
   check          find mistakes without running the app: the origo analyzer and
                  go vet, plus the app's manifest with --app (see "origo check -h")
@@ -195,7 +192,6 @@ var ownCommands = map[string]func(ctx context.Context, dir, pkg string, args []s
 	"make:migration": func(_ context.Context, dir, _ string, args []string, e env) int {
 		return makeMigrationCmd(dir, args, e)
 	},
-	"add": func(ctx context.Context, dir, _ string, args []string, e env) int { return addCmd(ctx, dir, args, e) },
 	"model:show": func(ctx context.Context, dir, _ string, args []string, e env) int {
 		return modelShowCmd(ctx, dir, args, e)
 	},

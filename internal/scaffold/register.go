@@ -30,10 +30,8 @@ const (
 	RoutesRegister Anchor = iota + 1
 	// MigrationsAll is the composite literal of var All, in the migrations package.
 	MigrationsAll
-	// BootstrapOptions is the origo.Options[app.App]{...} literal, in the bootstrap package.
-	// No entry goes there.
-	BootstrapOptions
-	// BootstrapChannels is the Channels field of that literal, which the first entry adds.
+	// BootstrapChannels is the Channels field of the origo.Options[app.App]{...} literal, in
+	// the bootstrap package.
 	BootstrapChannels
 	// AppFields is the App struct, in the app package: an entry is an embedded field, after
 	// core.Core[App].
@@ -54,7 +52,7 @@ func (a Anchor) String() string {
 		return "var All"
 	case AppFields:
 		return "struct App that embeds core.Core[App]"
-	case BootstrapOptions, BootstrapChannels, BootstrapImport:
+	case BootstrapChannels, BootstrapImport:
 		return "origo.Options[app.App]{...} literal"
 	case BootstrapConfigure:
 		return "Configure: func(cfg *origo.Config, env *origo.Env) {...} in an origo.Options[app.App]{...} literal"
@@ -87,8 +85,8 @@ type Registration struct {
 	Anchor  Anchor
 	Entry   string // a statement in a function body, or an element of a literal
 	Imports []Import
-	// Unless lists what only the entry refers to, as references spells it: a file that
-	// refers to one of them already has the entry, however it is written.
+	// Unless lists the packages that make a BootstrapImport needless once the app imports
+	// one of them.
 	Unless []string
 }
 
@@ -165,15 +163,6 @@ func (t *tree) change(name string, body []byte, lines ...string) error {
 	}
 	f.after, f.lines = body, append(f.lines, lines...)
 	return nil
-}
-
-// lines counts the lines the files gain.
-func (t *tree) lines() int {
-	n := 0
-	for _, f := range t.planned {
-		n += len(f.lines)
-	}
-	return n
 }
 
 func (t *tree) edits() []Edit {
@@ -300,7 +289,7 @@ func anchorNodes(f *ast.File, anchor Anchor) []ast.Node {
 				}
 			}
 		}
-	case BootstrapOptions, BootstrapChannels, BootstrapConfigure, BootstrapImport:
+	case BootstrapChannels, BootstrapConfigure, BootstrapImport:
 		ast.Inspect(f, func(node ast.Node) bool {
 			lit := optionsLit(node)
 			if lit == nil {
@@ -422,9 +411,6 @@ func insert(name string, src []byte, r Registration) ([]byte, string, error) {
 	if len(nodes) != 1 {
 		return nil, "", fmt.Errorf("%s: %d of %s", name, len(nodes), r.Anchor)
 	}
-	if refs := references(f, ""); slices.ContainsFunc(r.Unless, func(ref string) bool { return refs[ref] }) {
-		return src, "", nil
-	}
 	entry, err := s.imports(r)
 	if err != nil {
 		return nil, "", err
@@ -456,7 +442,7 @@ func (s *source) apply() ([]byte, error) {
 // anchor already has it.
 func (s *source) place(node ast.Node, r Registration, entry string) (string, error) {
 	switch r.Anchor {
-	case RoutesRegister, MigrationsAll, BootstrapConfigure:
+	case RoutesRegister, MigrationsAll, BootstrapChannels, BootstrapConfigure:
 		if bytes.Contains(squash(s.src), squash([]byte(entry))) {
 			return "", nil
 		}
@@ -472,15 +458,9 @@ func (s *source) place(node ast.Node, r Registration, entry string) (string, err
 		s.element(node.(*ast.CompositeLit), entry, false)
 		entry += ","
 	case BootstrapChannels:
-		lit := node.(*ast.CompositeLit)
-		if setField(lit, "Config") != nil {
-			return "", fmt.Errorf("%s: the options set Config, so the channels are in its Channels", s.name)
-		}
-		kv := setField(lit, "Channels")
+		kv := setField(node.(*ast.CompositeLit), "Channels")
 		if kv == nil {
-			entry = "Channels: []core.Channel{" + entry + "}"
-			s.element(lit, entry, false)
-			return entry + ",", nil
+			return "", fmt.Errorf("%s: the options have no Channels", s.name)
 		}
 		channels, ok := kv.Value.(*ast.CompositeLit)
 		if !ok {
@@ -565,19 +545,6 @@ func (s *source) configure(fn *ast.FuncLit, entry string) error {
 			s.changes = append(s.changes, change{off, off + 1, want})
 		}
 	}
-	returns := false
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		switch node.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.ReturnStmt:
-			returns = true
-		}
-		return true
-	})
-	if returns {
-		return fmt.Errorf("%s: Configure returns early, so a line at its end may not run", s.name)
-	}
 	return nil
 }
 
@@ -594,64 +561,6 @@ func (s *source) spec(p string) *ast.ImportSpec {
 		blank = spec
 	}
 	return blank
-}
-
-// references returns what f refers to, as import path and name: the names of the packages
-// it imports, such as github.com/go-origo/origo/auth.Auth, and those of its own package,
-// pkg. An instance has the last name of its type argument too, as in .../model.Of[User].
-func references(f *ast.File, pkg string) map[string]bool {
-	paths := map[string]string{}
-	for _, spec := range f.Imports {
-		p := unquote(spec.Path.Value)
-		paths[importName(spec.Name, p)] = p
-	}
-	name := func(e ast.Expr) (full, last string) {
-		switch e := e.(type) {
-		case *ast.Ident:
-			return pkg + "." + e.Name, e.Name
-		case *ast.SelectorExpr:
-			if x, ok := e.X.(*ast.Ident); ok && paths[x.Name] != "" {
-				return paths[x.Name] + "." + e.Sel.Name, e.Sel.Name
-			}
-		}
-		return "", ""
-	}
-	refs := map[string]bool{}
-	declared := map[*ast.Ident]bool{} // or the name of a field
-	ast.Inspect(f, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.FuncDecl:
-			declared[n.Name] = true
-		case *ast.TypeSpec:
-			declared[n.Name] = true
-		case *ast.ValueSpec:
-			for _, id := range n.Names {
-				declared[id] = true
-			}
-		case *ast.Field:
-			for _, id := range n.Names {
-				declared[id] = true
-			}
-		case *ast.KeyValueExpr:
-			if id, ok := n.Key.(*ast.Ident); ok {
-				declared[id] = true
-			}
-		case *ast.IndexExpr:
-			full, _ := name(n.X)
-			_, arg := name(n.Index)
-			refs[full+"["+arg+"]"] = true
-		case *ast.SelectorExpr:
-			declared[n.Sel] = true
-			full, _ := name(n)
-			refs[full] = true
-		case *ast.Ident:
-			if !declared[n] {
-				refs[pkg+"."+n.Name] = true
-			}
-		}
-		return true
-	})
-	return refs
 }
 
 // imports adds the imports of r the file lacks, and returns its entry with the names the

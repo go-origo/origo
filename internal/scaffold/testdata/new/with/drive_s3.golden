@@ -1,17 +1,3 @@
-create .env
-update .env.example
-    CACHE_DRIVER=memory
-    # CACHE_DRIVER=redis
-    # CACHE_URL=redis://localhost:6379/0
-    # CACHE_PREFIX=demo:
-update bootstrap/bootstrap.go
-    _ "github.com/go-origo/origo/cache/redis" // CACHE_DRIVER=redis
-run go get github.com/go-origo/origo/cache@v0.5.0 github.com/go-origo/origo/cache/redis@v0.5.0
-run go mod tidy
-
-cache: call cache.Remember, cache.Put or cache.Get on the ctx of a command.
-cache/redis: CACHE_DRIVER=redis selects it: see .env.example.
-
 -- .env --
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
@@ -23,11 +9,13 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 
-CACHE_DRIVER=memory
+DRIVE_DRIVER=local
+DRIVE_ROOT=storage/app
+# Signs temporary URLs: openssl rand -base64 32 makes one.
+DRIVE_SIGNING_KEY=(generated)
 
-# CACHE_DRIVER=redis
-# CACHE_URL=redis://localhost:6379/0
-# CACHE_PREFIX=demo:
+# DRIVE_DRIVER=s3
+# DRIVE_URL=s3://my-bucket?region=eu-central-1
 
 -- .env.example --
 # Copy to .env for local settings; "origo env:check" compares the two.
@@ -40,11 +28,13 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 
-CACHE_DRIVER=memory
+DRIVE_DRIVER=local
+DRIVE_ROOT=storage/app
+# Signs temporary URLs: openssl rand -base64 32 makes one.
+DRIVE_SIGNING_KEY=
 
-# CACHE_DRIVER=redis
-# CACHE_URL=redis://localhost:6379/0
-# CACHE_PREFIX=demo:
+# DRIVE_DRIVER=s3
+# DRIVE_URL=s3://my-bucket?region=eu-central-1
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its name, what can call it, the
@@ -53,9 +43,9 @@ package bootstrap
 
 import (
 	"github.com/go-origo/origo"
-	_ "github.com/go-origo/origo/cache/redis" // CACHE_DRIVER=redis
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	_ "github.com/go-origo/origo/drive/s3" // DRIVE_DRIVER=s3
 	"github.com/go-origo/origo/web"
 
 	"example.com/demo/app"
@@ -77,3 +67,8 @@ func Options() origo.Options[app.App] {
 		Register: routes.Register,
 	}
 }
+
+-- storage/.gitignore --
+*
+!.gitignore
+

@@ -38,7 +38,7 @@ test:
 test-workspace:
     bash .github/scripts/test-workspace.sh
 
-[doc("Build the image of a new app with origo add docker, check /up and stop it with SIGTERM.")]
+[doc("Build the image of an app of origo new --with=docker, check /up and stop it with SIGTERM.")]
 [group("Testing")]
 test-docker:
     bash .github/scripts/test-docker.sh

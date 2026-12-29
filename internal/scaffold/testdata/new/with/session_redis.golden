@@ -1,14 +1,3 @@
-create .env
-update .env.example
-    # memory ends the sessions when the app restarts.
-    SESSION_DRIVER=memory
-update bootstrap/bootstrap.go
-    _ "github.com/go-origo/origo/session" // SESSION_* configures it
-run go get github.com/go-origo/origo/session@v0.5.0
-run go mod tidy
-
-session: call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.
-
 -- .env --
 # Copy to .env for local settings; "origo env:check" compares the two.
 APP_NAME=demo
@@ -22,6 +11,10 @@ HTTP_ADDR=127.0.0.1:8080
 
 # memory ends the sessions when the app restarts.
 SESSION_DRIVER=memory
+
+# SESSION_DRIVER=redis
+# SESSION_URL=redis://localhost:6379/0
+# SESSION_PREFIX=demo:
 
 -- .env.example --
 # Copy to .env for local settings; "origo env:check" compares the two.
@@ -37,6 +30,10 @@ HTTP_ADDR=127.0.0.1:8080
 # memory ends the sessions when the app restarts.
 SESSION_DRIVER=memory
 
+# SESSION_DRIVER=redis
+# SESSION_URL=redis://localhost:6379/0
+# SESSION_PREFIX=demo:
+
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its name, what can call it, the
 // settings of its modules and its commands. main.go only runs it.
@@ -46,7 +43,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
-	_ "github.com/go-origo/origo/session" // SESSION_* configures it
+	_ "github.com/go-origo/origo/session/redis" // SESSION_DRIVER=redis
 	"github.com/go-origo/origo/web"
 
 	"example.com/demo/app"
@@ -68,3 +65,4 @@ func Options() origo.Options[app.App] {
 		Register: routes.Register,
 	}
 }
+

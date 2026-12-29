@@ -28,6 +28,17 @@ type Command struct {
 	HTTP, CLI, MCP, WS, GRPC string
 }
 
+// Group is the branch the HTTP commands of an app are registered on. The zero value
+// is none: they go on the app itself, with their own path.
+type Group struct {
+	Name   string // the variable in routes.Register
+	Prefix string // the prefix of its HTTP paths
+}
+
+// apiGroup is the one origo new writes, for the paths web.CORSConfig opens to other
+// origins by default.
+var apiGroup = Group{Name: "api", Prefix: "/api"}
+
 // Bind is the registration of the command in routes.Register, such as
 // api.HTTP("POST /todos/complete").CLI("todos complete").Doc(...).Command(todos.Complete).
 // Without a group, or an HTTP binding, it goes on a, the app.

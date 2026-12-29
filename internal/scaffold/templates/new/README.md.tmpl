@@ -23,7 +23,8 @@ origo --                # serve once, without watching
   `CORS` in `web.Config` changes who may{{end}}.
 - `hello/` is an example command with its test: copy it for the next one, and register it in
   `routes/`.
-- `origo add auth` adds a feature with its files, wiring and variables; `origo add -h` lists them.
+- More features and drivers are Go modules: https://go-origo.github.io/website/docs/how-to/add-a-module
+  says how to add each.
 {{- if .DB}}
 - `database/migrations/` lists the migrations: `origo make:migration --register create_posts_table`
   writes one and adds it to `All`, `origo migrate` runs them against `DATABASE_URL`. An edit to

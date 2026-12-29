@@ -33,7 +33,7 @@
 //
 // # Deploying
 //
-// origo add docker writes the Dockerfile. The one image has every role an app needs, with
+// origo new --with=docker writes the Dockerfile. The one image has every role an app needs, with
 // the variables of .env.production. Docker keeps quotes around their values, so write none:
 //
 //	docker run --rm --env-file .env.production shop migrate --yes

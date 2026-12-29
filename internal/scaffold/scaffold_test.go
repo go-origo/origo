@@ -229,7 +229,7 @@ func TestNewProjectGoMod(t *testing.T) {
 		{[]string{"sqlite"}, false, map[string]string{"bootstrap/bootstrap.go": `_ "github.com/go-origo/origo/database/sqlite"`, "README.md": "on CLI and SQLite."}},
 		{[]string{"db", "sqlite"}, true, map[string]string{"bootstrap/bootstrap.go": `_ "github.com/go-origo/origo/database/postgres"`, "README.md": "\nDATABASE_URL=postgres://"}},
 	} {
-		p, err = NewProject(Project{Name: "app", Version: "v0.4.0", With: c.with, Now: addNow})
+		p, err = NewProject(Project{Name: "app", Version: "v0.4.0", With: c.with, Now: newNow})
 		if err != nil {
 			t.Fatal(err)
 		}

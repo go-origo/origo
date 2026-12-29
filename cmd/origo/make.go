@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"flag"
 	"fmt"
 	"strings"
@@ -86,89 +85,7 @@ func makeMigrationCmd(dir string, args []string, e env) int {
 	return writePlan(e, "make:migration", plan, m.Root, *dryRun, *register)
 }
 
-const addUsage = `usage: origo add [flags] <feature>...
-
-add adds features and drivers to an app laid out by origo new, such as
-
-  origo add auth
-  origo add mail/resend session/redis drive/s3
-
-It adds what they need too, writes the files the app lacks, edits app, bootstrap,
-routes and migrations.All, documents their variables in .env.example, sets
-them in .env with generated keys, and runs go get and go mod tidy. What the app
-already has is skipped, so running it twice changes nothing. An edit for which it does
-not find the place, in an app that differs from what origo new writes, is not made: it
-does the rest, prints the lines to add by hand and exits with status 1.
-
-Features:
-`
-
-func addCmd(ctx context.Context, dir string, args []string, e env) int {
-	set := flag.NewFlagSet("origo add", flag.ContinueOnError)
-	set.SetOutput(e.stderr)
-	dryRun := set.Bool("dry-run", false, "print the files, changes and go commands without writing or running them")
-	noInstall := set.Bool("no-install", false, "print the go commands instead of running them")
-	set.Usage = func() {
-		writeUsage(e.stderr, addUsage+featureList()+"\nFlags:\n", set)
-	}
-	if probed(set, e) {
-		return 0
-	}
-	rest, code := parseFlags(set, args)
-	if code >= 0 {
-		return code
-	}
-	if len(rest) == 0 {
-		set.Usage()
-		return 2
-	}
-	m, err := scaffold.FindModule(dir)
-	if err != nil {
-		return failMake(e, "add", err)
-	}
-	plan, err := scaffold.NewAdd(m, rest, e.now())
-	if err != nil {
-		return failMake(e, "add", err)
-	}
-	if err := plan.Check(m.Root); err != nil {
-		return failMake(e, "add", err)
-	}
-	if !*dryRun {
-		if err := plan.Write(m.Root); err != nil {
-			return failMake(e, "add", err)
-		}
-	}
-	printPlan(e.stdout, plan)
-	s := styleFor(e.stdout)
-	commands := goCommands(plan.Run)
-	switch {
-	case commands == "":
-	case *dryRun:
-		for line := range strings.Lines(commands) {
-			_, _ = fmt.Fprint(e.stdout, "run ", line)
-		}
-	case *noInstall:
-		_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(commands)))
-	default:
-		if left := e.install(ctx, "add", m.Root, plan); left != nil {
-			_, _ = fmt.Fprintf(e.stdout, "\n%s\n%s", s.bold("", "Next:"), s.next(indent(goCommands(left))))
-			code = 1
-		}
-	}
-	if !*dryRun && plan.Next != "" {
-		_, _ = fmt.Fprintf(e.stdout, "\n%s", s.next(plan.Next))
-	}
-	for _, text := range plan.Manual {
-		_, _ = fmt.Fprintf(e.stdout, "\n%s %s", s.bold(s.required, "By hand:"), text)
-	}
-	if len(plan.Manual) > 0 {
-		_, _ = fmt.Fprintf(e.stderr, "origo add: %d left to do by hand\n", len(plan.Manual))
-		code = 1
-	}
-	return max(code, 0)
-}
-
-// featureList is the values of origo add, a line for the features and one for the drivers.
+// featureList is the values of origo new --with, a line for the features and one for the drivers.
 func featureList() string {
 	var features, drivers []string
 	for _, f := range scaffold.Features {
