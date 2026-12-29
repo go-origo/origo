@@ -82,6 +82,7 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/commit"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Names of the built-in drivers.
@@ -92,7 +93,7 @@ const (
 )
 
 // Driver opens the store of an app. Driver packages, such as origo/cache/redis,
-// export one; applications list it in Config.Drivers.
+// export one, which importing them adds to Config.Drivers.
 type Driver struct {
 	// Name is the CACHE_DRIVER value that selects the driver.
 	Name string
@@ -105,6 +106,14 @@ type Driver struct {
 	Validate func(url string) error
 }
 
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = cache.RegisterDriver(cache.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
+}
+
 // Forever is the ttl of a value that does not expire.
 const Forever time.Duration = math.MaxInt64
 
@@ -115,6 +124,7 @@ type Config struct {
 	// Failover, or the name of one of Drivers.
 	Driver string
 	// Drivers are the drivers Driver may name besides the built-in ones.
+	// Importing the package of one adds it. Append to them for one of the app.
 	Drivers []Driver
 	// URL is the address Drivers connect to (CACHE_URL), such as
 	// redis://localhost:6379/1. Memory ignores it.

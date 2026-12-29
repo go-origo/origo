@@ -3,7 +3,7 @@
 //
 // Add the driver in bootstrap and select it with SMS_DRIVER=telnyx:
 //
-//	origo.Section[sms.Config](cfg).Drivers = []sms.Driver{telnyx.Driver}
+//	import _ "github.com/go-origo/origo/sms/telnyx" // in bootstrap
 //
 //	SMS_DRIVER=telnyx
 //	SMS_URL=telnyx://KEY@default
@@ -33,8 +33,8 @@ import (
 // Name is the SMS_DRIVER value that selects the driver.
 const Name = "telnyx"
 
-// Driver connects origo/sms to Telnyx. Add it to sms.Config.Drivers.
-var Driver = sms.Driver{
+// Driver connects origo/sms to Telnyx.
+var Driver = sms.RegisterDriver(sms.Driver{
 	Name: Name,
 	Open: func(url string) (sms.Transport, error) {
 		t, err := parse(url)
@@ -47,7 +47,7 @@ var Driver = sms.Driver{
 		_, err := parse(url)
 		return err
 	},
-}
+})
 
 var api = provider.API{
 	Name:            "Telnyx",

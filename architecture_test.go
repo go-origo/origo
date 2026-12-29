@@ -12,12 +12,12 @@ const module = "github.com/go-origo/origo"
 // allowedImports mirrors the dependency rules in AGENTS.md. Every package must
 // be listed, so a new package needs an explicit decision about its boundary.
 var allowedImports = map[string][]string{
-	"":                          {"cli", "core", "cron", "internal/boot", "internal/channel", "internal/manifest", "internal/observe", "internal/runlock", "internal/term", "mcp", "web", "ws"},
+	"":                          {"cli", "core", "cron", "internal/boot", "internal/channel", "internal/drivers", "internal/manifest", "internal/observe", "internal/runlock", "internal/term", "mcp", "web", "ws"},
 	"bench/runner":              {},
 	"bench/stress":              {"core", "internal/boot", "internal/channel", "mcp", "web"},
 	"cli":                       {"core", "internal/channel", "internal/term"},
 	"core":                      {"internal/channel", "internal/commit", "internal/observe", "openapi"},
-	"database":                  {"", "core", "database/internal/plan", "internal/channel", "internal/commit"},
+	"database":                  {"", "core", "database/internal/plan", "internal/channel", "internal/commit", "internal/drivers"},
 	"database/dbtest":           {"", "core", "database", "database/factory"},
 	"database/factory":          {"database", "database/model"},
 	"database/internal/dbsuite": {"", "core", "database", "database/dbtest", "database/factory", "database/model", "database/schema", "internal/observe", "internal/observetest"},
@@ -30,6 +30,7 @@ var allowedImports = map[string][]string{
 	"internal/check":            {"internal/dbmeta", "internal/manifest"},
 	"internal/commit":           {},
 	"internal/dbmeta":           {},
+	"internal/drivers":          {},
 	"internal/job":              {"core", "internal/channel"},
 	"internal/manifest":         {"core", "internal/channel", "internal/term"},
 	"internal/observe":          {},

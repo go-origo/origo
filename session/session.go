@@ -104,6 +104,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Names of the built-in drivers.
@@ -167,7 +168,7 @@ type UserSessions interface {
 }
 
 // Driver opens the store of an app. Driver packages, such as origo/session/database,
-// export one; applications list it in Config.Drivers.
+// export one, which importing them adds to Config.Drivers.
 type Driver struct {
 	// Name is the SESSION_DRIVER value that selects the driver.
 	Name string
@@ -177,6 +178,14 @@ type Driver struct {
 	// Validate checks url without side effects, for env:check. Its error must not
 	// quote url. It may be nil.
 	Validate func(url string) error
+}
+
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = session.RegisterDriver(session.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
 }
 
 // Cipher encrypts sessions. Open fails for anything Seal did not return for the same
@@ -193,6 +202,7 @@ type Config struct {
 	// File, Cookie, or the name of one of Drivers.
 	Driver string
 	// Drivers are the drivers Driver may name besides the built-in ones.
+	// Importing the package of one adds it. Append to them for one of the app.
 	Drivers []Driver
 	// URL is the address of the driver (SESSION_URL): the directory of File, the
 	// table of origo/session/database, the server of origo/session/redis.
@@ -326,7 +336,7 @@ func (c *Config) driver() (*Driver, error) {
 		}
 		names += ", " + d.Name
 	}
-	return nil, fmt.Errorf("SESSION_DRIVER is unknown: use one of %s, or add its driver to Config.Drivers", names)
+	return nil, fmt.Errorf("SESSION_DRIVER is unknown: use one of %s, or %s", names, drivers.Import("session", c.Driver, "redis", "database"))
 }
 
 func (c *Config) newCipher() (Cipher, error) {

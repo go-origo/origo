@@ -57,10 +57,10 @@
 // run at BILLING_URL. The fake keeps its state in memory and goes on from the app's tables
 // after a restart or a change by another process; only its invoices are gone then.
 //
-// A real provider, such as that of the package billing/stripe, needs its driver in the
+// A real provider, such as that of the package billing/stripe, is imported in the
 // bootstrap, and the environment selects it:
 //
-//	origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
+//	import _ "github.com/go-origo/origo/billing/stripe"
 //
 //	BILLING_DRIVER=stripe
 //	BILLING_URL=stripe://sk_live_...
@@ -91,6 +91,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Fake is the driver for development: see the package documentation.
@@ -102,6 +103,7 @@ type Config struct {
 	// Driver is Fake, the default, or the name of one of Drivers (BILLING_DRIVER).
 	Driver string
 	// Drivers are the drivers Driver may name besides Fake.
+	// Importing the package of one adds it. Append to them for one of the app.
 	Drivers []Driver
 	// URL is the address and key of the provider (BILLING_URL). For Fake it is the address
 	// of the app, http://localhost:8080 by default.
@@ -174,7 +176,7 @@ func (c *Config) driver() (Driver, error) {
 		names += ", " + d.Name
 	}
 	if c.Driver != Fake {
-		return Driver{}, fmt.Errorf("BILLING_DRIVER is unknown: use one of %s, or add its driver to Config.Drivers", names)
+		return Driver{}, fmt.Errorf("BILLING_DRIVER is unknown: use one of %s, or %s", names, drivers.Import("billing", c.Driver, "stripe"))
 	}
 	if c.env != "local" && c.env != "testing" {
 		return Driver{}, errors.New("BILLING_DRIVER is fake, where nobody pays: it needs APP_ENV=local or APP_ENV=testing; elsewhere select a real driver")

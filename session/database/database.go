@@ -2,7 +2,7 @@
 // of the app's origo/database, so every instance of the app shares them and a restart
 // keeps them:
 //
-//	origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver}
+//	import _ "github.com/go-origo/origo/session/database" // in bootstrap
 //
 // with SESSION_DRIVER=database. SESSION_URL names the table, sessions by default, or
 // auth.sessions. A migration creates it:
@@ -32,7 +32,7 @@ import (
 
 // Driver stores origo/session in the table of the app's database that SESSION_URL
 // names.
-var Driver = session.Driver{
+var Driver = session.RegisterDriver(session.Driver{
 	Name:     "database",
 	Validate: validate,
 	Open: func(table, _ string) (session.Store, error) {
@@ -44,7 +44,7 @@ var Driver = session.Driver{
 		}
 		return store(table), nil
 	},
-}
+})
 
 func validate(table string) error {
 	for part := range strings.SplitSeq(table, ".") {

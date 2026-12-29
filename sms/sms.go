@@ -35,18 +35,13 @@
 // number masked, at info level, and what it says at debug level, since texts hold login
 // codes. slog.SetLogLoggerLevel(slog.LevelDebug) in main shows them during development.
 //
-// The providers are packages of this module. Add them in bootstrap once, and the
+// The providers are packages of this module. Import them in bootstrap once, and the
 // environment switches between them:
 //
 //	import (
-//		"github.com/go-origo/origo/sms"
-//		"github.com/go-origo/origo/sms/telnyx"
-//		"github.com/go-origo/origo/sms/twilio"
+//		_ "github.com/go-origo/origo/sms/telnyx"
+//		_ "github.com/go-origo/origo/sms/twilio"
 //	)
-//
-//	Configure: func(cfg *origo.Config, env *origo.Env) {
-//		origo.Section[sms.Config](cfg).Drivers = []sms.Driver{telnyx.Driver, twilio.Driver}
-//	},
 //
 // Telnyx, with its API key in the URL:
 //
@@ -87,6 +82,7 @@ import (
 	"uuid"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Log is the built-in driver, the default of SMS_DRIVER.
@@ -116,6 +112,14 @@ type Driver struct {
 	// Deploy returns deploy:check warnings for a valid url; each follows the sender's
 	// label ("SMS_DRIVER: "). Its warnings must never quote url. Nil warns about nothing.
 	Deploy func(url string) []string
+}
+
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = sms.RegisterDriver(sms.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
 }
 
 // SenderConfig configures one named sender in Config.Senders.
@@ -156,6 +160,7 @@ type Config struct {
 	// ones, and the message would wait.
 	Queue string
 	// Drivers are additional drivers besides Log.
+	// Importing the package of one adds it. Append to them for one of the app.
 	Drivers []Driver
 	// Transport replaces the default sender with a custom Transport. Whoever sets it
 	// closes it.
@@ -267,7 +272,7 @@ func validateSender(prefix string, sc SenderConfig, cfg Config) error {
 		for _, d := range cfg.Drivers {
 			names = append(names, d.Name)
 		}
-		return fmt.Errorf("%sDRIVER is an unknown driver (available: %s); a provider driver such as telnyx.Driver or twilio.Driver must be added to sms.Config.Drivers in Configure", prefix, strings.Join(names, ", "))
+		return fmt.Errorf("%sDRIVER is an unknown driver (available: %s); %s", prefix, strings.Join(names, ", "), drivers.Import("sms", sc.Driver, "telnyx", "twilio"))
 	}
 	if d.Open == nil {
 		return fmt.Errorf("%sDRIVER: driver %q has nil Open", prefix, d.Name)

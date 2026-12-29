@@ -51,8 +51,8 @@
 //
 // Built-in drivers are "memory" (default, for local development and tests) and
 // "local" (sandboxed to Root with Go's os.Root and atomic temp-file renames).
-// Cloud drivers register through Config.Drivers in separate modules so this
-// package stays zero-dependency. origo/drive/s3 stores files on any S3-compatible
+// Cloud drivers are separate modules, to import in bootstrap, so this package stays
+// zero-dependency. origo/drive/s3 stores files on any S3-compatible
 // service: files are on disk locally with DRIVE_DRIVER=local, and in a bucket in
 // production with DRIVE_DRIVER=s3 and DRIVE_URL.
 package drive
@@ -72,6 +72,7 @@ import (
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Built-in driver names accepted by DRIVE_DRIVER and DiskConfig.Driver.
@@ -185,6 +186,14 @@ type Driver struct {
 	Deploy func(url string) []string
 }
 
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = drive.RegisterDriver(drive.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
+}
+
 func (d *Driver) vars(env *origo.Env) map[string]string {
 	vars := make(map[string]string, len(d.Vars))
 	for _, name := range d.Vars {
@@ -251,6 +260,7 @@ type Config struct {
 	// DefaultMaxFileBytes.
 	MaxFileBytes int64
 	// Drivers are additional external drivers besides Memory and Local.
+	// Importing the package of one adds it. Append to them for one of the app.
 	Drivers []Driver
 	// Store replaces the default disk with a custom Store (such as drivetest.Fake).
 	// Whoever sets it closes it.
@@ -361,17 +371,17 @@ func validVisibility(v Visibility) bool {
 	return v == "" || v == Private || v == Public
 }
 
-func findDriver(name string, drivers []Driver) (*Driver, bool) {
-	for i := range drivers {
-		if drivers[i].Name == name {
-			return &drivers[i], true
+func findDriver(name string, from []Driver) (*Driver, bool) {
+	for i := range from {
+		if from[i].Name == name {
+			return &from[i], true
 		}
 	}
 	return nil, false
 }
 
 // validateDiskConfig checks the disk called name, or the default one when empty.
-func validateDiskConfig(name string, dc DiskConfig, drivers []Driver, env *origo.Env) error {
+func validateDiskConfig(name string, dc DiskConfig, from []Driver, env *origo.Env) error {
 	label, prefix := "default disk", "DRIVE_"
 	if name != "" {
 		label, prefix = "disk "+name, "DRIVE_"+strings.ToUpper(name)+"_"
@@ -399,9 +409,9 @@ func validateDiskConfig(name string, dc DiskConfig, drivers []Driver, env *origo
 			errs = append(errs, fmt.Errorf("%s: driver is local but Root is not set: set %sROOT", label, prefix))
 		}
 	default:
-		d, ok := findDriver(driver, drivers)
+		d, ok := findDriver(driver, from)
 		if !ok {
-			errs = append(errs, fmt.Errorf("%s: unknown driver %q", label, driver))
+			errs = append(errs, fmt.Errorf("%s: unknown driver %q: %s", label, driver, drivers.Import("drive", driver, "s3")))
 		} else if err := d.validate(dc.URL, env); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", label, err))
 		}
@@ -480,7 +490,7 @@ func validate(cfg Config) error {
 	return errors.Join(errs...)
 }
 
-func openDisk(dc DiskConfig, drivers []Driver, env *origo.Env, now func(context.Context) time.Time) (diskEntry, error) {
+func openDisk(dc DiskConfig, from []Driver, env *origo.Env, now func(context.Context) time.Time) (diskEntry, error) {
 	vis := dc.Visibility
 	if vis == "" {
 		vis = Private
@@ -502,7 +512,7 @@ func openDisk(dc DiskConfig, drivers []Driver, env *origo.Env, now func(context.
 		}
 		return diskEntry{store: l, closer: l, visibility: vis, baseURL: dc.BaseURL, desc: fmt.Sprintf("local (%s)", dc.Root)}, nil
 	default:
-		d, ok := findDriver(driver, drivers)
+		d, ok := findDriver(driver, from)
 		if !ok {
 			return diskEntry{}, fmt.Errorf("unknown drive driver %q", driver)
 		}

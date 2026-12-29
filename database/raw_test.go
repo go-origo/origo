@@ -32,14 +32,14 @@ func TestStartupErrors(t *testing.T) { // DB-004
 		cfg  func(*db.Config)
 		want string
 	}{
-		"driver without url": {nil, func(c *db.Config) { c.Drivers = []db.Driver{fakeDriver(rec)} }, "without a URL"},
-		"url without driver": {map[string]string{"DATABASE_URL": "fake://u:hunter2@h/d"}, nil, `no driver in Drivers accepts URL scheme "fake"`},
-		"empty env url":      {map[string]string{"DATABASE_URL": ""}, nil, "set but empty"},
-		"bad dsn":            {map[string]string{"DATABASE_URL": "fake://u:hunter2@bad/d"}, func(c *db.Config) { c.Drivers = []db.Driver{fakeDriver(rec)} }, "invalid URL for driver fake"},
-		"no scheme":          {map[string]string{"DATABASE_URL": "u:hunter2@h"}, func(c *db.Config) { c.Drivers = []db.Driver{fakeDriver(rec)} }, "no valid scheme"},
-		"idle above open":    {nil, func(c *db.Config) { c.MaxIdleConnections = 20 }, "MaxIdleConnections"},
-		"zero open":          {map[string]string{"DATABASE_MAX_CONNECTIONS": "0"}, nil, "MaxConnections"},
-		"negative lifetime":  {map[string]string{"DATABASE_MAX_LIFETIME": "-1s"}, nil, "negative"},
+		"url without driver":  {map[string]string{"DATABASE_URL": "fake://u:hunter2@h/d"}, nil, `no driver accepts the URL scheme "fake"`},
+		"driver not imported": {map[string]string{"DATABASE_URL": "postgresql://u:hunter2@h/d"}, nil, `_ "github.com/go-origo/origo/database/postgres"`},
+		"empty env url":       {map[string]string{"DATABASE_URL": ""}, nil, "set but empty"},
+		"bad dsn":             {map[string]string{"DATABASE_URL": "fake://u:hunter2@bad/d"}, func(c *db.Config) { c.Drivers = []db.Driver{fakeDriver(rec)} }, "invalid URL for driver fake"},
+		"no scheme":           {map[string]string{"DATABASE_URL": "u:hunter2@h"}, func(c *db.Config) { c.Drivers = []db.Driver{fakeDriver(rec)} }, "no valid scheme"},
+		"idle above open":     {nil, func(c *db.Config) { c.MaxIdleConnections = 20 }, "MaxIdleConnections"},
+		"zero open":           {map[string]string{"DATABASE_MAX_CONNECTIONS": "0"}, nil, "MaxConnections"},
+		"negative lifetime":   {map[string]string{"DATABASE_MAX_LIFETIME": "-1s"}, nil, "negative"},
 		"conflicting drivers": {map[string]string{"DATABASE_URL": "fake://h"}, func(c *db.Config) {
 			other := fakeDriver(rec)
 			other.Name = "other"

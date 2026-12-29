@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
+	"github.com/go-origo/origo/internal/drivers"
 	"github.com/go-origo/origo/internal/manifest"
 	"github.com/go-origo/origo/internal/observe"
 	"github.com/go-origo/origo/web"
@@ -240,6 +241,7 @@ func (r *Registered[C, T]) uses(cfg any) string {
 // defaults returns Default with the module's environment variables applied.
 func (r *Registered[C, T]) defaults(env *Env) any {
 	c := r.m.Default
+	drivers.Fill(&c)
 	if r.m.Env != nil {
 		r.m.Env(&c, env.WithPrefix(strings.ToUpper(r.m.Name)+"_"))
 	}

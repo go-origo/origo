@@ -90,6 +90,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // The built-in values of Config.Driver.
@@ -101,7 +102,7 @@ const (
 )
 
 // Driver opens an engine. Driver packages, such as
-// origo/database/search/meilisearch, export one; applications list it in
+// origo/database/search/meilisearch, export one; importing them adds it to
 // Config.Drivers.
 type Driver struct {
 	// Name is the SEARCH_DRIVER value that selects the driver.
@@ -117,6 +118,14 @@ type Driver struct {
 	// Deploy returns deploy:check warnings for a valid url, such as an address
 	// without TLS. They must not quote url. Nil warns about nothing.
 	Deploy func(url string) []string
+}
+
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = search.RegisterDriver(search.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
 }
 
 // Config is the search module configuration. Override it in bootstrap with
@@ -138,6 +147,7 @@ type Config struct {
 	// Models are the models the app searches; see Of.
 	Models []Model
 	// Drivers are the drivers Driver may name besides Database and Discard.
+	// Importing the package of one adds it. Append to them for one of the app.
 	Drivers []Driver
 	// Engine replaces Driver with an engine of your own. Whoever sets it closes
 	// it.
@@ -225,7 +235,7 @@ func pick(c Config) (*Driver, error) {
 	if c.Driver == Database || c.Driver == Discard {
 		return nil, nil
 	}
-	return nil, fmt.Errorf("SEARCH_DRIVER must be one of %s; a driver such as meilisearch.Driver must be added to search.Config.Drivers in Configure", strings.Join(names, ", "))
+	return nil, fmt.Errorf("SEARCH_DRIVER must be one of %s, or %s", strings.Join(names, ", "), drivers.Import("database/search", c.Driver, "meilisearch"))
 }
 
 func start(c Config) (*state, error) {
