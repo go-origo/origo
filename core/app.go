@@ -37,8 +37,12 @@ type (
 
 // Doc describes a command.
 type Doc struct {
-	Summary, Description, OperationID string
-	// Tags group the command in OpenAPI, where client generators split code by tag.
+	Summary, Description string
+	// OperationID names the command in OpenAPI. Empty, it is the package and name of the
+	// function, such as "orders.List", unless two routes would share it.
+	OperationID string
+	// Tags group the command in OpenAPI, where client generators split code by tag. Empty,
+	// the tag is the package of the function, such as "orders".
 	Tags []string
 }
 
