@@ -14,9 +14,24 @@ permissions:
   contents: read
 
 jobs:
-  verify:
-    name: Format, Staticcheck, Lint, Test & Build
+  # Every check and test, in parts that run at the same time. verify below is the one
+  # required check.
+  part:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - part: root
+          - part: workspace-lint
+          - part: workspace-slow
+          - part: workspace-tests
+          - part: workspace-generated
+          - part: modules-1
+            modules: queue grpc hash cache mail sms tracing session log
+          - part: modules-2
+            modules: image sentry drive feature billing httpclient auth webhook notification auth/passkeys examples
     env:
       GOWORK: "off"
     services:
@@ -99,7 +114,22 @@ jobs:
           key: go-${{ runner.os }}-1.27.5-${{ hashFiles('**/go.sum') }}
           restore-keys: go-${{ runner.os }}-1.27.5-
 
+      - name: Install staticcheck and govulncheck
+        if: matrix.part == 'root' || matrix.part == 'workspace-lint' || matrix.modules
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+
+      # Restores the cache of golangci-lint too, and adds it to PATH for the scripts.
+      - name: Install golangci-lint
+        if: matrix.part == 'root' || matrix.part == 'workspace-lint' || matrix.modules
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+          install-only: true
+
       - name: Check formatting
+        if: matrix.part == 'root'
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then
@@ -109,365 +139,23 @@ jobs:
             exit 1
           fi
 
-      - name: Install and run staticcheck
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-          staticcheck ./...
-
-      - name: Install and run govulncheck
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
-          govulncheck ./...
-
-      # Every module shares ~/.cache/golangci-lint, so this step alone restores and saves it: each
-      # restore unpacks about 17,000 files, which takes longer than linting a module.
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-
-      - name: Run golangci-lint for gRPC
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: grpc
-
-      - name: Test gRPC
-        working-directory: grpc
+      - name: Run staticcheck, govulncheck and golangci-lint
+        if: matrix.part == 'root'
         run: |
           staticcheck ./...
           govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for hash
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: hash
-
-      - name: Test hash
-        working-directory: hash
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for cache
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: cache
-
-      - name: Test cache
-        working-directory: cache
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for mail
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: mail
-
-      - name: Test mail
-        working-directory: mail
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for sms
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: sms
-
-      - name: Test sms
-        working-directory: sms
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for image
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: image
-
-      - name: Test image
-        working-directory: image
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for sentry
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: sentry
-
-      - name: Test sentry
-        working-directory: sentry
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for drive
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: drive
-
-      - name: Test drive
-        working-directory: drive
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for feature
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: feature
-
-      # Its tests on a database are in database/internal/sqlitetest, which test-workspace.sh runs.
-      - name: Test feature
-        working-directory: feature
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for billing
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: billing
-
-      # Its tests on a database are in billing/internal/billinge2e, which test-workspace.sh runs.
-      - name: Test billing
-        working-directory: billing
-        env:
-          ORIGO_TEST_STRIPE_MOCK_URL: http://127.0.0.1:12111
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for httpclient
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: httpclient
-
-      - name: Test httpclient
-        working-directory: httpclient
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for session
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: session
-
-      - name: Test session
-        working-directory: session
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for log
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: log
-
-      - name: Test log
-        working-directory: log
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for queue
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: queue
-
-      - name: Test queue
-        working-directory: queue
-        env:
-          ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for auth
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: auth
-
-      # Its tests on a database are in auth/internal/authe2e, which test-workspace.sh runs.
-      - name: Test auth
-        working-directory: auth
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for webhook
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: webhook
-
-      # Its tests on a database are in webhook/internal/webhooke2e, which test-workspace.sh runs.
-      - name: Test webhook
-        working-directory: webhook
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for notification
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: notification
-
-      # Its tests on a database and with the queue are in notification/internal/notificatione2e, which test-workspace.sh runs.
-      - name: Test notification
-        working-directory: notification
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for auth/passkeys
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: auth/passkeys
-
-      # Its tests on a database are in auth/passkeys/internal/passkeyse2e, which test-workspace.sh runs.
-      - name: Test auth/passkeys
-        working-directory: auth/passkeys
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for tracing
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: tracing
-
-      - name: Test tracing
-        working-directory: tracing
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Run golangci-lint for the gRPC example
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
-        with:
-          version: v2.15.0
-          skip-cache: true
-          working-directory: examples
-
-      - name: Test the gRPC example
-        working-directory: examples
-        run: |
-          staticcheck ./...
-          govulncheck ./...
-          go vet ./...
-          go test -race -shuffle=on -count=1 ./...
-
-      - name: Install fish for the shell completion tests
-        # bash and PowerShell come with the runner; cmd/origo's completion tests
-        # skip a shell that is missing.
-        run: sudo apt-get install -y --no-install-recommends fish && fish --version && pwsh --version && bash --version | head -1
-
-      - name: Set up Bun for the TypeScript client tests
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4.5"
-
-      - name: Create the MinIO bucket
-        run: |
-          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors --aws-sigv4 aws:amz:us-east-1:s3 \
-            --user origotest:origotest -X PUT http://127.0.0.1:9000/origo-test
-
-      # database/sqlite and database/internal/sqlitetest run here too: SQLite
-      # needs no service.
-      - name: Test gRPC, examples, database, search, Redis and S3 modules against local modules
-        env:
-          ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
-          ORIGO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
-          ORIGO_TEST_MEILISEARCH_URL: http://:origo-test-key@127.0.0.1:7700
-          ORIGO_TEST_S3_URL: s3://origotest:origotest@origo-test?endpoint=http://127.0.0.1:9000
-        run: bash .github/scripts/test-workspace.sh
+          golangci-lint run ./...
 
       - name: Verify golangci-lint config
+        if: matrix.part == 'root'
         run: golangci-lint config verify
 
       - name: Vet
+        if: matrix.part == 'root'
         run: go vet ./...
 
       - name: origo check (unregistered commands, unclosed chains, models)
+        if: matrix.part == 'root'
         run: |
           # cmd/origo is a module of its own that requires this checkout's root.
           GOWORK=off go -C "$RUNNER_TEMP" work init "$PWD" "$PWD/cmd/origo"
@@ -476,52 +164,82 @@ jobs:
           "$RUNNER_TEMP/origo" -C examples check --no-vet ./...
 
       - name: Run race detector & coverage
+        if: matrix.part == 'root'
         run: go test -race -shuffle=on -coverprofile=coverage.out -covermode=atomic ./...
 
       - name: Check Go 1.27 Result[L] error identity without optimizations
+        if: matrix.part == 'root'
         run: go test -gcflags="all=-N -l" -run TestErrorIdentity -count=1 ./...
 
       - name: Upload coverage artifact
+        if: matrix.part == 'root'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: coverage.out
 
       - name: Run benchmark sanity check
+        if: matrix.part == 'root'
         run: go test -run='^$' -bench=. -benchmem -benchtime=100ms ./core ./web
 
-      - name: Build packages and example binary
+      - name: Build packages
+        if: matrix.part == 'root'
+        run: go build ./...
+
+      - name: Lint and test modules on their own
+        if: matrix.modules
+        env:
+          ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
+          ORIGO_TEST_STRIPE_MOCK_URL: http://127.0.0.1:12111
+        run: bash .github/scripts/test-modules.sh ${{ matrix.modules }}
+
+      - name: Install fish for the shell completion tests
+        if: matrix.part == 'workspace-generated'
+        # bash and PowerShell come with the runner; cmd/origo's completion tests
+        # skip a shell that is missing.
+        run: sudo apt-get install -y --no-install-recommends fish && fish --version && pwsh --version && bash --version | head -1
+
+      - name: Set up Bun for the TypeScript client tests
+        if: matrix.part == 'workspace-generated'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.5"
+
+      - name: Create the MinIO bucket
+        if: startsWith(matrix.part, 'workspace-')
         run: |
-          go build ./...
-          go -C grpc build ./...
-          go -C hash build ./...
-          go -C cache build ./...
-          go -C mail build ./...
-          go -C sms build ./...
-          go -C drive build ./...
-          go -C httpclient build ./...
-          go -C session build ./...
-          go -C log build ./...
-          go -C queue build ./...
-          go -C auth build ./...
-          go -C image build ./...
-          go -C tracing build ./...
-          go -C webhook build ./...
-          go -C notification build ./...
-          go -C sentry build ./...
-          go -C feature build ./...
-          go -C auth/passkeys build ./...
-          go -C billing build ./...
-          go -C examples build -o /dev/null ./...
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors --aws-sigv4 aws:amz:us-east-1:s3 \
+            --user origotest:origotest -X PUT http://127.0.0.1:9000/origo-test
+
+      - name: Check modules against this checkout
+        if: startsWith(matrix.part, 'workspace-')
+        env:
+          PART: ${{ matrix.part }}
+          ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
+          ORIGO_TEST_REDIS_URL: redis://127.0.0.1:6379/0
+          ORIGO_TEST_MEILISEARCH_URL: http://:origo-test-key@127.0.0.1:7700
+          ORIGO_TEST_S3_URL: s3://origotest:origotest@origo-test?endpoint=http://127.0.0.1:9000
+        run: bash .github/scripts/test-workspace.sh "${PART#workspace-}"
 
       - name: Save the Go modules and build cache
-        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        # The first part to finish would win the key: this one builds the most.
+        if: matrix.part == 'workspace-tests' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
           key: ${{ steps.go-cache.outputs.cache-primary-key }}
+
+  # The ruleset of main requires a check with this name.
+  verify:
+    name: Format, Staticcheck, Lint, Test & Build
+    needs: part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every part
+        run: '[ "${{ needs.part.result }}" = success ]'
 
   docker:
     name: Image of origo add docker
