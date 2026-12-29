@@ -257,7 +257,7 @@ jobs:
         run: '[ "${{ needs.part.result }}" = success ]'
 
   docker:
-    name: Image of origo add docker
+    name: Image of origo new --with=docker
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

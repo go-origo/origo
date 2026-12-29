@@ -151,7 +151,7 @@ func TestRegisterBuilds(t *testing.T) {
 // FuzzRegister makes the edits of every recipe in any file: the result parses, and making
 // them again changes nothing.
 func FuzzRegister(f *testing.F) {
-	a := &adder{data: appData{Module: "example.com/demo", Snake: "demo", HTTP: true}}
+	a := &adder{data: projectData{Project: Project{Name: "demo", Module: "example.com/demo"}, HTTP: true}}
 	render := func(s *string) {
 		out, err := a.render(*s)
 		if err != nil {

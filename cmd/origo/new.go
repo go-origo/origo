@@ -21,7 +21,7 @@ new creates an origo app in dir, which must not exist or be empty. By default it
 a complete API that needs no server and no account: HTTP and CLI, users who register
 and log in, a database (SQLite, or PostgreSQL once DATABASE_URL says so), sessions,
 cache, mail that goes to the log and files on disk. --with lists something else, and
---minimal is one example command on HTTP, CLI and MCP. origo add adds the rest later.
+--minimal is one example command on HTTP, CLI and MCP.
 
 It then fetches the modules at the version this origo was built from, or that of
 --origo-version, writes .env with generated keys and makes dir a Git repository,
@@ -97,7 +97,7 @@ func newCmd(ctx context.Context, dir string, args []string, e env) int {
 	if *noInstall {
 		next = goCommands(plan.Run) + next
 	} else {
-		if left := e.install(ctx, "new", target, plan); left != nil {
+		if left := e.install(ctx, target, plan); left != nil {
 			next, code = goCommands(left)+next, 1
 		}
 		gitInit(ctx, target, e)

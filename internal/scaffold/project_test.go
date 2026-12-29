@@ -83,7 +83,7 @@ func TestNewProjectGolden(t *testing.T) {
 		{"sqlite_auth_mail", Project{With: []string{"sqlite", "auth", "mail"}}, "get github.com/go-origo/origo/hash@v0.5.0 github.com/go-origo/origo/mail@v0.5.0 " +
 			"github.com/go-origo/origo/session@v0.5.0 github.com/go-origo/origo/session/database@v0.5.0 github.com/go-origo/origo/auth@v0.5.0 github.com/go-origo/origo/cache@v0.5.0\nmod tidy"},
 	} {
-		c.p.Name, c.p.Module, c.p.Version, c.p.Now = "demo", "example.com/demo", "v0.5.0", addNow
+		c.p.Name, c.p.Module, c.p.Version, c.p.Now = "demo", "example.com/demo", "v0.5.0", newNow
 		p, err := NewProject(c.p)
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +113,7 @@ func TestNewProjectGolden(t *testing.T) {
 // installed writes the app of p and installs its modules.
 func installed(t *testing.T, p Project) string {
 	t.Helper()
-	p.Name, p.Module, p.Replace, p.Now = "demo", "example.com/demo", repoRoot(t), addNow
+	p.Name, p.Module, p.Replace, p.Now = "demo", "example.com/demo", repoRoot(t), newNow
 	plan, err := NewProject(p)
 	if err != nil {
 		t.Fatal(err)
