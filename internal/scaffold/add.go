@@ -33,7 +33,7 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 		}
 	}
 	a := &adder{m: m, tree: newTree(m.Root), now: now}
-	if _, _, err := a.tree.find("config", ConfigOrigo); err != nil {
+	if _, _, err := a.tree.find("bootstrap", BootstrapOptions); err != nil {
 		return nil, fmt.Errorf("%w: origo add works in an app laid out by origo new", err)
 	}
 	var err error
@@ -105,9 +105,7 @@ type adder struct {
 	imported, refers map[string]bool
 	links            []Registration // the BootstrapImport ones, which come last
 	broker           bool           // one of the recipes is a broker
-	// commandsField is set for an App that embeds migrate.Commands itself.
-	commandsField bool
-	manual        []string
+	manual           []string
 }
 
 // appData is what the templates of a Recipe see.
@@ -142,11 +140,11 @@ func (a *adder) resolve(features []string) ([]Recipe, error) {
 		delete(want, "db")
 		want["sqlite"] = true
 	}
-	_, cfg, err := a.tree.find("config", ConfigOrigo)
+	_, opts, err := a.tree.find("bootstrap", BootstrapOptions)
 	if err != nil {
 		return nil, err
 	}
-	channels, err := configChannels(cfg)
+	channels, err := optionsChannels(opts)
 	if err != nil {
 		return nil, err
 	}
@@ -192,16 +190,21 @@ func withNeeds(features []string) map[string]bool {
 	return want
 }
 
-// configChannels lists the channels of the origo.Config literal of src by name, as in http
-// for web.New(...). It returns nil when Channels is not a literal, which it cannot read.
-func configChannels(src []byte) (map[string]bool, error) {
+// optionsChannels lists the channels of the origo.Options literal of src by name, as in http
+// for web.New(...). It returns nil when it cannot read them: Channels is not a literal, or the
+// literal sets Config.
+func optionsChannels(src []byte) (map[string]bool, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
 	names := map[string]bool{}
-	for _, node := range anchorNodes(f, ConfigOrigo) {
-		kv := setField(node.(*ast.CompositeLit), "Channels")
+	for _, node := range anchorNodes(f, BootstrapOptions) {
+		lit := node.(*ast.CompositeLit)
+		if setField(lit, "Config") != nil {
+			return nil, nil
+		}
+		kv := setField(lit, "Channels")
 		if kv == nil {
 			continue
 		}
@@ -433,34 +436,41 @@ func (a *adder) link() error {
 			a.imported[unquote(spec.Path.Value)] = true
 		}
 	}
-	for _, reg := range a.links {
+	for _, reg := range slices.Backward(a.links) { // drivers come after their module
 		if a.linked(reg) {
 			continue
 		}
 		if _, err := a.register(reg); err != nil {
 			return err
 		}
+		a.imported[reg.Imports[0].Path] = true
 	}
 	return nil
 }
 
+// linked reports whether the app imports what makes reg needless: one of its Unless, or a
+// driver of one, such as mail/resend, which imports it.
 func (a *adder) linked(reg Registration) bool {
-	return slices.ContainsFunc(reg.Unless, func(p string) bool { return a.imported[p] })
+	return slices.ContainsFunc(reg.Unless, func(p string) bool {
+		for im := range a.imported {
+			if im == p || strings.HasPrefix(im, p+"/") {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 // byHand describes how to do what r could not, for err.
 func (r Registration) byHand(err error) string {
 	where := map[Anchor]string{
-		RoutesRegister: "to Register in routes", MigrationsAll: "to All in database/migrations", BootstrapModels: "to c.Models in bootstrap",
-		ConfigOrigo: "to origo.Config in config", ConfigChannels: "to Channels of origo.Config in config", AppFields: "to App in app, after core.Core[App]",
-		BootstrapApp: "to App: app.App{...} in bootstrap", BootstrapConfigure: "to Configure in bootstrap", BootstrapDrivers: "to Configure in bootstrap",
-		BootstrapImport: "to the imports of bootstrap",
+		RoutesRegister: "to Register in routes", MigrationsAll: "to All in database/migrations",
+		BootstrapChannels: "to Channels in bootstrap", AppFields: "to App in app, after core.Core[App]",
+		BootstrapConfigure: "to Configure in bootstrap",
+		BootstrapImport:    "to the imports of bootstrap",
 	}[r.Anchor]
 	entry := r.Entry
 	switch r.Anchor {
-	case BootstrapDrivers:
-		pkg := path.Base(r.Of)
-		entry = fmt.Sprintf("origo.Section[%s.Config](cfg).Drivers = []%s.Driver{%s}", pkg, pkg, entry)
 	case BootstrapImport:
 		entry = r.Imports[0].String()
 	case RoutesRegister, AppFields, BootstrapConfigure:
@@ -479,28 +489,6 @@ func (r Registration) byHand(err error) string {
 		}
 	}
 	return b.String()
-}
-
-// checkDatabase finds the database of an app older than app.Migrations, which embeds
-// migrate.Commands itself.
-func checkDatabase(a *adder) (presence, error) {
-	_, src, err := a.tree.find("app", AppFields)
-	if err != nil {
-		return absent, nil //nolint:nilerr // register reports it
-	}
-	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
-	if err != nil {
-		return absent, err
-	}
-	for _, node := range anchorNodes(f, AppFields) {
-		for _, fd := range node.(*ast.StructType).Fields.List {
-			if ix, ok := fd.Type.(*ast.IndexExpr); ok && len(fd.Names) == 0 && isSel(ix.X, "migrate", "Commands") {
-				a.commandsField = true
-				return own, nil
-			}
-		}
-	}
-	return absent, nil
 }
 
 // checkAuth refuses an app with users of its own: which of its fields hold what auth
@@ -609,13 +597,6 @@ func finishAuth(a *adder, again bool) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-	}
-	if a.commandsField {
-		a.manual = append(a.manual, `App embeds migrate.Commands[App], a field that hides Core.Commands from origotest.New, so accounts/accounts_test.go does not compile.
-Embed an alias in app instead, and set it in bootstrap as App: app.App{Migrations: migrate.New[app.App](...)}:
-
-	type Migrations = migrate.Commands[App]
-`)
 	}
 	published, err := a.publish("hello.Greet", "accounts", again)
 	return changed || published, err

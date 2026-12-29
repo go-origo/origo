@@ -1,29 +1,14 @@
 create .env
-create app/migrations.go
 create database/migrations/migrations.go
 create storage/.gitignore
 update .env.example
     # A file in storage, created on first use.
     DATABASE_URL=sqlite://storage/app.db
-update app/app.go
-    Migrations
 update bootstrap/bootstrap.go
-    App: app.App{Migrations: migrate.New[app.App](migrate.Options{
-    Migrations: migrations.All,
-    // migrate asks before it writes where APP_ENV is production or not set. Only
-    // where it is listed here may migrate:fresh drop every table; on PostgreSQL that
-    // also needs FreshSchema, such as "public".
-    Disposable: []string{"local"},
-    })},
-    c := origo.Section[db.Config](cfg)
-    // Models lists every model: origo make:model prints the line to add,
-    // or adds it with --register.
-    c.Models = []db.Model{}
-    // DATABASE_URL selects the database. Unset, the app starts and the
-    // database stays off; set but empty, the app fails to start.
-    if c.URL != "" {
-    c.Drivers = []db.Driver{sqlite.Driver}
-    }
+    // The migrate commands run these. migrate:fresh, which drops every table, runs only
+    // where APP_ENV is local.
+    origo.Section[migrate.Options](cfg).Migrations = migrations.All
+    _ "github.com/go-origo/origo/database/sqlite" // a driver for DATABASE_URL
 run go get github.com/go-origo/origo/database/migrate@v0.5.0 github.com/go-origo/origo/database/sqlite@v0.5.0
 run go mod tidy
 
@@ -42,15 +27,6 @@ HTTP_ADDR=127.0.0.1:8080
 
 # A file in storage, created on first use.
 DATABASE_URL=sqlite://storage/app.db
-
--- app/migrations.go --
-package app
-
-import "github.com/go-origo/origo/database/migrate"
-
-// Migrations adds migrate, migrate:status, db:seed and migrate:fresh to the CLI. It is an
-// alias so that the field in App is not called Commands, which would hide Core.Commands.
-type Migrations = migrate.Commands[App]
 
 -- database/migrations/migrations.go --
 // Package migrations lists the schema migrations of the app. origo
@@ -82,60 +58,40 @@ HTTP_ADDR=127.0.0.1:8080
 # A file in storage, created on first use.
 DATABASE_URL=sqlite://storage/app.db
 
--- app/app.go --
-// Package app declares the app type: origo core plus the extensions it uses.
-package app
-
-import (
-	"github.com/go-origo/origo/core"
-)
-
-// App is the type every command is registered on.
-type App struct {
-	core.Core[App]
-	Migrations
-}
-
 -- bootstrap/bootstrap.go --
-// Package bootstrap describes the app: its type, its configuration and its
-// routes. main.go only runs it.
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
 package bootstrap
 
 import (
 	"github.com/go-origo/origo"
-	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/migrate"
-	"github.com/go-origo/origo/database/sqlite"
+	_ "github.com/go-origo/origo/database/sqlite" // a driver for DATABASE_URL
+	"github.com/go-origo/origo/web"
 
 	"example.com/demo/app"
-	"example.com/demo/config"
 	"example.com/demo/database/migrations"
 	"example.com/demo/routes"
 )
 
-// Options returns the whole app for origo.Run.
+// Options returns the whole app for origo.Run. Environment variables such as
+// APP_NAME and HTTP_ADDR override it: see .env.example.
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		App: app.App{Migrations: migrate.New[app.App](migrate.Options{
-			Migrations: migrations.All,
-			// migrate asks before it writes where APP_ENV is production or not set. Only
-			// where it is listed here may migrate:fresh drop every table; on PostgreSQL that
-			// also needs FreshSchema, such as "public".
-			Disposable: []string{"local"},
-		})},
-		Config: config.Origo(),
-		// Configure is where modules take their settings: .env and the process
-		// environment are applied before it.
+		Name: "demo",
+		// Commands read it, after APP_VERSION, with origo.AppOf(ctx).
+		Version: "0.1.0",
+		// Channels lists everything that can call the app.
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			c := origo.Section[db.Config](cfg)
-			// Models lists every model: origo make:model prints the line to add,
-			// or adds it with --register.
-			c.Models = []db.Model{}
-			// DATABASE_URL selects the database. Unset, the app starts and the
-			// database stays off; set but empty, the app fails to start.
-			if c.URL != "" {
-				c.Drivers = []db.Driver{sqlite.Driver}
-			}
+			// The migrate commands run these. migrate:fresh, which drops every table, runs only
+			// where APP_ENV is local.
+			origo.Section[migrate.Options](cfg).Migrations = migrations.All
 		},
 		Routes: routes.Register,
 	}

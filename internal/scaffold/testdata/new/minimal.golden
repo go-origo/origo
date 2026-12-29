@@ -4,7 +4,6 @@ create Justfile
 create README.md
 create app/app.go
 create bootstrap/bootstrap.go
-create config/origo.go
 create go.mod
 create hello/greet.go
 create hello/greet_test.go
@@ -59,8 +58,8 @@ origo check             # find mistakes without running the app
 origo --                # serve once, without watching
 ```
 
-- `main.go` runs `bootstrap.Options()`.
-- `config/` holds the channel settings, `routes/` registers the commands, with the
+- `main.go` runs `bootstrap.Options()`: the name of the app, its channels and settings.
+- `routes/` registers the commands, with the
   HTTP routes under `/api`. Pages on other origins may call those paths, without cookies:
   `CORS` in `web.Config` changes who may.
 - `hello/` is an example command with its test; `origo make:command --register <pkg>.<Name>`
@@ -81,34 +80,9 @@ type App struct {
 }
 
 -- bootstrap/bootstrap.go --
-// Package bootstrap describes the app: its type, its configuration and its
-// routes. main.go only runs it.
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
 package bootstrap
-
-import (
-	"github.com/go-origo/origo"
-
-	"example.com/demo/app"
-	"example.com/demo/config"
-	"example.com/demo/routes"
-)
-
-// Options returns the whole app for origo.Run.
-func Options() origo.Options[app.App] {
-	return origo.Options[app.App]{
-		Config: config.Origo(),
-		// Configure is where modules take their settings: .env and the process
-		// environment are applied before it.
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-		},
-		Routes: routes.Register,
-	}
-}
-
--- config/origo.go --
-// Package config holds the settings of every channel. Environment variables
-// such as APP_NAME and HTTP_ADDR override them: see .env.example.
-package config
 
 import (
 	"github.com/go-origo/origo"
@@ -116,23 +90,26 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
+
+	"example.com/demo/app"
+	"example.com/demo/routes"
 )
 
-// Version is the app's version. Commands read it, after APP_VERSION, with
-// origo.AppOf(ctx).
-const Version = "0.1.0"
-
-// Origo configures the app. Channels lists everything that can call it.
-func Origo() origo.Config {
-	return origo.Config{
-		Name:    "demo",
-		Version: Version,
+// Options returns the whole app for origo.Run. Environment variables such as
+// APP_NAME and HTTP_ADDR override it: see .env.example.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name: "demo",
+		// Commands read it, after APP_VERSION, with origo.AppOf(ctx).
+		Version: "0.1.0",
+		// Channels lists everything that can call the app.
 		Channels: []core.Channel{
 			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
 			cli.New(cli.Config{}),
 			// MCP answers on stdio with "demo mcp", and on HTTP at /mcp.
 			mcp.New(mcp.Config{Name: "demo", Path: "/mcp"}),
 		},
+		Routes: routes.Register,
 	}
 }
 
@@ -245,7 +222,7 @@ import (
 // Register registers every command of the app.
 func Register(a *app.App) {
 	// The HTTP routes are under /api: the paths pages on other origins may call, unless
-	// web.Config.CORS in config says otherwise.
+	// web.Config.CORS in bootstrap says otherwise.
 	api := a.HTTP("/api").Branch()
 
 	api.HTTP("POST /hello").CLI("hello").MCP("hello").

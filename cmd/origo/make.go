@@ -136,10 +136,10 @@ func makeMigrationCmd(dir string, args []string, e env) int {
 const makeModelUsage = `usage: origo make:model [flags] <Name>
 
 make:model writes a model, such as models/post.go for Post, with an ID and
-timestamps, then prints the line that lists it in db.Config.Models. With
---migration it also writes the migration that creates its table, and with
---factory its factory; a collision in any file writes none. --register adds
-the printed lines to c.Models in bootstrap and to migrations.All instead.
+timestamps. With --migration it also writes the migration that creates its table,
+and prints the line that lists it in migrations.All, and with --factory its
+factory; a collision in any file writes none. --register adds the printed line
+to migrations.All instead.
 
 Flags:
 `
@@ -378,7 +378,7 @@ add adds features and drivers to an app laid out by origo new, such as
   origo add mail/resend session/redis drive/s3
 
 It adds what they need too, writes the files the app lacks, edits app, bootstrap,
-config, routes and migrations.All, documents their variables in .env.example, sets
+routes and migrations.All, documents their variables in .env.example, sets
 them in .env with generated keys, and runs go get and go mod tidy. What the app
 already has is skipped, so running it twice changes nothing. An edit for which it does
 not find the place, in an app that differs from what origo new writes, is not made: it

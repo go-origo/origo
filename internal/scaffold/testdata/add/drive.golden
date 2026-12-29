@@ -49,26 +49,32 @@ DRIVE_ROOT=storage/app
 DRIVE_SIGNING_KEY=
 
 -- bootstrap/bootstrap.go --
-// Package bootstrap describes the app: its type, its configuration and its
-// routes. main.go only runs it.
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
 package bootstrap
 
 import (
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	_ "github.com/go-origo/origo/drive" // DRIVE_* configures it
+	"github.com/go-origo/origo/web"
 
 	"example.com/demo/app"
-	"example.com/demo/config"
 	"example.com/demo/routes"
 )
 
-// Options returns the whole app for origo.Run.
+// Options returns the whole app for origo.Run. Environment variables such as
+// APP_NAME and HTTP_ADDR override it: see .env.example.
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		Config: config.Origo(),
-		// Configure is where modules take their settings: .env and the process
-		// environment are applied before it.
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
+		Name: "demo",
+		// Commands read it, after APP_VERSION, with origo.AppOf(ctx).
+		Version: "0.1.0",
+		// Channels lists everything that can call the app.
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
 		},
 		Routes: routes.Register,
 	}

@@ -1,7 +1,3 @@
-Migrations: migrate.New[app.App](migrate.Options{
-	Migrations: migrations.All,
-	// migrate asks before it writes where APP_ENV is production or not set. Only
-	// where it is listed here may migrate:fresh drop every table; on PostgreSQL that
-	// also needs FreshSchema, such as "public".
-	Disposable: []string{"local"},
-})
+// The migrate commands run these. migrate:fresh, which drops every table, runs only
+// where APP_ENV is local{{if .PostgreSQL}}; on PostgreSQL it also needs FreshSchema, such as "public"{{end}}.
+origo.Section[migrate.Options](cfg).Migrations = migrations.All

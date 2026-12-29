@@ -199,7 +199,7 @@ func TestNewProjectAccepts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range p.Files {
-		if f.Path == "config/origo.go" && !strings.Contains(string(f.Body), "web.New(web.Config{") {
+		if f.Path == "bootstrap/bootstrap.go" && !strings.Contains(string(f.Body), "web.New(web.Config{") {
 			t.Fatalf("ws without HTTP:\n%s", f.Body)
 		}
 	}
@@ -230,8 +230,8 @@ func TestNewProjectGoMod(t *testing.T) {
 		postgres bool
 		want     map[string]string
 	}{
-		{[]string{"sqlite"}, false, map[string]string{"bootstrap/bootstrap.go": "[]db.Driver{sqlite.Driver}", "README.md": "on CLI and SQLite."}},
-		{[]string{"db", "sqlite"}, true, map[string]string{"bootstrap/bootstrap.go": "[]db.Driver{sqlite.Driver, postgres.Driver}", "README.md": "\nDATABASE_URL=postgres://"}},
+		{[]string{"sqlite"}, false, map[string]string{"bootstrap/bootstrap.go": `_ "github.com/go-origo/origo/database/sqlite"`, "README.md": "on CLI and SQLite."}},
+		{[]string{"db", "sqlite"}, true, map[string]string{"bootstrap/bootstrap.go": `_ "github.com/go-origo/origo/database/postgres"`, "README.md": "\nDATABASE_URL=postgres://"}},
 	} {
 		p, err = NewProject(Project{Name: "app", Version: "v0.4.0", With: c.with, Now: addNow})
 		if err != nil {

@@ -227,7 +227,7 @@ func TestMakeMigrationAndModel(t *testing.T) {
 		t.Fatal("--dry-run wrote files")
 	}
 	code, out, errOut = origo("make:model", "Post", "--migration", "--factory")
-	if code != 0 || !strings.Contains(out, "model.Of[models.Post]()") || !strings.Contains(out, `{Name: "2026_12_14_101500_create_posts_table", Run: createPostsTable},`) {
+	if code != 0 || !strings.Contains(out, `{Name: "2026_12_14_101500_create_posts_table", Run: createPostsTable},`) {
 		t.Fatalf("make:model: exit %d:\n%s%s", code, out, errOut)
 	}
 	// Same second: the next free one.
@@ -396,7 +396,7 @@ func TestAdd(t *testing.T) {
 	bootstrap, example := read("bootstrap/bootstrap.go"), read(".env.example")
 	code, out, errOut := runOrigo(t, "-C", dir, "add", "mail/ses", "--dry-run")
 	for _, want := range []string{
-		"update bootstrap/bootstrap.go\n", "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}\n",
+		"update bootstrap/bootstrap.go\n", "_ \"github.com/go-origo/origo/mail/ses\" // MAIL_DRIVER=ses\n",
 		"update .env.example\n", "# MAIL_DRIVER=ses\n", "run go mod edit -require=github.com/go-origo/origo/mail@", "run go mod tidy\n",
 	} {
 		if code != 0 || !strings.Contains(out, want) {
@@ -436,7 +436,7 @@ func TestAdd(t *testing.T) {
 	if code != 0 || len(ran) != 2 || !strings.HasPrefix(ran[0], "mod edit ") || ran[1] != "mod tidy" || !strings.Contains(out, "run go mod tidy\n") {
 		t.Fatalf("add: exit %d, ran %q:\n%s%s", code, ran, out, errOut)
 	}
-	if !strings.Contains(read("config/origo.go"), "ws.New(") || !strings.Contains(read("bootstrap/bootstrap.go"), "[]mail.Driver{resend.Driver}") {
+	if !strings.Contains(read("bootstrap/bootstrap.go"), "ws.New(") || !strings.Contains(read("bootstrap/bootstrap.go"), `"github.com/go-origo/origo/mail/resend"`) {
 		t.Fatalf("add changed nothing:\n%s", out)
 	}
 
@@ -447,11 +447,12 @@ func TestAdd(t *testing.T) {
 	}
 
 	failure = nil
-	if err := os.WriteFile(filepath.Join(dir, "bootstrap", "bootstrap.go"), []byte("package bootstrap\n"), 0o600); err != nil {
+	edited := strings.Replace(read("bootstrap/bootstrap.go"), "Channels: []core.Channel{", "Channels: *&[]core.Channel{", 1)
+	if err := os.WriteFile(filepath.Join(dir, "bootstrap", "bootstrap.go"), []byte(edited), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errOut = origo("add", "mail/ses", "cron")
-	if code != 1 || !strings.Contains(out, "By hand:") || !strings.Contains(out, "ses.Driver") || !strings.Contains(errOut, "1 left to do by hand") || !strings.Contains(read("config/origo.go"), "cron.New(") {
+	if code != 1 || !strings.Contains(out, "By hand:") || !strings.Contains(out, "cron.New(") || !strings.Contains(errOut, "1 left to do by hand") || !strings.Contains(read("bootstrap/bootstrap.go"), "origo/mail/ses") {
 		t.Fatalf("edited bootstrap: exit %d:\n%s%s", code, out, errOut)
 	}
 

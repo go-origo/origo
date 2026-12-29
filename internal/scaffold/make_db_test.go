@@ -145,25 +145,19 @@ func TestNewModelBuilds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Paste what was printed: the models in bootstrap, the migrations in All.
-	var models, migrations []string
+	// Paste what was printed: the migrations in All.
+	var migrations []string
 	for _, next := range nexts {
 		for line := range strings.Lines(next) {
 			switch line = strings.TrimSpace(line); {
-			case strings.HasPrefix(line, "model.Of["):
-				models = append(models, line)
 			case strings.HasPrefix(line, "{Name:"):
 				migrations = append(migrations, line)
 			}
 		}
 	}
-	if len(models) != 2 || len(migrations) != 4 {
-		t.Fatalf("models %v, migrations %v", models, migrations)
+	if len(migrations) != 4 {
+		t.Fatalf("migrations %v", migrations)
 	}
-	edit(t, filepath.Join(dir, "bootstrap", "bootstrap.go"), map[string]string{
-		"c.Models = []db.Model{}": "c.Models = []db.Model{" + strings.Join(models, " ") + "}",
-		"import (":                "import (\n\t\"github.com/go-origo/origo/database/model\"\n\t\"example.com/demo/models\"",
-	})
 	edit(t, filepath.Join(dir, "database", "migrations", "migrations.go"), map[string]string{
 		"var All = []migrate.Migration{}": "var All = []migrate.Migration{\n" + strings.Join(migrations, "\n") + "\n}",
 	})
@@ -178,7 +172,7 @@ func TestNewModelBuilds(t *testing.T) {
 	if diags, err := check.Analyze(t.Context(), dir, "./..."); err != nil || len(diags) > 0 {
 		t.Fatalf("origo check: %v %v", diags, err)
 	}
-	// The app starts without a database, models listed, and lists its migrations commands.
+	// The app starts without a database and lists its migrate commands.
 	goCmd(t, dir, "run", ".", "route:list")
 }
 

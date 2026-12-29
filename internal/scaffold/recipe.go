@@ -177,30 +177,30 @@ var Recipes = []Recipe{
 		Next: `bind a command in routes.Register with a.QUEUE("emails.welcome"), and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in). Run origo migrate first.`,
 	},
 
-	driver("mail/resend", "mail", "",
+	driver("mail/resend", "mail",
 		EnvVar{Name: "MAIL_DRIVER", Example: "resend"},
 		EnvVar{Name: "MAIL_URL", Example: "resend://re_..."}),
-	driver("mail/ses", "mail/ses", "",
+	driver("mail/ses", "mail/ses",
 		EnvVar{Name: "MAIL_DRIVER", Example: "ses"},
 		EnvVar{Name: "MAIL_URL", Example: "ses://default?region=eu-west-1"}),
-	driver("cache/redis", "cache/redis", "cacheredis",
+	driver("cache/redis", "cache/redis",
 		EnvVar{Name: "CACHE_DRIVER", Example: "redis"},
 		EnvVar{Name: "CACHE_URL", Example: "redis://localhost:6379/0"},
 		EnvVar{Name: "CACHE_PREFIX", Example: "{{.Snake}}:"}),
-	table(driver("cache/database", "cache/database", "cachedb",
+	table(driver("cache/database", "cache/database",
 		EnvVar{Name: "CACHE_DRIVER", Example: "database"},
 		EnvVar{Name: "CACHE_URL", Example: "cache"}),
 		"create_cache_table", `cachedb.CreateTable(ctx)`,
 		Import{Name: "cachedb", Path: origoPath + "/cache/database"}),
-	driver("session/redis", "session/redis", "sessionredis",
+	driver("session/redis", "session/redis",
 		EnvVar{Name: "SESSION_DRIVER", Example: "redis"},
 		EnvVar{Name: "SESSION_URL", Example: "redis://localhost:6379/0"},
 		EnvVar{Name: "SESSION_PREFIX", Example: "{{.Snake}}:"}),
-	table(driver("session/database", "session/database", "sessiondb",
+	table(driver("session/database", "session/database",
 		EnvVar{Name: "SESSION_DRIVER", Example: "database"}),
 		"create_sessions_table", `sessiondb.CreateTable(ctx)`,
 		Import{Name: "sessiondb", Path: origoPath + "/session/database"}),
-	driver("drive/s3", "drive/s3", "",
+	driver("drive/s3", "drive/s3",
 		EnvVar{Name: "DRIVE_DRIVER", Example: "s3"},
 		EnvVar{Name: "DRIVE_URL", Example: "s3://my-bucket?region=eu-central-1"}),
 	broker("redis", "redis://localhost:6379/0"),
@@ -224,9 +224,6 @@ var Recipes = []Recipe{
 			{Dir: "app", Anchor: AppFields, Entry: "auth.Auth[App, models.User]", Imports: []Import{
 				{Path: origoPath + "/auth"}, {Path: "{{.Module}}/models"},
 			}, Unless: []string{origoPath + "/auth.Auth"}},
-			{Dir: "bootstrap", Anchor: BootstrapModels, Entry: "model.Of[models.User]()", Imports: []Import{
-				{Path: origoPath + "/database/model"}, {Path: "{{.Module}}/models"},
-			}, Unless: []string{origoPath + "/database/model.Of[User]"}},
 		},
 		finish: finishAuth,
 		Next: `POST {{.Prefix}}/register, POST {{.Prefix}}/login, POST {{.Prefix}}/logout and GET {{.Prefix}}/me are in accounts/. Run origo migrate first. ` +
@@ -268,10 +265,10 @@ var Features = func() []string {
 	return names
 }()
 
-// channel lists the channel of the package pkg in origo.Config.Channels.
+// channel lists the channel of the package pkg in Channels of origo.Options.
 func channel(entry, pkg string) Registration {
 	return Registration{
-		Dir: "config", Anchor: ConfigChannels, Entry: entry,
+		Dir: "bootstrap", Anchor: BootstrapChannels, Entry: entry,
 		Imports: []Import{{Path: origoPath + "/core"}, {Path: origoPath + "/" + pkg}}, Unless: []string{origoPath + "/" + pkg + ".New"},
 	}
 }
@@ -279,35 +276,29 @@ func channel(entry, pkg string) Registration {
 // linked imports the module pkg in bootstrap, unless the app imports it, or one of the
 // modules that do, anywhere else.
 func linked(pkg string, or ...string) Registration {
-	r := Registration{Dir: "bootstrap", Anchor: BootstrapImport, Imports: []Import{{
-		Name: "_", Path: origoPath + "/" + pkg, Comment: strings.ToUpper(pkg) + "_* configures it",
-	}}}
-	for _, p := range append(or, pkg) {
+	r := blank(pkg, strings.ToUpper(pkg)+"_* configures it")
+	for _, p := range or {
 		r.Unless = append(r.Unless, origoPath+"/"+p)
 	}
 	return r
 }
 
-// driver lists the Driver of the package name, such as mail/resend, in the config of the
-// module it belongs to. alias is its name in bootstrap when the last element of its path
-// is taken by another driver's.
-func driver(name, module, alias string, env ...EnvVar) Recipe {
-	of := path.Dir(name)
-	pkg := alias
-	if pkg == "" {
-		pkg = path.Base(name)
-	}
+// blank imports the package pkg in bootstrap, unless the app imports it.
+func blank(pkg, comment string) Registration {
+	p := origoPath + "/" + pkg
+	return Registration{Dir: "bootstrap", Anchor: BootstrapImport, Imports: []Import{{Name: "_", Path: p, Comment: comment}}, Unless: []string{p}}
+}
+
+// driver imports the package name, such as mail/resend, which adds its driver to the module
+// it belongs to. The first of env selects it.
+func driver(name, module string, env ...EnvVar) Recipe {
 	for i := range env {
 		env[i].Optional = true
 	}
 	return Recipe{
-		Name: name, Needs: []string{of}, Modules: []string{module}, Env: env,
-		Edits: []Registration{{
-			Dir: "bootstrap", Anchor: BootstrapDrivers, Of: origoPath + "/" + of, Entry: pkg + ".Driver",
-			Imports: []Import{{Path: origoPath + "/" + of}, {Name: alias, Path: origoPath + "/" + name}},
-			Unless:  []string{origoPath + "/" + name + ".Driver"},
-		}},
-		Next: env[0].Name + "=" + env[0].Example + " selects it: see .env.example.",
+		Name: name, Needs: []string{path.Dir(name)}, Modules: []string{module}, Env: env,
+		Edits: []Registration{blank(name, env[0].Name+"="+env[0].Example)},
+		Next:  env[0].Name + "=" + env[0].Example + " selects it: see .env.example.",
 	}
 }
 
@@ -324,21 +315,14 @@ func table(r Recipe, migration, call string, imports ...Import) Recipe {
 func database(name, driver, url string) Recipe {
 	r := Recipe{
 		Name: name, Needs: []string{"cli"}, Modules: []string{"database/migrate", "database/" + driver},
-		check: checkDatabase,
 		Files: []Template{
-			{Path: "app/migrations.go", Name: "new/app_migrations.go.tmpl", Declares: "Migrations"},
 			{Path: "database/migrations/migrations.go", Name: "new/migrations.go.tmpl", Declares: "All"},
 		},
 		Edits: []Registration{
-			{Dir: "app", Anchor: AppFields, Entry: "Migrations", Unless: []string{"{{.Module}}/app.Migrations"}},
-			{Dir: "bootstrap", Anchor: BootstrapApp, Entry: `{{template "new/migrate.tmpl" .}}`, Imports: []Import{
+			{Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: `{{template "new/migrate.tmpl" .}}`, Imports: []Import{
 				{Path: origoPath + "/database/migrate"}, {Path: "{{.Module}}/database/migrations"},
-			}, Unless: []string{origoPath + "/database/migrate.New"}},
-			{
-				Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: `{{template "new/configure_db.tmpl" .}}`,
-				Imports: []Import{{Name: "db", Path: origoPath + "/database"}, {Path: origoPath + "/database/" + driver}},
-				Unless:  []string{origoPath + "/database/" + driver + ".Driver"},
-			},
+			}, Unless: []string{"{{.Module}}/database/migrations.All"}},
+			blank("database/"+driver, "a driver for DATABASE_URL"),
 		},
 		Env:  []EnvVar{{Name: "DATABASE_URL", Example: url}},
 		Next: `origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.`,
