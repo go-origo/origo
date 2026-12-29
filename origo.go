@@ -130,6 +130,24 @@ func appOf(ctx context.Context, caller string) (AppConfig, error) {
 	return v.(AppConfig), nil
 }
 
+// Migration is one schema change, which database/migrate, where it has the same name, runs.
+type Migration struct {
+	// Name is YYYY_MM_DD_HHMMSS_description, a UTC time and lower snake
+	// case words.
+	Name string
+	// Run applies the change through db, model and schema calls on ctx.
+	Run func(ctx context.Context) error
+	// NoTransaction runs Run outside a transaction.
+	NoTransaction bool
+}
+
+// Seeder fills tables with data, such as system rows. Prefer upserts or
+// unique constraints so that a seeder can run again.
+type Seeder struct {
+	Name string
+	Run  func(ctx context.Context) error
+}
+
 // Config configures an application. The settings of its modules are in Section.
 type Config struct {
 	AppConfig
@@ -138,6 +156,11 @@ type Config struct {
 	// not listed is not there. The environment, such as HTTP_ADDR, and Configure, through
 	// Section, change the configuration of origo's own channels.
 	Channels []core.Channel
+	// Migrations are the schema changes of the app, usually migrations.All, and Seeders fill
+	// its tables. An app that sets one of them, even to an empty list, has the commands
+	// migrate, migrate:status, db:seed and migrate:fresh of database/migrate.
+	Migrations []Migration
+	Seeders    []Seeder
 	// Broker carries events exposed by WS subscriptions or listed in Broadcast.
 	Broker core.Broker
 	// Broadcast allows publishing specific events without a local WS route, for example from a worker.
@@ -170,6 +193,7 @@ func (c Config) clone() Config {
 	out.sections, out.errs = nil, nil
 	out.Broadcast = slices.Clone(c.Broadcast)
 	out.Channels = slices.Clone(c.Channels)
+	out.Migrations, out.Seeders = slices.Clone(c.Migrations), slices.Clone(c.Seeders)
 	out.readChannels()
 	return out
 }

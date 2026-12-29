@@ -6,7 +6,6 @@ import (
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
-	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/model"
 	"github.com/go-origo/origo/database/postgres"
 	"github.com/go-origo/origo/database/sqlite"
@@ -25,10 +24,10 @@ import (
 // Options returns the whole app for origo.Run.
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		App: app.App{Migrations: migrate.New[app.App](migrate.Options{Migrations: migrations.All})},
 		Config: origo.Config{
-			Name:     "notes",
-			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"}), ws.New(ws.Config{})},
+			Name:       "notes",
+			Migrations: migrations.All,
+			Channels:   []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"}), ws.New(ws.Config{})},
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
