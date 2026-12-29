@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -180,7 +178,7 @@ func complete(ctx context.Context, dir, pkg string, words []string, cur string, 
 		})
 		return completion{directive: directiveSpace, candidates: c}
 	}
-	return positional(dir, cmd, cur)
+	return positional(cmd, cur)
 }
 
 // commandFlags returns the flags of one of origo's commands, as the command
@@ -208,14 +206,6 @@ func flagValues(cmd string, f *flag.Flag, prefix, value string) completion {
 	switch {
 	case f.Name == "with" && cmd == "new":
 		choices = scaffold.Features
-	case f.Name == "with" && cmd == "make:command":
-		choices = scaffold.CommandChannels
-	case f.Name == "with" && cmd == "make:resource":
-		choices = scaffold.ResourceParts
-	case f.Name == "channels" && cmd == "make:resource":
-		choices = scaffold.ResourceChannels
-	case f.Name == "channels" && cmd == "make:test":
-		choices = scaffold.TestChannels
 	case prefix != "":
 		// Paths after "--flag=" are the program's to complete: the shells
 		// complete only whole words.
@@ -245,12 +235,10 @@ func flagValues(cmd string, f *flag.Flag, prefix, value string) completion {
 }
 
 // positional completes the arguments of origo's commands.
-func positional(dir, cmd, cur string) completion {
+func positional(cmd, cur string) completion {
 	switch cmd {
-	case "new", "make:module":
+	case "new":
 		return completion{directive: directiveDirs}
-	case "make:command", "make:event", "make:middleware", "make:job", "make:test":
-		return completion{directive: directiveNoSpace, candidates: packageDirs(dir, cur)}
 	case "diff":
 		return completion{directive: directiveFiles + " json"}
 	case "add":
@@ -267,52 +255,6 @@ func positional(dir, cmd, cur string) completion {
 	return completion{directive: directiveSpace}
 }
 
-// packageDirs completes the <package dir> of a <package dir>.<Name> reference:
-// the directories of the module at the level being typed, as "dir/" to go
-// deeper and, when they hold Go files, as "dir." for the name to follow.
-func packageDirs(dir, cur string) []candidate {
-	m, err := scaffold.FindModule(dir)
-	if err != nil || strings.Contains(cur, ".") {
-		return nil
-	}
-	parent := ""
-	if i := strings.LastIndexByte(cur, '/'); i >= 0 {
-		parent = cur[:i+1]
-	}
-	entries, err := os.ReadDir(filepath.Join(m.Root, filepath.FromSlash(parent)))
-	if err != nil {
-		return nil
-	}
-	var c []candidate
-	for _, entry := range entries {
-		name := entry.Name()
-		if !entry.IsDir() || skippedDir(name) {
-			continue
-		}
-		path := filepath.Join(m.Root, filepath.FromSlash(parent), name)
-		goFiles, _ := filepath.Glob(filepath.Join(path, "*.go"))
-		if len(goFiles) > 0 {
-			c = append(c, candidate{parent + name + ".", "package " + name})
-		}
-		if hasSubdir(path) {
-			c = append(c, candidate{value: parent + name + "/"})
-		}
-	}
-	return c
-}
-
-func hasSubdir(path string) bool {
-	entries, _ := os.ReadDir(path)
-	return slices.ContainsFunc(entries, func(e os.DirEntry) bool { return e.IsDir() && !skippedDir(e.Name()) })
-}
-
-// skippedDir reports the directories that hold no package of the app, as
-// origo dev skips them.
-func skippedDir(name string) bool {
-	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") ||
-		name == "testdata" || name == "vendor" || name == "node_modules"
-}
-
 // commandCandidates lists the commands of the help, with their summaries.
 func commandCandidates() []candidate {
 	var c []candidate
@@ -324,7 +266,7 @@ func commandCandidates() []candidate {
 		}
 		name, desc, _ := strings.Cut(entry, " ")
 		desc = strings.TrimSpace(desc)
-		if desc == "" && i+1 < len(lines) {
+		if strings.HasPrefix(desc, "[") && i+1 < len(lines) { // its arguments, and the summary below
 			desc = strings.TrimSpace(lines[i+1])
 		}
 		c = append(c, candidate{name, desc})

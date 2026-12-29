@@ -20,9 +20,9 @@ type shellCase struct {
 }
 
 var shellCases = []shellCase{
-	{"origo make:mo", []string{"make:model", "make:module"}},
+	{"origo sche", []string{"schedule:clear-cache", "schedule:list", "schedule:run"}},
 	{"origo dev --gr", []string{"--grace"}},
-	{"origo make:command he", []string{"hello."}},
+	{"origo make:mi", []string{"make:migration"}},
 	{"origo completion z", []string{"zsh"}},
 	{"origo new --with=cli,m", []string{"--with=cli,mail", "--with=cli,mail/resend", "--with=cli,mail/ses", "--with=cli,mcp"}},
 	{"origo -C bo", []string{"bootstrap"}},
@@ -45,7 +45,7 @@ func TestCompletionInShells(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	app := t.TempDir()
-	for _, f := range []string{"go.mod", "hello/greet.go", "bootstrap/bootstrap.go"} {
+	for _, f := range []string{"go.mod", "bootstrap/bootstrap.go"} {
 		path := filepath.Join(app, f)
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)

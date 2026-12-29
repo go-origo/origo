@@ -1,7 +1,6 @@
 package scaffold
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -163,36 +162,9 @@ func TestNewAccountsBuilds(t *testing.T) {
 				t.Setenv("DATABASE_URL", dsn)
 				goCmd(t, dir, "test", "-count=1", "./accounts")
 			}
-			// The app still starts with what the generators register: each command says who
-			// may call it.
-			m := Module{Root: dir, Path: "example.com/demo"}
-			for _, plan := range []func() (*Plan, error){
-				func() (*Plan, error) { return NewCommand(m, MakeCommand{Ref: "reports.Send"}) },
-				func() (*Plan, error) {
-					return NewResource(m, MakeResource{Name: "Order", Channels: []string{"http", "cli"}, Now: addNow})
-				},
-				func() (*Plan, error) {
-					return NewResource(m, MakeResource{Name: "Notice", Channels: []string{"http"}, Shared: true, Now: addNow})
-				},
-			} {
-				p, err := plan()
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := errors.Join(p.Register(dir), p.Write(dir)); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("DATABASE_URL", "")
-			if out := builds(t, dir); !strings.Contains(out, "--- PASS: TestOrderCommands") || !strings.Contains(out, "--- PASS: TestNoticeCommands") {
-				t.Errorf("the tests of the resources did not run:\n%s", out)
-			}
 			_ = os.Unsetenv("DATABASE_URL") // the file of .env again
-			// .env says APP_ENV=local, where migrate does not ask and migrate:fresh may run.
-			if out := goCmd(t, dir, "run", ".", "migrate"); !strings.Contains(out, "_create_orders_table") {
-				t.Errorf("migrate:\n%s", out)
-			}
-			if out := goCmd(t, dir, "run", ".", "migrate:fresh", "--yes"); !strings.Contains(out, "_create_users_table") || !strings.Contains(out, "_create_orders_table") {
+			// .env says APP_ENV=local, where migrate:fresh may run.
+			if out := goCmd(t, dir, "run", ".", "migrate:fresh", "--yes"); !strings.Contains(out, "_create_users_table") {
 				t.Errorf("migrate:fresh:\n%s", out)
 			}
 		})

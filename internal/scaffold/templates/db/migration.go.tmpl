@@ -22,7 +22,7 @@ func {{.Func}}({{if .Table}}ctx{{else}}_{{end}} context.Context) error {
 	return schema.Create(ctx, {{printf "%q" .Table}}, func(t *schema.Blueprint) {
 		t.ID()
 {{- range .Fields}}
-		t.{{.Blueprint}}
+		t.{{.}}
 {{- end}}
 		t.Timestamps()
 	})

@@ -7,6 +7,7 @@ What users of origo notice in each release, all modules together. The notes of a
 ### Breaking changes
 
 - `Routes` of `origo.Options` is now `Register`: rename `Routes: routes.Register` to `Register: routes.Register`. It receives the whole app, so events and queued and scheduled jobs go there too.
+- `origo make:migration` is the only generator left. `make:command`, `make:job`, `make:model`, `make:event`, `make:middleware`, `make:module`, `make:resource` and `make:test` are gone: write that code by hand, where your app keeps it. The [blog example](examples/blogapp) has a model with its commands and test to copy.
 
 ### Changed behavior
 

@@ -12,9 +12,6 @@ import (
 type Group struct {
 	Name   string // the variable in routes.Register
 	Prefix string // the prefix of its HTTP paths
-	// Declared is set when the branch itself says who may call its commands, with
-	// Public or WithAuth.
-	Declared bool
 }
 
 // apiGroup is the one origo new writes, for the paths web.CORSConfig opens to other
@@ -51,50 +48,11 @@ func findGroup(root string) Group {
 				continue
 			}
 			if prefix, ok := branchPrefix(as.Rhs[0]); ok {
-				return Group{Name: apiGroup.Name, Prefix: prefix, Declared: chainOf(as.Rhs[0], nil).has("Public", "WithAuth")}
+				return Group{Name: apiGroup.Name, Prefix: prefix}
 			}
 		}
 	}
 	return Group{}
-}
-
-// hasAuth reports whether the App of the app under root embeds auth.Auth.
-func hasAuth(root string) bool {
-	name, src, err := newTree(root).find("app", AppFields)
-	if err != nil {
-		return false
-	}
-	f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
-	return err == nil && slices.ContainsFunc(f.Imports, func(im *ast.ImportSpec) bool {
-		return unquote(im.Path.Value) == origoPath+"/auth"
-	})
-}
-
-// lacksGRPC reports whether the app under root has an App, and its package does not import
-// origo/grpc: the method GRPC of its chains comes from the extension of that package. An App
-// that is not where origo new puts it is not judged.
-func lacksGRPC(root string) bool {
-	t := newTree(root)
-	if _, _, err := t.find("app", AppFields); err != nil {
-		return false
-	}
-	names, err := t.goFiles("app")
-	if err != nil {
-		return false
-	}
-	for _, name := range names { // an alias of the extension may be in any of them
-		src, err := t.read(name)
-		if err != nil {
-			return false
-		}
-		f, err := parser.ParseFile(token.NewFileSet(), name, src, parser.ImportsOnly)
-		if err != nil || slices.ContainsFunc(f.Imports, func(im *ast.ImportSpec) bool {
-			return unquote(im.Path.Value) == origoPath+"/grpc"
-		}) {
-			return false
-		}
-	}
-	return true
 }
 
 // branchPrefix returns the HTTP prefix of a chain that ends with Branch.

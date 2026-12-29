@@ -160,89 +160,58 @@ func readTestFile(t *testing.T, name string) string {
 	return string(b)
 }
 
-func TestMakeCommand(t *testing.T) {
+func TestMakeMigration(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sub := filepath.Join(dir, "deep")
-	if err := os.Mkdir(sub, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runOrigo(t, "-C", sub, "make:command", "--dry-run", "todos.Complete")
-	if code != 0 || out != "create todos/complete.go\ncreate todos/complete_test.go\n" {
-		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "todos")); err == nil {
-		t.Fatal("--dry-run wrote files")
-	}
-	// From a subdirectory, the package is relative to the module root.
-	code, out, errOut = runOrigo(t, "-C", sub, "make:command", "todos.Complete", "--with=cli", "--summary=marks a todo as done")
-	if code != 0 || !strings.Contains(out, `importing "example.com/x/todos"`) || !strings.Contains(out, `a.CLI("todos complete")`) {
-		t.Fatalf("make: exit %d:\n%s%s", code, out, errOut)
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "todos", "complete.go"))
-	if err != nil || !strings.Contains(string(body), "// Complete marks a todo as done.") {
-		t.Fatalf("complete.go: %v\n%s", err, body)
-	}
-	for _, c := range []struct {
-		args []string
-		code int
-		want string
-	}{
-		{[]string{"make:command", "todos.Complete"}, 1, "already declares Complete"},
-		{[]string{"make:command", "--dry-run", "todos.Complete"}, 1, "already declares Complete"},
-		{[]string{"make:command"}, 2, "usage: origo make:command"},
-		{[]string{"make:command", "todos.lower"}, 1, "exported Go function"},
-	} {
-		code, _, errOut := runOrigo(t, append([]string{"-C", dir}, c.args...)...)
-		if code != c.code || !strings.Contains(errOut, c.want) {
-			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
+	file := func(name, body string) {
+		t.Helper()
+		name = filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if code, _, errOut := runOrigo(t, "-C", t.TempDir(), "make:command", "todos.X"); code != 1 || !strings.Contains(errOut, "not inside a Go module") {
-		t.Errorf("outside a module: exit %d: %s", code, errOut)
-	}
-}
-
-func TestMakeMigrationAndModel(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	file("go.mod", "module example.com/x\n")
+	const all = "database/migrations/migrations.go"
+	const src = "package migrations\n\nimport \"github.com/go-origo/origo/database/migrate\"\n\nvar All = []migrate.Migration{}\n"
+	file(all, src)
+	file("deep/doc.go", "package deep\n")
 	at := time.Date(2026, 12, 14, 10, 15, 0, 0, time.UTC)
 	origo := func(args ...string) (int, string, string) {
 		var out, errOut bytes.Buffer
-		code := run(context.Background(), append([]string{"-C", dir}, args...), env{
+		code := run(context.Background(), append([]string{"-C", filepath.Join(dir, "deep")}, args...), env{
 			stdin: strings.NewReader(""), stdout: &out, stderr: &errOut,
 			clock: func() time.Time { return at },
 		})
 		return code, out.String(), errOut.String()
 	}
-	code, out, errOut := origo("make:model", "--migration", "--factory", "--dry-run", "Post")
-	if code != 0 || out != "create database/factories/post.go\ncreate database/migrations/2026_12_14_101500_create_posts_table.go\ncreate models/post.go\n" {
+	const posts = "create database/migrations/2026_12_14_101500_create_posts_table.go\n"
+	const entry = `{Name: "2026_12_14_101500_create_posts_table", Run: createPostsTable},`
+	code, out, errOut := origo("make:migration", "--register", "--dry-run", "create_posts_table")
+	if code != 0 || !strings.HasPrefix(out, posts) || !strings.Contains(out, "update "+all+"\n") {
 		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+	if files, _ := os.ReadDir(filepath.Join(dir, "database", "migrations")); len(files) != 1 || readTestFile(t, filepath.Join(dir, filepath.FromSlash(all))) != src {
 		t.Fatal("--dry-run wrote files")
 	}
-	code, out, errOut = origo("make:model", "Post", "--migration", "--factory")
-	if code != 0 || !strings.Contains(out, `{Name: "2026_12_14_101500_create_posts_table", Run: createPostsTable},`) {
-		t.Fatalf("make:model: exit %d:\n%s%s", code, out, errOut)
+	// From a subdirectory, the paths are relative to the module root.
+	code, out, errOut = origo("make:migration", "create_posts_table")
+	if code != 0 || !strings.HasPrefix(out, posts) || !strings.Contains(out, entry) || readTestFile(t, filepath.Join(dir, filepath.FromSlash(all))) != src {
+		t.Fatalf("make:migration: exit %d:\n%s%s", code, out, errOut)
 	}
 	// Same second: the next free one.
-	code, out, errOut = origo("make:migration", "add_title_to_posts_table")
-	if code != 0 || !strings.Contains(out, "create database/migrations/2026_12_14_101501_add_title_to_posts_table.go\n") {
-		t.Fatalf("make:migration: exit %d:\n%s%s", code, out, errOut)
+	code, out, errOut = origo("make:migration", "--register", "add_title_to_posts_table")
+	if code != 0 || !strings.Contains(out, "create database/migrations/2026_12_14_101501_add_title_to_posts_table.go\n") || strings.Contains(out, "Add it to") ||
+		!strings.Contains(readTestFile(t, filepath.Join(dir, filepath.FromSlash(all))), "Run: addTitleToPostsTable},") {
+		t.Fatalf("--register: exit %d:\n%s%s", code, out, errOut)
 	}
 	for _, c := range []struct {
 		args []string
 		code int
 		want string
 	}{
-		{[]string{"make:model", "Post"}, 1, "models already declares Post"},
-		{[]string{"make:model", "post"}, 1, "exported Go type"},
-		{[]string{"make:model"}, 2, "usage: origo make:model"},
+		{[]string{"make:migration", "create_posts_table"}, 1, "already declares createPostsTable"},
 		{[]string{"make:migration", "Bad"}, 1, "lower snake case"},
 		{[]string{"make:migration"}, 2, "usage: origo make:migration"},
 	} {
@@ -251,126 +220,8 @@ func TestMakeMigrationAndModel(t *testing.T) {
 			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
 		}
 	}
-}
-
-func TestMakeMore(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		args  []string
-		files string
-		next  string
-	}{
-		{[]string{"make:event", "--keyed", "todos.Completed"}, "create todos/completed.go\ncreate todos/completed_test.go\n", `"todos.completed/<key>"`},
-		{[]string{"make:middleware", "auth.RequireAdmin"}, "create auth/require_admin.go\ncreate auth/require_admin_test.go\n", "a.With(auth.RequireAdmin)"},
-		{[]string{"make:job", "--schedule=@daily", "todos.Purge"}, "create todos/purge.go\ncreate todos/purge_test.go\n", `a.CRON("@daily")`},
-		{[]string{"make:module", "payments"}, "create payments/payments.go\ncreate payments/payments_test.go\n", "PAYMENTS_URL="},
-	} {
-		code, out, errOut := runOrigo(t, append([]string{"-C", dir, tc.args[0], "--dry-run"}, tc.args[1:]...)...)
-		if code != 0 || out != tc.files {
-			t.Fatalf("%v --dry-run: exit %d:\n%s%s", tc.args, code, out, errOut)
-		}
-		code, out, errOut = runOrigo(t, append([]string{"-C", dir}, tc.args...)...)
-		if code != 0 || !strings.HasPrefix(out, tc.files) || !strings.Contains(out, tc.next) {
-			t.Fatalf("%v: exit %d:\n%s%s", tc.args, code, out, errOut)
-		}
-		if code, _, errOut := runOrigo(t, append([]string{"-C", dir}, tc.args...)...); code != 1 || !strings.Contains(errOut, "already") {
-			t.Fatalf("%v again: exit %d %s", tc.args, code, errOut)
-		}
-	}
-	if code, _, errOut := runOrigo(t, "-C", dir, "make:job"); code != 2 || !strings.Contains(errOut, "usage: origo make:job") {
-		t.Fatalf("no argument: exit %d %s", code, errOut)
-	}
-}
-
-func TestMakeResourceOutsideDBApp(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runOrigo(t, "-C", dir, "make:resource", "Post"); code != 1 || !strings.Contains(errOut, "origo new --with=db") {
-		t.Fatalf("exit %d %s", code, errOut)
-	}
-	if code, _, errOut := runOrigo(t, "-C", dir, "make:resource", "--with=seeds", "Post"); code != 1 || !strings.Contains(errOut, "--with: unknown") {
-		t.Fatalf("exit %d %s", code, errOut)
-	}
-	if code, _, errOut := runOrigo(t, "-C", dir, "make:resource"); code != 2 || !strings.Contains(errOut, "usage: origo make:resource") {
-		t.Fatalf("exit %d %s", code, errOut)
-	}
-}
-
-func TestMakeCommandRegister(t *testing.T) {
-	dir := t.TempDir()
-	routes := filepath.Join(dir, "routes")
-	if err := os.MkdirAll(routes, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	src := "package routes\n\nimport (\n\t\"github.com/go-origo/origo/core\"\n)\n\nvar _ core.Doc\n\n// Register registers every command.\nfunc Register(a any) {\n}\n"
-	if err := os.WriteFile(filepath.Join(routes, "routes.go"), []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runOrigo(t, "-C", dir, "make:command", "--register", "--dry-run", "--with=cli", "todos.Complete")
-	if code != 0 || !strings.Contains(out, "update routes/routes.go\n") || !strings.Contains(out, "Command(todos.Complete)") {
-		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
-	}
-	if b, _ := os.ReadFile(filepath.Join(routes, "routes.go")); string(b) != src {
-		t.Fatal("--dry-run edited routes.go")
-	}
-	code, out, errOut = runOrigo(t, "-C", dir, "make:command", "--register", "--with=cli", "todos.Complete")
-	if code != 0 || strings.Contains(out, "Register it in routes.Register") {
-		t.Fatalf("make: exit %d:\n%s%s", code, out, errOut)
-	}
-	b, err := os.ReadFile(filepath.Join(routes, "routes.go"))
-	if err != nil || !strings.Contains(string(b), `"example.com/x/todos"`) || !strings.Contains(string(b), "Command(todos.Complete)") {
-		t.Fatalf("routes.go: %v\n%s", err, b)
-	}
-}
-
-func TestMakeTest(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/x\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code, _, errOut := runOrigo(t, "-C", dir, "make:command", "todos.Complete"); code != 0 {
-		t.Fatalf("make:command: exit %d %s", code, errOut)
-	}
-	if err := os.Remove(filepath.Join(dir, "todos", "complete_test.go")); err != nil {
-		t.Fatal(err)
-	}
-	code, out, errOut := runOrigo(t, "-C", dir, "make:test", "--dry-run", "--channels=cli", "todos.Complete")
-	if code != 0 || out != "create todos/complete_test.go\n" {
-		t.Fatalf("dry run: exit %d:\n%s%s", code, out, errOut)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "todos", "complete_test.go")); err == nil {
-		t.Fatal("--dry-run wrote files")
-	}
-	code, out, errOut = runOrigo(t, "-C", dir, "make:test", "--channels=cli", "todos.Complete")
-	if code != 0 || !strings.Contains(out, "go test ./todos -run TestComplete") {
-		t.Fatalf("make:test: exit %d:\n%s%s", code, out, errOut)
-	}
-	body, err := os.ReadFile(filepath.Join(dir, "todos", "complete_test.go"))
-	if err != nil || !strings.Contains(string(body), `a.CLI("todos complete")`) || strings.Contains(string(body), "web.Config") {
-		t.Fatalf("complete_test.go: %v\n%s", err, body)
-	}
-	for _, c := range []struct {
-		args []string
-		code int
-		want string
-	}{
-		{[]string{"make:test", "todos.Complete"}, 1, "already declares TestComplete"},
-		{[]string{"make:test", "todos.Missing"}, 1, "declares no func Missing"},
-		{[]string{"make:test", "--channels=ws", "todos.Complete"}, 1, `unknown "ws"`},
-		{[]string{"make:test"}, 2, "usage: origo make:test"},
-	} {
-		code, _, errOut := runOrigo(t, append([]string{"-C", dir}, c.args...)...)
-		if code != c.code || !strings.Contains(errOut, c.want) {
-			t.Errorf("%v: exit %d, want %d with %q:\n%s", c.args, code, c.code, c.want, errOut)
-		}
+	if code, _, errOut := runOrigo(t, "-C", t.TempDir(), "make:migration", "create_posts_table"); code != 1 || !strings.Contains(errOut, "not inside a Go module") {
+		t.Errorf("outside a module: exit %d: %s", code, errOut)
 	}
 }
 

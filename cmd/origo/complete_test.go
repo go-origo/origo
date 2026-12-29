@@ -44,7 +44,7 @@ func TestComplete(t *testing.T) {
 		want      []string
 		directive string
 	}{
-		{[]string{"make:mo"}, []string{"make:model", "make:module"}, ":space"},
+		{[]string{"make:"}, []string{"make:migration"}, ":space"},
 		{[]string{"-C", "x", "vers"}, []string{"version"}, ":space"},
 		{[]string{"-C", ""}, nil, ":dirs"},
 		{[]string{"--"}, []string{"--", "--help"}, ":space"},
@@ -56,16 +56,10 @@ func TestComplete(t *testing.T) {
 		{[]string{"new", "--with=http,sqlite,s"}, []string{"--with=http,sqlite,session", "--with=http,sqlite,session/redis", "--with=http,sqlite,session/database"}, ":nospace"},
 		{[]string{"new", "--replace", ""}, nil, ":dirs"},
 		{[]string{"new", "--dry-run", ""}, nil, ":dirs"},
-		{[]string{"make:resource", "--channels", "w"}, []string{"ws"}, ":nospace"},
-		{[]string{"make:model", "--migration-dir", ""}, nil, ":dirs"},
-		{[]string{"make:job", "--sch"}, []string{"--schedule"}, ":space"},
-		{[]string{"make:test", "--channels", "c"}, []string{"cli"}, ":nospace"},
+		{[]string{"make:migration", "--dir", ""}, nil, ":dirs"},
 		{[]string{"add", "ma"}, []string{"mail", "mail/resend", "mail/ses"}, ":space"},
 		{[]string{"add", "c"}, []string{"cli", "cron", "cache", "cache/redis", "cache/database"}, ":space"},
 		{[]string{"add", "dr"}, []string{"drive", "drive/s3"}, ":space"},
-		{[]string{"make:command", ""}, []string{"app/", "todos."}, ":nospace"},
-		{[]string{"make:command", "app/"}, []string{"app/users."}, ":nospace"},
-		{[]string{"make:command", "todos.Do"}, nil, ":nospace"},
 		{[]string{"diff", "--against", ""}, nil, ":files json"},
 		{[]string{"diff", "--strict", ""}, nil, ":files json"},
 		{[]string{"dev", "--", ""}, nil, ":files"},
@@ -87,7 +81,8 @@ func TestCompleteDescribesCommands(t *testing.T) {
 	lines := completeLines(t, ".", "")
 	for _, want := range []string{
 		"route:list\tlist the commands and their bindings on each channel",
-		"make:middleware\twrite middleware and its test",
+		"schedule:clear-cache\trelease the overlap lock of a cron job that hangs, or all of them",
+		"make:migration\twrite a migration (see \"origo make:migration -h\")",
 		"completion\tprint the shell completion script: bash, zsh, fish or",
 		"help\tshow this help",
 	} {

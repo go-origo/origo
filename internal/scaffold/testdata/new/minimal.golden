@@ -62,8 +62,8 @@ origo --                # serve once, without watching
 - `routes/` registers the commands, with the
   HTTP routes under `/api`. Pages on other origins may call those paths, without cookies:
   `CORS` in `web.Config` changes who may.
-- `hello/` is an example command with its test; `origo make:command --register <pkg>.<Name>`
-  generates the next one and registers it in `routes/`.
+- `hello/` is an example command with its test: copy it for the next one, and register it in
+  `routes/`.
 - `origo add auth` adds a feature with its files, wiring and variables; `origo add -h` lists them.
 
 -- app/app.go --
@@ -209,7 +209,7 @@ func main() { origo.Run(bootstrap.Options()) }
 
 -- routes/routes.go --
 // Package routes registers the commands of the app on its channels. Add each new
-// command here: origo make:command prints the line, and adds it with --register.
+// command here.
 package routes
 
 import (

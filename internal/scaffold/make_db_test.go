@@ -1,7 +1,7 @@
 package scaffold
 
 import (
-	"os"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,91 +80,21 @@ func TestMigrationFiles(t *testing.T) {
 	}
 }
 
-func TestNewModelRejects(t *testing.T) {
-	root := t.TempDir()
-	m := Module{Root: root, Path: "example.com/x"}
-	if err := os.MkdirAll(filepath.Join(root, "database", "factories"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "database", "factories", "f.go"), []byte("package factories\n\nvar Post = 1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		mm   MakeModel
-		want string
-	}{
-		{MakeModel{Name: "post"}, "exported Go type"},
-		{MakeModel{Name: "Post", Factory: true}, "database/factories already declares Post"},
-		{MakeModel{Name: "Tag", Factory: true, FactoryDir: "models"}, "other than the model's"},
-	} {
-		if _, err := NewModel(m, c.mm); err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%+v: %v, want %q", c.mm, err, c.want)
-		}
-	}
-	p, err := NewModel(m, MakeModel{Name: "Category", Migration: true, Now: now})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(p.Files) != 2 || p.Files[1].Path != "database/migrations/2026_12_14_091500_create_categories_table.go" {
-		t.Fatalf("files: %+v", p.Files)
-	}
-}
-
-func TestNewModelBuilds(t *testing.T) {
+// TestNewMigrationBuilds registers migrations in a new app and lists its commands.
+func TestNewMigrationBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a generated project")
 	}
 	needsDeps(t, []string{"db"})
-	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: []string{"cli", "db"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(t.TempDir(), "demo")
-	if err := plan.Write(dir); err != nil {
-		t.Fatal(err)
-	}
-	m := Module{Root: dir, Path: "example.com/demo"}
-	var nexts []string
-	add := func(p *Plan, err error) {
-		t.Helper()
+	dir, m := dbProject(t, "cli")
+	for _, name := range []string{"create_posts_table", "add_title_to_posts_table", "seed_admin"} {
+		p, err := NewMigration(m, MakeMigration{Name: name, Now: now})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := p.Write(dir); err != nil {
+		if err := errors.Join(p.Register(dir), p.Write(dir)); err != nil {
 			t.Fatal(err)
 		}
-		nexts = append(nexts, p.Next)
-	}
-	add(NewModel(m, MakeModel{Name: "Post", Migration: true, Factory: true, Now: now}))
-	add(NewMigration(m, MakeMigration{Name: "add_title_to_posts_table", Now: now.Add(time.Second)}))
-	add(NewMigration(m, MakeMigration{Name: "seed_admin", Now: now.Add(2 * time.Second)}))
-	// Made in a second other migrations use, its migration moves to the next
-	// free one, since the time is the version Goose records.
-	add(NewModel(m, MakeModel{Name: "Tag", Migration: true, Now: now}))
-	if _, err := os.Stat(filepath.Join(dir, "database", "migrations", "2026_12_14_091503_create_tags_table.go")); err != nil {
-		t.Fatal(err)
-	}
-
-	// Paste what was printed: the migrations in All.
-	var migrations []string
-	for _, next := range nexts {
-		for line := range strings.Lines(next) {
-			switch line = strings.TrimSpace(line); {
-			case strings.HasPrefix(line, "{Name:"):
-				migrations = append(migrations, line)
-			}
-		}
-	}
-	if len(migrations) != 4 {
-		t.Fatalf("migrations %v", migrations)
-	}
-	edit(t, filepath.Join(dir, "database", "migrations", "migrations.go"), map[string]string{
-		"var All = []migrate.Migration{}": "var All = []migrate.Migration{\n" + strings.Join(migrations, "\n") + "\n}",
-	})
-	// The factory is used, as a seeder or a test would.
-	if err := os.WriteFile(filepath.Join(dir, "database", "factories", "use_test.go"),
-		[]byte("package factories\n\nimport \"testing\"\n\nfunc TestPost(t *testing.T) {\n\tif p, err := Post.Make(t.Context()); err != nil || p.ID != 0 {\n\t\tt.Fatal(p, err)\n\t}\n}\n"), 0o600); err != nil {
-		t.Fatal(err)
 	}
 	goCmd(t, dir, "mod", "tidy")
 	goCmd(t, dir, "vet", "./...")
@@ -176,20 +106,21 @@ func TestNewModelBuilds(t *testing.T) {
 	goCmd(t, dir, "run", ".", "route:list")
 }
 
-func edit(t *testing.T, name string, replace map[string]string) {
+// dbProject writes a project that origo new --with=db would, without
+// building it.
+func dbProject(t *testing.T, with ...string) (string, Module) {
 	t.Helper()
-	b, err := os.ReadFile(name)
+	plan, err := NewProject(Project{Name: "demo", Module: "example.com/demo", Replace: repoRoot(t), With: append(with, "db")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := string(b)
-	for old, repl := range replace {
-		if !strings.Contains(s, old) {
-			t.Fatalf("%s lacks %q:\n%s", name, old, s)
-		}
-		s = strings.Replace(s, old, repl, 1)
-	}
-	if err := os.WriteFile(name, []byte(s), 0o600); err != nil {
+	dir := filepath.Join(t.TempDir(), "demo")
+	if err := plan.Write(dir); err != nil {
 		t.Fatal(err)
 	}
+	m, err := FindModule(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, m
 }
