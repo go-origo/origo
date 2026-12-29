@@ -18,6 +18,7 @@ name: Release
 #   5. Tag <module>/vX.Y.Z for each of them but examples on that commit.
 #   6. queue/redis requires queue, and auth/passkeys requires auth: bump, merge and tag them
 #      the same way.
+#   7. Run starter.yml, which publishes the output of origo new to go-origo/starter.
 #      The verify job below rejects a nested tag whose go.mod
 #      requires an unpublished root or uses replace, and tests the module
 #      standalone (GOWORK=off) against the PostgreSQL service.

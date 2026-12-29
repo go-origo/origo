@@ -302,17 +302,34 @@ tag_modules "${last[@]}"
 join
 
 # 7. The starter, whose app requires modules of every step.
-starter_tag() { git ls-remote --exit-code --tags https://github.com/go-origo/starter "refs/tags/$version" >/dev/null 2>&1; }
+starter_tag() {
+	GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --tags https://github.com/go-origo/starter "refs/tags/$version" >/dev/null 2>&1
+}
+
+# starter_run FILTER: the ID of the last Starter run of version that the jq FILTER selects.
+starter_run() {
+	gh run list --workflow starter.yml --limit 50 --json databaseId,displayTitle,status \
+		-q "[.[] | select(.displayTitle == \"Starter $version\" and $1)][0].databaseId // empty"
+}
+
 if starter_tag; then
 	echo "go-origo/starter has $version already."
 else
 	say "Publishing go-origo/starter $version"
-	gh workflow run starter.yml --ref main -f "version=$version"
-	for _ in $(seq 60); do
-		starter_tag && break
-		sleep 10
-	done
-	starter_tag || die "go-origo/starter has no tag $version after 10 minutes: see the Starter workflow"
+	id=$(starter_run '.status != "completed"') # left by an interrupted release.sh
+	if [[ -z $id ]]; then
+		last=$(starter_run true)
+		gh workflow run starter.yml --ref main -f "version=$version"
+		for _ in $(seq 60); do
+			id=$(starter_run ".databaseId != ${last:-0}")
+			[[ -n $id ]] && break
+			sleep 5
+		done
+		[[ -n $id ]] || die "no Starter run started for $version"
+	fi
+	gh run watch "$id" --exit-status --interval 15 >/dev/null ||
+		die "the Starter run failed: $(gh run view "$id" --json url -q .url)"
+	starter_tag || die "the Starter run passed, but go-origo/starter has no tag $version"
 fi
 
 git switch -q "${start:-main}" 2>/dev/null || git switch -q main

@@ -34,6 +34,9 @@ go install github.com/go-origo/origo/cmd/origo@$version
 cp .env.example .env    # then fill in HASH_KEY and DRIVE_SIGNING_KEY: openssl rand -base64 32
 origo dev --migrate
 \`\`\`
+
+\`go build -o starter .\` builds it. Without \`-o\`, the name of the binary is the one of the \`app\`
+directory, and the build fails.
 MD
 # After the title.
 sed -i.bak "1r $tmp/start.md" "$tmp/starter/README.md"
