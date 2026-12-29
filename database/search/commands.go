@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type (
@@ -74,14 +75,14 @@ func (e UnknownModel) Error() string {
 // Error returns what the engine answered.
 func (e EngineFailed) Error() string { return e.reason }
 
-// Console is an extension that adds the commands of Register to an app type of its
-// own: embed search.Console[App] in App.
-type Console[S any] struct{ core.Ext[S] }
-
-// Setup registers the commands.
-func (*Console[S]) Setup(app *core.App) error { Register(app); return nil }
-
-// Register adds CLI-only commands to app:
+// Search is the extension that adds the commands of search. Embed it in App, next to core.Core:
+//
+//	type App struct {
+//		core.Core[App]
+//		search.Search[App]
+//	}
+//
+// It adds CLI-only commands to an app with the cli channel:
 //
 //   - search:index [MODEL] creates the index of one or each searchable model and
 //     sends its settings: run it on every deployment;
@@ -97,7 +98,18 @@ func (*Console[S]) Setup(app *core.App) error { Register(app); return nil }
 //
 // They wait until the engine has applied the change. On the database and discard
 // engines they do nothing.
-func Register(app *core.App) {
+type Search[S any] struct{ core.Ext[S] }
+
+// Setup registers the commands of search in an app with the cli channel.
+func (*Search[S]) Setup(app *core.App) error {
+	if app.HasChannel(channel.Key{}, "cli") {
+		register(app)
+	}
+	return nil
+}
+
+// register adds the commands that Search documents.
+func register(app *core.App) {
 	app.CLI("search:index").
 		Doc(core.Doc{Summary: "Create the search indexes and send their settings"}).
 		Command(func(ctx context.Context, in IndexInput) (IndexesOutput, core.Err2[UnknownModel, EngineFailed]) {

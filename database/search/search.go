@@ -73,7 +73,7 @@
 // a row that no longer passes, but a page may then hold fewer rows than its size,
 // and the total of Paginate may count rows that it leaves out.
 //
-// The commands of Console create, fill and delete the
+// The commands of Search create, fill and delete the
 // indexes. After a deployment that changes a search tag, run search:index, and
 // search:import when a field was added.
 //
@@ -141,7 +141,7 @@ type Config struct {
 	// share an engine apart: letters, digits, - and _.
 	Prefix string
 	// Timeout is how long an engine may take to answer a search or to accept a
-	// write (SEARCH_TIMEOUT), 3 seconds by default. The commands of Console wait
+	// write (SEARCH_TIMEOUT), 3 seconds by default. The commands of Search wait
 	// longer, and the database engine has no limit of its own.
 	Timeout time.Duration
 	// Models are the models the app searches; see Of.

@@ -35,7 +35,7 @@
 //   - sync runs it inside Dispatch, or after the commit in a transaction, where its error is
 //     logged as that of db.AfterCommit. It runs once, as on a worker, and Dispatch returns
 //     its error. Delay, At, Unique and Debounce are ignored and nothing is stored, so
-//     the commands of Console find no job. Chains, batches, OnFailure and Processed work, and a
+//     the commands of Queue find no job. Chains, batches, OnFailure and Processed work, and a
 //     job that asks to run again, as with Snooze, has failed. So has one dispatched by
 //     10,000 others that each dispatched the next, since it would never end.
 //   - discard checks the input and drops the job.
@@ -131,7 +131,7 @@
 // and reported, as origo.Config.Errors says, unless the job declares it. With the default of
 // 25 Attempts that is after about three weeks, so QUEUE_REPORT_FIRST_FAILURE=true reports the
 // error of the first attempt too. The text of an error is stored
-// with the job: the queue:failed and queue:retry commands of Console list and rerun what is
+// with the job: the queue:failed and queue:retry commands of Queue list and rerun what is
 // left. Failed jobs are kept until queue:flush deletes them: run it with --older from a
 // cron job.
 //

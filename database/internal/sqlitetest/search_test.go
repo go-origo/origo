@@ -59,7 +59,7 @@ func (Page) SearchIndexed(q model.Builder[Page]) model.Builder[Page] {
 
 type shop struct {
 	core.Core[shop]
-	search.Console[shop]
+	search.Search[shop]
 }
 
 type SearchInput struct {
