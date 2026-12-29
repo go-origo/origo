@@ -85,42 +85,19 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
-          cache: true
-          cache-dependency-path: |
-            grpc/go.sum
-            hash/go.sum
-            cache/go.sum
-            cache/redis/go.sum
-            cache/database/go.sum
-            mail/go.sum
-            mail/ses/go.sum
-            sms/go.sum
-            drive/go.sum
-            drive/s3/go.sum
-            image/go.sum
-            httpclient/go.sum
-            session/go.sum
-            sentry/go.sum
-            session/database/go.sum
-            billing/go.sum
-            feature/go.sum
-            session/redis/go.sum
-            log/go.sum
-            queue/go.sum
-            queue/redis/go.sum
-            auth/go.sum
-            webhook/go.sum
-            notification/go.sum
-            auth/passkeys/go.sum
-            tracing/go.sum
-            broker/redis/go.sum
-            broker/postgres/go.sum
-            examples/go.sum
-            database/postgres/go.sum
-            database/sqlite/go.sum
-            database/migrate/go.sum
-            database/search/go.sum
-            database/internal/pgparse/go.sum
+          cache: false
+
+      # Only main saves this cache (last step), and pull requests read it: one of 1.6 GB for each
+      # pull request goes over the repository's 10 GB, and GitHub then evicts those of main.
+      - name: Restore the Go modules and build cache
+        id: go-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-${{ runner.os }}-1.27.5-${{ hashFiles('**/go.sum') }}
+          restore-keys: go-${{ runner.os }}-1.27.5-
 
       - name: Check formatting
         run: |
@@ -536,6 +513,15 @@ jobs:
           go -C auth/passkeys build ./...
           go -C billing build ./...
           go -C examples build -o /dev/null ./...
+
+      - name: Save the Go modules and build cache
+        if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
   docker:
     name: Image of origo add docker
