@@ -84,6 +84,10 @@ func (e *Ext[S]) AppContext(_ channel.Key, ctx context.Context) context.Context 
 	return context.WithValue(ctx, appCtxKey{}, e.n.shared)
 }
 
+// Built returns what a channel gets of the app, for a first-party module without a channel.
+// Its commands are not listed.
+func (e *Ext[S]) Built(_ channel.Key) *Built { return &Built{s: e.n.shared} }
+
 // HasChannel reports whether origo.Config has the named channel, for a first-party module
 // whose Setup binds a command only then.
 func (e *Ext[S]) HasChannel(_ channel.Key, name string) bool {
