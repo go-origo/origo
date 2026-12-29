@@ -134,6 +134,13 @@ jobs:
           fi
           GOWORK=off GOPROXY=https://proxy.golang.org go -C "$dir" mod download "github.com/go-origo/origo@$root"
 
+      # The tests of internal/scaffold build apps with these modules, offline.
+      - name: Download the dependencies of generated apps
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          go -C hash mod download
+          go -C mail mod download
+
       - name: Run test suite
         env:
           GOWORK: "off"
@@ -143,7 +150,7 @@ jobs:
         run: |
           tag=${GITHUB_REF#refs/tags/}
           case "$tag" in
-            database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | image/* | httpclient/* | session/* | sentry/* | log/* | queue/* | feature/* | auth/* | billing/* | ai/* | tracing/* | webhook/* | notification/* | broker/*) modules=("${tag%/v*}") ;;
+            grpc/* | database/* | cmd/* | hash/* | cache/* | mail/* | sms/* | drive/* | image/* | httpclient/* | session/* | sentry/* | log/* | queue/* | feature/* | auth/* | billing/* | ai/* | tracing/* | webhook/* | notification/* | broker/*) modules=("${tag%/v*}") ;;
             *) modules=(. grpc examples) ;;
           esac
           for module in "${modules[@]}"; do
