@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/queue"
@@ -329,8 +331,8 @@ func TestSyncListeners(t *testing.T) {
 	}
 	if err := call(t, options(nil, func(a *testApp) {
 		a.ON(orderPaid).Command(listener("plain", nil))
-		a.ON(orderPaid).QUEUE("l.one").Command(listener("one", errMail))
-		a.ON(orderPaid).QUEUE("l.two").Command(listener("two", nil))
+		a.ONQUEUED(orderPaid, "l.one").Command(listener("one", errMail))
+		a.ONQUEUED(orderPaid, "l.two").Command(listener("two", nil))
 	}), func(ctx context.Context) error {
 		if err := orderPaid.Dispatch(ctx, paid{1}); !errors.Is(err, errMail) || err.Error() != `queue: job "l.one": smtp is down` {
 			t.Errorf("Dispatch = %v", err)
@@ -340,6 +342,31 @@ func TestSyncListeners(t *testing.T) {
 		t.Fatal(err)
 	}
 	l.want(t, "one", "two", "plain")
+}
+
+// TestONQUEUED: any event, under a prefix and with another channel, as event:list shows it.
+func TestONQUEUED(t *testing.T) {
+	shipped := core.KeyedEvent[paid]("orders.shipped")
+	var l trace
+	o := options(nil, func(a *testApp) {
+		a.QUEUE("orders").Branch().ONQUEUED(shipped, "notify", queue.Attempts(2)).CLI("notify").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
+			l.add(fmt.Sprint(core.Current(ctx).Channel, " ", core.Current(ctx).Command.Address("queue"), " ", in.Order))
+			return core.NoOutput{}, nil
+		})
+	})
+	channels := func() { o.Channels = []core.Channel{queue.New(), cli.New(cli.Config{})} }
+	channels()
+	if err := call(t, o, func(ctx context.Context) error { return shipped.Dispatch(ctx, "7", paid{1}) }); err != nil {
+		t.Fatal(err)
+	}
+	l.want(t, "queue orders.notify 1")
+	for _, args := range [][]string{{"orders.shipped", "event:list"}, {"orders.notify", "route:list", "--channel=queue"}, {"listens:  orders.shipped", "route:show", "orders.notify"}} {
+		channels()
+		var out bytes.Buffer
+		if ok, code := origo.Builtin(o, args[1:], &out, &out); !ok || code != 0 || !strings.Contains(out.String(), args[0]) {
+			t.Errorf("%q: exit %d: %s", args[1:], code, &out)
+		}
+	}
 }
 
 func TestDiscard(t *testing.T) {

@@ -137,7 +137,7 @@
 //
 // # Events, chains and batches
 //
-// A listener with a job name, a.ON(orders.Paid).QUEUE("orders.invoice").Command(f), runs
+// A listener added with a.ONQUEUED(orders.Paid, "orders.invoice").Command(f) runs
 // as a job queued in the transaction that dispatches the event; one that fails on sync does
 // not stop the other listeners. Chain runs jobs one after
 // another, and Batch runs them together and then others. A job of a batch that
