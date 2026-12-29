@@ -20,6 +20,11 @@ func isCoreOrExtMethod(fn *types.Func) bool {
 	return embedsCoreExtOrCore(sig.Recv().Type(), make(map[*types.TypeName]bool))
 }
 
+// isAIFunction reports whether fn is ai.Function, which makes a tool of a command function.
+func isAIFunction(fn *types.Func) bool {
+	return fn.Name() == "Function" && fn.Pkg() != nil && fn.Pkg().Path() == aiPkgPath
+}
+
 func isOrigoChainMethod(fn *types.Func) bool {
 	if !isCoreOrExtMethod(fn) {
 		return false

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/go-origo/origo/internal/channel"
 )
 
 type fieldValidation struct {
@@ -473,4 +475,19 @@ func collectFieldErrors(err error, bad *[]FieldError, origin *Info) bool {
 		return false
 	}
 	return true
+}
+
+// CheckValue checks v, a struct or a pointer to one, against the validate tags of its type,
+// for a first-party module that receives data no command takes, such as what a model answers.
+// It compiles the rules each time.
+func (b *Built) CheckValue(_ channel.Key, v any) error {
+	rv := reflect.Indirect(reflect.ValueOf(v))
+	if rv.Kind() != reflect.Struct {
+		return fmt.Errorf("origo: CheckValue of a %T, not a struct", v)
+	}
+	fields, _, err := b.s.compileStructValidation(rv.Type(), rv.Type(), nil, map[reflect.Type]*valueValidation{})
+	if err != nil {
+		return err
+	}
+	return (&inputChannel{validation: fields}).validate(rv, nil)
 }

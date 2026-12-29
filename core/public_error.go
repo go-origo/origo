@@ -28,6 +28,14 @@ func (c *Info) public(ctx context.Context, v *View, err error, onRawError func(e
 	return pub
 }
 
+// Public returns what a client of the command may see of err, an error of CallJSON, and reports
+// an unexpected one as a channel does. It is for a module that hands the error to somebody
+// else than the caller, such as a language model.
+func (c *Info) Public(_ channel.Key, ctx context.Context, err error) error {
+	v, _ := c.viewPtr("")
+	return c.public(withRunContext(ctx, c, "", channel.Request{}, v), v, err, nil, nil)
+}
+
 // unexpected is what report needs of an error that clients see as Internal.
 type unexpected struct {
 	msg   string

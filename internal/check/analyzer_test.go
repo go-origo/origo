@@ -480,6 +480,39 @@ func Setup(app *core.App) {
 	}
 }
 
+// A tool of an agent needs no route.
+func TestAnalyzeAIFunction(t *testing.T) {
+	t.Parallel()
+
+	dir := setupTempModule(t, map[string]string{
+		"go.mod":    fmt.Sprintf("module example.com/testapp\n\ngo 1.27\n\nrequire (\n\tgithub.com/go-origo/origo v0.0.0\n\tgithub.com/go-origo/origo/ai v0.0.0\n)\n\nreplace (\n\tgithub.com/go-origo/origo => %s\n\tgithub.com/go-origo/origo/ai => ./ai\n)\n", strconv.Quote(repoRoot(t))),
+		"ai/go.mod": "module github.com/go-origo/origo/ai\n\ngo 1.27\n",
+		"ai/ai.go":  "package ai\n\nfunc Function(name, description string, f any) any { return f }\n",
+		"orders/orders.go": `package orders
+
+import (
+	"context"
+
+	"github.com/go-origo/origo/ai"
+	"github.com/go-origo/origo/core"
+)
+
+var _ = ai.Function("lookup_order", "Find an order.", Get)
+
+func Get(context.Context, core.NoInput) (string, core.NoErrors) { return "", nil }
+
+func Orphan(context.Context, core.NoInput) (string, core.NoErrors) { return "", nil }
+`,
+	})
+	diags, err := Analyze(context.Background(), dir, "./...")
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	if len(diags) != 1 || diags[0].String() != "orders/orders.go:14: unregistered origo command Orphan" {
+		t.Fatalf("diagnostics = %v", diags)
+	}
+}
+
 func TestAnalyzeTodoApp(t *testing.T) {
 	t.Parallel()
 
