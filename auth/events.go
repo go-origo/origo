@@ -11,7 +11,7 @@ import (
 // The events. This package dispatches all but Registered to the listeners of the app;
 // an error of a listener is reported and does not stop the login. Name one with Event:
 //
-//	a.On(auth.Event[auth.LoggedIn[models.User]]()).Command(listeners.RecordLogin)
+//	a.ON(auth.Event[auth.LoggedIn[models.User]]()).Command(listeners.RecordLogin)
 //
 // Their JSON leaves the user out, so a listener on a queue gets an empty one.
 type (

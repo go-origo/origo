@@ -426,13 +426,13 @@ func TestPubSubBackendListenerAndClientPushPrivateByDefault(t *testing.T) {
 	app := boot.NewWithEvents(core.App{}, events, New(Config{}))
 
 	var gotCreated, gotPrivate atomic.Int32
-	app.On(todoCreatedEvent).Command(func(_ context.Context, td pubTodo) (core.NoOutput, core.NoErrors) {
+	app.ON(todoCreatedEvent).Command(func(_ context.Context, td pubTodo) (core.NoOutput, core.NoErrors) {
 		if td.Title == "From command" {
 			gotCreated.Add(1)
 		}
 		return core.NoOutput{}, nil
 	})
-	app.On(privateEvent).Command(func(_ context.Context, _ pubTodo) (core.NoOutput, core.NoErrors) {
+	app.ON(privateEvent).Command(func(_ context.Context, _ pubTodo) (core.NoOutput, core.NoErrors) {
 		gotPrivate.Add(1)
 		return core.NoOutput{}, nil
 	})

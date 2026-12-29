@@ -183,7 +183,7 @@ func TestHandlerBuildValidation(t *testing.T) {
 	app.HTTP("/no-method").Handler(h)
 	app.HTTP("GET /cli").CLI("cli").Handler(h)
 	app.HTTP("GET /mcp").MCP("mcp").Handler(h)
-	app.HTTP("GET /cron").Cron("@hourly").Handler(h)
+	app.HTTP("GET /cron").CRON("@hourly").Handler(h)
 	app.HTTP("GET /bad/{}").Handler(h)
 	app.HTTP("GET /dup/{id}/{id}").Handler(h)
 	app.HTTP("GET /clash").Command(emptyCommand)

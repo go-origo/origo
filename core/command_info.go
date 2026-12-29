@@ -143,7 +143,7 @@ func isLiteralPart(part string) bool {
 	return false
 }
 
-// Events returns the names of events this command listens to via On.
+// Events returns the names of events this command listens to via ON.
 func (c *Info) Events() []string {
 	return slices.Clone(c.eventNames)
 }

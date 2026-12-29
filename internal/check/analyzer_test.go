@@ -176,7 +176,7 @@ func Setup(app *core.App) {
 		WithHTTP(RealMiddleware).
 		WithCLI(RealMiddleware).
 		WithMCP(RealMiddleware).
-		WithCron(RealMiddleware).
+		WithCRON(RealMiddleware).
 		Command(unexportedHelper)
 	app.Command(CommandFactory())
 }
@@ -218,10 +218,10 @@ func setup() {
 
 	// Valid chains
 	v1 := app.HTTP("/v1").Branch()
-	v1.HTTP("GET /ok").CLI("ok").MCP("ok").Cron("@every 1m").Before(bh).Timeout(time.Second).Doc(core.Doc{Summary: "ok"}).Command(cmd)
+	v1.HTTP("GET /ok").CLI("ok").MCP("ok").CRON("@every 1m").Before(bh).Timeout(time.Second).Doc(core.Doc{Summary: "ok"}).Command(cmd)
 	app.HTTP("GET /raw").Handler(http.NotFoundHandler())
 	app.WS("todo.created").Subscribe(subEvent, AuthSub)
-	app.On(subEvent).Command(cmd)
+	app.ON(subEvent).Command(cmd)
 	app.Chain(func(chain *core.App) {
 		chain.With(mw).WithHTTP(mw)
 	}).Command(cmd)
@@ -237,11 +237,11 @@ func setup() {
 		Doc(core.Doc{Summary: "multi"})
 	app.Set("orphan", 1)
 	app.With(mw)
-	app.Cron("@every 5m")
-	app.WithCron(mw)
+	app.CRON("@every 5m")
+	app.WithCRON(mw)
 	app.Before(bh)
 	app.Timeout(time.Second)
-	app.On(subEvent)
+	app.ON(subEvent)
 	app.HTTP("GET /ext").Custom()
 	app.Chain(func(chain *core.App) {
 		chain.With(mw)

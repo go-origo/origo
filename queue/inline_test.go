@@ -23,7 +23,7 @@ var errMail = errors.New("smtp is down")
 // logged binds the steps with their OnFailure, and logs the outcome of each.
 func logged(l *trace) func(*core.App) {
 	return func(a *core.App) {
-		a.Queue("step", queue.Attempts(5), queue.OnFailure(func(_ context.Context, in step, err error) error {
+		a.QUEUE("step", queue.Attempts(5), queue.OnFailure(func(_ context.Context, in step, err error) error {
 			l.add("gave up " + in.Name + ": " + err.Error())
 			return nil
 		})).Command(func(ctx context.Context, in step) (core.NoOutput, core.NoErrors) {
@@ -36,7 +36,7 @@ func logged(l *trace) func(*core.App) {
 			}
 			return core.NoOutput{}, nil
 		})
-		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			l.add(string(r.Outcome))
 			return core.NoOutput{}, nil
 		})
@@ -86,29 +86,29 @@ func TestSyncRunsAsOnAWorker(t *testing.T) {
 	var runs atomic.Int64
 	job := func(name string) queue.Job[core.NoInput] { return queue.Job[core.NoInput](name) }
 	o := options(nil, func(a *core.App) {
-		a.Queue("checked").Command(func(context.Context, strict) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
-		a.Queue("alone").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("checked").Command(func(context.Context, strict) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.QUEUE("alone").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if ctx.Value(key{}) != nil {
 				t.Error("the job sees the values of its caller, which a worker does not have")
 			}
 			return core.NoOutput{}, nil
 		})
-		a.Queue("slow", queue.Timeout(20*time.Millisecond)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("slow", queue.Timeout(20*time.Millisecond)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			<-ctx.Done()
 			return core.NoOutput{}, ctx.Err()
 		})
-		a.Queue("endless", queue.Timeout(queue.NoTimeout)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("endless", queue.Timeout(queue.NoTimeout)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			<-ctx.Done()
 			return core.NoOutput{}, ctx.Err()
 		})
-		a.Queue("panics").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { panic("boom") })
-		a.Queue("later").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("panics").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { panic("boom") })
+		a.QUEUE("later").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, queue.Snooze(time.Minute)
 		})
-		a.Queue("limited").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[tooMany]) {
+		a.QUEUE("limited").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[tooMany]) {
 			return core.NoOutput{}, tooMany{After: 60}
 		})
-		a.Queue("itself").Command(func(ctx context.Context, in core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("itself").Command(func(ctx context.Context, in core.NoInput) (core.NoOutput, core.NoErrors) {
 			runs.Add(1)
 			return core.NoOutput{}, job("itself").Dispatch(ctx, in, queue.Delay(time.Minute))
 		})
@@ -244,7 +244,7 @@ func TestSyncCancelBatch(t *testing.T) {
 	var id atomic.Value
 	h := onSync(t, func(a *core.App) {
 		logged(&l)(a)
-		a.Queue("stop").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("stop").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, queue.CancelBatch(ctx, id.Load().(string))
 		})
 	})
@@ -295,7 +295,7 @@ func TestSyncOutlastsTheCommit(t *testing.T) {
 		var l trace
 		h := onSync(t, func(a *core.App) {
 			logged(&l)(a)
-			a.Queue("slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			a.QUEUE("slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				select {
 				case <-time.After(40 * time.Second):
 					return core.NoOutput{}, nil
@@ -328,9 +328,9 @@ func TestSyncListeners(t *testing.T) {
 		}
 	}
 	if err := call(t, options(nil, func(a *core.App) {
-		a.On(orderPaid).Command(listener("plain", nil))
-		a.On(orderPaid).Queue("l.one").Command(listener("one", errMail))
-		a.On(orderPaid).Queue("l.two").Command(listener("two", nil))
+		a.ON(orderPaid).Command(listener("plain", nil))
+		a.ON(orderPaid).QUEUE("l.one").Command(listener("one", errMail))
+		a.ON(orderPaid).QUEUE("l.two").Command(listener("two", nil))
 	}), func(ctx context.Context) error {
 		if err := orderPaid.Dispatch(ctx, paid{1}); !errors.Is(err, errMail) || err.Error() != `queue: job "l.one": smtp is down` {
 			t.Errorf("Dispatch = %v", err)
@@ -346,7 +346,7 @@ func TestDiscard(t *testing.T) {
 	var l trace
 	if err := call(t, options(map[string]string{"QUEUE_DRIVER": "discard"}, func(a *core.App) {
 		logged(&l)(a)
-		a.Queue("emails.welcome").Command(nop)
+		a.QUEUE("emails.welcome").Command(nop)
 	}), func(ctx context.Context) error {
 		if err := welcomeJob.Dispatch(ctx, welcome{}); err == nil {
 			t.Error("an invalid input was accepted")
@@ -375,7 +375,7 @@ func TestStartWarning(t *testing.T) {
 	for driver, want := range map[string]int{"": 1, "sync": 0} {
 		var out bytes.Buffer
 		slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
-		app, err := origo.New(options(map[string]string{"QUEUE_DRIVER": driver}, func(a *core.App) { a.Queue("emails.welcome").Command(nop) }))
+		app, err := origo.New(options(map[string]string{"QUEUE_DRIVER": driver}, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) }))
 		if err != nil {
 			t.Fatal(err)
 		}

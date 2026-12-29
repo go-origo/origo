@@ -98,24 +98,24 @@ func TestOnListenersDirectEmbeddedExtOnlyAndMiddleware(t *testing.T) {
 	}).Branch()
 
 	// Direct payload listener.
-	traced.On(testCreated).Command(func(_ context.Context, ev pubEvent) (NoOutput, NoErrors) {
+	traced.ON(testCreated).Command(func(_ context.Context, ev pubEvent) (NoOutput, NoErrors) {
 		order = append(order, "direct:"+ev.Name)
 		return NoOutput{}, nil
 	})
 	// Embedded payload + ext dependency listener.
-	traced.On(testCreated).Command(func(_ context.Context, in welcomeIn) (NoOutput, NoErrors) {
+	traced.ON(testCreated).Command(func(_ context.Context, in welcomeIn) (NoOutput, NoErrors) {
 		order = append(order, "embedded:"+in.Name)
 		in.Mail.sent = append(in.Mail.sent, in.Name)
 		return NoOutput{}, nil
 	})
 	// Payload-agnostic NoInput listener on a branch.
-	onCreated := traced.On(testCreated).Branch()
+	onCreated := traced.ON(testCreated).Branch()
 	onCreated.Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
 		order = append(order, "noinput")
 		return NoOutput{}, nil
 	})
 	// Ext-only listener listening to both unkeyed and keyed events.
-	traced.On(testCreated).On(testUpdated).Command(func(_ context.Context, in cacheIn) (NoOutput, NoErrors) {
+	traced.ON(testCreated).ON(testUpdated).Command(func(_ context.Context, in cacheIn) (NoOutput, NoErrors) {
 		order = append(order, "extonly:"+in.Tag)
 		return NoOutput{}, nil
 	})
@@ -179,10 +179,10 @@ func TestOnListenerErrorJoinsAndStillBroadcasts(t *testing.T) {
 	sentinel := errors.New("mailer down")
 	var secondRan bool
 
-	app.On(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) {
+	app.ON(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) {
 		return NoOutput{}, sentinel
 	})
-	app.On(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) {
+	app.ON(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) {
 		secondRan = true
 		return NoOutput{}, nil
 	})
@@ -380,23 +380,23 @@ func TestSubscribeAndOnBuildValidation(t *testing.T) {
 			a.WS("x").Subscribe(testCreated, okUnkeyed)
 			a.WS("x").Subscribe(testCreated, okUnkeyed)
 		}, "subscription is already used"},
-		{"nil event in On", func(a *App) { a.On(nil).Command(okUnkeyed) }, "event is nil"},
-		{"invalid event in On", func(a *App) { a.On(Event[int]("a/b")).Command(okUnkeyed) }, "invalid event name"},
-		{"On combined with Subscribe", func(a *App) { a.On(testCreated).WS("x").Subscribe(testCreated, okUnkeyed) }, "Subscribe cannot be combined with On"},
+		{"nil event in On", func(a *App) { a.ON(nil).Command(okUnkeyed) }, "event is nil"},
+		{"invalid event in On", func(a *App) { a.ON(Event[int]("a/b")).Command(okUnkeyed) }, "invalid event name"},
+		{"ON combined with Subscribe", func(a *App) { a.ON(testCreated).WS("x").Subscribe(testCreated, okUnkeyed) }, "Subscribe cannot be combined with ON"},
 		{"On listener non-NoOutput", func(a *App) {
-			a.On(testCreated).Command(func(context.Context, pubEvent) (int, NoErrors) { return 1, nil })
+			a.ON(testCreated).Command(func(context.Context, pubEvent) (int, NoErrors) { return 1, nil })
 		}, "must return core.NoOutput"},
 		{"On listener mismatched input", func(a *App) {
-			a.On(testCreated).Command(func(context.Context, wrongPayload) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			a.ON(testCreated).Command(func(context.Context, wrongPayload) (NoOutput, NoErrors) { return NoOutput{}, nil })
 		}, "does not match listener input"},
 		{"On listener embedded with extra normal field", func(a *App) {
-			a.On(testCreated).Command(func(context.Context, extraFieldIn) (NoOutput, NoErrors) { return NoOutput{}, nil })
+			a.ON(testCreated).Command(func(context.Context, extraFieldIn) (NoOutput, NoErrors) { return NoOutput{}, nil })
 		}, "does not match listener input"},
 		{"duplicate On on same command", func(a *App) {
-			a.On(testCreated).On(testCreated).Command(okUnkeyed)
+			a.ON(testCreated).ON(testCreated).Command(okUnkeyed)
 		}, `duplicate On("todo.created")`},
 		{"conflicting event types across On and Subscribe", func(a *App) {
-			a.On(Event[pubEvent]("same")).Command(okUnkeyed)
+			a.ON(Event[pubEvent]("same")).Command(okUnkeyed)
 			a.WS("same").Subscribe(Event[wrongPayload]("same"), okUnkeyed)
 		}, `event "same" conflicts`},
 	}
@@ -606,7 +606,7 @@ func TestDispatchJoinsListenerAndBrokerErrors(t *testing.T) {
 	app := New(App{}, &subCaptureChannel{})
 	app.Events().broker = failingPublisher{NewMemoryBroker(), publishErr}
 	app.WS("created").Subscribe(testCreated, func(context.Context, NoInput) (NoOutput, NoErrors) { return NoOutput{}, nil })
-	app.On(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) { return NoOutput{}, listenerErr })
+	app.ON(testCreated).Command(func(context.Context, pubEvent) (NoOutput, NoErrors) { return NoOutput{}, listenerErr })
 	requireBuild(t, app)
 	err := testCreated.Dispatch(WithEvents(t.Context(), app.Events()), pubEvent{})
 	if !errors.Is(err, listenerErr) || !errors.Is(err, publishErr) {
@@ -627,15 +627,15 @@ func TestStandalonePrivateEventSkipsEncoding(t *testing.T) {
 func TestDispatchUsesInnermostApp(t *testing.T) {
 	outer, inner := New(App{}), New(App{})
 	var got []string
-	outer.On(testCreated).Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
+	outer.ON(testCreated).Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
 		got = append(got, "outer")
 		return NoOutput{}, nil
 	})
-	inner.On(testCreated).Command(func(ctx context.Context, in pubEvent) (NoOutput, NoErrors) {
+	inner.ON(testCreated).Command(func(ctx context.Context, in pubEvent) (NoOutput, NoErrors) {
 		got = append(got, "inner")
 		return NoOutput{}, testUpdated.Dispatch(ctx, "7", in)
 	})
-	inner.On(testUpdated).Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
+	inner.ON(testUpdated).Command(func(context.Context, NoInput) (NoOutput, NoErrors) {
 		got = append(got, "nested")
 		return NoOutput{}, nil
 	})

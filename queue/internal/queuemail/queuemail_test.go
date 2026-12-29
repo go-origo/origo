@@ -326,7 +326,7 @@ func TestJobOfTheApp(t *testing.T) {
 	p := &provider{}
 	mine := queue.Job[mail.Queued]("mail.send")
 	o, jobs := queuetest.Isolate(options(nil, p, func(a *core.App) {
-		a.Queue("mail.send", queue.Attempts(5)).Command(mail.Deliver)
+		a.QUEUE("mail.send", queue.Attempts(5)).Command(mail.Deliver)
 	}))
 	h := start(t, o)
 	h.must(func(ctx context.Context) error {
