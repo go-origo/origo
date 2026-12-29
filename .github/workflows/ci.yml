@@ -31,7 +31,7 @@ jobs:
           - part: modules-1
             modules: queue grpc hash cache mail sms tracing session log
           - part: modules-2
-            modules: image sentry drive feature billing httpclient auth webhook notification auth/passkeys examples
+            modules: image sentry drive feature billing httpclient auth webhook notification ai auth/passkeys examples
     env:
       GOWORK: "off"
     services:
@@ -127,6 +127,14 @@ jobs:
         with:
           version: v2.15.0
           install-only: true
+
+      # A new module that no part lists would never be tested.
+      - name: Check that a part tests every module
+        if: matrix.part == 'root'
+        run: |
+          parts=$(grep -E '^            modules: ' .github/workflows/ci.yml; grep -E '^workspace_modules=' .github/scripts/test-workspace.sh)
+          missing=$(comm -23 <(git ls-files '*/go.mod' | grep -vE '/testdata/|^(bench|docs)/' | xargs -n1 dirname | sort) <(tr -s ' ()' '\n' <<<"$parts" | sort))
+          [ -z "$missing" ] || { echo "Add to a part here, or to workspace_modules in test-workspace.sh: $missing"; exit 1; }
 
       - name: Check formatting
         if: matrix.part == 'root'
