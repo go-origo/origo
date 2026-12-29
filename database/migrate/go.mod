@@ -3,7 +3,7 @@ module github.com/go-origo/origo/database/migrate
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261229101159-cb2f6ca0b54e
+	github.com/go-origo/origo v0.4.1-0.20261229101823-ab7bab514578
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/pressly/goose/v3 v3.30.2
 )
