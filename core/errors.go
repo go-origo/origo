@@ -109,9 +109,6 @@ type failures interface{ list() []Failure }
 // Failures is the constraint of L in Result[L], for a package whose functions take commands.
 type Failures = failures
 
-// Failures is the constraint of L in Result[L], for a package whose functions take commands.
-type Failures = failures
-
 type (
 	// NoErrors declares no public failures.
 	NoErrors = Result[list0]
