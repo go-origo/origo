@@ -12,7 +12,8 @@
 #      checks and their Release runs pass;
 #   5. tag <module>/vX.Y.Z for each of the eleven on that merge commit;
 #   6. steps 4 and 5 again for queue/redis, which requires queue, and auth/passkeys, which
-#      requires auth.
+#      requires auth;
+#   7. run starter.yml, which publishes the output of origo new to go-origo/starter.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -299,6 +300,20 @@ tag_modules "${drivers[@]}"
 land_bump last "${last[@]}"
 tag_modules "${last[@]}"
 join
+
+# 7. The starter, whose app requires modules of every step.
+starter_tag() { git ls-remote --exit-code --tags https://github.com/go-origo/starter "refs/tags/$version" >/dev/null 2>&1; }
+if starter_tag; then
+	echo "go-origo/starter has $version already."
+else
+	say "Publishing go-origo/starter $version"
+	gh workflow run starter.yml --ref main -f "version=$version"
+	for _ in $(seq 60); do
+		starter_tag && break
+		sleep 10
+	done
+	starter_tag || die "go-origo/starter has no tag $version after 10 minutes: see the Starter workflow"
+fi
 
 git switch -q "${start:-main}" 2>/dev/null || git switch -q main
 say "origo $version is released: $(gh release view "$version" --json url -q .url 2>/dev/null || echo "tag $version")"
