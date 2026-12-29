@@ -179,9 +179,7 @@ func (e *Ext[S]) Command[I, O any, L Failures](f func(context.Context, I) (O, Re
 	}
 	n.cmds = append(n.cmds, info)
 	evs := n.allEvents()
-	if len(evs) > 0 {
-		n.checkQueuedON()
-	}
+	n.checkQueuedON()
 	if n.queued != nil {
 		evs = append(evs, n.queued)
 	}

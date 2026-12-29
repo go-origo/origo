@@ -272,11 +272,12 @@ func (e *Ext[S]) ON(event EventSpec) *S {
 // name, for ONQUEUED of queue.Queue.
 func (e *Ext[S]) ListenQueued(_ channel.Key, event EventSpec, name string, opts ...ChannelOption) *S {
 	x := e.open()
-	self := x.connect("queue", name, settings(opts))
-	if x.n.checkEvent(event) {
+	// The event comes first, so that the errors of connect name ONQUEUED. A chain that is
+	// closed or has a job name already keeps what it has: connect refuses the new one.
+	if _, taken := x.n.address["queue"]; !taken && !x.n.closed && x.n.checkEvent(event) {
 		x.n.queued = event
 	}
-	return self
+	return x.connect("queue", name, settings(opts))
 }
 
 func (n *node) checkEvent(event EventSpec) bool {
@@ -292,14 +293,12 @@ func (n *node) checkEvent(event EventSpec) bool {
 	return true
 }
 
-// checkQueuedON refuses ON together with a job name, also one of a branch above. ON with
-// QUEUE used to queue the listener: running it at once would lose the retries unnoticed.
+// checkQueuedON refuses a job name together with ON, also that of a branch above. ON with
+// QUEUE used to queue the listener: running it at once would lose the retries unnoticed. A
+// plain ON under a branch with a QUEUE prefix is fine: it has no job name and never was a job.
 func (n *node) checkQueuedON() {
-	for _, a := range n.above() {
-		if _, ok := a.address["queue"]; ok {
-			n.fail(`ON and %s can't share a chain, its branches included: write ONQUEUED(event, "name") for a listener that runs as a job, or ON alone for one that runs at once`, a.trigger("queue"))
-			return
-		}
+	if _, ok := n.address["queue"]; ok && len(n.allEvents()) > 0 {
+		n.fail(`ON and %s can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "name") for a listener that runs as a job, or ON alone for one that runs at once`, n.trigger("queue"))
 	}
 }
 

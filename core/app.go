@@ -399,7 +399,7 @@ func (e *Ext[S]) connect(ch, address string, opts []setting) *S {
 	x.n.address[ch] = address
 	for i, o := range opts {
 		if o.key == nil {
-			x.n.fail("%s option %d is empty: make it with the channel package", strings.ToUpper(ch), i)
+			x.n.fail("%s option %d is empty: make it with the channel package", x.n.trigger(ch), i)
 			continue
 		}
 		if x.n.meta == nil {
@@ -515,10 +515,12 @@ func (e *Ext[S]) Branch() *S {
 		return x.self
 	}
 	x.n.closed = true
-	if x.n.queued != nil {
-		x.n.fail("ONQUEUED cannot be used before Branch: write it on each command")
-	}
+	x.n.checkQueuedON()
 	for ch, a := range x.n.address {
+		if ch == "queue" && x.n.queued != nil {
+			x.n.fail("ONQUEUED cannot be used before Branch: write it on each command")
+			continue
+		}
 		if ch == "cron" {
 			x.n.fail("CRON cannot be used as a Branch prefix")
 			continue
