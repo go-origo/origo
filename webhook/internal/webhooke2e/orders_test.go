@@ -90,7 +90,7 @@ func deliveries(ctx context.Context, in endpointInput) (db.Paginator[webhook.Del
 
 func ordersOptions() origo.Options[core.App] {
 	o := options(map[string]string{"WEBHOOK_ALLOW_PRIVATE": "false"})
-	o.Config.HTTP = &web.Config{}
+	o.Channels = append(o.Channels, web.New(web.Config{}))
 	o.Routes = func(a *core.App) {
 		a.HTTP("POST /orders/{id}/pay").Command(pay)
 		a.HTTP("POST /webhooks").Command(add)

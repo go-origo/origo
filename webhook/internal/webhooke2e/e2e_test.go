@@ -74,7 +74,7 @@ func options(vars map[string]string) origo.Options[core.App] {
 	}
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(all),
-		Config: origo.Config{CLI: &cli.Config{}, Channels: []core.Channel{queue.New()}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{}), queue.New()}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver, postgres.Driver}
 		},
@@ -86,7 +86,7 @@ func start(t *testing.T, vars map[string]string) *env {
 	e := &env{t: t, clock: origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))}
 	o := options(vars)
 	o.Routes = func(a *core.App) {
-		a.On(webhook.EndpointDisabled).Command(func(_ context.Context, in webhook.Disabled) (core.NoOutput, core.NoErrors) {
+		a.ON(webhook.EndpointDisabled).Command(func(_ context.Context, in webhook.Disabled) (core.NoOutput, core.NoErrors) {
 			e.disabled = append(e.disabled, in)
 			return core.NoOutput{}, nil
 		})
@@ -1072,7 +1072,7 @@ func TestWorkers(t *testing.T) {
 	o := options(map[string]string{"QUEUE_POLL_INTERVAL": "100ms", "QUEUE_QUEUES": "default=2,webhooks=2", "WEBHOOK_QUEUE": "webhooks"})
 	disabled := make(chan webhook.Disabled, 1)
 	o.Routes = func(a *core.App) {
-		a.On(webhook.EndpointDisabled).Command(func(_ context.Context, in webhook.Disabled) (core.NoOutput, core.NoErrors) {
+		a.ON(webhook.EndpointDisabled).Command(func(_ context.Context, in webhook.Disabled) (core.NoOutput, core.NoErrors) {
 			disabled <- in
 			return core.NoOutput{}, nil
 		})

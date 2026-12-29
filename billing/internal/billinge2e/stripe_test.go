@@ -61,7 +61,7 @@ func startStripe(t *testing.T) (*env, *stripetest.Server, *[]billing.CompletedCh
 			err := billing.For(in.User).Swap(ctx, "team")
 			return core.NoOutput{}, err
 		})
-		a.On(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
+		a.ON(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
 			*completed = append(*completed, in)
 			return core.NoOutput{}, nil
 		})

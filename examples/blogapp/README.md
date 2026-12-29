@@ -36,8 +36,8 @@ Without `DATABASE_URL` the app still starts and builds; the database stays off.
 
 ## Layout
 
-- `main.go` runs `bootstrap.Options()`; `config/` holds the channel settings,
-  `routes/` binds the commands.
+- `main.go` runs `bootstrap.Options()`: the name, the channels, the migrations and
+  the routes, which `routes/` binds to the commands.
 - `models/post.go` is the model, `database/migrations/` its migration,
   `database/factories/` its factory.
 - `posts/` holds the CRUD commands (`Create`, `Get`, `List` paginated,

@@ -1,7 +1,11 @@
 package anthropic_test
 
 import (
+	"encoding/json/v2"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -100,5 +104,62 @@ func TestFinish(t *testing.T) {
 	}
 	if _, _, err := providertest.Generate(t.Context(), anthropic.Driver, "anthropic://K@default", ai.Request{}); err == nil || !strings.Contains(err.Error(), "AI_MODEL") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestUnknownStop(t *testing.T) {
+	for _, reason := range []string{"pause_turn", "server_timeout", "new"} {
+		_, step, err := providertest.Generate(t.Context(), anthropic.Driver, url(providertest.Serve(t, stopped(reason))), ai.Request{Model: "m"})
+		if step != nil || !errors.Is(err, ai.ErrProvider) || !strings.Contains(err.Error(), reason) {
+			t.Errorf("%s: %+v, %v", reason, step, err)
+		}
+	}
+}
+
+func TestSchemaEnforcementFailed(t *testing.T) {
+	failed := append(append([]string{}, toolStream[:14]...), `{"type":"message_delta","delta":{"stop_reason":"schema_enforcement_failed"},"usage":{"output_tokens":7}}`, `{"type":"message_stop"}`)
+	s := providertest.Serve(t, failed, toolStream, failed, failed)
+	req := providertest.Request("m", ai.UserMessage("hi"))
+	_, step, err := providertest.Generate(t.Context(), anthropic.Driver, url(s), req)
+	if err != nil || len(step.Message.Calls) != 1 || step.Usage != (ai.Usage{InputTokens: 30, OutputTokens: 27}) {
+		t.Fatalf("step = %+v, %v", step, err)
+	}
+	if providertest.JSON(t, s.Bodies[0]) != providertest.JSON(t, s.Bodies[1]) {
+		t.Error("the discarded answer must not be in the second request")
+	}
+	if _, step, err = providertest.Generate(t.Context(), anthropic.Driver, url(s), req); step != nil || !errors.Is(err, ai.ErrInvalidOutput) || len(s.Bodies) != 4 {
+		t.Errorf("step = %+v, %v after %d requests", step, err, len(s.Bodies))
+	}
+}
+
+func TestReasoningOfAChangedConversation(t *testing.T) {
+	var bodies []map[string]any
+	var betas []string
+	refuse := 1
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.UnmarshalRead(r.Body, &body); err != nil {
+			t.Error(err)
+		}
+		bodies, betas = append(bodies, body), append(betas, r.Header.Get("Anthropic-Beta"))
+		if len(bodies) <= refuse {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"messages.1.content.0: Invalid `+"`signature` in `thinking`"+` block. The block is bound to a different conversation. Remove the block."}}`)
+			return
+		}
+		_, _ = io.WriteString(w, "data: "+strings.Join(stopped("end_turn"), "\n\ndata: ")+"\n\n")
+	}))
+	defer s.Close()
+	req := providertest.Request("m", ai.UserMessage("hi"))
+	if _, step, err := providertest.Generate(t.Context(), anthropic.Driver, s.URL, req); err != nil || step.Finish != ai.FinishStop {
+		t.Fatalf("step = %+v, %v", step, err)
+	}
+	want := `{"block_binding":{"prefix_mismatch_behavior":"drop_block"},"type":"adaptive"}`
+	if len(bodies) != 2 || bodies[0]["thinking"] != nil || betas[0] != "" || providertest.JSON(t, bodies[1]["thinking"]) != want || betas[1] != "thinking-binding-controls-2026-08-01" {
+		t.Errorf("betas = %q, bodies = %v", betas, bodies)
+	}
+	bodies, refuse = nil, 9
+	if _, _, err := providertest.Generate(t.Context(), anthropic.Driver, s.URL, req); !errors.Is(err, ai.ErrRejected) || len(bodies) != 2 {
+		t.Errorf("err = %v after %d requests", err, len(bodies))
 	}
 }

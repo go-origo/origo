@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/cron"
 	"github.com/go-origo/origo/examples/todoapp/todos"
 	"github.com/go-origo/origo/examples/todoapp/ui"
@@ -22,25 +23,28 @@ import (
 // origo.AppOf(ctx).
 const Version = "0.4.0"
 
-// Origo configures every channel of the app. The MCP resources read from todo.
+// Origo configures the app. The MCP resources read from todo.
 func Origo(todo *todos.Service) origo.Config {
 	return origo.Config{
-		App: origo.AppConfig{Name: "Todos", Version: Version},
-		HTTP: &web.Config{
-			// loopback only: the demo tokens default to "ada" and "root"
-			Addr:       cmp.Or(os.Getenv("TODOAPP_ADDR"), "127.0.0.1:8080"),
-			Docs:       &web.DocsConfig{},
-			Middleware: []func(http.Handler) http.Handler{ui.Middleware},
+		Name:    "Todos",
+		Version: Version,
+		Channels: []core.Channel{
+			web.New(web.Config{
+				// loopback only: the demo tokens default to "ada" and "root"
+				Addr:       cmp.Or(os.Getenv("TODOAPP_ADDR"), "127.0.0.1:8080"),
+				Docs:       &web.DocsConfig{},
+				Middleware: []func(http.Handler) http.Handler{ui.Middleware},
+			}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{
+				Path:      "/mcp",
+				Name:      "todoapp",
+				Resources: MCPResources(todo, Version),
+				Prompts:   MCPPrompts(),
+			}),
+			cron.New(cron.Config{}),
+			ws.New(ws.Config{}),
 		},
-		CLI: &cli.Config{},
-		MCP: &mcp.Config{
-			Path:      "/mcp",
-			Name:      "todoapp",
-			Resources: MCPResources(todo, Version),
-			Prompts:   MCPPrompts(),
-		},
-		Cron: &cron.Config{},
-		WS:   &ws.Config{},
 	}
 }
 

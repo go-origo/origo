@@ -99,8 +99,9 @@ type staticRoute struct {
 	h  http.Handler
 }
 
-// Server is the HTTP channel. origo.New and origo.Run build it from origo.Config.HTTP.
+// Server is the HTTP channel. List it in origo.Config.Channels.
 type Server struct {
+	given             Config // what New received
 	cfg               Config
 	attached          atomic.Bool
 	mux               *http.ServeMux
@@ -132,6 +133,7 @@ type Server struct {
 
 // New returns the HTTP channel.
 func New(cfg Config) *Server {
+	given := cfg
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:8080"
 	}
@@ -160,7 +162,7 @@ func New(cfg Config) *Server {
 	default:
 		cfg.Health = "/" + strings.Trim(cfg.Health, "/")
 	}
-	return &Server{cfg: cfg}
+	return &Server{given: given, cfg: cfg}
 }
 
 func (c *Config) validate() error {
@@ -191,6 +193,10 @@ func (c *Config) validate() error {
 	}
 	return errors.Join(errs...)
 }
+
+// Config returns the configuration New received, before its defaults. origo.New reads it to
+// apply the environment and Options.Configure to a copy.
+func (s *Server) Config(channel.Key) Config { return s.given }
 
 // Name is the channel name.
 func (*Server) Name() string { return "http" }

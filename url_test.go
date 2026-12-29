@@ -29,7 +29,7 @@ var linkedModule = Register(Module[linkedConfig, linkedConfig]{
 })
 
 func TestModuleDefaults(t *testing.T) {
-	setURL := func(cfg *Config, _ *Env) { cfg.App.URL = "https://configured.example.com/" }
+	setURL := func(cfg *Config, _ *Env) { cfg.URL = "https://configured.example.com/" }
 	for _, tc := range []struct {
 		name      string
 		env       map[string]string
@@ -79,12 +79,16 @@ func TestAppURLs(t *testing.T) {
 		{"an empty variable", nil, map[string]string{"APP_URL": ""}, "http://localhost:8080", "http://localhost:8080"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: tc.http}, Env: NewEnv(tc.env)})
+			var channels []core.Channel
+			if tc.http != nil {
+				channels = append(channels, web.New(*tc.http))
+			}
+			cfg, _, err := configure(Options[core.App]{Channels: channels, Env: NewEnv(tc.env)})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if cfg.App.URL != tc.url || cfg.App.FrontendURL != tc.frontend {
-				t.Fatalf("URL, FrontendURL = %q, %q, want %q, %q", cfg.App.URL, cfg.App.FrontendURL, tc.url, tc.frontend)
+			if cfg.URL != tc.url || cfg.FrontendURL != tc.frontend {
+				t.Fatalf("URL, FrontendURL = %q, %q, want %q, %q", cfg.URL, cfg.FrontendURL, tc.url, tc.frontend)
 			}
 		})
 	}

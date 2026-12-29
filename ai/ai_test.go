@@ -1,10 +1,13 @@
 package ai_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"iter"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -14,7 +17,6 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/ai"
 	"github.com/go-origo/origo/ai/aitest"
-	"github.com/go-origo/origo/ai/anthropic"
 	"github.com/go-origo/origo/core"
 	origotest "github.com/go-origo/origo/testing"
 	"github.com/go-origo/origo/web"
@@ -50,7 +52,12 @@ type orderNotFound struct{ core.NotFound[orderNotFound] }
 
 func (orderNotFound) Error() string { return "no such order" }
 
-func getOrder(_ context.Context, in orderInput) (order, core.Err[orderNotFound]) {
+type leaveKey struct{}
+
+func getOrder(ctx context.Context, in orderInput) (order, core.Err[orderNotFound]) {
+	if leave, ok := ctx.Value(leaveKey{}).(context.CancelFunc); ok {
+		leave()
+	}
 	switch in.ID {
 	case 404:
 		return order{}, orderNotFound{}
@@ -98,11 +105,11 @@ func chat(ctx context.Context, in chatInput) (string, core.NoErrors) {
 
 func options() origo.Options[core.App] {
 	return origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{Middleware: []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{Middleware: []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), userKey{}, r.Header.Get("X-User"))))
 			})
-		}}}},
+		}}})}},
 		Env: origo.NewEnv(nil),
 		Routes: func(a *core.App) {
 			a.Resolver("auth", currentUser)
@@ -297,6 +304,105 @@ func TestSteps(t *testing.T) {
 	}
 }
 
+// A run that fails says which tools ran, in a conversation that a provider accepts.
+func TestFailedRunKeepsItsRecord(t *testing.T) {
+	call := aitest.Call("lookup_order", map[string]any{"id": 7})
+	results := func(res *ai.Response[string]) []ai.Result {
+		if res == nil || len(res.Messages) < 3 || len(res.Messages[1].Calls) != len(res.Messages[2].Results) {
+			t.Fatalf("response = %+v", res)
+		}
+		return res.Messages[2].Results
+	}
+	_, _ = run(t, func(ctx context.Context) error {
+		res, err := support.Prompt("hi").Run(ctx)
+		if r := results(res); !errors.Is(err, ai.ErrProvider) || r[0].IsError || res.Steps != 1 {
+			t.Errorf("results = %+v, %v", r, err)
+		}
+		return nil
+	}, call, aitest.Fail(&ai.Error{Detail: "down"}))
+
+	// No step is left to read the result: the tool must not run.
+	_, _ = run(t, func(ctx context.Context) error {
+		res, err := ai.Agent("once").Tools(lookupOrder).MaxSteps(1).Prompt("hi").Run(ctx)
+		if r := results(res); !errors.Is(err, ai.ErrTooManySteps) || !r[0].IsError || !strings.Contains(r[0].Content, "before this tool ran") {
+			t.Errorf("results = %+v, %v", r, err)
+		}
+		return nil
+	}, call)
+
+	// The caller leaves while the first of two tools runs.
+	_, _ = run(t, func(ctx context.Context) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		res, err := support.Prompt("hi").Run(context.WithValue(ctx, leaveKey{}, cancel))
+		if r := results(res); !errors.Is(err, context.Canceled) || r[0].IsError || !strings.Contains(r[1].Content, "before this tool ran") {
+			t.Errorf("results = %+v, %v", r, err)
+		}
+		return nil
+	}, call.Call("lookup_order", map[string]any{"id": 8}))
+}
+
+func TestOutputWithoutAStepLeft(t *testing.T) {
+	_, err := run(t, func(ctx context.Context) error {
+		_, err := ai.Agent("a").MaxSteps(1).Output[triage]().Prompt("hi").Run(ctx)
+		return err
+	}, aitest.Structured(triage{"billing", 9}))
+	if !errors.Is(err, ai.ErrInvalidOutput) {
+		t.Errorf("err = %v", err)
+	}
+	type badTag struct {
+		A int `json:"a" validate:"nope"`
+	}
+	m, err := run(t, func(ctx context.Context) error {
+		_, err := ai.Prompt("hi").Output[badTag]().Run(ctx)
+		return err
+	}, aitest.Text(`{"a":1}`), aitest.Text(`{"a":1}`))
+	if err == nil || errors.Is(err, ai.ErrInvalidOutput) || !strings.Contains(err.Error(), "nope") || len(m.Requests()) > 1 {
+		t.Errorf("err = %v after %d requests", err, len(m.Requests()))
+	}
+}
+
+// A call that does not run must not stay in what goes back to the provider.
+func TestCallsOfAStoppedAnswer(t *testing.T) {
+	native := &nativeProvider{}
+	o := options()
+	o.Configure = func(cfg *origo.Config, _ *origo.Env) { origo.Section[ai.Config](cfg).Provider = native }
+	routes := o.Routes
+	o.Routes = func(a *core.App) {
+		routes(a)
+		a.HTTP("POST /run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			res, err := ai.Prompt("hi").Run(ctx)
+			if err != nil || res.Messages[1].Calls != nil || res.Messages[1].Native != nil || res.Text != "Done." {
+				t.Errorf("response = %+v, %v", res, err)
+			}
+			return core.NoOutput{}, nil
+		})
+	}
+	origotest.New(t, o).HTTP("POST /run").OK()
+}
+
+type nativeProvider struct{}
+
+func (*nativeProvider) Generate(context.Context, ai.Request) iter.Seq2[ai.Chunk, error] {
+	return func(yield func(ai.Chunk, error) bool) {
+		yield(ai.Chunk{Done: &ai.Step{Finish: ai.FinishStop, Message: ai.Message{
+			Text: "Done.", Calls: []ai.Call{{ID: "1", Name: "x"}}, Native: jsontext.Value(`[{"type":"tool_use"}]`), NativeTo: "x",
+		}}}, nil)
+	}
+}
+
+func TestOutageIsLogged(t *testing.T) {
+	var log bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(old)
+	c, _ := setup(t, aitest.Fail(&ai.Error{Detail: "overloaded"}))
+	say(c, "/chat", "hi").Category(core.CategoryUnavailable)
+	if s := log.String(); strings.Count(s, "ai request failed") != 1 || !strings.Contains(s, "overloaded") || !strings.Contains(s, "agent=support") {
+		t.Errorf("log = %s", s)
+	}
+}
+
 func TestMessages(t *testing.T) {
 	m, err := run(t, func(ctx context.Context) error {
 		first, err := support.Prompt("one").Run(ctx)
@@ -384,9 +490,6 @@ func TestConfig(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o := options()
 			o.Env = origo.NewEnv(tt.env)
-			o.Configure = func(cfg *origo.Config, _ *origo.Env) {
-				origo.Section[ai.Config](cfg).Drivers = []ai.Driver{anthropic.Driver}
-			}
 			app, err := origo.New(o)
 			if err == nil {
 				err = errors.Join(app.Close(t.Context()))

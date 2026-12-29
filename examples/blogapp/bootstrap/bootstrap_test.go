@@ -11,7 +11,7 @@ import (
 )
 
 // TestOptionsBuild builds the whole app without a database: the bindings,
-// the model list and the migrate commands must pass Build even while the
+// the migrations and the migrate commands must pass Build even while the
 // database stays off, so this runs without DATABASE_URL.
 func TestOptionsBuild(t *testing.T) {
 	// An empty DATABASE_URL fails closed: unset it, restoring it afterwards.

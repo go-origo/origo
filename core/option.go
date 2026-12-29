@@ -17,11 +17,11 @@ type CLIOption struct{ s setting }
 type MCPOption struct{ s setting }
 
 // CronOption configures the cron job of a chain, such as cron.Overlap(true).
-// Package cron makes them; pass them to Cron.
+// Package cron makes them; pass them to CRON.
 type CronOption struct{ s setting }
 
 // QueueOption configures the queued job of a chain, such as queue.Attempts(3).
-// Package queue makes them; pass them to Queue.
+// Package queue makes them; pass them to QUEUE.
 type QueueOption struct{ s setting }
 
 // NewHTTPOption makes an HTTPOption that stores value under key, for Info.Value.

@@ -148,7 +148,7 @@ func TestEnvMethods(t *testing.T) {
 // A client that Configure can't open fails the app and env:check, which name the variable.
 func TestEnvInvalid(t *testing.T) {
 	o := Options[core.App]{
-		Config: Config{CLI: &cli.Config{}},
+		Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Env:    NewEnv(map[string]string{"BROKER_URL": "redis:"}),
 		Configure: func(_ *Config, env *Env) {
 			if url := env.String("BROKER_URL", ""); url != "" {
@@ -212,12 +212,14 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 	baseWS := &ws.Config{Path: "/old-ws"}
 	baseCron := &cron.Config{}
 	origCfg := Config{
-		App:  AppConfig{Name: "Old", Version: "0.1.0", Description: "Old desc"},
-		HTTP: baseHTTP,
-		CLI:  baseCLI,
-		MCP:  baseMCP,
-		WS:   baseWS,
-		Cron: baseCron,
+		Name: "Old", Version: "0.1.0", Description: "Old desc",
+		Channels: []core.Channel{
+			web.New(*baseHTTP),
+			cli.New(*baseCLI),
+			mcp.New(*baseMCP),
+			ws.New(*baseWS),
+			cron.New(*baseCron),
+		},
 	}
 
 	env := NewEnv(map[string]string{
@@ -260,33 +262,33 @@ func TestApplyEnvOverridesAllChannels(t *testing.T) {
 		t.Fatalf("applyEnv err = %v", err)
 	}
 
-	if cfg.App.Name != "Todos" || cfg.App.Version != "2.0.0" || cfg.App.Description != "Task service" {
-		t.Errorf("App = %+v", cfg.App)
+	if cfg.Name != "Todos" || cfg.Version != "2.0.0" || cfg.Description != "Task service" {
+		t.Errorf("App = %+v", cfg.AppConfig)
 	}
-	if cfg.HTTP.Addr != "0.0.0.0:9090" || cfg.HTTP.MaxBodyBytes != 64 ||
-		cfg.HTTP.ReadHeaderTimeout != 3*time.Second || cfg.HTTP.ReadTimeout != web.NoTimeout ||
-		cfg.HTTP.WriteTimeout != 12*time.Second || cfg.HTTP.IdleTimeout != web.NoTimeout ||
-		cfg.HTTP.ShutdownTimeout != 30*time.Second || cfg.HTTP.OpenAPIPath != "-" || cfg.HTTP.Health != "/up" ||
-		!cfg.HTTP.DisableStartupMessage {
-		t.Errorf("HTTP = %+v", cfg.HTTP)
+	if cfg.http.Addr != "0.0.0.0:9090" || cfg.http.MaxBodyBytes != 64 ||
+		cfg.http.ReadHeaderTimeout != 3*time.Second || cfg.http.ReadTimeout != web.NoTimeout ||
+		cfg.http.WriteTimeout != 12*time.Second || cfg.http.IdleTimeout != web.NoTimeout ||
+		cfg.http.ShutdownTimeout != 30*time.Second || cfg.http.OpenAPIPath != "-" || cfg.http.Health != "/up" ||
+		!cfg.http.DisableStartupMessage {
+		t.Errorf("HTTP = %+v", cfg.http)
 	}
-	if !cfg.CLI.Yes || !cfg.CLI.NoColor {
-		t.Errorf("CLI = %+v", cfg.CLI)
+	if !cfg.cli.Yes || !cfg.cli.NoColor {
+		t.Errorf("CLI = %+v", cfg.cli)
 	}
-	if cfg.MCP.Path != "/ai" || !slices.Equal(cfg.MCP.AllowedHosts, []string{"api.example.com", "internal.local:8080"}) ||
-		!slices.Equal(cfg.MCP.AllowedOrigins, []string{"https://app.example.com"}) ||
-		cfg.MCP.SessionTTL != 15*time.Minute || !cfg.MCP.RequireInitialize ||
-		cfg.MCP.MaxSessions != 100 || cfg.MCP.MaxSessionsPerClient != 10 {
-		t.Errorf("MCP = %+v", cfg.MCP)
+	if cfg.mcp.Path != "/ai" || !slices.Equal(cfg.mcp.AllowedHosts, []string{"api.example.com", "internal.local:8080"}) ||
+		!slices.Equal(cfg.mcp.AllowedOrigins, []string{"https://app.example.com"}) ||
+		cfg.mcp.SessionTTL != 15*time.Minute || !cfg.mcp.RequireInitialize ||
+		cfg.mcp.MaxSessions != 100 || cfg.mcp.MaxSessionsPerClient != 10 {
+		t.Errorf("MCP = %+v", cfg.mcp)
 	}
-	if cfg.WS.Path != "/live" || !slices.Equal(cfg.WS.AllowedHosts, []string{"ws.example.com"}) ||
-		!slices.Equal(cfg.WS.AllowedOrigins, []string{"https://ws.example.com"}) ||
-		cfg.WS.MaxMessageBytes != 2048 || cfg.WS.MaxInFlight != 8 ||
-		cfg.WS.IdleTimeout != ws.NoTimeout || cfg.WS.WriteTimeout != ws.NoTimeout {
-		t.Errorf("WS = %+v", cfg.WS)
+	if cfg.ws.Path != "/live" || !slices.Equal(cfg.ws.AllowedHosts, []string{"ws.example.com"}) ||
+		!slices.Equal(cfg.ws.AllowedOrigins, []string{"https://ws.example.com"}) ||
+		cfg.ws.MaxMessageBytes != 2048 || cfg.ws.MaxInFlight != 8 ||
+		cfg.ws.IdleTimeout != ws.NoTimeout || cfg.ws.WriteTimeout != ws.NoTimeout {
+		t.Errorf("WS = %+v", cfg.ws)
 	}
-	if cfg.Cron.Location == nil || cfg.Cron.Location.String() != "Europe/Rome" || !cfg.Cron.Overlap {
-		t.Errorf("Cron = %+v", cfg.Cron)
+	if cfg.cron.Location == nil || cfg.cron.Location.String() != "Europe/Rome" || !cfg.cron.Overlap {
+		t.Errorf("Cron = %+v", cfg.cron)
 	}
 
 	// Verify caller structs were never mutated.
@@ -300,17 +302,17 @@ func TestHTTPDocsOff(t *testing.T) {
 	for v, on := range map[string]bool{"": true, "true": true, "false": false} {
 		docs := &web.DocsConfig{}
 		base := &web.Config{Docs: docs}
-		cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: base}, Env: NewEnv(map[string]string{"HTTP_DOCS": v})})
+		cfg, _, err := configure(Options[core.App]{Config: Config{Channels: []core.Channel{web.New(*base)}}, Env: NewEnv(map[string]string{"HTTP_DOCS": v})})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if (cfg.HTTP.Docs != nil) != on || base.Docs != docs {
-			t.Errorf("HTTP_DOCS=%q: docs on = %v, want %v, with the app's own config unchanged", v, cfg.HTTP.Docs != nil, on)
+		if (cfg.http.Docs != nil) != on || base.Docs != docs {
+			t.Errorf("HTTP_DOCS=%q: docs on = %v, want %v, with the app's own config unchanged", v, cfg.http.Docs != nil, on)
 		}
 	}
-	cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: &web.Config{}}, Env: NewEnv(map[string]string{"HTTP_DOCS": "true"})})
-	if err != nil || cfg.HTTP.Docs != nil {
-		t.Errorf("HTTP_DOCS=true gave docs to an app without them: %v, %v", cfg.HTTP.Docs, err)
+	cfg, _, err := configure(Options[core.App]{Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Env: NewEnv(map[string]string{"HTTP_DOCS": "true"})})
+	if err != nil || cfg.http.Docs != nil {
+		t.Errorf("HTTP_DOCS=true gave docs to an app without them: %v, %v", cfg.http.Docs, err)
 	}
 }
 
@@ -360,29 +362,29 @@ func TestHTTPAddrAndPORT(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, _, err := configure(Options[core.App]{
-				Config: Config{HTTP: &web.Config{Addr: configured}}, Env: ReadEnv(dir).With(tc.options), EnvPrefix: tc.prefix,
+				Config: Config{Channels: []core.Channel{web.New(web.Config{Addr: configured})}}, Env: ReadEnv(dir).With(tc.options), EnvPrefix: tc.prefix,
 			})
 			if want, ok := strings.CutPrefix(tc.want, "!"); ok {
 				if err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("err = %v, want %q", err, want)
 				}
-			} else if err != nil || cfg.HTTP.Addr != tc.want {
-				t.Fatalf("Addr = %q, %v, want %q", cfg.HTTP.Addr, err, tc.want)
+			} else if err != nil || cfg.http.Addr != tc.want {
+				t.Fatalf("Addr = %q, %v, want %q", cfg.http.Addr, err, tc.want)
 			}
 		})
 	}
 
 	// An app whose Env is not the process's does not see its PORT.
 	t.Setenv("PORT", "10000")
-	if cfg, _, err := configure(Options[core.App]{Config: Config{HTTP: &web.Config{Addr: configured}}, Env: NewEnv(nil)}); err != nil || cfg.HTTP.Addr != configured {
-		t.Errorf("NewEnv(nil): Addr = %q, %v", cfg.HTTP.Addr, err)
+	if cfg, _, err := configure(Options[core.App]{Config: Config{Channels: []core.Channel{web.New(web.Config{Addr: configured})}}, Env: NewEnv(nil)}); err != nil || cfg.http.Addr != configured {
+		t.Errorf("NewEnv(nil): Addr = %q, %v", cfg.http.Addr, err)
 	}
 }
 
 func TestEnvOverridesDisabledChannelsIgnored(t *testing.T) {
 	// Even invalid HTTP/WS/MCP/Cron env values are ignored when those channels are nil.
 	app, err := New(Options[core.App]{
-		Config: Config{CLI: &cli.Config{}},
+		Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Env: NewEnv(map[string]string{
 			"HTTP_ADDR":             "0.0.0.0:9999",
 			"HTTP_SHUTDOWN_TIMEOUT": "not-a-duration",
@@ -405,8 +407,8 @@ func TestEnvOverridesDisabledChannelsIgnored(t *testing.T) {
 func TestNewAppliesEnvOverridesEndToEnd(t *testing.T) {
 	app, err := New(Options[core.App]{
 		Config: Config{
-			App:  AppConfig{Name: "CodeName", Version: "1.0.0"},
-			HTTP: &web.Config{MaxBodyBytes: 1 << 20},
+			Name: "CodeName", Version: "1.0.0",
+			Channels: []core.Channel{web.New(web.Config{MaxBodyBytes: 1 << 20})},
 		},
 		Env: NewEnv(map[string]string{
 			"APP_NAME":            "EnvName",
@@ -502,7 +504,7 @@ func TestNewEnvPrefixAndFailClosed(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := New(Options[core.App]{
-				Config:    Config{HTTP: &web.Config{}, Cron: &cron.Config{}},
+				Config:    Config{Channels: []core.Channel{web.New(web.Config{}), cron.New(cron.Config{})}},
 				Env:       NewEnv(tc.vars),
 				EnvPrefix: tc.prefix,
 			})
@@ -515,16 +517,16 @@ func TestNewEnvPrefixAndFailClosed(t *testing.T) {
 
 func TestNewConfigureCallbackAndRepeatability(t *testing.T) {
 	opts := Options[core.App]{
-		Config: Config{HTTP: &web.Config{Addr: "127.0.0.1:8080"}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{Addr: "127.0.0.1:8080"})}},
 		Env: NewEnv(map[string]string{
 			"HTTP_ADDR":   "0.0.0.0:8080",
 			"CUSTOM_NAME": "Configured",
 		}),
 		Configure: func(cfg *Config, env *Env) {
-			if cfg.HTTP.Addr != "0.0.0.0:8080" {
-				t.Errorf("Configure saw Addr = %q, want env-overridden 0.0.0.0:8080", cfg.HTTP.Addr)
+			if cfg.http.Addr != "0.0.0.0:8080" {
+				t.Errorf("Configure saw Addr = %q, want env-overridden 0.0.0.0:8080", cfg.http.Addr)
 			}
-			cfg.App.Name = env.Require("CUSTOM_NAME")
+			cfg.Name = env.Require("CUSTOM_NAME")
 		},
 		Routes: func(a *core.App) {
 			a.HTTP("POST /greet").Command(greet)
@@ -547,10 +549,10 @@ func TestNewConfigureCallbackAndRepeatability(t *testing.T) {
 
 	// Missing required variable in Configure fails New.
 	if _, err := New(Options[core.App]{
-		Config: Config{HTTP: &web.Config{}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    NewEnv(nil),
 		Configure: func(cfg *Config, env *Env) {
-			cfg.App.Name = env.Require("CUSTOM_NAME")
+			cfg.Name = env.Require("CUSTOM_NAME")
 		},
 	}); err == nil || !strings.Contains(err.Error(), "CUSTOM_NAME") {
 		t.Fatalf("New with missing required var = %v", err)
@@ -560,7 +562,7 @@ func TestNewConfigureCallbackAndRepeatability(t *testing.T) {
 func TestNewDefaultReadsProcessEnv(t *testing.T) {
 	t.Setenv("APP_NAME", "FromProcessEnv")
 	app, err := New(Options[core.App]{
-		Config: Config{HTTP: &web.Config{}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Routes: func(a *core.App) {
 			a.HTTP("POST /greet").Command(greet)
 		},
@@ -585,7 +587,7 @@ func TestNewReadsDotEnvFromWorkingDir(t *testing.T) {
 	t.Chdir(dir)
 
 	app, err := New(Options[core.App]{
-		Config: Config{HTTP: &web.Config{}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Routes: func(a *core.App) {
 			a.HTTP("POST /greet").Command(greet)
 		},

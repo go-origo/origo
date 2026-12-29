@@ -179,3 +179,10 @@ func TestChatFailures(t *testing.T) {
 		t.Errorf("a cut stream has no step: %+v, %v", step, err)
 	}
 }
+
+func TestChatUnknownFinish(t *testing.T) {
+	s := providertest.Serve(t, []string{`{"choices":[{"delta":{"content":"half"},"finish_reason":"error"}]}`})
+	if _, step, err := providertest.Generate(t.Context(), openai.Compatible, url(s), ai.Request{Model: "m"}); step != nil || !errors.Is(err, ai.ErrProvider) || !strings.Contains(err.Error(), `"error"`) {
+		t.Errorf("step = %+v, %v", step, err)
+	}
+}

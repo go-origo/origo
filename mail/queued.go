@@ -104,7 +104,7 @@ type Queued struct {
 //	var Mail = queue.Job[mail.Queued]("mail.send")
 //
 //	// routes.Register
-//	a.Queue("mail.send").Command(mail.Deliver)
+//	a.QUEUE("mail.send").Command(mail.Deliver)
 //
 //	// any command, also inside db.Transaction
 //	msg, err := mail.To(user).Queued(ctx, WelcomeMail{User: user})

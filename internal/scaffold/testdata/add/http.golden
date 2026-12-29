@@ -1,8 +1,8 @@
 create .env
 update .env.example
     HTTP_ADDR=127.0.0.1:8080
-update config/origo.go
-    HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
+update bootstrap/bootstrap.go
+    web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}})
 run go mod tidy
 
 http: bind commands in routes.Register on api := a.HTTP("/api").Branch(), with api.HTTP("POST /path"): pages on other origins may call the paths under /api.
@@ -31,26 +31,33 @@ APP_ENV=local
 
 HTTP_ADDR=127.0.0.1:8080
 
--- config/origo.go --
-// Package config holds the settings of every channel. Environment variables
-// such as APP_NAME override them: see .env.example.
-package config
+-- bootstrap/bootstrap.go --
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
+package bootstrap
 
 import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/web"
+
+	"example.com/demo/app"
+	"example.com/demo/routes"
 )
 
-// Version is the app's version. Commands read it, after APP_VERSION, with
-// origo.AppOf(ctx).
-const Version = "0.1.0"
-
-// Origo configures every channel of the app. A nil channel is absent.
-func Origo() origo.Config {
-	return origo.Config{
-		App:  origo.AppConfig{Name: "demo", Version: Version},
-		CLI:  &cli.Config{},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
+// Options returns the whole app for origo.Run. Environment variables such as
+// APP_NAME override it: see .env.example.
+func Options() origo.Options[app.App] {
+	return origo.Options[app.App]{
+		Name: "demo",
+		// Commands read it, after APP_VERSION, with origo.AppOf(ctx).
+		Version: "0.1.0",
+		// Channels lists everything that can call the app.
+		Channels: []core.Channel{
+			cli.New(cli.Config{}),
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+		},
+		Routes: routes.Register,
 	}
 }

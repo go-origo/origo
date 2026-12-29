@@ -37,8 +37,12 @@ type (
 
 // Doc describes a command.
 type Doc struct {
-	Summary, Description, OperationID string
-	// Tags group the command in OpenAPI, where client generators split code by tag.
+	Summary, Description string
+	// OperationID names the command in OpenAPI. Empty, it is the package and name of the
+	// function, such as "orders.List", unless two routes would share it.
+	OperationID string
+	// Tags group the command in OpenAPI, where client generators split code by tag. Empty,
+	// the tag is the package of the function, such as "orders".
 	Tags []string
 }
 
@@ -424,9 +428,9 @@ func (e *Ext[S]) MCP(name string, opts ...MCPOption) *S {
 	return e.connect("mcp", name, settings(opts))
 }
 
-// Cron sets the schedule expression for a cron job, such as "@every 1m". Options from package
+// CRON sets the schedule expression for a cron job, such as "@every 1m". Options from package
 // cron, such as cron.Overlap, configure the job.
-func (e *Ext[S]) Cron(spec string, opts ...CronOption) *S {
+func (e *Ext[S]) CRON(spec string, opts ...CronOption) *S {
 	return e.connect("cron", spec, settings(opts))
 }
 
@@ -437,10 +441,10 @@ func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name, nil) }
 // "todo.v1.Todos", and commands in the branch name only the method: GRPC("Create").
 func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method, nil) }
 
-// Queue is the name of a background job, such as "emails.welcome", which queue.Job
+// QUEUE is the name of a background job, such as "emails.welcome", which queue.Job
 // dispatches. Before Branch it is a prefix joined with ".". Options from package queue,
 // such as queue.Attempts, configure the job; before Branch they apply to every job in it.
-func (e *Ext[S]) Queue(name string, opts ...QueueOption) *S {
+func (e *Ext[S]) QUEUE(name string, opts ...QueueOption) *S {
 	return e.connect("queue", name, settings(opts))
 }
 
@@ -555,7 +559,7 @@ func (e *Ext[S]) Handler(h http.Handler) {
 		n.fail("the handler is nil")
 	}
 	if len(n.allEvents()) > 0 {
-		n.fail("Handler cannot be combined with On")
+		n.fail("Handler cannot be combined with ON")
 	}
 	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc", "queue"} {
 		if _, ok := n.address[ch]; ok {

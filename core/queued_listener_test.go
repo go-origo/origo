@@ -17,11 +17,11 @@ func TestQueuedListeners(t *testing.T) {
 	event := Event[queuedPayload]("orders.paid")
 	app := New(App{}, &testChannel{name: "queue"})
 	var direct int
-	app.On(event).Queue("orders.invoice").Command(func(context.Context, struct{ queuedPayload }) (NoOutput, NoErrors) {
+	app.ON(event).QUEUE("orders.invoice").Command(func(context.Context, struct{ queuedPayload }) (NoOutput, NoErrors) {
 		t.Error("a queued listener ran in the dispatch")
 		return NoOutput{}, nil
 	})
-	app.On(event).Command(func(context.Context, queuedPayload) (NoOutput, NoErrors) {
+	app.ON(event).Command(func(context.Context, queuedPayload) (NoOutput, NoErrors) {
 		direct++
 		return NoOutput{}, nil
 	})

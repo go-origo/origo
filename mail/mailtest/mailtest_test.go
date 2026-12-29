@@ -118,7 +118,7 @@ func TestConcurrent(t *testing.T) {
 func TestIsolateHTTP(t *testing.T) {
 	original := map[string]mail.MailerConfig{"secondary": {Driver: mail.Log}}
 	opts, fake := mailtest.Isolate(origo.Options[core.App]{
-		Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}},
+		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[mail.Config](cfg)
 			c.From = mail.Addr("from@example.com")

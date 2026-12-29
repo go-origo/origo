@@ -39,20 +39,13 @@
 //
 // # Drivers
 //
-// Add the drivers in bootstrap once, and the environment switches between them:
+// Import the drivers in bootstrap once, and the environment switches between them:
 //
 //	import (
-//		"github.com/go-origo/origo/ai"
-//		"github.com/go-origo/origo/ai/anthropic"
-//		"github.com/go-origo/origo/ai/gemini"
-//		"github.com/go-origo/origo/ai/openai"
+//		_ "github.com/go-origo/origo/ai/anthropic"
+//		_ "github.com/go-origo/origo/ai/gemini"
+//		_ "github.com/go-origo/origo/ai/openai"
 //	)
-//
-//	Configure: func(cfg *origo.Config, env *origo.Env) {
-//		origo.Section[ai.Config](cfg).Drivers = []ai.Driver{
-//			anthropic.Driver, gemini.Driver, openai.Driver, openai.OpenCode, openai.Compatible,
-//		}
-//	},
 //
 // Claude:
 //
@@ -101,6 +94,7 @@ import (
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // DefaultTimeout caps each call to the model when Config.Timeout is zero.
@@ -179,6 +173,14 @@ type Driver struct {
 	Validate func(url string) error
 }
 
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = ai.RegisterDriver(ai.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
+}
+
 // Config is the ai module configuration. Override it in bootstrap with
 // origo.Section[ai.Config](cfg).
 type Config struct {
@@ -192,7 +194,8 @@ type Config struct {
 	// Timeout caps each call to the model when ctx has no shorter deadline (AI_TIMEOUT).
 	// 0 selects DefaultTimeout.
 	Timeout time.Duration
-	// Drivers are the drivers that Driver can name.
+	// Drivers are the drivers that Driver can name: those of the imported packages, unless
+	// the app sets others.
 	Drivers []Driver
 	// Provider replaces the driver with a custom one. Whoever sets it closes it.
 	Provider Provider
@@ -265,7 +268,8 @@ func (c Config) driver() (Driver, error) {
 	if len(names) > 0 {
 		available = strings.Join(names, ", ")
 	}
-	return Driver{}, fmt.Errorf("AI_DRIVER is an unknown driver (available: %s): add one such as anthropic.Driver to ai.Config.Drivers in Configure", available)
+	return Driver{}, fmt.Errorf("AI_DRIVER is an unknown driver (available: %s); %s", available,
+		drivers.Import("ai", strings.TrimSuffix(c.Driver, "-compatible"), "anthropic", "openai"))
 }
 
 func validate(c Config) error {

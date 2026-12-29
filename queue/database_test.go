@@ -35,9 +35,12 @@ type target struct {
 	store  queue.Store
 }
 
-// onEach runs a test on a SQLite file, and on PostgreSQL with ORIGO_TEST_POSTGRES_DSN.
+// onEach runs a test on a SQLite file, and on PostgreSQL with ORIGO_TEST_POSTGRES_DSN. These
+// tests mostly wait, so they run in parallel, after those that replace the default logger.
 func onEach(t *testing.T, test func(t *testing.T, on target)) {
+	t.Parallel()
 	t.Run("sqlite", func(t *testing.T) {
+		t.Parallel()
 		test(t, onSQLite(t))
 	})
 	t.Run("postgres", func(t *testing.T) {
@@ -45,6 +48,7 @@ func onEach(t *testing.T, test func(t *testing.T, on target)) {
 		if dsn == "" {
 			t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 		}
+		t.Parallel()
 		test(t, target{dsn, postgres.Driver, "", nil})
 	})
 }
@@ -103,7 +107,7 @@ func start(t *testing.T, on target, tables bool, routes func(*core.App), env ...
 			return core.NoOutput{}, h.f(ctx)
 		})
 	})
-	o.Config.CLI = &cli.Config{Out: &h.out}
+	o.Channels = append(o.Channels, cli.New(cli.Config{Out: &h.out}))
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		origo.Section[db.Config](cfg).Drivers = []db.Driver{on.driver}
 		origo.Section[queue.Config](cfg).Store = on.store
@@ -196,7 +200,7 @@ func testDispatchJoinsTheTransaction(t *testing.T, on target) {
 	var sum atomic.Int64
 	var channel, wait atomic.Value
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("emails").Branch().Queue("welcome").Command(func(ctx context.Context, in welcome) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("emails").Branch().QUEUE("welcome").Command(func(ctx context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			channel.Store(core.Current(ctx).Channel)
 			wait.Store(in.Wait)
 			sum.Add(int64(in.UserID))
@@ -243,13 +247,13 @@ func TestFailures(t *testing.T) { onEvery(t, testFailures) }
 func testFailures(t *testing.T, on target) {
 	var runs atomic.Int64
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("emails.welcome", queue.Attempts(1)).Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("emails.welcome", queue.Attempts(1)).Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			if runs.Add(1); runs.Load() == 1 {
 				return core.NoOutput{}, errors.New("smtp is down")
 			}
 			return core.NoOutput{}, nil
 		})
-		a.Queue("bad.input").Command(func(_ context.Context, in strict) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.QUEUE("bad.input").Command(func(_ context.Context, in strict) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	})
 	h.serve()
 	h.must(func(ctx context.Context) error {
@@ -292,13 +296,13 @@ func TestRetryAndUniqueAndDelay(t *testing.T) { onEvery(t, testRetryAndUniqueAnd
 func testRetryAndUniqueAndDelay(t *testing.T, on target) {
 	var runs, once atomic.Int64
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("flaky").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("flaky").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			if runs.Add(1) < 2 {
 				panic("first attempt")
 			}
 			return core.NoOutput{}, nil
 		})
-		a.Queue("emails.welcome").Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("emails.welcome").Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 			once.Add(int64(in.UserID))
 			return core.NoOutput{}, nil
 		})
@@ -329,7 +333,7 @@ func testShutdownWaitsForRunningJobs(t *testing.T, on target) {
 	started := make(chan struct{})
 	var result atomic.Value
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			close(started)
 			select {
 			case <-ctx.Done():
@@ -354,7 +358,7 @@ func testShutdownWaitsForRunningJobs(t *testing.T, on target) {
 func TestMissingTables(t *testing.T) { onEach(t, testMissingTables) }
 
 func testMissingTables(t *testing.T, on target) {
-	h := start(t, on, false, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
+	h := start(t, on, false, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) })
 	if err := h.do(func(ctx context.Context) error { return db.Transaction(ctx, queue.Migrate) }); err == nil || !strings.Contains(err.Error(), "NoTransaction") {
 		t.Errorf("Migrate in a transaction = %v", err)
 	}
@@ -379,7 +383,7 @@ func testResolvedFieldsStayOnTheWorker(t *testing.T, on target) {
 	var got atomic.Value
 	h := start(t, on, true, func(a *core.App) {
 		a.Resolver("owner", func(context.Context, core.NoInput) (string, core.NoErrors) { return "ada", nil })
-		a.Queue("owned").Command(func(_ context.Context, in owned) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("owned").Command(func(_ context.Context, in owned) (core.NoOutput, core.NoErrors) {
 			got.Store(in)
 			return core.NoOutput{}, nil
 		})
@@ -424,7 +428,7 @@ func testInputRoundTrip(t *testing.T, on target) {
 		a.Resolver("hook", func(context.Context, core.NoInput) (func(), core.NoErrors) {
 			return func() { hooked.Store(true) }, nil
 		})
-		a.Queue("all").Command(func(_ context.Context, in everything) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("all").Command(func(_ context.Context, in everything) (core.NoOutput, core.NoErrors) {
 			in.Hook()
 			in.Hook = nil
 			got.Store(in)
@@ -453,7 +457,7 @@ func testUniqueIgnoresMapOrder(t *testing.T, on target) {
 		M map[string]int `json:"m"`
 	}
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("maps").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.QUEUE("maps").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	})
 	h.must(func(ctx context.Context) error {
 		for range 20 {
@@ -481,7 +485,7 @@ func TestDispatchInAnotherConnectionsTransaction(t *testing.T) {
 }
 
 func testDispatchInAnotherConnectionsTransaction(t *testing.T, on target) {
-	routes := func(a *core.App) { a.Queue("emails.welcome").Command(nop) }
+	routes := func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) }
 	h := start(t, on, true, routes)
 	dispatch := func(ctx context.Context) error { return welcomeJob.Dispatch(ctx, welcome{UserID: 1}) }
 	h.must(func(ctx context.Context) error {
@@ -516,7 +520,7 @@ func testDispatchInAnotherConnectionsTransaction(t *testing.T, on target) {
 func TestDispatchInAMigration(t *testing.T) { onEach(t, testDispatchInAMigration) }
 
 func testDispatchInAMigration(t *testing.T, on target) {
-	h := start(t, on, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
+	h := start(t, on, true, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) })
 	dispatch := func(ctx context.Context) error { return welcomeJob.Dispatch(ctx, welcome{UserID: 1}) }
 	h.must(func(ctx context.Context) error {
 		_, err := migrate.Up(ctx, migrate.Options{Migrations: []migrate.Migration{
@@ -534,11 +538,11 @@ func TestDiscardAndSnooze(t *testing.T) { onEvery(t, testDiscardAndSnooze) }
 func testDiscardAndSnooze(t *testing.T, on target) {
 	var discarded, snoozed atomic.Int64
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("discard").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("discard").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			discarded.Add(1)
 			return core.NoOutput{}, fmt.Errorf("wrapped: %w", queue.Discard(errors.New("account closed")))
 		})
-		a.Queue("snooze", queue.Attempts(1)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("snooze", queue.Attempts(1)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if snoozed.Add(1) < 3 {
 				return core.NoOutput{}, db.Transaction(ctx, func(context.Context) error { return queue.Snooze(-time.Second) })
 			}

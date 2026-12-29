@@ -1,7 +1,6 @@
 create .env
 create accounts/accounts.go
 create accounts/accounts_test.go
-create app/migrations.go
 create database/migrations/2026_12_28_090000_create_sessions_table.go
 create database/migrations/2026_12_28_090001_create_users_table.go
 create database/migrations/migrations.go
@@ -13,27 +12,12 @@ update .env.example
     # database keeps the sessions in a table.
     SESSION_DRIVER=database
 update app/app.go
-    Migrations
     auth.Auth[App, models.User]
 update bootstrap/bootstrap.go
-    App: app.App{Migrations: migrate.New[app.App](migrate.Options{
-    Migrations: migrations.All,
-    // migrate asks before it writes where APP_ENV is production or not set. Only
-    // where it is listed here may migrate:fresh drop every table; on PostgreSQL that
-    // also needs FreshSchema, such as "public".
-    Disposable: []string{"local"},
-    })},
-    c := origo.Section[db.Config](cfg)
-    // Models lists every model: origo make:model prints the line to add,
-    // or adds it with --register.
-    c.Models = []db.Model{}
-    // DATABASE_URL selects the database. Unset, the app starts and the
-    // database stays off; set but empty, the app fails to start.
-    if c.URL != "" {
-    c.Drivers = []db.Driver{postgres.Driver}
-    }
-    origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver}
-    model.Of[models.User](),
+    // The migrate commands run these. migrate:fresh, which drops every table, runs only
+    // where APP_ENV is local; on PostgreSQL it also needs FreshSchema, such as "public".
+    origo.Section[migrate.Options](cfg).Migrations = migrations.All
+    _ "github.com/go-origo/origo/database/postgres" // a driver for DATABASE_URL
 update routes/routes.go
     api.Public().With(accounts.LimitRegister).HTTP("POST /register").
     Doc(core.Doc{Summary: "Creates an account and logs it in"}).
@@ -231,15 +215,6 @@ func session(t *testing.T, r *origotest.Result) origotest.RequestOption {
 	return nil
 }
 
--- app/migrations.go --
-package app
-
-import "github.com/go-origo/origo/database/migrate"
-
-// Migrations adds migrate, migrate:status, db:seed and migrate:fresh to the CLI. It is an
-// alias so that the field in App is not called Commands, which would hide Core.Commands.
-type Migrations = migrate.Commands[App]
-
 -- database/migrations/2026_12_28_090000_create_sessions_table.go --
 package migrations
 
@@ -357,56 +332,42 @@ import (
 type App struct {
 	core.Core[App]
 	auth.Auth[App, models.User]
-	Migrations
 }
 
 -- bootstrap/bootstrap.go --
-// Package bootstrap describes the app: its type, its configuration and its
-// routes. main.go only runs it.
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
 package bootstrap
 
 import (
 	"github.com/go-origo/origo"
-	db "github.com/go-origo/origo/database"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/migrate"
-	"github.com/go-origo/origo/database/model"
-	"github.com/go-origo/origo/database/postgres"
-	"github.com/go-origo/origo/session"
-	sessiondb "github.com/go-origo/origo/session/database"
+	_ "github.com/go-origo/origo/database/postgres" // a driver for DATABASE_URL
+	"github.com/go-origo/origo/web"
 
 	"example.com/demo/app"
-	"example.com/demo/config"
 	"example.com/demo/database/migrations"
-	"example.com/demo/models"
 	"example.com/demo/routes"
 )
 
-// Options returns the whole app for origo.Run.
+// Options returns the whole app for origo.Run. Environment variables such as
+// APP_NAME and HTTP_ADDR override it: see .env.example.
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		App: app.App{Migrations: migrate.New[app.App](migrate.Options{
-			Migrations: migrations.All,
-			// migrate asks before it writes where APP_ENV is production or not set. Only
-			// where it is listed here may migrate:fresh drop every table; on PostgreSQL that
-			// also needs FreshSchema, such as "public".
-			Disposable: []string{"local"},
-		})},
-		Config: config.Origo(),
-		// Configure is where modules take their settings: .env and the process
-		// environment are applied before it.
+		Name: "demo",
+		// Commands read it, after APP_VERSION, with origo.AppOf(ctx).
+		Version: "0.1.0",
+		// Channels lists everything that can call the app.
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			c := origo.Section[db.Config](cfg)
-			// Models lists every model: origo make:model prints the line to add,
-			// or adds it with --register.
-			c.Models = []db.Model{
-				model.Of[models.User](),
-			}
-			// DATABASE_URL selects the database. Unset, the app starts and the
-			// database stays off; set but empty, the app fails to start.
-			if c.URL != "" {
-				c.Drivers = []db.Driver{postgres.Driver}
-			}
-			origo.Section[session.Config](cfg).Drivers = []session.Driver{sessiondb.Driver}
+			// The migrate commands run these. migrate:fresh, which drops every table, runs only
+			// where APP_ENV is local; on PostgreSQL it also needs FreshSchema, such as "public".
+			origo.Section[migrate.Options](cfg).Migrations = migrations.All
 		},
 		Routes: routes.Register,
 	}
@@ -428,7 +389,7 @@ import (
 // Register registers every command of the app.
 func Register(a *app.App) {
 	// The HTTP routes are under /api: the paths pages on other origins may call, unless
-	// web.Config.CORS in config says otherwise.
+	// web.Config.CORS in bootstrap says otherwise.
 	api := a.HTTP("/api").Branch()
 
 	api.Public().HTTP("POST /hello").CLI("hello").

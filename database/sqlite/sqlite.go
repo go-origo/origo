@@ -2,7 +2,7 @@
 // a cgo-free translation of SQLite to Go. It is a separate module so the root
 // module keeps no dependencies:
 //
-//	origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver}
+//	import _ "github.com/go-origo/origo/database/sqlite" // in bootstrap
 //
 // with DATABASE_URL set to one of:
 //
@@ -82,14 +82,14 @@ import (
 )
 
 // Driver connects origo/database to SQLite.
-var Driver = db.Driver{
+var Driver = db.RegisterDriver(db.Driver{
 	Name:     "sqlite",
 	Schemes:  []string{"sqlite"},
 	Dialect:  db.SQLite,
 	Connect:  connect,
 	Check:    check,
 	SQLState: sqlState,
-}
+})
 
 // Memory is the URL of a new in-memory database.
 const Memory = "sqlite://:memory:"

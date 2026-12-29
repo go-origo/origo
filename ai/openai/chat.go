@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"iter"
 	"strings"
 
@@ -168,8 +169,11 @@ func (c *chat) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk,
 				step.Finish = ai.FinishLength
 			case "content_filter":
 				step.Finish = ai.FinishRefusal
-			default:
+			case "stop", "tool_calls", "function_call", "eos_token", "stop_sequence":
 				step.Finish = ai.FinishStop
+			default: // an answer that may be incomplete must not pass for a finished one
+				yield(ai.Chunk{}, &ai.Error{Detail: fmt.Sprintf("%s stopped for an unknown reason: %.50q", c.api.Name, choice.FinishReason)})
+				return
 			}
 		}
 		if step.Finish == "" {

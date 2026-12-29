@@ -60,7 +60,7 @@ func newAppIn(t *testing.T, env, url string, opts migrate.Options) *testApp {
 	t.Helper()
 	a := &testApp{}
 	app, err := origo.New(origo.Options[core.App]{
-		Config: origo.Config{CLI: &cli.Config{Out: &a.out, Err: &a.out, In: strings.NewReader("")}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{Out: &a.out, Err: &a.out, In: strings.NewReader("")})}},
 		Env:    origo.NewEnv(map[string]string{"DATABASE_URL": url, "APP_ENV": env}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)

@@ -4,7 +4,7 @@
 //
 // Register the driver in bootstrap; the URL selects it:
 //
-//	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{postmark.Driver}
+//	import _ "github.com/go-origo/origo/mail/postmark" // in bootstrap
 //
 //	MAIL_URL=postmark://SERVER_TOKEN
 //
@@ -81,8 +81,8 @@ const (
 	codeInactive = 406
 )
 
-// Driver connects origo/mail to Postmark. Register it in mail.Config.Drivers.
-var Driver = mail.Driver{Name: Name, Open: open, Validate: validateURL}
+// Driver connects origo/mail to Postmark.
+var Driver = mail.RegisterDriver(mail.Driver{Name: Name, Open: open, Validate: validateURL})
 
 // Option configures NewTransport.
 type Option func(*Transport)

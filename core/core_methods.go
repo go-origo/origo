@@ -19,8 +19,8 @@ func (c *Core[S]) CLI(name string, opts ...CLIOption) *S { return c.Ext.CLI(name
 // MCP sets the MCP address or prefix.
 func (c *Core[S]) MCP(name string, opts ...MCPOption) *S { return c.Ext.MCP(name, opts...) }
 
-// Cron sets the cron schedule expression.
-func (c *Core[S]) Cron(spec string, opts ...CronOption) *S { return c.Ext.Cron(spec, opts...) }
+// CRON sets the cron schedule expression.
+func (c *Core[S]) CRON(spec string, opts ...CronOption) *S { return c.Ext.CRON(spec, opts...) }
 
 // WS sets the WebSocket method name or prefix.
 func (c *Core[S]) WS(name string) *S { return c.Ext.WS(name) }
@@ -28,11 +28,11 @@ func (c *Core[S]) WS(name string) *S { return c.Ext.WS(name) }
 // GRPC sets the gRPC method or service prefix.
 func (c *Core[S]) GRPC(method string) *S { return c.Ext.GRPC(method) }
 
-// Queue sets the name or prefix of a queued job.
-func (c *Core[S]) Queue(name string, opts ...QueueOption) *S { return c.Ext.Queue(name, opts...) }
+// QUEUE sets the name or prefix of a queued job.
+func (c *Core[S]) QUEUE(name string, opts ...QueueOption) *S { return c.Ext.QUEUE(name, opts...) }
 
-// On attaches the chain to a domain event so its Command runs as an in-process listener.
-func (c *Core[S]) On(event EventSpec) *S { return c.Ext.On(event) }
+// ON attaches the chain to a domain event so its Command runs as an in-process listener.
+func (c *Core[S]) ON(event EventSpec) *S { return c.Ext.ON(event) }
 
 // Events returns the app's event dispatcher.
 func (c *Core[S]) Events() *Events { return c.Ext.Events() }
@@ -74,9 +74,9 @@ func (c *Core[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Re
 	return c.Ext.WithMCP(m)
 }
 
-// WithCron adds Cron middleware.
-func (c *Core[S]) WithCron[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
-	return c.Ext.WithCron(m)
+// WithCRON adds cron middleware.
+func (c *Core[S]) WithCRON[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithCRON(m)
 }
 
 // WithWS adds WebSocket middleware.
@@ -89,9 +89,9 @@ func (c *Core[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) R
 	return c.Ext.WithGRPC(m)
 }
 
-// WithQueue adds queue middleware.
-func (c *Core[S]) WithQueue[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
-	return c.Ext.WithQueue(m)
+// WithQUEUE adds queue middleware.
+func (c *Core[S]) WithQUEUE[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+	return c.Ext.WithQUEUE(m)
 }
 
 // Timeout sets a per-invocation deadline on the chain.

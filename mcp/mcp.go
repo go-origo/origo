@@ -92,8 +92,9 @@ type session struct {
 	lastUsed time.Time
 }
 
-// Server is the MCP channel. origo.New and origo.Run build it from origo.Config.MCP.
+// Server is the MCP channel. List it in origo.Config.Channels.
 type Server struct {
+	given         Config // what New received
 	attached      atomic.Bool
 	cfg           Config
 	tools         map[string]*tool
@@ -113,6 +114,7 @@ type Server struct {
 
 // New returns an MCP channel.
 func New(cfg Config) *Server {
+	given := cfg
 	if cfg.In == nil {
 		cfg.In = os.Stdin
 	}
@@ -140,6 +142,7 @@ func New(cfg Config) *Server {
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	return &Server{
+		given:     given,
 		cfg:       cfg,
 		sessions:  map[string]*list.Element{},
 		order:     list.New(),
@@ -147,6 +150,10 @@ func New(cfg Config) *Server {
 		now:       time.Now,
 	}
 }
+
+// Config returns the configuration New received, before its defaults. origo.New reads it to
+// apply the environment and Options.Configure to a copy.
+func (s *Server) Config(channel.Key) Config { return s.given }
 
 // Name is the name of the channel.
 func (*Server) Name() string { return "mcp" }

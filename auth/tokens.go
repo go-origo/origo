@@ -225,7 +225,7 @@ func RevokeAllTokens[U Authenticatable](ctx context.Context, user *U) (int64, er
 // auth:prune-tokens, which every app with Auth has, does it from a shell for those that
 // expired more than 24 hours ago, or --hours of them; this is for a cron job:
 //
-//	a.Cron("@daily").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+//	a.CRON("@daily").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 //		_, err := auth.PruneTokens(ctx, 24*time.Hour)
 //		return core.NoOutput{}, err
 //	})

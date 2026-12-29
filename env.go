@@ -435,72 +435,72 @@ func applyEnv(cfg *Config, e *Env) {
 	if e == nil {
 		return
 	}
-	cfg.App.Name = e.String("APP_NAME", cfg.App.Name)
-	cfg.App.Version = e.String("APP_VERSION", cfg.App.Version)
-	cfg.App.Description = e.String("APP_DESCRIPTION", cfg.App.Description)
-	cfg.App.Env = e.String("APP_ENV", cfg.App.Env)
-	cfg.App.URL = e.String("APP_URL", cfg.App.URL)
-	cfg.App.FrontendURL = e.String("APP_FRONTEND_URL", cfg.App.FrontendURL)
+	cfg.Name = e.String("APP_NAME", cfg.Name)
+	cfg.Version = e.String("APP_VERSION", cfg.Version)
+	cfg.Description = e.String("APP_DESCRIPTION", cfg.Description)
+	cfg.Env = e.String("APP_ENV", cfg.Env)
+	cfg.URL = e.String("APP_URL", cfg.URL)
+	cfg.FrontendURL = e.String("APP_FRONTEND_URL", cfg.FrontendURL)
 
-	if cfg.HTTP != nil {
-		cfg.HTTP.Addr = envHTTPAddr(e, cfg.HTTP.Addr)
-		cfg.HTTP.MaxBodyBytes = envPositiveInt64(e, "HTTP_MAX_BODY_BYTES", cfg.HTTP.MaxBodyBytes)
-		cfg.HTTP.ReadHeaderTimeout = envPositiveDuration(e, "HTTP_READ_HEADER_TIMEOUT", cfg.HTTP.ReadHeaderTimeout)
-		cfg.HTTP.ReadTimeout = envOptionalTimeout(e, "HTTP_READ_TIMEOUT", cfg.HTTP.ReadTimeout)
-		cfg.HTTP.WriteTimeout = envOptionalTimeout(e, "HTTP_WRITE_TIMEOUT", cfg.HTTP.WriteTimeout)
-		cfg.HTTP.IdleTimeout = envOptionalTimeout(e, "HTTP_IDLE_TIMEOUT", cfg.HTTP.IdleTimeout)
-		cfg.HTTP.ShutdownTimeout = envPositiveDuration(e, "HTTP_SHUTDOWN_TIMEOUT", cfg.HTTP.ShutdownTimeout)
-		cfg.HTTP.OpenAPIPath = e.String("HTTP_OPENAPI_PATH", cfg.HTTP.OpenAPIPath)
-		cfg.HTTP.Health = e.String("HTTP_HEALTH", cfg.HTTP.Health)
-		if cfg.HTTP.Docs != nil && !e.Bool("HTTP_DOCS", true) {
-			cfg.HTTP.Docs = nil
+	if cfg.http != nil {
+		cfg.http.Addr = envHTTPAddr(e, cfg.http.Addr)
+		cfg.http.MaxBodyBytes = envPositiveInt64(e, "HTTP_MAX_BODY_BYTES", cfg.http.MaxBodyBytes)
+		cfg.http.ReadHeaderTimeout = envPositiveDuration(e, "HTTP_READ_HEADER_TIMEOUT", cfg.http.ReadHeaderTimeout)
+		cfg.http.ReadTimeout = envOptionalTimeout(e, "HTTP_READ_TIMEOUT", cfg.http.ReadTimeout)
+		cfg.http.WriteTimeout = envOptionalTimeout(e, "HTTP_WRITE_TIMEOUT", cfg.http.WriteTimeout)
+		cfg.http.IdleTimeout = envOptionalTimeout(e, "HTTP_IDLE_TIMEOUT", cfg.http.IdleTimeout)
+		cfg.http.ShutdownTimeout = envPositiveDuration(e, "HTTP_SHUTDOWN_TIMEOUT", cfg.http.ShutdownTimeout)
+		cfg.http.OpenAPIPath = e.String("HTTP_OPENAPI_PATH", cfg.http.OpenAPIPath)
+		cfg.http.Health = e.String("HTTP_HEALTH", cfg.http.Health)
+		if cfg.http.Docs != nil && !e.Bool("HTTP_DOCS", true) {
+			cfg.http.Docs = nil
 		}
-		cfg.HTTP.DisableStartupMessage = e.Bool("HTTP_DISABLE_STARTUP_MESSAGE", cfg.HTTP.DisableStartupMessage)
+		cfg.http.DisableStartupMessage = e.Bool("HTTP_DISABLE_STARTUP_MESSAGE", cfg.http.DisableStartupMessage)
 	}
 
-	if cfg.CLI != nil {
-		cfg.CLI.Yes = e.Bool("CLI_YES", cfg.CLI.Yes)
-		cfg.CLI.NoColor = e.Bool("CLI_NO_COLOR", cfg.CLI.NoColor)
+	if cfg.cli != nil {
+		cfg.cli.Yes = e.Bool("CLI_YES", cfg.cli.Yes)
+		cfg.cli.NoColor = e.Bool("CLI_NO_COLOR", cfg.cli.NoColor)
 	}
 
-	if cfg.MCP != nil {
-		cfg.MCP.Path = e.String("MCP_PATH", cfg.MCP.Path)
+	if cfg.mcp != nil {
+		cfg.mcp.Path = e.String("MCP_PATH", cfg.mcp.Path)
 		if hosts := e.List("MCP_ALLOWED_HOSTS"); hosts != nil {
-			cfg.MCP.AllowedHosts = hosts
+			cfg.mcp.AllowedHosts = hosts
 		}
 		if origins := e.List("MCP_ALLOWED_ORIGINS"); origins != nil {
-			cfg.MCP.AllowedOrigins = origins
+			cfg.mcp.AllowedOrigins = origins
 		}
-		cfg.MCP.SessionTTL = envPositiveDuration(e, "MCP_SESSION_TTL", cfg.MCP.SessionTTL)
-		cfg.MCP.MaxSessions = envPositiveInt(e, "MCP_MAX_SESSIONS", cfg.MCP.MaxSessions)
-		cfg.MCP.MaxSessionsPerClient = envPositiveInt(e, "MCP_MAX_SESSIONS_PER_CLIENT", cfg.MCP.MaxSessionsPerClient)
-		cfg.MCP.RequireInitialize = e.Bool("MCP_REQUIRE_INITIALIZE", cfg.MCP.RequireInitialize)
+		cfg.mcp.SessionTTL = envPositiveDuration(e, "MCP_SESSION_TTL", cfg.mcp.SessionTTL)
+		cfg.mcp.MaxSessions = envPositiveInt(e, "MCP_MAX_SESSIONS", cfg.mcp.MaxSessions)
+		cfg.mcp.MaxSessionsPerClient = envPositiveInt(e, "MCP_MAX_SESSIONS_PER_CLIENT", cfg.mcp.MaxSessionsPerClient)
+		cfg.mcp.RequireInitialize = e.Bool("MCP_REQUIRE_INITIALIZE", cfg.mcp.RequireInitialize)
 	}
 
-	if cfg.WS != nil {
-		cfg.WS.Path = e.String("WS_PATH", cfg.WS.Path)
+	if cfg.ws != nil {
+		cfg.ws.Path = e.String("WS_PATH", cfg.ws.Path)
 		if hosts := e.List("WS_ALLOWED_HOSTS"); hosts != nil {
-			cfg.WS.AllowedHosts = hosts
+			cfg.ws.AllowedHosts = hosts
 		}
 		if origins := e.List("WS_ALLOWED_ORIGINS"); origins != nil {
-			cfg.WS.AllowedOrigins = origins
+			cfg.ws.AllowedOrigins = origins
 		}
-		cfg.WS.MaxMessageBytes = envPositiveInt64(e, "WS_MAX_MESSAGE_BYTES", cfg.WS.MaxMessageBytes)
-		cfg.WS.MaxInFlight = envPositiveInt(e, "WS_MAX_IN_FLIGHT", cfg.WS.MaxInFlight)
-		cfg.WS.IdleTimeout = envOptionalTimeout(e, "WS_IDLE_TIMEOUT", cfg.WS.IdleTimeout)
-		cfg.WS.WriteTimeout = envOptionalTimeout(e, "WS_WRITE_TIMEOUT", cfg.WS.WriteTimeout)
+		cfg.ws.MaxMessageBytes = envPositiveInt64(e, "WS_MAX_MESSAGE_BYTES", cfg.ws.MaxMessageBytes)
+		cfg.ws.MaxInFlight = envPositiveInt(e, "WS_MAX_IN_FLIGHT", cfg.ws.MaxInFlight)
+		cfg.ws.IdleTimeout = envOptionalTimeout(e, "WS_IDLE_TIMEOUT", cfg.ws.IdleTimeout)
+		cfg.ws.WriteTimeout = envOptionalTimeout(e, "WS_WRITE_TIMEOUT", cfg.ws.WriteTimeout)
 	}
 
-	if cfg.Cron != nil {
+	if cfg.cron != nil {
 		if locName, ok := e.Lookup("CRON_LOCATION"); ok && locName != "" {
 			loc, err := time.LoadLocation(strings.TrimSpace(locName))
 			if err != nil {
 				e.invalid("CRON_LOCATION", fmt.Errorf("origo: env %s=%q: invalid timezone", e.key("CRON_LOCATION"), locName))
 			} else {
-				cfg.Cron.Location = loc
+				cfg.cron.Location = loc
 			}
 		}
-		cfg.Cron.Overlap = e.Bool("CRON_OVERLAP", cfg.Cron.Overlap)
+		cfg.cron.Overlap = e.Bool("CRON_OVERLAP", cfg.cron.Overlap)
 	}
 }
 

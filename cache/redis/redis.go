@@ -1,7 +1,7 @@
 // Package redis is the Redis driver of origo/cache, on go-redis. Every instance of
 // an app that uses the same server shares values, locks and limits:
 //
-//	origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
+//	import _ "github.com/go-origo/origo/cache/redis" // in bootstrap
 //
 // with CACHE_DRIVER=redis and CACHE_URL=redis://user:password@host:6379/1, or
 // rediss:// for TLS. The query takes the options of go-redis's ParseURL, such as
@@ -32,7 +32,7 @@ import (
 )
 
 // Driver connects origo/cache to Redis.
-var Driver = cache.Driver{Name: "redis", Open: open, Validate: validate}
+var Driver = cache.RegisterDriver(cache.Driver{Name: "redis", Open: open, Validate: validate})
 
 func parse(url string) (*goredis.Options, error) {
 	if url == "" {

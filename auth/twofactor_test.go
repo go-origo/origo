@@ -166,7 +166,7 @@ const hashKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 func memberOptions[S any](app S, users any, routes func(*S)) origo.Options[S] {
 	return origo.Options[S]{
 		App:    app,
-		Config: origo.Config{App: origo.AppConfig{Name: "Blog & Co"}, HTTP: &web.Config{}},
+		Config: origo.Config{Name: "Blog & Co", Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    origo.NewEnv(map[string]string{"HASH_DRIVER": "bcrypt", "HASH_BCRYPT_COST": "4", "HASH_KEY": hashKey}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = users

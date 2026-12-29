@@ -36,7 +36,7 @@ var wsAudit = core.Event[wsNote]("internal.audit")
 func wsApp(t *testing.T, url, ch string) (*core.App, *httptest.Server) {
 	t.Helper()
 	b := open(t, url, ch)
-	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: b, HTTP: &web.Config{}, WS: &ws.Config{IdleTimeout: ws.NoTimeout}}, Routes: func(a *core.App) {
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: b, Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{IdleTimeout: ws.NoTimeout})}}, Routes: func(a *core.App) {
 		a.Resolver("auth", func(_ context.Context, in struct {
 			Token string `ws:"header=X-Token"`
 		}) (string, core.NoErrors) {
@@ -59,7 +59,7 @@ func wsApp(t *testing.T, url, ch string) (*core.App, *httptest.Server) {
 			}
 			return core.NoOutput{}, nil
 		})
-		a.On(wsAudit).Command(func(context.Context, wsNote) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.ON(wsAudit).Command(func(context.Context, wsNote) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -326,11 +326,13 @@ func TestTwoInstanceCloseConnections(t *testing.T) {
 	}
 	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{
 		Broker: open(t, url, ch),
-		HTTP:   &web.Config{Middleware: []func(http.Handler) http.Handler{withToken}},
-		WS: &ws.Config{IdleTimeout: ws.NoTimeout, ConnectionKeys: func(ctx context.Context) []string {
-			token, _ := ctx.Value(wsTokenKey{}).(string)
-			return []string{token}
-		}},
+		Channels: []core.Channel{
+			web.New(web.Config{Middleware: []func(http.Handler) http.Handler{withToken}}),
+			ws.New(ws.Config{IdleTimeout: ws.NoTimeout, ConnectionKeys: func(ctx context.Context) []string {
+				token, _ := ctx.Value(wsTokenKey{}).(string)
+				return []string{token}
+			}}),
+		},
 	}})
 	if err != nil {
 		t.Fatal(err)

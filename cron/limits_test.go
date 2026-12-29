@@ -30,7 +30,7 @@ func TestJobCapacity(t *testing.T) {
 
 func TestAttachRejectsSubMillisecondInterval(t *testing.T) {
 	app := boot.New(core.App{}, New(Config{}))
-	app.Cron("@every 1µs").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	app.CRON("@every 1µs").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		return core.NoOutput{}, nil
 	})
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "cron interval must be at least 1ms") {
@@ -40,7 +40,7 @@ func TestAttachRejectsSubMillisecondInterval(t *testing.T) {
 
 func TestAttachRejectsStream(t *testing.T) {
 	app := boot.New(core.App{}, New(Config{}))
-	app.Cron("@every 1m").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })
+	app.CRON("@every 1m").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "cron can't run a stream command") {
 		t.Fatalf("Build() = %v, want stream rejection", err)
 	}

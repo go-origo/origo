@@ -33,7 +33,8 @@ func OutputSchema(s *core.Schema) (schema map[string]any, strict bool, err error
 }
 
 func closeObjects(node map[string]any) bool {
-	strict := true
+	// A node that allows anything, such as an any field, is not within it.
+	strict := slices.ContainsFunc([]string{"type", "$ref", "anyOf", "oneOf", "enum", "const"}, func(key string) bool { _, ok := node[key]; return ok })
 	var hints []string
 	for _, key := range limits {
 		if v, ok := node[key]; ok {

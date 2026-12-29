@@ -114,7 +114,7 @@ func NewApp(t *testing.T, tg Target, maxConns int, configure ...func(*origo.Conf
 			}
 		},
 		Routes: func(a *core.App) {
-			a.On(postCreated).Command(func(ctx context.Context, in PostCreatedData) (core.NoOutput, core.NoErrors) {
+			a.ON(postCreated).Command(func(ctx context.Context, in PostCreatedData) (core.NoOutput, core.NoErrors) {
 				var n int64
 				if err := db.SelectOne(ctx, &n, "SELECT count(*) FROM posts WHERE id = $1", in.ID); err != nil || n != 1 {
 					t.Errorf("listener does not see the committed row: %d, %v", n, err)

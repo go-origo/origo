@@ -198,7 +198,7 @@ func TestValidate(t *testing.T) {
 	}{
 		{Config{Driver: Memory}, ""},
 		{Config{Driver: Memory, MaxEntries: -1}, "CACHE_MAX_ENTRIES"},
-		{Config{Driver: "redis"}, "Config.Drivers"},
+		{Config{Driver: "redis"}, `_ "github.com/go-origo/origo/cache/redis"`},
 		{Config{Driver: "redis", Drivers: []Driver{{Name: "redis", Open: open}}}, "CACHE_URL is not set"},
 		{Config{Driver: "redis", Drivers: []Driver{{Name: "redis", Open: open}}, URL: "redis://x"}, ""},
 		{Config{Driver: "bogus", Store: newMemory(clockOf(time.Now), 1)}, ""},

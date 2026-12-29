@@ -3,9 +3,9 @@
 // Compatible for the Chat Completions API, which Ollama, vLLM, OpenRouter, Groq and others
 // speak too.
 //
-// Add them in bootstrap and select one with AI_DRIVER:
+// Import the package in bootstrap and select one with AI_DRIVER:
 //
-//	origo.Section[ai.Config](cfg).Drivers = []ai.Driver{openai.Driver, openai.OpenCode, openai.Compatible}
+//	import _ "github.com/go-origo/origo/ai/openai"
 //
 //	AI_DRIVER=openai
 //	AI_URL=openai://KEY@default
@@ -58,7 +58,7 @@ const (
 	openCodeBase = "https://opencode.ai/inference/openai/v1"
 )
 
-// Driver connects origo/ai to OpenAI. Add it to ai.Config.Drivers.
+// Driver connects origo/ai to OpenAI. Importing the package adds it to every app.
 var Driver = driver(Name, func(url string) (ai.Provider, error) {
 	address, key, err := provider.ParseURL(url, Name, base)
 	if err != nil {
@@ -68,7 +68,7 @@ var Driver = driver(Name, func(url string) (ai.Provider, error) {
 })
 
 // OpenCode connects origo/ai to the models of OpenCode, which translates the Responses API for
-// those that speak another. Add it to ai.Config.Drivers.
+// those that speak another. Importing the package adds it to every app.
 var OpenCode = driver(OpenCodeName, func(url string) (ai.Provider, error) {
 	address, key, err := provider.ParseURL(url, OpenCodeName, openCodeBase)
 	if err != nil {
@@ -77,8 +77,8 @@ var OpenCode = driver(OpenCodeName, func(url string) (ai.Provider, error) {
 	return &responses{api("OpenCode", address, key), OpenCodeName}, nil
 })
 
-// Compatible connects origo/ai to a server with the Chat Completions API of OpenAI. Add it to
-// ai.Config.Drivers.
+// Compatible connects origo/ai to a server with the Chat Completions API of OpenAI. Importing
+// the package adds it to every app.
 var Compatible = driver(CompatibleName, func(url string) (ai.Provider, error) {
 	address, key, err := provider.ParseURL(url, "", "")
 	if err != nil {
@@ -88,10 +88,10 @@ var Compatible = driver(CompatibleName, func(url string) (ai.Provider, error) {
 })
 
 func driver(name string, open func(string) (ai.Provider, error)) ai.Driver {
-	return ai.Driver{Name: name, Open: open, Validate: func(url string) error {
+	return ai.RegisterDriver(ai.Driver{Name: name, Open: open, Validate: func(url string) error {
 		_, err := open(url)
 		return err
-	}}
+	}})
 }
 
 func api(name, address, key string) provider.API {

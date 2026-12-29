@@ -36,7 +36,7 @@ func requireErrContains(t *testing.T, err error, substr string) {
 func TestAttachFailClosed(t *testing.T) {
 	t.Run("invalid schedule fails with source location", func(t *testing.T) {
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		app.Cron("bad-spec").Command(emptyCmd)
+		app.CRON("bad-spec").Command(emptyCmd)
 		err := app.Build()
 		requireErrContains(t, err, "cron_test.go:")
 		requireErrContains(t, err, "invalid cron schedule")
@@ -44,7 +44,7 @@ func TestAttachFailClosed(t *testing.T) {
 
 	t.Run("unsatisfiable feb 30 rejected at build", func(t *testing.T) {
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		app.Cron("0 0 30 2 *").Command(emptyCmd)
+		app.CRON("0 0 30 2 *").Command(emptyCmd)
 		err := app.Build()
 		requireErrContains(t, err, "cron_test.go:")
 		requireErrContains(t, err, "never triggers")
@@ -55,7 +55,7 @@ func TestAttachFailClosed(t *testing.T) {
 			Target string `json:"target" validate:"required"`
 		}
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		app.Cron("@hourly").Command(func(context.Context, reqIn) (core.NoOutput, core.NoErrors) {
+		app.CRON("@hourly").Command(func(context.Context, reqIn) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
 		err := app.Build()
@@ -63,21 +63,21 @@ func TestAttachFailClosed(t *testing.T) {
 		requireErrContains(t, err, "target: is required")
 	})
 
-	t.Run("required normal input in WithCron middleware rejected", func(t *testing.T) {
+	t.Run("required normal input in WithCRON middleware rejected", func(t *testing.T) {
 		type mwIn struct {
 			Tenant string `json:"tenant" validate:"required"`
 		}
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		app.WithCron(func(ctx context.Context, _ mwIn, next core.Next) core.NoErrors {
+		app.WithCRON(func(ctx context.Context, _ mwIn, next core.Next) core.NoErrors {
 			return next(ctx)
-		}).Cron("@hourly").Command(emptyCmd)
+		}).CRON("@hourly").Command(emptyCmd)
 		err := app.Build()
 		requireErrContains(t, err, "tenant: is required")
 	})
 
 	t.Run("cron on branch rejected cleanly", func(t *testing.T) {
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		app.Cron("@hourly").Branch()
+		app.CRON("@hourly").Branch()
 		err := app.Build()
 		requireErrContains(t, err, "CRON cannot be used as a Branch prefix")
 	})
@@ -92,7 +92,7 @@ func TestAttachFailClosed(t *testing.T) {
 		app := boot.New(core.App{}, web.New(web.Config{}), cron.New(cron.Config{}))
 		app.Decorate("env", envName("prod"))
 		var saw sharedIn
-		cmd := app.HTTP("POST /sync").Cron("@daily").Command(func(_ context.Context, in sharedIn) (core.NoOutput, core.NoErrors) {
+		cmd := app.HTTP("POST /sync").CRON("@daily").Command(func(_ context.Context, in sharedIn) (core.NoOutput, core.NoErrors) {
 			saw = in
 			return core.NoOutput{}, nil
 		})
@@ -157,13 +157,13 @@ func TestWithCronAndErrorIdentity(t *testing.T) {
 				mwOrder = append(mwOrder, "all")
 				mwSaw = next(ctx)
 				return mwSaw
-			}).WithCron(func(ctx context.Context, in depIn, next core.Next) core.Err[cronFailure] {
+			}).WithCRON(func(ctx context.Context, in depIn, next core.Next) core.Err[cronFailure] {
 				mwOrder = append(mwOrder, "cron")
 				if in.Dep.Err != nil {
 					return in.Dep.Err
 				}
 				return next(ctx)
-			}).Cron("@hourly").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			}).CRON("@hourly").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				mwOrder = append(mwOrder, core.Current(ctx).Channel)
 				return core.NoOutput{}, nil
 			})
@@ -214,7 +214,7 @@ func TestConcurrentWebAndCronExec(t *testing.T) {
 	app.HTTP("GET /health").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 		return "ok", nil
 	})
-	app.Cron("@every 10ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	app.CRON("@every 10ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		if cronHits.Add(1) >= 1 {
 			cronOnce.Do(func() { close(cronRan) })
 		}
@@ -279,14 +279,14 @@ func TestCronZeroInputValidation(t *testing.T) {
 			Count int `json:"count" validate:"min=1"`
 		}
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		app.Cron("@daily").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
+		app.CRON("@daily").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
 		requireErrContains(t, app.Build(), "count:")
 	})
 	t.Run("input transform can populate a field", func(t *testing.T) {
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		cmd := app.Cron("@daily").Command(func(context.Context, transformedCronInput) (core.NoOutput, core.NoErrors) {
+		cmd := app.CRON("@daily").Command(func(context.Context, transformedCronInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
 		if err := cron.Trigger(t.Context(), app, cmd.Info()); err != nil {
@@ -300,7 +300,7 @@ func TestCronZeroInputValidation(t *testing.T) {
 		}
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
 		app.Decorate("limit", 1)
-		cmd := app.Cron("@daily").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
+		cmd := app.CRON("@daily").Command(func(context.Context, input) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
 		if err := cron.Trigger(t.Context(), app, cmd.Info()); err != nil {

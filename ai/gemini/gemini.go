@@ -1,9 +1,9 @@
 // Package gemini is the driver of origo/ai for Gemini, on the Interactions API of Google
 // (https://aistudio.google.com/docs/interactions-overview) with net/http.
 //
-// Add the driver in bootstrap and select it with AI_DRIVER=gemini:
+// Import the package in bootstrap and select it with AI_DRIVER=gemini:
 //
-//	origo.Section[ai.Config](cfg).Drivers = []ai.Driver{gemini.Driver}
+//	import _ "github.com/go-origo/origo/ai/gemini"
 //
 //	AI_DRIVER=gemini
 //	AI_URL=gemini://KEY@default
@@ -39,8 +39,8 @@ const (
 	revision = "2026-05-20"
 )
 
-// Driver connects origo/ai to Gemini. Add it to ai.Config.Drivers.
-var Driver = ai.Driver{
+// Driver connects origo/ai to Gemini. Importing the package adds it to every app.
+var Driver = ai.RegisterDriver(ai.Driver{
 	Name: Name,
 	Open: func(url string) (ai.Provider, error) {
 		c, err := parse(url)
@@ -53,7 +53,7 @@ var Driver = ai.Driver{
 		_, err := parse(url)
 		return err
 	},
-}
+})
 
 type client struct{ api provider.API }
 

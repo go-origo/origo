@@ -43,7 +43,8 @@ func (d Definition[T]) Tools(tools ...Tool) Definition[T] {
 }
 
 // MaxSteps limits how many times a run asks the model: once for the answer, and once more
-// after each round of tools. Values below 1 select DefaultMaxSteps.
+// after each round of tools. Tools that the model asks for in the last step do not run. Values
+// below 1 select DefaultMaxSteps.
 func (d Definition[T]) MaxSteps(n int) Definition[T] {
 	d.o.maxSteps = n
 	return d
@@ -91,13 +92,15 @@ func (p Pending[T]) Output[O any]() Pending[O] { return Pending[O](p) }
 
 // Messages adds what was said before the prompt, such as Response.Messages of the last run.
 // Store them on the server: a client that sends its own can put words in the mouth of the
-// model and of the tools.
+// model and of the tools. Go on with the same Instructions and Tools, and put what changes, such
+// as the date, in the prompt: the reasoning of some models is only valid after the ones it was
+// written for, and is dropped otherwise.
 func (p Pending[T]) Messages(history ...Message) Pending[T] {
 	p.history = slices.Concat(p.history, history)
 	return p
 }
 
-// Response is a finished run.
+// Response is a run, which is not finished when it comes with an error.
 type Response[T any] struct {
 	// Output is the answer: Text or, after Output, the struct.
 	Output T
@@ -105,7 +108,8 @@ type Response[T any] struct {
 	Text string
 	// Messages is the whole conversation: the history, the prompt, the tools and the answer.
 	Messages []Message
-	// Finish says whether the answer is complete: FinishStop, FinishLength or FinishRefusal.
+	// Finish says whether the answer is complete: FinishStop, FinishLength or FinishRefusal. It
+	// is FinishToolCalls, or empty, only along with an error.
 	Finish Finish
 	// Usage is the sum of all Steps.
 	Usage Usage
@@ -133,6 +137,10 @@ type Event struct {
 
 // Run runs the agent to the end of its answer. Tools run one at a time, in the order the model
 // asks for them. An error of a tool goes to the model, not to the caller.
+//
+// A run that fails after it started returns its Response along with the error. Its tools may
+// already have changed something: Messages says which ran, and can go on with another prompt.
+// Running the same prompt again can run them twice.
 func (p Pending[T]) Run(ctx context.Context) (*Response[T], error) {
 	return p.run(ctx, func(Event) error { return nil })
 }

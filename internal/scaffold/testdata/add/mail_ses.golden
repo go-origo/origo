@@ -6,7 +6,7 @@ update .env.example
     # MAIL_DRIVER=ses
     # MAIL_URL=ses://default?region=eu-west-1
 update bootstrap/bootstrap.go
-    origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
+    _ "github.com/go-origo/origo/mail/ses" // MAIL_DRIVER=ses
 run go get github.com/go-origo/origo/mail@v0.5.0 github.com/go-origo/origo/mail/ses@v0.5.0
 run go mod tidy
 
@@ -50,28 +50,32 @@ MAIL_FROM_ADDRESS=hello@example.com
 # MAIL_URL=ses://default?region=eu-west-1
 
 -- bootstrap/bootstrap.go --
-// Package bootstrap describes the app: its type, its configuration and its
-// routes. main.go only runs it.
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
 package bootstrap
 
 import (
 	"github.com/go-origo/origo"
-	"github.com/go-origo/origo/mail"
-	"github.com/go-origo/origo/mail/ses"
+	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
+	_ "github.com/go-origo/origo/mail/ses" // MAIL_DRIVER=ses
+	"github.com/go-origo/origo/web"
 
 	"example.com/demo/app"
-	"example.com/demo/config"
 	"example.com/demo/routes"
 )
 
-// Options returns the whole app for origo.Run.
+// Options returns the whole app for origo.Run. Environment variables such as
+// APP_NAME and HTTP_ADDR override it: see .env.example.
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		Config: config.Origo(),
-		// Configure is where modules take their settings: .env and the process
-		// environment are applied before it.
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
+		Name: "demo",
+		// Commands read it, after APP_VERSION, with origo.AppOf(ctx).
+		Version: "0.1.0",
+		// Channels lists everything that can call the app.
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
 		},
 		Routes: routes.Register,
 	}

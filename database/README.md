@@ -21,7 +21,6 @@ package main
 
 import (
 	"context"
-	"log"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
@@ -29,7 +28,7 @@ import (
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/migrate"
 	"github.com/go-origo/origo/database/model"
-	"github.com/go-origo/origo/database/postgres"
+	_ "github.com/go-origo/origo/database/postgres" // the driver DATABASE_URL selects
 	"github.com/go-origo/origo/database/schema"
 )
 
@@ -73,22 +72,15 @@ func list(ctx context.Context, _ core.NoInput) (Titles, core.NoErrors) {
 
 func main() {
 	origo.Run(origo.Options[core.App]{
-		Config: origo.Config{CLI: &cli.Config{}},
+		Channels: []core.Channel{cli.New(cli.Config{})},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			c := origo.Section[db.Config](cfg)
-			c.Drivers = []db.Driver{postgres.Driver}
-			c.Models = []db.Model{model.Of[Post]()}
+			m := origo.Section[migrate.Options](cfg)
+			m.Migrations = []migrate.Migration{
+				{Name: "2026_12_13_120000_create_posts", Run: createPosts},
+			}
+			m.Seeders = []migrate.Seeder{{Name: "posts", Run: seedPosts}}
 		},
 		Routes: func(app *core.App) {
-			err := migrate.Register(app, migrate.Options{
-				Migrations: []migrate.Migration{
-					{Name: "2026_12_13_120000_create_posts", Run: createPosts},
-				},
-				Seeders: []migrate.Seeder{{Name: "posts", Run: seedPosts}},
-			})
-			if err != nil {
-				log.Panic(err)
-			}
 			app.CLI("posts").Command(list)
 		},
 	})
@@ -110,10 +102,10 @@ The last command prints `{"items":["First post"]}` with indentation. Running the
 
 ## Use SQLite
 
-The [SQLite driver](sqlite/) runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), a translation of SQLite to Go: it needs no cgo and no server. Add `"$repo/database/sqlite"` to `go work init`, import `github.com/go-origo/origo/database/sqlite` in place of the postgres driver, and select it in `Configure`:
+The [SQLite driver](sqlite/) runs on [modernc.org/sqlite](https://pkg.go.dev/modernc.org/sqlite), a translation of SQLite to Go: it needs no cgo and no server. Add `"$repo/database/sqlite"` to `go work init`, import `github.com/go-origo/origo/database/sqlite` in place of the postgres driver:
 
 ```go
-c.Drivers = []db.Driver{sqlite.Driver}
+import _ "github.com/go-origo/origo/database/sqlite"
 ```
 
 `DATABASE_URL` takes one of three forms:

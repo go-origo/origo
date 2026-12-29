@@ -1,39 +1,77 @@
-// Package bootstrap describes the app: its type, its configuration and its
-// routes. main.go only runs it.
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
 package bootstrap
 
 import (
 	"github.com/go-origo/origo"
+{{- if .CLI}}
+	"github.com/go-origo/origo/cli"
+{{- end}}
+	"github.com/go-origo/origo/core"
+{{- if .Cron}}
+	"github.com/go-origo/origo/cron"
+{{- end}}
 {{- if .DB}}
-	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/database/migrate"
 {{- end}}
 {{- range .Drivers}}
-	"github.com/go-origo/origo/database/{{.}}"
+	_ "github.com/go-origo/origo/database/{{.}}" // a driver for DATABASE_URL
+{{- end}}
+{{- if .GRPC}}
+	"github.com/go-origo/origo/grpc"
+{{- end}}
+{{- if .MCP}}
+	"github.com/go-origo/origo/mcp"
+{{- end}}
+{{- if .HTTP}}
+	"github.com/go-origo/origo/web"
+{{- end}}
+{{- if .WS}}
+	"github.com/go-origo/origo/ws"
 {{- end}}
 
 	"{{.Module}}/app"
-	"{{.Module}}/config"
 {{- if .DB}}
 	"{{.Module}}/database/migrations"
 {{- end}}
 	"{{.Module}}/routes"
 )
 
-// Options returns the whole app for origo.Run.
+// Options returns the whole app for origo.Run. Environment variables such as
+// APP_NAME{{if .HTTP}} and HTTP_ADDR{{end}} override it: see .env.example.
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-{{- if .DB}}
-		App: app.App{ {{- template "new/migrate.tmpl" .}}},
+		Name: {{printf "%q" .Name}},
+		// Commands read it, after APP_VERSION, with origo.AppOf(ctx).
+		Version: "0.1.0",
+		// Channels lists everything that can call the app.
+		Channels: []core.Channel{
+{{- if .HTTP}}
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
 {{- end}}
-		Config: config.Origo(),
-		// Configure is where modules take their settings: .env and the process
-		// environment are applied before it.
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-{{- if .DB}}
-			{{template "new/configure_db.tmpl" .}}
+{{- if .CLI}}
+			cli.New(cli.Config{}),
+{{- end}}
+{{- if .MCP}}
+			// MCP answers on stdio with "{{.Name}} mcp"{{if .HTTP}}, and on HTTP at /mcp{{end}}.
+			mcp.New(mcp.Config{Name: {{printf "%q" .Name}}{{if .HTTP}}, Path: "/mcp"{{end}}}),
+{{- end}}
+{{- if .WS}}
+			ws.New(ws.Config{}),
+{{- end}}
+{{- if .Cron}}
+			cron.New(cron.Config{}),
+{{- end}}
+{{- if .GRPC}}
+			grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true}),
 {{- end}}
 		},
+{{- if .DB}}
+		// Configure is where modules take their settings, after the environment.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			{{template "new/migrate.tmpl" .}}
+		},
+{{- end}}
 		Routes: routes.Register,
 	}
 }

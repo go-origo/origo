@@ -50,7 +50,7 @@ func deployCheck[S any](o Options[S], args []string, w io.Writer) error {
 		o.Env = ReadEnvFile(*envFile)
 	}
 	cfg, env, cfgErr := configure(o)
-	r := deployReport{Env: cfg.App.Env, Findings: deployFindings(cfg, env, cfgErr, *envFile == "")}
+	r := deployReport{Env: cfg.Env, Findings: deployFindings(cfg, env, cfgErr, *envFile == "")}
 	r.OK = !slices.ContainsFunc(r.Findings, func(f deployFinding) bool { return f.Severity == "error" || *strict && f.Severity == "warning" })
 	if *asJSON {
 		b, err := channel.MarshalJSON(r)
@@ -83,21 +83,21 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 	for _, p := range problems {
 		add("error", "deploy-config", "%s", p)
 	}
-	switch cfg.App.Env {
+	switch cfg.Env {
 	case "production":
 	case "":
 		add("warning", "deploy-env", "APP_ENV is not set: set it to production where the app is deployed")
 	default:
-		add("warning", "deploy-env", "APP_ENV is %q, not production: check the configuration you deploy", cfg.App.Env)
+		add("warning", "deploy-env", "APP_ENV is %q, not production: check the configuration you deploy", cfg.Env)
 	}
-	if cfg.App.Version == "" {
+	if cfg.Version == "" {
 		add("warning", "deploy-version", "APP_VERSION is not set: logs, OpenAPI and MCP cannot tell releases apart")
 	}
-	if msg := deployURL(cfg.App.URL); msg != "" {
+	if msg := deployURL(cfg.URL); msg != "" {
 		add("warning", "deploy-url", "APP_URL %s", msg)
 	}
-	if cfg.App.FrontendURL != cfg.App.URL {
-		if msg := deployURL(cfg.App.FrontendURL); msg != "" {
+	if cfg.FrontendURL != cfg.URL {
+		if msg := deployURL(cfg.FrontendURL); msg != "" {
 			add("warning", "deploy-url", "APP_FRONTEND_URL %s", msg)
 		}
 	}
@@ -112,10 +112,10 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 			add("warning", "deploy-dotenv", "%s come from .env: production usually sets them in the process environment", strings.Join(fromFile, ", "))
 		}
 	}
-	if cfg.CLI != nil && cfg.CLI.Yes {
+	if cfg.cli != nil && cfg.cli.Yes {
 		add("warning", "deploy-cli-yes", "CLI_YES skips every confirmation, such as before deleting data")
 	}
-	if h := cfg.HTTP; h != nil {
+	if h := cfg.http; h != nil {
 		host, _, err := net.SplitHostPort(cmp.Or(h.Addr, "127.0.0.1:8080"))
 		if err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback()) {
 			add("warning", "deploy-addr", "HTTP listens on the loopback address only, unreachable from outside the host or container: set HTTP_ADDR, such as :8080")
@@ -140,7 +140,7 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 			add("warning", "deploy-timeouts", "HTTP_IDLE_TIMEOUT is disabled: idle keep-alive connections are never closed")
 		}
 	}
-	if m := cfg.MCP; m != nil && m.Path != "" && m.Path != "-" && cfg.HTTP != nil {
+	if m := cfg.mcp; m != nil && m.Path != "" && m.Path != "-" && cfg.http != nil {
 		if len(m.AllowedHosts) == 0 {
 			add("warning", "deploy-hosts", "MCP over HTTP accepts loopback Host headers only, so requests through a public name are rejected: set MCP_ALLOWED_HOSTS")
 		}
@@ -148,7 +148,7 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 			add("warning", "deploy-mcp-init", "MCP over HTTP answers tools/call before initialize: set MCP_REQUIRE_INITIALIZE=true")
 		}
 	}
-	if s := cfg.WS; s != nil && s.Path != "-" && cfg.HTTP != nil {
+	if s := cfg.ws; s != nil && s.Path != "-" && cfg.http != nil {
 		if len(s.AllowedHosts) == 0 {
 			add("warning", "deploy-hosts", "WebSocket accepts loopback Host headers only, so connections through a public name are rejected: set WS_ALLOWED_HOSTS")
 		}

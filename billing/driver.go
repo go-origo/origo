@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/go-origo/origo/internal/drivers"
 )
 
-// Driver opens the provider of an app. Driver packages export one; applications list it in
+// Driver opens the provider of an app. Driver packages export one; importing them adds it to
 // Config.Drivers.
 type Driver struct {
 	// Name is the BILLING_DRIVER value that selects the driver.
@@ -21,6 +23,14 @@ type Driver struct {
 	// for deploy:check: such as a test key in production. Its messages must not quote url. It
 	// may be nil.
 	Deploy func(url, env string) []string
+}
+
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = billing.RegisterDriver(billing.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
 }
 
 // Provider is a payment provider. Every ID and price is the provider's own: the names of

@@ -5,7 +5,7 @@
 //
 // Register the driver in bootstrap; the URL selects it:
 //
-//	origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
+//	import _ "github.com/go-origo/origo/mail/ses" // in bootstrap
 //
 //	MAIL_URL=ses://default?region=eu-west-1&configuration_set=transactional
 //
@@ -79,8 +79,8 @@ const (
 	maxMessage = 300
 )
 
-// Driver connects origo/mail to Amazon SES. Register it in mail.Config.Drivers.
-var Driver = mail.Driver{Name: Name, Open: open, Validate: validateURL, Deploy: deploy}
+// Driver connects origo/mail to Amazon SES.
+var Driver = mail.RegisterDriver(mail.Driver{Name: Name, Open: open, Validate: validateURL, Deploy: deploy})
 
 // API is the subset of *sesv2.Client the Transport uses.
 type API interface {

@@ -261,7 +261,8 @@ func TestSessionBehindABasicProxy(t *testing.T) {
 	login := origotest.JSON(users.LoginInput{Email: "ana@example.com", Password: password})
 	e := start(t, setup{configure: func(o *origo.Config, c *auth.Config) {
 		tokensOn(o, c)
-		o.HTTP.Middleware = append(o.HTTP.Middleware, dropBasic)
+		h := origo.Section[web.Config](o)
+		h.Middleware = append(h.Middleware, dropBasic)
 	}, routes: tokenRoutes})
 	b := e.browser()
 	b.send("POST /login", basic, login).OK()
@@ -329,7 +330,7 @@ func TestTokenChangesThePassword(t *testing.T) {
 			}
 			return name{fmt.Sprint(auth.User[models.User](ctx).Name, " ", auth.CurrentToken(ctx).Name)}, nil
 		})
-		a.On(auth.Event[auth.OtherDevicesLoggedOut[models.User]]()).Command(func(context.Context, auth.OtherDevicesLoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.OtherDevicesLoggedOut[models.User]]()).Command(func(context.Context, auth.OtherDevicesLoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
 			changed++
 			return core.NoOutput{}, nil
 		})
@@ -683,7 +684,7 @@ func TestTokenIsTheUserOfListenersAndNestedCalls(t *testing.T) {
 			out, err := who.Call(ctx, viewer{})
 			return out, err
 		})
-		a.On(auth.Event[auth.UserAuthenticated[models.User]]()).Command(func(_ context.Context, in struct {
+		a.ON(auth.Event[auth.UserAuthenticated[models.User]]()).Command(func(_ context.Context, in struct {
 			auth.UserAuthenticated[models.User]
 			Viewer *models.User `ext:"auth"`
 		}) (core.NoOutput, core.NoErrors) {

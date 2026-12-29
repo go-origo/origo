@@ -54,12 +54,40 @@ func (s *Server) document(b *core.Built, endpoints []*endpoint) ([]byte, error) 
 		}
 		doc.Paths[path][method] = e.operation(schemas)
 	}
+	nameOperations(doc, endpoints)
 	doc.Components.Schemas = schemas.Named()
 	b.EditOpenAPI(doc)    // hooks run inside Build: one that calls Spec, Handler or Build deadlocks
 	if doc.Paths == nil { // a hook may have cleared it
 		doc.Paths = map[string]map[string]*openapi.Operation{}
 	}
 	return channel.MarshalJSON(doc, json.Deterministic(true))
+}
+
+// nameOperations gives the operations without Tags or an OperationID in their Doc those of
+// their function: orders.List is the operation "orders.List" of the tag "orders". An
+// operationId must be unique, so routes that would share one get none.
+func nameOperations(doc *openapi.Document, endpoints []*endpoint) {
+	names := make([]string, len(endpoints))
+	uses := map[string]int{}
+	for i, e := range endpoints {
+		if pkg, name := channel.SplitFunc(e.cmd.Func); name != "" {
+			names[i] = pkg + "." + name
+		}
+		uses[cmp.Or(e.cmd.Doc.OperationID, names[i])]++
+	}
+	for i, e := range endpoints {
+		if names[i] == "" {
+			continue
+		}
+		op := doc.Paths[specPath(e.path)][strings.ToLower(e.method)]
+		if len(op.Tags) == 0 {
+			pkg, _ := channel.SplitFunc(e.cmd.Func)
+			op.Tags = []string{pkg}
+		}
+		if op.OperationID == "" && uses[names[i]] == 1 {
+			op.OperationID = names[i]
+		}
+	}
 }
 
 // specPath writes {rest...} as {rest}, which is what OpenAPI knows.

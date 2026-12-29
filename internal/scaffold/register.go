@@ -30,24 +30,17 @@ const (
 	RoutesRegister Anchor = iota + 1
 	// MigrationsAll is the composite literal of var All, in the migrations package.
 	MigrationsAll
-	// BootstrapModels is the literal assigned to <cfg>.Models, in the bootstrap package.
-	BootstrapModels
-	// ConfigOrigo is the origo.Config{...} literal, in the config package. An entry whose
-	// field the literal already sets is there.
-	ConfigOrigo
-	// ConfigChannels is the Channels field of that literal, which the first entry adds.
-	ConfigChannels
+	// BootstrapOptions is the origo.Options[app.App]{...} literal, in the bootstrap package.
+	// No entry goes there.
+	BootstrapOptions
+	// BootstrapChannels is the Channels field of that literal, which the first entry adds.
+	BootstrapChannels
 	// AppFields is the App struct, in the app package: an entry is an embedded field, after
 	// core.Core[App].
 	AppFields
-	// BootstrapApp is the App field of the origo.Options[app.App] literal, in the bootstrap
-	// package, which the first entry adds. An entry sets a field of app.App.
-	BootstrapApp
-	// BootstrapConfigure is the body of the Configure function of that literal.
+	// BootstrapConfigure is the body of the Configure function of that literal, which the
+	// first entry adds.
 	BootstrapConfigure
-	// BootstrapDrivers is, in that body, the Drivers field of the config of the package
-	// Registration.Of, which the first entry sets. An entry is a driver.
-	BootstrapDrivers
 	// BootstrapImport is the import block of that file, for a package that only has to be
 	// linked in. The registration has no entry.
 	BootstrapImport
@@ -59,15 +52,11 @@ func (a Anchor) String() string {
 		return "func Register"
 	case MigrationsAll:
 		return "var All"
-	case BootstrapModels:
-		return "c.Models = []db.Model{...} assignment"
-	case ConfigOrigo, ConfigChannels:
-		return "origo.Config{...} literal"
 	case AppFields:
 		return "struct App that embeds core.Core[App]"
-	case BootstrapApp, BootstrapImport:
+	case BootstrapOptions, BootstrapChannels, BootstrapImport:
 		return "origo.Options[app.App]{...} literal"
-	case BootstrapConfigure, BootstrapDrivers:
+	case BootstrapConfigure:
 		return "Configure: func(cfg *origo.Config, env *origo.Env) {...} in an origo.Options[app.App]{...} literal"
 	}
 	return "unknown anchor"
@@ -98,8 +87,6 @@ type Registration struct {
 	Anchor  Anchor
 	Entry   string // a statement in a function body, or an element of a literal
 	Imports []Import
-	// Of is the import path of the package whose Config BootstrapDrivers changes.
-	Of string
 	// Unless lists what only the entry refers to, as references spells it: a file that
 	// refers to one of them already has the entry, however it is written.
 	Unless []string
@@ -313,40 +300,16 @@ func anchorNodes(f *ast.File, anchor Anchor) []ast.Node {
 				}
 			}
 		}
-	case ConfigOrigo, ConfigChannels:
-		ast.Inspect(f, func(node ast.Node) bool {
-			if lit := configLit(node); lit != nil {
-				nodes = append(nodes, lit)
-			}
-			return true
-		})
-	case BootstrapModels:
-		ast.Inspect(f, func(node ast.Node) bool {
-			as, ok := node.(*ast.AssignStmt)
-			if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
-				return true
-			}
-			sel, ok := as.Lhs[0].(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "Models" {
-				return true
-			}
-			if lit, ok := as.Rhs[0].(*ast.CompositeLit); ok {
-				nodes = append(nodes, lit)
-			}
-			return true
-		})
-	case BootstrapApp, BootstrapConfigure, BootstrapDrivers, BootstrapImport:
+	case BootstrapOptions, BootstrapChannels, BootstrapConfigure, BootstrapImport:
 		ast.Inspect(f, func(node ast.Node) bool {
 			lit := optionsLit(node)
 			if lit == nil {
 				return true
 			}
-			if anchor == BootstrapApp || anchor == BootstrapImport {
+			if kv := setField(lit, "Configure"); kv == nil || anchor != BootstrapConfigure {
 				nodes = append(nodes, lit)
-			} else if kv := setField(lit, "Configure"); kv != nil {
-				if fn, ok := kv.Value.(*ast.FuncLit); ok {
-					nodes = append(nodes, fn)
-				}
+			} else if fn, ok := kv.Value.(*ast.FuncLit); ok {
+				nodes = append(nodes, fn)
 			}
 			return true
 		})
@@ -392,14 +355,6 @@ func setField(lit *ast.CompositeLit, name string) *ast.KeyValueExpr {
 				return kv
 			}
 		}
-	}
-	return nil
-}
-
-// configLit returns node when it is an origo.Config{...} literal.
-func configLit(node ast.Node) *ast.CompositeLit {
-	if lit, ok := node.(*ast.CompositeLit); ok && isSel(lit.Type, "origo", "Config") {
-		return lit
 	}
 	return nil
 }
@@ -500,9 +455,8 @@ func (s *source) apply() ([]byte, error) {
 // place adds entry at the anchor node and returns it as it stands there, or "" when the
 // anchor already has it.
 func (s *source) place(node ast.Node, r Registration, entry string) (string, error) {
-	key, _, _ := strings.Cut(entry, ":")
 	switch r.Anchor {
-	case RoutesRegister, MigrationsAll, BootstrapModels, BootstrapConfigure:
+	case RoutesRegister, MigrationsAll, BootstrapConfigure:
 		if bytes.Contains(squash(s.src), squash([]byte(entry))) {
 			return "", nil
 		}
@@ -514,18 +468,14 @@ func (s *source) place(node ast.Node, r Registration, entry string) (string, err
 			return "", fmt.Errorf("%s: the parameter of Register is not named a", s.name)
 		}
 		s.before(fn.Body.Rbrace, entry)
-	case MigrationsAll, BootstrapModels:
+	case MigrationsAll:
 		s.element(node.(*ast.CompositeLit), entry, false)
 		entry += ","
-	case ConfigOrigo:
+	case BootstrapChannels:
 		lit := node.(*ast.CompositeLit)
-		if setField(lit, key) != nil {
-			return "", nil
+		if setField(lit, "Config") != nil {
+			return "", fmt.Errorf("%s: the options set Config, so the channels are in its Channels", s.name)
 		}
-		s.element(lit, entry, false)
-		entry += ","
-	case ConfigChannels:
-		lit := node.(*ast.CompositeLit)
 		kv := setField(lit, "Channels")
 		if kv == nil {
 			entry = "Channels: []core.Channel{" + entry + "}"
@@ -553,41 +503,34 @@ func (s *source) place(node ast.Node, r Registration, entry string) (string, err
 			text += "\n"
 		}
 		s.insert(s.offset(end), text)
-	case BootstrapApp:
-		lit := node.(*ast.CompositeLit)
-		kv := setField(lit, "App")
-		if kv == nil {
-			entry = "App: app.App{" + entry + "},"
-			s.insert(s.offset(lit.Lbrace)+1, "\n"+entry)
+	case BootstrapConfigure:
+		fn, ok := node.(*ast.FuncLit)
+		if !ok {
+			env := "_"
+			if usesEnv.MatchString(entry) {
+				env = "env"
+			}
+			lit := node.(*ast.CompositeLit)
+			field := "Configure: func(cfg *origo.Config, " + env + " *origo.Env) {\n" + entry + "\n}"
+			if kv := setField(lit, "Routes"); kv != nil { // the routes stay last
+				s.insert(s.offset(kv.Pos()), field+",\n")
+			} else {
+				s.element(lit, field, false)
+			}
 			return entry, nil
 		}
-		app, ok := kv.Value.(*ast.CompositeLit)
-		if !ok || !isSel(app.Type, "app", "App") {
-			return "", fmt.Errorf("%s: App is not an app.App{...} literal", s.name)
-		}
-		if setField(app, key) != nil {
-			return "", nil
-		}
-		s.element(app, entry, true)
-	case BootstrapConfigure:
-		fn := node.(*ast.FuncLit)
 		if err := s.configure(fn, entry); err != nil {
 			return "", err
 		}
-		if m := defines.FindStringSubmatch(entry); len(m) == 2 && declares(fn.Body, m[1]) {
-			entry = "{\n" + entry + "\n}"
-		}
 		s.before(fn.Body.Rbrace, entry)
-	case BootstrapDrivers:
-		return s.driver(node.(*ast.FuncLit), r.Of, entry)
 	case BootstrapImport:
 		return r.Imports[0].String(), nil
 	}
 	return entry, nil
 }
 
-// defines matches the variable an entry of BootstrapConfigure starts with.
-var defines = regexp.MustCompile(`(?m)^(\w+) := `)
+// usesEnv matches an entry of BootstrapConfigure that reads the environment.
+var usesEnv = regexp.MustCompile(`\benv\b`)
 
 // params are the names of the parameters of a function.
 func params(fn *ast.FuncType) []string {
@@ -638,95 +581,6 @@ func (s *source) configure(fn *ast.FuncLit, entry string) error {
 	return nil
 }
 
-// declares reports whether body declares name.
-func declares(body *ast.BlockStmt, name string) bool {
-	found := false
-	ast.Inspect(body, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.AssignStmt:
-			for _, l := range n.Lhs {
-				if id, ok := l.(*ast.Ident); ok && n.Tok == token.DEFINE && id.Name == name {
-					found = true
-				}
-			}
-		case *ast.ValueSpec:
-			found = found || slices.ContainsFunc(n.Names, func(id *ast.Ident) bool { return id.Name == name })
-		}
-		return true
-	})
-	return found
-}
-
-// driver adds entry to the drivers of the package of: to the literal a statement of
-// Configure assigns to Drivers, or in a new such statement. It refuses drivers set in any
-// other way, such as under a condition.
-func (s *source) driver(fn *ast.FuncLit, of, entry string) (string, error) {
-	pkg := s.nameOf(of)
-	// section matches origo.Section[pkg.Config](...).
-	section := func(e ast.Expr) bool {
-		call, ok := e.(*ast.CallExpr)
-		if !ok {
-			return false
-		}
-		ix, ok := call.Fun.(*ast.IndexExpr)
-		return ok && isSel(ix.X, "origo", "Section") && isSel(ix.Index, pkg, "Config")
-	}
-	// The variables that hold the section, the assignments of its drivers at the top of
-	// Configure, and everything else that sets them.
-	vars := map[string]bool{}
-	drivers := func(e ast.Expr) bool {
-		sel, ok := e.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Drivers" {
-			return false
-		}
-		id, ok := sel.X.(*ast.Ident)
-		return ok && vars[id.Name] || section(sel.X)
-	}
-	var lits []*ast.CompositeLit
-	mentions := 0
-	ast.Inspect(fn.Body, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.AssignStmt:
-			for i, l := range n.Lhs {
-				if id, ok := l.(*ast.Ident); ok && i < len(n.Rhs) && section(n.Rhs[i]) {
-					vars[id.Name] = true
-				}
-			}
-		case *ast.SelectorExpr:
-			if drivers(n) {
-				mentions++
-			}
-		case *ast.CompositeLit:
-			if isSel(n.Type, pkg, "Config") && setField(n, "Drivers") != nil {
-				mentions++
-			}
-		}
-		return true
-	})
-	for _, stmt := range fn.Body.List {
-		as, ok := stmt.(*ast.AssignStmt)
-		if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 || !drivers(as.Lhs[0]) {
-			continue
-		}
-		if lit, ok := as.Rhs[0].(*ast.CompositeLit); ok {
-			lits = append(lits, lit)
-		}
-	}
-	switch {
-	case mentions == 0:
-		line := fmt.Sprintf("origo.Section[%s.Config](cfg).Drivers = []%s.Driver{%s}", pkg, pkg, entry)
-		if err := s.configure(fn, line); err != nil {
-			return "", err
-		}
-		s.before(fn.Body.Rbrace, line)
-		return line, nil
-	case mentions == 1 && len(lits) == 1:
-		s.element(lits[0], entry, true)
-		return entry, nil
-	}
-	return "", fmt.Errorf("%s: Configure sets the Drivers of %s in another way than origo.Section[%s.Config](cfg).Drivers = []%s.Driver{...}", s.name, pkg, pkg, pkg)
-}
-
 // spec returns the import of p, preferring one with a name.
 func (s *source) spec(p string) *ast.ImportSpec {
 	var blank *ast.ImportSpec
@@ -740,14 +594,6 @@ func (s *source) spec(p string) *ast.ImportSpec {
 		blank = spec
 	}
 	return blank
-}
-
-// nameOf is the name the file has, or gets, for the package p.
-func (s *source) nameOf(p string) string {
-	if spec := s.spec(p); spec != nil && importName(spec.Name, p) != "_" {
-		return importName(spec.Name, p)
-	}
-	return importName(nil, p)
 }
 
 // references returns what f refers to, as import path and name: the names of the packages
@@ -820,9 +666,12 @@ func (s *source) imports(r Registration) (string, error) {
 	for _, im := range r.Imports {
 		name := cmp.Or(im.Name, importName(nil, im.Path))
 		have := s.spec(im.Path)
+		if module := s.spec(path.Dir(im.Path)); have == nil && name == "_" && module != nil && importName(module.Name, "") == "_" {
+			have = module // a driver, such as mail/resend, imports its module
+		}
 		if have != nil {
 			current := importName(have.Name, im.Path)
-			if name == "_" || current == name {
+			if unquote(have.Path.Value) == im.Path && (name == "_" || current == name) {
 				continue
 			}
 			if current != "_" {
@@ -834,7 +683,7 @@ func (s *source) imports(r Registration) (string, error) {
 			return "", fmt.Errorf("%s: %s already names %q, so %q cannot be imported as %s", s.name, name, p, im.Path, name)
 		}
 		taken[name] = im.Path
-		if have != nil { // a blank import gives way to the one with a name
+		if have != nil { // a blank import gives way to the one with a name, or of a driver
 			s.changes = append(s.changes, change{s.offset(have.Pos()), s.offset(specEnd(have)), im.String()})
 			continue
 		}
