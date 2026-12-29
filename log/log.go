@@ -91,6 +91,7 @@ import (
 	"strings"
 
 	"github.com/go-origo/origo"
+	"github.com/go-origo/origo/internal/drivers"
 	"github.com/go-origo/origo/log/internal/testhook"
 )
 
@@ -139,6 +140,14 @@ type Driver struct {
 	Open func(level slog.Level) (slog.Handler, error)
 }
 
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = log.RegisterDriver(log.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
+}
+
 // Config is the configuration of the log. Override it in bootstrap with
 // origo.Section[log.Config](cfg).
 type Config struct {
@@ -161,7 +170,9 @@ type Config struct {
 	// (LOG_INCOMING_REQUEST_ID). It is true by default. Set it to false when no
 	// proxy in front of the app sets that header, since a client can then choose it.
 	IncomingRequestID bool
-	// Drivers are channels besides the built-in ones, for LOG_CHANNEL to name.
+	// Drivers are channels besides the built-in ones, for LOG_CHANNEL to name. Importing the
+	// package of one adds it. Append one of the app's own, which replaces an imported one with
+	// its name.
 	Drivers []Driver
 	// Handler wraps the handler of all the channels, for example to send lines
 	// somewhere else as well. Its lines have the attributes of ctx. LOG_LEVEL

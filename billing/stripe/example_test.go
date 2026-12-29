@@ -29,9 +29,6 @@ func Example() {
 			"BILLING_RETURN_URL":     "https://app.example.com/billing",
 			"BILLING_PRICES":         "pro=price_1Pro,team=price_1Team",
 		}),
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
-		},
 	}
 	_, err := origo.New(options)
 	fmt.Println(err)

@@ -11,31 +11,70 @@ import (
 
 const root = "github.com/go-origo/origo/"
 
+// added is a registered driver, in terms of the configuration of its module.
+type added struct{ fill, settle func(cfg any) }
+
 var (
-	mu   sync.Mutex
-	adds = map[reflect.Type][]func(cfg any){}
+	mu  sync.Mutex
+	all = map[reflect.Type][]added{}
 )
 
-// Register adds d to the list that field returns, in each C an app starts from, and
-// returns d. Call it while packages are initialized.
+// Register adds d, a struct with a Name, to the list that field returns, in each C an app
+// starts from, and returns d. Call it while packages are initialized.
 func Register[C, D any](d D, field func(*C) *[]D) D {
+	name := nameOf(d)
 	mu.Lock()
 	defer mu.Unlock()
 	t := reflect.TypeFor[C]()
-	adds[t] = append(adds[t], func(cfg any) {
-		list := field(cfg.(*C))
-		*list = append(slices.Clip(*list), d)
+	all[t] = append(all[t], added{
+		fill: func(cfg any) {
+			list := field(cfg.(*C))
+			*list = append(slices.Clip(*list), d)
+		},
+		settle: func(cfg any) {
+			list := field(cfg.(*C))
+			var same int
+			for _, o := range *list {
+				if nameOf(o) == name {
+					same++
+				}
+			}
+			if same < 2 {
+				return
+			}
+			*list = slices.DeleteFunc(slices.Clone(*list), func(o D) bool {
+				if nameOf(o) != name {
+					return false
+				}
+				same--
+				return same > 0
+			})
+		},
 	})
 	return d
 }
 
+func nameOf[D any](d D) string { return reflect.ValueOf(d).FieldByName("Name").String() }
+
 // Fill adds the registered drivers to cfg.
 func Fill[C any](cfg *C) {
+	for _, a := range of[C]() {
+		a.fill(cfg)
+	}
+}
+
+// Settle keeps, of the drivers in cfg with the name of a registered one, only the last: an app
+// that appends a driver it also imports has it once, and may replace one with its own.
+func Settle[C any](cfg *C) {
+	for _, a := range of[C]() {
+		a.settle(cfg)
+	}
+}
+
+func of[C any]() []added {
 	mu.Lock()
 	defer mu.Unlock()
-	for _, add := range adds[reflect.TypeFor[C]()] {
-		add(cfg)
-	}
+	return all[reflect.TypeFor[C]()]
 }
 
 // Import ends the error about a driver that is not there: it says what to import. name is the

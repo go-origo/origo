@@ -260,7 +260,8 @@ type Config struct {
 	// DefaultMaxFileBytes.
 	MaxFileBytes int64
 	// Drivers are additional external drivers besides Memory and Local.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// Store replaces the default disk with a custom Store (such as drivetest.Fake).
 	// Whoever sets it closes it.

@@ -124,7 +124,8 @@ type Config struct {
 	// Failover, or the name of one of Drivers.
 	Driver string
 	// Drivers are the drivers Driver may name besides the built-in ones.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// URL is the address Drivers connect to (CACHE_URL), such as
 	// redis://localhost:6379/1. Memory ignores it.

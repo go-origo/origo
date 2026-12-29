@@ -121,7 +121,8 @@ type Config struct {
 	// ConnectionPools overrides pool limits for named connections.
 	ConnectionPools map[string]PoolConfig
 	// Drivers are the drivers the URL may use.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// MaxConnections bounds open connections. Default 10.
 	MaxConnections int
@@ -740,6 +741,9 @@ func Ping(ctx context.Context) error {
 // which holds the password.
 func deploy(c Config) []string {
 	var out []string
+	if c.URL == "" && len(c.Connections) == 0 && len(c.Models) > 0 {
+		out = append(out, "DATABASE_URL is not set, but the app has models: every query will fail")
+	}
 	if w := urlWarning("DATABASE_URL", c.URL); w != "" {
 		out = append(out, w)
 	}

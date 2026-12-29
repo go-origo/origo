@@ -147,7 +147,8 @@ type Config struct {
 	// Models are the models the app searches; see Of.
 	Models []Model
 	// Drivers are the drivers Driver may name besides Database and Discard.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// Engine replaces Driver with an engine of your own. Whoever sets it closes
 	// it.
