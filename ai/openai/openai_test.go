@@ -43,7 +43,7 @@ func TestResponses(t *testing.T) {
 	text, step, err := providertest.Generate(t.Context(), openai.Driver, url(s), req)
 	check(t, text, step, err)
 	body := s.Bodies[0]
-	if s.Paths[0] != "/responses" || s.Headers[0].Get("Authorization") != "Bearer KEY" || body["store"] != false || body["instructions"] != "Help." {
+	if s.Paths[0] != "/responses" || s.Headers[0].Get("Authorization") != "Bearer KEY" || body["store"] != false || body["instructions"] != "Help." || s.Headers[0].Get("X-Opencode-Session") != "" {
 		t.Errorf("request to %s: %v", s.Paths[0], body)
 	}
 	if got := providertest.JSON(t, body["text"]); !strings.Contains(got, `"strict":true`) || !strings.Contains(got, `"additionalProperties":false`) {
@@ -59,6 +59,43 @@ func TestResponses(t *testing.T) {
 		`{"call_id":"c1","output":"ok","type":"function_call_output"}]`
 	if got := providertest.JSON(t, s.Bodies[1]["input"]); got != want {
 		t.Errorf("input =\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestOpenCode(t *testing.T) {
+	stream := []string{
+		`{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"enc"}}`,
+		`{"type":"response.completed","response":{}}`,
+	}
+	s := providertest.Serve(t, stream, stream, stream, stream)
+	req := providertest.Request("claude", ai.UserMessage("hi"))
+	_, step, err := providertest.Generate(t.Context(), openai.OpenCode, url(s), req)
+	if err != nil || step.Message.NativeTo != "opencode:claude" {
+		t.Fatal(step, err)
+	}
+	other := ai.Message{Role: ai.RoleAssistant, Text: "yo", Native: []byte(`[{"encrypted_content":"of OpenAI"}]`), NativeTo: openai.Name}
+	req.Messages = append(req.Messages, step.Message, other)
+	if _, _, err = providertest.Generate(t.Context(), openai.OpenCode, url(s), req); err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"content":"hi","role":"user"},{"encrypted_content":"enc","type":"reasoning"},{"content":"yo","role":"assistant"}]`
+	if got := providertest.JSON(t, s.Bodies[1]["input"]); got != want || s.Paths[1] != "/responses" {
+		t.Errorf("input to %s =\n%s\nwant\n%s", s.Paths[1], got, want)
+	}
+	req.Model = "gpt" // it can't read the reasoning of claude
+	if _, _, err = providertest.Generate(t.Context(), openai.OpenCode, url(s), req); err != nil {
+		t.Fatal(err)
+	}
+	if got := providertest.JSON(t, s.Bodies[2]["input"]); strings.Contains(got, "enc") {
+		t.Errorf("input of another model = %s", got)
+	}
+	req.Model, req.Messages = "claude", []ai.Message{ai.UserMessage("another")}
+	if _, _, err = providertest.Generate(t.Context(), openai.OpenCode, url(s), req); err != nil {
+		t.Fatal(err)
+	}
+	session := func(i int) string { return s.Headers[i].Get("X-Opencode-Session") }
+	if session(0) == "" || session(0) != session(1) || session(0) == session(3) || s.Headers[0].Get("Authorization") != "Bearer KEY" {
+		t.Errorf("headers = %v", s.Headers)
 	}
 }
 

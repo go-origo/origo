@@ -43,6 +43,7 @@
 //
 //	import (
 //		_ "github.com/go-origo/origo/ai/anthropic"
+//		_ "github.com/go-origo/origo/ai/gemini"
 //		_ "github.com/go-origo/origo/ai/openai"
 //	)
 //
@@ -57,6 +58,18 @@
 //	AI_DRIVER=openai
 //	AI_URL=openai://KEY@default
 //	AI_MODEL=gpt-6.2-sol
+//
+// Gemini:
+//
+//	AI_DRIVER=gemini
+//	AI_URL=gemini://KEY@default
+//	AI_MODEL=gemini-helium
+//
+// OpenCode, with the paid models of all of these and others behind one key:
+//
+//	AI_DRIVER=opencode
+//	AI_URL=opencode://KEY@default
+//	AI_MODEL=claude-sonnet-5-6
 //
 // Ollama, or another server with the Chat Completions API of OpenAI:
 //

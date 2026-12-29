@@ -175,6 +175,8 @@ type Problem struct {
 	Type    string `json:"type"`
 	Code    any    `json:"code"`
 	Message string `json:"message"`
+	// Details are those of Google, whose answer to a wrong key is a 400.
+	Details jsontext.Value `json:"details"`
 }
 
 // failure is the error of an answer other than 200.
@@ -183,6 +185,10 @@ func (a API) failure(status int, wait string, body []byte) error {
 		Error jsontext.Value `json:"error"`
 	}
 	var p Problem
+	var list []jsontext.Value
+	if json.Unmarshal(body, &list) == nil && len(list) > 0 { // Google wraps some answers in an array
+		body = list[0]
+	}
 	_ = json.Unmarshal(body, &answer)
 	if json.Unmarshal(answer.Error, &p) != nil {
 		_ = json.Unmarshal(answer.Error, &p.Message) // some servers send only a text
@@ -223,12 +229,14 @@ func (a API) Failed(status int, p Problem) *ai.Error {
 	}
 	switch {
 	case status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusPaymentRequired,
-		is("authentication_error", "permission_error", "billing_error", "invalid_api_key"), is(a.NoCredit...):
+		is("authentication_error", "permission_error", "billing_error", "invalid_api_key", "authentication", "permission_denied", "payment_required"),
+		is(a.NoCredit...), bytes.Contains(p.Details, []byte(`"API_KEY_INVALID"`)):
 		e.Kind = ai.ErrUnauthorized
-	case status == http.StatusTooManyRequests, is("rate_limit_error", "rate_limit_exceeded"):
+	case status == http.StatusTooManyRequests, is("rate_limit_error", "rate_limit_exceeded", "too_many_requests", "quota_exceeded"):
 		e.Kind = ai.ErrRateLimited
 	case status >= 300 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusConflict,
-		is("invalid_request_error", "not_found_error", "request_too_large", "invalid_prompt"):
+		is("invalid_request_error", "not_found_error", "request_too_large", "invalid_prompt",
+			"invalid_request", "failed_precondition", "parameter_unknown", "out_of_range", "not_found", "model_not_found"):
 		e.Kind = ai.ErrRejected
 	}
 	return e

@@ -80,6 +80,9 @@ func TestFailures(t *testing.T) {
 		"rate":       {429, map[string]string{"Retry-After": "7"}, `{}`, ai.ErrRateLimited, 7 * time.Second, "HTTP 429"},
 		"model":      {404, nil, `{"error":"model not found"}`, ai.ErrRejected, 0, "model not found"},
 		"redirect":   {302, map[string]string{"Location": "https://other.test"}, ``, ai.ErrRejected, 0, "HTTP 302"},
+		"google key": {400, nil, `[{"error":{"code":400,"message":"bad sk-secret","details":[{"reason":"API_KEY_INVALID"}]}}]`, ai.ErrUnauthorized, 0, "bad [key]"},
+		"google":     {400, nil, `[{"error":{"code":400,"message":"bad schema","details":[{"reason":"OTHER"}]}}]`, ai.ErrRejected, 0, "bad schema"},
+		"empty list": {500, nil, `[]`, nil, 0, "HTTP 500"},
 		"overloaded": {529, nil, `{"error":{"type":"overloaded_error","message":"Overloaded"}}`, nil, 0, "overloaded_error"},
 		"html":       {502, nil, `<html>`, nil, 0, "HTTP 502"},
 	} {
