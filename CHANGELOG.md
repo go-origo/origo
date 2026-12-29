@@ -9,7 +9,7 @@ What users of origo notice in each release, all modules together. The notes of a
 - `Routes` of `origo.Options` is now `Register`: rename `Routes: routes.Register` to `Register: routes.Register`. It receives the whole app, so events and queued and scheduled jobs go there too.
 - `origo make:migration` is the only generator left. `make:command`, `make:job`, `make:model`, `make:event`, `make:middleware`, `make:module`, `make:resource` and `make:test` are gone: write that code by hand, where your app keeps it. The [blog example](examples/blogapp) has a model with its commands and test to copy.
 - `origo add` is gone. To add a feature or a driver to an app, run `go get`, import it in `bootstrap` and set its variables, as [its guide](https://go-origo.github.io/website/docs/how-to/add-a-module) shows. The [Docker guide](https://go-origo.github.io/website/docs/how-to/docker) has the Dockerfile. `origo new --with=...` takes the same features as before.
-- A listener that runs as a job is `ONQUEUED`, and `ON` with `QUEUE` in one chain fails at startup, also when `ON` is on a branch above. `a.ON(orders.Paid).QUEUE("orders.invoice", opts...).Command(f)` becomes `a.ONQUEUED(orders.Paid, "orders.invoice", opts...).Command(f)`. The job runs as before. A chain takes one event: for two, write two commands with their own job names.
+- The event of a listener that runs as a job is now an option of `QUEUE`: `a.ON(orders.Paid).QUEUE("orders.invoice", opts...).Command(f)` becomes `a.QUEUE("orders.invoice", queue.When(orders.Paid), opts...).Command(f)`. The job runs as before. For a job with two events, write `queue.When` twice. `ON` with `QUEUE` in one chain fails at startup, also when `ON` is on a branch above, and the error shows what to write.
 
 ### Changed behavior
 

@@ -331,8 +331,8 @@ func TestSyncListeners(t *testing.T) {
 	}
 	if err := call(t, options(nil, func(a *testApp) {
 		a.ON(orderPaid).Command(listener("plain", nil))
-		a.ONQUEUED(orderPaid, "l.one").Command(listener("one", errMail))
-		a.ONQUEUED(orderPaid, "l.two").Command(listener("two", nil))
+		a.QUEUE("l.one", queue.When(orderPaid)).Command(listener("one", errMail))
+		a.QUEUE("l.two", queue.When(orderPaid)).Command(listener("two", nil))
 	}), func(ctx context.Context) error {
 		if err := orderPaid.Dispatch(ctx, paid{1}); !errors.Is(err, errMail) || err.Error() != `queue: job "l.one": smtp is down` {
 			t.Errorf("Dispatch = %v", err)
@@ -344,23 +344,25 @@ func TestSyncListeners(t *testing.T) {
 	l.want(t, "one", "two", "plain")
 }
 
-// TestONQUEUED: any event, under a prefix and with another channel, as event:list shows it.
-func TestONQUEUED(t *testing.T) {
+// TestWhen: any events, under a prefix and with another channel, as event:list shows it.
+func TestWhen(t *testing.T) {
 	shipped := core.KeyedEvent[paid]("orders.shipped")
 	var l trace
 	o := options(nil, func(a *testApp) {
-		a.QUEUE("orders").Branch().ONQUEUED(shipped, "notify", queue.Attempts(2)).CLI("notify").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("orders").Branch().QUEUE("notify", queue.When(orderPaid), queue.Attempts(2), queue.When(shipped)).CLI("notify").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
 			l.add(fmt.Sprint(core.Current(ctx).Channel, " ", core.Current(ctx).Command.Address("queue"), " ", in.Order))
 			return core.NoOutput{}, nil
 		})
 	})
 	channels := func() { o.Channels = []core.Channel{queue.New(), cli.New(cli.Config{})} }
 	channels()
-	if err := call(t, o, func(ctx context.Context) error { return shipped.Dispatch(ctx, "7", paid{1}) }); err != nil {
+	if err := call(t, o, func(ctx context.Context) error {
+		return errors.Join(shipped.Dispatch(ctx, "7", paid{1}), orderPaid.Dispatch(ctx, paid{2}))
+	}); err != nil {
 		t.Fatal(err)
 	}
-	l.want(t, "queue orders.notify 1")
-	for _, args := range [][]string{{"orders.shipped", "event:list"}, {"orders.notify", "route:list", "--channel=queue"}, {"listens:  orders.shipped", "route:show", "orders.notify"}} {
+	l.want(t, "queue orders.notify 1", "queue orders.notify 2")
+	for _, args := range [][]string{{"orders.shipped", "event:list"}, {"orders.notify", "route:list", "--channel=queue"}, {"orders.shipped", "route:show", "orders.notify"}} {
 		channels()
 		var out bytes.Buffer
 		if ok, code := origo.Builtin(o, args[1:], &out, &out); !ok || code != 0 || !strings.Contains(out.String(), args[0]) {

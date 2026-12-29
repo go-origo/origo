@@ -19,7 +19,7 @@ func TestQueuedListeners(t *testing.T) {
 	event := Event[queuedPayload]("orders.paid")
 	app := New(App{}, &testChannel{name: "queue"})
 	var direct int
-	app.ListenQueued(channel.Key{}, event, "orders.invoice").Command(func(context.Context, struct{ queuedPayload }) (NoOutput, NoErrors) {
+	app.Connect(channel.Key{}, "queue", "orders.invoice", NewListenOption(channel.Key{}, event)).Command(func(context.Context, struct{ queuedPayload }) (NoOutput, NoErrors) {
 		t.Error("a queued listener ran in the dispatch")
 		return NoOutput{}, nil
 	})
@@ -69,39 +69,46 @@ func TestQueuedListeners(t *testing.T) {
 func TestQueuedListenerErrors(t *testing.T) {
 	k := channel.Key{}
 	job := func(a *App, name string) *App { return a.Connect(k, "queue", name) }
-	queued := func(a *App, ev EventSpec, name string) *App { return a.ListenQueued(k, ev, name) }
+	queued := func(a *App, ev EventSpec, name string) *App {
+		return a.Connect(k, "queue", name, NewListenOption(k, ev))
+	}
 	for name, tc := range map[string]struct {
 		reg  func(a *App)
 		want string
 	}{
-		"ON then QUEUE":   {func(a *App) { job(a.ON(testCreated), "a.b").Command(emptyCommand) }, `ON and QUEUE can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "a.b") for a listener`},
+		"ON then QUEUE":   {func(a *App) { job(a.ON(testCreated), "a.b").Command(emptyCommand) }, `ON and QUEUE can't share a chain, also when ON is on a branch above: write QUEUE("a.b", queue.When(event)) for a listener`},
 		"QUEUE then ON":   {func(a *App) { job(a, "a.b").ON(testCreated).Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
 		"ON on a branch":  {func(a *App) { job(a.ON(testCreated).Branch(), "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
-		"both on branch":  {func(a *App) { job(a.ON(testCreated), "a").Branch().Command(emptyCommand) }, `write ONQUEUED(event, "name")`},
+		"both on branch":  {func(a *App) { job(a.ON(testCreated), "a").Branch().Command(emptyCommand) }, `write QUEUE("name", queue.When(event))`},
 		"two branches up": {func(a *App) { job(a.ON(testCreated).Branch().Branch(), "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
 		"with HTTP":       {func(a *App) { job(a.HTTP("POST /x").ON(testCreated), "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
 		"stream": {func(a *App) {
 			job(a.ON(testCreated), "a.b").Stream(func(context.Context, NoInput, *Stream[int]) NoErrors { return nil })
 		}, "ON and QUEUE can't share a chain"},
 
-		"ON and ONQUEUED":   {func(a *App) { queued(a.ON(testUpdated), testCreated, "a.b").Command(emptyCommand) }, "ON and ONQUEUED can't share a chain"},
-		"ONQUEUED and ON":   {func(a *App) { queued(a, testCreated, "a.b").ON(testUpdated).Command(emptyCommand) }, "ON and ONQUEUED can't share a chain"},
-		"ONQUEUED under ON": {func(a *App) { queued(a.ON(testUpdated).Branch(), testCreated, "a.b").Command(emptyCommand) }, "ON and ONQUEUED can't share a chain"},
-		"two ONQUEUED": {func(a *App) {
+		"ON then When":  {func(a *App) { queued(a.ON(testUpdated), testCreated, "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
+		"When then ON":  {func(a *App) { queued(a, testCreated, "a.b").ON(testUpdated).Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
+		"When under ON": {func(a *App) { queued(a.ON(testUpdated).Branch(), testCreated, "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
+		"two QUEUE with When": {func(a *App) {
 			queued(queued(a, testCreated, "a.b"), Event[int]("other"), "a.c").Command(func(context.Context, pubEvent) (NoOutput, NoErrors) { return NoOutput{}, nil })
-		}, "ONQUEUED is already in this chain"},
-		"ONQUEUED then QUEUE": {func(a *App) { job(queued(a, testCreated, "a.b"), "a.c").Command(emptyCommand) }, "ONQUEUED is already in this chain"},
-		"QUEUE then ONQUEUED": {func(a *App) {
+		}, "QUEUE is already in this chain"},
+		"When then QUEUE": {func(a *App) { job(queued(a, testCreated, "a.b"), "a.c").Command(emptyCommand) }, "QUEUE is already in this chain"},
+		"QUEUE then When": {func(a *App) {
 			queued(job(a, "a.b"), testCreated, "a.c").Command(func(context.Context, NoInput) (int, NoErrors) { return 1, nil })
 		}, "QUEUE is already in this chain"},
-		"ONQUEUED before Branch": {func(a *App) { queued(a, testCreated, "").Branch().Command(emptyCommand) }, "ONQUEUED cannot be used before Branch"},
-		"empty option":           {func(a *App) { a.ListenQueued(k, testCreated, "a.b", ChannelOption{}).Command(emptyCommand) }, "ONQUEUED option 0 is empty"},
+		"When before Branch": {func(a *App) { queued(a, testCreated, "a").Branch().Command(emptyCommand) }, "queue.When cannot be used before Branch"},
+		"empty option": {func(a *App) {
+			a.Connect(k, "queue", "a.b", NewListenOption(k, testCreated), ChannelOption{}).Command(emptyCommand)
+		}, "QUEUE option 1 is empty"},
 		"on a closed chain": {func(a *App) {
 			chain := a.HTTP("GET /x")
 			chain.Command(emptyCommand)
 			queued(chain, nil, "a.b")
 		}, "is already closed"},
-		"empty name":    {func(a *App) { queued(a, testCreated, "").Command(emptyCommand) }, `ONQUEUED("") isn't an address such as "emails.welcome"`},
+		"empty name": {func(a *App) { queued(a, testCreated, "").Command(emptyCommand) }, `QUEUE("") isn't an address such as "emails.welcome"`},
+		"twice": {func(a *App) {
+			a.Connect(k, "queue", "a.b", NewListenOption(k, testCreated), NewListenOption(k, testCreated)).Command(emptyCommand)
+		}, `the command listens to "todo.created" twice`},
 		"nil event":     {func(a *App) { queued(a, nil, "a.b").Command(emptyCommand) }, "the event is nil"},
 		"invalid event": {func(a *App) { queued(a, Event[int]("a/b"), "a.b").Command(emptyCommand) }, "invalid event name"},
 		"other payload": {func(a *App) {
@@ -114,8 +121,8 @@ func TestQueuedListenerErrors(t *testing.T) {
 		"an output": {func(a *App) {
 			queued(a, testCreated, "a.b").Command(func(context.Context, pubEvent) (int, NoErrors) { return 1, nil })
 		}, "must return core.NoOutput"},
-		"Subscribe": {func(a *App) { queued(a, testCreated, "a.b").WS("x").Subscribe(testCreated, emptyCommand) }, "Subscribe only supports WS, not ONQUEUED"},
-		"Handler":   {func(a *App) { queued(a, testCreated, "a.b").HTTP("GET /x").Handler(http.NotFoundHandler()) }, "Handler only supports HTTP, not ONQUEUED"},
+		"Subscribe": {func(a *App) { queued(a, testCreated, "a.b").WS("x").Subscribe(testCreated, emptyCommand) }, "Subscribe only supports WS, not QUEUE"},
+		"Handler":   {func(a *App) { queued(a, testCreated, "a.b").HTTP("GET /x").Handler(http.NotFoundHandler()) }, "Handler only supports HTTP, not QUEUE"},
 	} {
 		app := New(App{}, &testChannel{name: "queue"}, &testChannel{name: "http"}, &testChannel{name: "ws"})
 		tc.reg(app)

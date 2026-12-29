@@ -119,7 +119,7 @@ type node struct {
 	middlewares []*middleware
 	address     map[string]string
 	events      []EventSpec
-	queued      EventSpec // the event of ONQUEUED, whose job name is address["queue"]
+	queued      []EventSpec // those of queue.When, which run the job address["queue"]
 	meta        map[any]any
 	doc         Doc
 	chain       bool
@@ -393,13 +393,19 @@ func (e *Ext[S]) connect(ch, address string, opts []setting) *S {
 		return x.self
 	}
 	if _, ok := x.n.address[ch]; ok {
-		x.n.fail("%s is already in this chain", x.n.trigger(ch))
+		x.n.fail("%s is already in this chain", strings.ToUpper(ch))
 		return x.self
 	}
 	x.n.address[ch] = address
 	for i, o := range opts {
 		if o.key == nil {
-			x.n.fail("%s option %d is empty: make it with the channel package", x.n.trigger(ch), i)
+			x.n.fail("%s option %d is empty: make it with the channel package", strings.ToUpper(ch), i)
+			continue
+		}
+		if o.key == (listenKey{}) {
+			if ev, _ := o.value.(EventSpec); x.n.checkEvent(ev) {
+				x.n.queued = append(x.n.queued, ev)
+			}
 			continue
 		}
 		if x.n.meta == nil {
@@ -408,14 +414,6 @@ func (e *Ext[S]) connect(ch, address string, opts []setting) *S {
 		x.n.meta[o.key] = o.value
 	}
 	return x.self
-}
-
-// trigger names the method that gave the chain its address on ch.
-func (n *node) trigger(ch string) string {
-	if ch == "queue" && n.queued != nil {
-		return "ONQUEUED"
-	}
-	return strings.ToUpper(ch)
 }
 
 // HTTP is a method and a path, as in net/http: "POST /todos". Before Branch it is a prefix,
@@ -516,11 +514,10 @@ func (e *Ext[S]) Branch() *S {
 	}
 	x.n.closed = true
 	x.n.checkQueuedON("name") // the address is a prefix, not a job name
+	if len(x.n.queued) > 0 {
+		x.n.fail("queue.When cannot be used before Branch: write it on each command")
+	}
 	for ch, a := range x.n.address {
-		if ch == "queue" && x.n.queued != nil {
-			x.n.fail("ONQUEUED cannot be used before Branch: write it on each command")
-			continue
-		}
 		if ch == "cron" {
 			x.n.fail("CRON cannot be used as a Branch prefix")
 			continue
@@ -572,7 +569,7 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	}
 	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc", "queue"} {
 		if _, ok := n.address[ch]; ok {
-			n.fail("Handler only supports HTTP, not %s", n.trigger(ch))
+			n.fail("Handler only supports HTTP, not %s", strings.ToUpper(ch))
 		}
 	}
 	if httpAddr, ok := n.address["http"]; !ok || httpAddr == "" {

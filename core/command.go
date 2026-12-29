@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -140,7 +141,7 @@ func (e *Ext[S]) Command[I, O any, L Failures](f func(context.Context, I) (O, Re
 				"grpc":  `"todo.v1.Todos/Create"`,
 				"queue": `"emails.welcome"`,
 			}[ch]
-			n.fail("%s(%q) isn't an address such as %s", n.trigger(ch), a, example)
+			n.fail("%s(%q) isn't an address such as %s", strings.ToUpper(ch), a, example)
 		}
 	}
 	f = checkRedirect(f)
@@ -178,12 +179,8 @@ func (e *Ext[S]) Command[I, O any, L Failures](f func(context.Context, I) (O, Re
 		return out, nil
 	}
 	n.cmds = append(n.cmds, info)
-	evs := n.allEvents()
 	n.checkQueuedON(n.address["queue"])
-	if n.queued != nil {
-		evs = append(evs, n.queued)
-	}
-	if len(evs) > 0 {
+	if evs := append(n.allEvents(), n.queued...); len(evs) > 0 {
 		n.listeners = append(n.listeners, &pendingListener{
 			events: evs,
 			info:   info,

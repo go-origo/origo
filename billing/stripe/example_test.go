@@ -50,7 +50,7 @@ func ExampleParam() {
 }
 
 // An event of Stripe that origo/billing does not model reaches the listeners of
-// billing.WebhookReceived, such as a.ONQUEUED(billing.WebhookReceived, "billing.webhook").
+// billing.WebhookReceived, such as a.QUEUE("billing.webhook", queue.When(billing.WebhookReceived)).
 func Example_webhookReceived() {
 	_ = func(ctx context.Context, in billing.WebhookEvent) (core.NoOutput, core.NoErrors) {
 		if in.Type != "charge.dispute.created" {
