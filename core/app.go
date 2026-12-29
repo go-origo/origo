@@ -515,7 +515,7 @@ func (e *Ext[S]) Branch() *S {
 		return x.self
 	}
 	x.n.closed = true
-	x.n.checkQueuedON()
+	x.n.checkQueuedON("name") // the address is a prefix, not a job name
 	for ch, a := range x.n.address {
 		if ch == "queue" && x.n.queued != nil {
 			x.n.fail("ONQUEUED cannot be used before Branch: write it on each command")

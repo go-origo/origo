@@ -74,10 +74,10 @@ func TestQueuedListenerErrors(t *testing.T) {
 		reg  func(a *App)
 		want string
 	}{
-		"ON then QUEUE":   {func(a *App) { job(a.ON(testCreated), "a.b").Command(emptyCommand) }, `ON and QUEUE can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "name")`},
+		"ON then QUEUE":   {func(a *App) { job(a.ON(testCreated), "a.b").Command(emptyCommand) }, `ON and QUEUE can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "a.b") for a listener`},
 		"QUEUE then ON":   {func(a *App) { job(a, "a.b").ON(testCreated).Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
 		"ON on a branch":  {func(a *App) { job(a.ON(testCreated).Branch(), "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
-		"both on branch":  {func(a *App) { job(a.ON(testCreated), "a").Branch().Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
+		"both on branch":  {func(a *App) { job(a.ON(testCreated), "a").Branch().Command(emptyCommand) }, `write ONQUEUED(event, "name")`},
 		"two branches up": {func(a *App) { job(a.ON(testCreated).Branch().Branch(), "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
 		"with HTTP":       {func(a *App) { job(a.HTTP("POST /x").ON(testCreated), "a.b").Command(emptyCommand) }, "ON and QUEUE can't share a chain"},
 		"stream": {func(a *App) {

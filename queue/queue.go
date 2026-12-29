@@ -384,7 +384,7 @@ type (
 	failureKey  struct{}
 )
 
-// JobOption configures a job, such as Attempts(3). Pass it to QUEUE.
+// JobOption configures a job, such as Attempts(3). Pass it to QUEUE or ONQUEUED.
 type JobOption core.ChannelOption
 
 func jobOption(key, value any) JobOption {

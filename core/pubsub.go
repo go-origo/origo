@@ -295,10 +295,10 @@ func (n *node) checkEvent(event EventSpec) bool {
 
 // checkQueuedON refuses a job name together with ON, also that of a branch above. ON with
 // QUEUE used to queue the listener: running it at once would lose the retries unnoticed. A
-// plain ON under a branch with a QUEUE prefix is fine: it has no job name and never was a job.
-func (n *node) checkQueuedON() {
+// plain ON under a branch with a QUEUE prefix is fine: it has no job name and never was a job. The error suggests name for the job.
+func (n *node) checkQueuedON(name string) {
 	if _, ok := n.address["queue"]; ok && len(n.allEvents()) > 0 {
-		n.fail(`ON and %s can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "name") for a listener that runs as a job, or ON alone for one that runs at once`, n.trigger("queue"))
+		n.fail(`ON and %s can't share a chain, also when ON is on a branch above: write ONQUEUED(event, %q) for a listener that runs as a job, or ON alone for one that runs at once`, n.trigger("queue"), name)
 	}
 }
 
