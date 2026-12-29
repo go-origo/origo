@@ -21,8 +21,8 @@ import (
 var errMail = errors.New("smtp is down")
 
 // logged binds the steps with their OnFailure, and logs the outcome of each.
-func logged(l *trace) func(*core.App) {
-	return func(a *core.App) {
+func logged(l *trace) func(*testApp) {
+	return func(a *testApp) {
 		a.QUEUE("step", queue.Attempts(5), queue.OnFailure(func(_ context.Context, in step, err error) error {
 			l.add("gave up " + in.Name + ": " + err.Error())
 			return nil
@@ -85,7 +85,7 @@ func TestSyncRunsAsOnAWorker(t *testing.T) {
 	type key struct{}
 	var runs atomic.Int64
 	job := func(name string) queue.Job[core.NoInput] { return queue.Job[core.NoInput](name) }
-	o := options(nil, func(a *core.App) {
+	o := options(nil, func(a *testApp) {
 		a.QUEUE("checked").Command(func(context.Context, strict) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		a.QUEUE("alone").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if ctx.Value(key{}) != nil {
@@ -201,7 +201,7 @@ func TestSyncChainsAndBatches(t *testing.T) {
 }
 
 // onSync is an app on SQLite with QUEUE_DRIVER=sync.
-func onSync(t *testing.T, routes func(*core.App)) *harness {
+func onSync(t *testing.T, routes func(*testApp)) *harness {
 	on := onSQLite(t)
 	on.queue = "sync"
 	return start(t, on, true, routes)
@@ -242,7 +242,7 @@ func TestSyncWaitsForTheCommit(t *testing.T) {
 func TestSyncCancelBatch(t *testing.T) {
 	var l trace
 	var id atomic.Value
-	h := onSync(t, func(a *core.App) {
+	h := onSync(t, func(a *testApp) {
 		logged(&l)(a)
 		a.QUEUE("stop").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, queue.CancelBatch(ctx, id.Load().(string))
@@ -293,7 +293,7 @@ func TestSyncConsole(t *testing.T) {
 func TestSyncOutlastsTheCommit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var l trace
-		h := onSync(t, func(a *core.App) {
+		h := onSync(t, func(a *testApp) {
 			logged(&l)(a)
 			a.QUEUE("slow").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				select {
@@ -327,7 +327,7 @@ func TestSyncListeners(t *testing.T) {
 			return core.NoOutput{}, err
 		}
 	}
-	if err := call(t, options(nil, func(a *core.App) {
+	if err := call(t, options(nil, func(a *testApp) {
 		a.ON(orderPaid).Command(listener("plain", nil))
 		a.ON(orderPaid).QUEUE("l.one").Command(listener("one", errMail))
 		a.ON(orderPaid).QUEUE("l.two").Command(listener("two", nil))
@@ -344,7 +344,7 @@ func TestSyncListeners(t *testing.T) {
 
 func TestDiscard(t *testing.T) {
 	var l trace
-	if err := call(t, options(map[string]string{"QUEUE_DRIVER": "discard"}, func(a *core.App) {
+	if err := call(t, options(map[string]string{"QUEUE_DRIVER": "discard"}, func(a *testApp) {
 		logged(&l)(a)
 		a.QUEUE("emails.welcome").Command(nop)
 	}), func(ctx context.Context) error {
@@ -375,7 +375,7 @@ func TestStartWarning(t *testing.T) {
 	for driver, want := range map[string]int{"": 1, "sync": 0} {
 		var out bytes.Buffer
 		slog.SetDefault(slog.New(slog.NewTextHandler(&out, nil)))
-		app, err := origo.New(options(map[string]string{"QUEUE_DRIVER": driver}, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) }))
+		app, err := origo.New(options(map[string]string{"QUEUE_DRIVER": driver}, func(a *testApp) { a.QUEUE("emails.welcome").Command(nop) }))
 		if err != nil {
 			t.Fatal(err)
 		}

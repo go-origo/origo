@@ -99,6 +99,9 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 		case "ws":
 			c.WS = Camel(base) + "." + Camel(name)
 		case "grpc":
+			if lacksGRPC(m.Root) {
+				return nil, errors.New("--with: App does not embed grpc.Services[App], which adds GRPC: run origo add grpc first")
+			}
 			c.GRPC = Snake(base) + ".v1." + Pascal(base) + "/" + name
 		default:
 			return nil, fmt.Errorf("--with: unknown %q, want some of %s", ch, strings.Join(CommandChannels, ","))

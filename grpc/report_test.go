@@ -30,14 +30,14 @@ func TestErrorsAreReportedOnce(t *testing.T) {
 			return out, err
 		},
 	)}})
-	app, err := origo.New(origo.Options[core.App]{
+	app, err := origo.New(origo.Options[testApp]{
 		Env: origo.NewEnv(nil),
 		Config: origo.Config{Channels: []core.Channel{s}, Errors: origo.Errors{Report: func(ctx context.Context, err error) {
 			mu.Lock()
 			defer mu.Unlock()
 			got, channels = append(got, err), append(channels, core.Current(ctx).Channel)
 		}}},
-		Routes: func(a *core.App) {
+		Routes: func(a *testApp) {
 			ok := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 			a.GRPC("demo.Reports/Fails").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, broken })
 			a.GRPC("demo.Reports/Declares").Command(failWith(notFound{}))

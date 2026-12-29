@@ -49,8 +49,8 @@ type step struct {
 var stepJob = queue.Job[step]("step")
 
 // steps binds a job that logs its name, and fails while broken.
-func steps(l *trace, broken *atomic.Bool) func(*core.App) {
-	return func(a *core.App) {
+func steps(l *trace, broken *atomic.Bool) func(*testApp) {
+	return func(a *testApp) {
 		a.QUEUE("step", queue.Attempts(1)).Command(func(_ context.Context, in step) (core.NoOutput, core.NoErrors) {
 			if in.Fail && (broken == nil || broken.Load()) {
 				l.add(in.Name + " failed")
@@ -73,7 +73,7 @@ func testAttemptsAndHooks(t *testing.T, on target) {
 	var l trace
 	var limited atomic.Bool
 	limited.Store(true)
-	h := start(t, on, true, func(a *core.App) {
+	h := start(t, on, true, func(a *testApp) {
 		hook := queue.OnFailure(func(ctx context.Context, in welcome, err error) error {
 			at, ok := queue.AttemptOf(ctx)
 			if !ok || at.Number != 2 || at.Max != 2 || at.Job != "emails.welcome" || at.ID == 0 || in.UserID != 7 || err.Error() != "smtp is down" {
@@ -122,7 +122,7 @@ func TestFailuresAreReported(t *testing.T) { onEvery(t, testFailuresAreReported)
 func testFailuresAreReported(t *testing.T, on target) {
 	var l trace
 	errSMTP := errors.New("smtp is down")
-	h := start(t, on, true, func(a *core.App) {
+	h := start(t, on, true, func(a *testApp) {
 		a.QUEUE("fails", queue.Attempts(2), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, fmt.Errorf("send: %w", errSMTP)
 		})
@@ -178,7 +178,7 @@ func TestReportFirstFailure(t *testing.T) { onEvery(t, testReportFirstFailure) }
 
 func testReportFirstFailure(t *testing.T, on target) {
 	var l trace
-	h := start(t, on, true, func(a *core.App) {
+	h := start(t, on, true, func(a *testApp) {
 		a.QUEUE("fails", queue.Attempts(3), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, errors.New("smtp is down")
 		})
@@ -220,7 +220,7 @@ func TestJobsThatPanic(t *testing.T) { onEvery(t, testJobsThatPanic) }
 // any other, and the process works on.
 func testJobsThatPanic(t *testing.T, on target) {
 	var l trace
-	h := start(t, on, true, func(a *core.App) {
+	h := start(t, on, true, func(a *testApp) {
 		steps(&l, nil)(a)
 		breaks := func(name, text string, run func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)) {
 			a.QUEUE(name, queue.Attempts(2), queue.Backoff(0), queue.OnFailure(func(_ context.Context, _ core.NoInput, err error) error {
@@ -260,7 +260,7 @@ func testJobsThatPanic(t *testing.T, on target) {
 func TestDispatchManyAndUniqueBy(t *testing.T) { onEvery(t, testDispatchManyAndUniqueBy) }
 
 func testDispatchManyAndUniqueBy(t *testing.T, on target) {
-	h := start(t, on, true, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) })
+	h := start(t, on, true, func(a *testApp) { a.QUEUE("emails.welcome").Command(nop) })
 	count := func(ctx context.Context, want int64) {
 		t.Helper()
 		if n := stored(ctx, t); n != want {
@@ -459,7 +459,7 @@ func TestQueuedListener(t *testing.T) { onEach(t, testQueuedListener) }
 
 func testQueuedListener(t *testing.T, on target) {
 	var queued, direct atomic.Int64
-	h := start(t, on, true, func(a *core.App) {
+	h := start(t, on, true, func(a *testApp) {
 		a.ON(orderPaid).QUEUE("orders.invoice").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
 			if core.Current(ctx).Channel == "queue" {
 				queued.Add(int64(in.Order))
@@ -572,7 +572,7 @@ func testRetrySkipsADuplicate(t *testing.T, on target) {
 
 func TestFakeRunsJobs(t *testing.T) {
 	var l trace
-	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
+	o, jobs := queuetest.Isolate(options(nil, func(a *testApp) {
 		steps(&l, nil)(a)
 		a.QUEUE("parent").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			at, _ := queue.AttemptOf(ctx)
@@ -610,7 +610,7 @@ func TestFakeRunsJobs(t *testing.T) {
 
 func TestFakeOnlySomeJobs(t *testing.T) {
 	var l trace
-	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
+	o, jobs := queuetest.Isolate(options(nil, func(a *testApp) {
 		a.QUEUE("emails.welcome").Command(nop)
 		steps(&l, nil)(a)
 	}), welcomeJob)
@@ -815,7 +815,7 @@ func testStaleAttempt(t *testing.T, on target) {
 			release := make(chan struct{})
 			started := make(chan struct{})
 			var once sync.Once
-			h := start(t, on, true, func(a *core.App) {
+			h := start(t, on, true, func(a *testApp) {
 				steps(&l, &broken)(a)
 				a.QUEUE("slow", queue.Attempts(1)).Command(func(context.Context, step) (core.NoOutput, core.NoErrors) {
 					once.Do(func() { close(started) })
@@ -899,7 +899,7 @@ func TestBatchCountIsRetried(t *testing.T) { onEach(t, testBatchCountIsRetried) 
 
 func testBatchCountIsRetried(t *testing.T, on target) {
 	var l trace
-	h := start(t, on, true, func(a *core.App) {
+	h := start(t, on, true, func(a *testApp) {
 		steps(&l, nil)(a)
 		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			if r.Outcome == queue.Snoozed {
@@ -958,7 +958,7 @@ func TestRetryAfterErrors(t *testing.T) {
 		"all permanent":     {errors.Join(refusal(true), refusal(true)), queue.Failed, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
-			o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
+			o, jobs := queuetest.Isolate(options(nil, func(a *testApp) {
 				a.QUEUE("limited", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 					return core.NoOutput{}, tt.err
 				})
@@ -986,7 +986,7 @@ func TestPermanentErrors(t *testing.T) {
 		"one may be solved": {errors.Join(refusal(true), down), queue.Retrying},
 	} {
 		t.Run(name, func(t *testing.T) {
-			o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
+			o, jobs := queuetest.Isolate(options(nil, func(a *testApp) {
 				a.QUEUE("refused").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 					return core.NoOutput{}, tt.err
 				})

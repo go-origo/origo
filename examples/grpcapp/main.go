@@ -40,16 +40,22 @@ func scheduleWindow(ctx context.Context, in windowInput) (windowOutput, core.NoE
 	return windowOutput(out), err
 }
 
+// App is the app: core, and the extension that adds GRPC.
+type App struct {
+	core.Core[App]
+	grpc.Services[App]
+}
+
 // options describes the app. rpc is a parameter so tests can serve it on a bufconn.
-func options(rpc *grpc.Server) origo.Options[core.App] {
-	return origo.Options[core.App]{
+func options(rpc *grpc.Server) origo.Options[App] {
+	return origo.Options[App]{
 		Name: "todo-grpc",
 		Channels: []core.Channel{
 			web.New(web.Config{Addr: "127.0.0.1:8081"}),
 			cli.New(cli.Config{}),
 			rpc,
 		},
-		Routes: func(app *core.App) {
+		Routes: func(app *App) {
 			app.HTTP("POST /windows").GRPC("todo.v1.Todos/ScheduleWindow").Command(scheduleWindow)
 			app.CLI("proto").Doc(core.Doc{Summary: "Print the proto3 schema"}).
 				Command(func(context.Context, core.NoInput) (protoFile, core.NoErrors) {

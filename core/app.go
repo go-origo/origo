@@ -437,15 +437,10 @@ func (e *Ext[S]) CRON(spec string, opts ...CronOption) *S {
 // WS is a WebSocket method name, such as "todo.create". Before Branch it is a prefix joined with ".".
 func (e *Ext[S]) WS(name string) *S { return e.connect("ws", name, nil) }
 
-// GRPC is a full method, such as "todo.v1.Todos/Create". Before Branch it is the service, such as
-// "todo.v1.Todos", and commands in the branch name only the method: GRPC("Create").
-func (e *Ext[S]) GRPC(method string) *S { return e.connect("grpc", method, nil) }
-
-// QUEUE is the name of a background job, such as "emails.welcome", which queue.Job
-// dispatches. Before Branch it is a prefix joined with ".". Options from package queue,
-// such as queue.Attempts, configure the job; before Branch they apply to every job in it.
-func (e *Ext[S]) QUEUE(name string, opts ...QueueOption) *S {
-	return e.connect("queue", name, settings(opts))
+// Connect sets the address or prefix of a channel that lives outside this module, for the
+// extension of its package: queue.Queue adds QUEUE with it, and grpc.Services adds GRPC.
+func (e *Ext[S]) Connect(_ channel.Key, ch, address string, opts ...ChannelOption) *S {
+	return e.connect(ch, address, settings(opts))
 }
 
 // Doc describes the command.

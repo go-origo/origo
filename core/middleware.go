@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/go-origo/origo/internal/channel"
 )
 
 var noInputT = reflect.TypeFor[NoInput]()
@@ -37,7 +39,7 @@ func fillPooledInput[I any](ctx context.Context, src source, c *call, plan *inpu
 // Before adds a hook for every channel and Call. It runs in registration order
 // alongside middleware, before the command. Return ctx or a context derived
 // from it to continue, or a declared error to stop the downstream execution.
-func (e *Ext[S]) Before[I any, L failures](f func(context.Context, I) (context.Context, Result[L])) *S {
+func (e *Ext[S]) Before[I any, L Failures](f func(context.Context, I) (context.Context, Result[L])) *S {
 	x := e.open()
 	if x.n.closed {
 		return x.self
@@ -85,7 +87,7 @@ type middleware struct {
 	before  func(context.Context, *call) (context.Context, error)
 }
 
-func addMiddleware[S, I any, L failures](e *Ext[S], ch string, m func(context.Context, I, Next) Result[L]) *S {
+func addMiddleware[S, I any, L Failures](e *Ext[S], ch string, m func(context.Context, I, Next) Result[L]) *S {
 	x := e.open()
 	if x.n.closed {
 		return x.self
@@ -165,41 +167,38 @@ func (e *Ext[S]) Timeout(d time.Duration) *S {
 // A middleware may retry next sequentially. Downstream middleware and the command
 // run again, successful resolver values are reused, and CLI confirmation is shared
 // across attempts. Commands with side effects must account for repeated execution.
-func (e *Ext[S]) With[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (e *Ext[S]) With[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "", m)
 }
 
 // WithHTTP adds a middleware that runs, and adds inputs and errors, only on HTTP.
-func (e *Ext[S]) WithHTTP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (e *Ext[S]) WithHTTP[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "http", m)
 }
 
 // WithCLI adds a middleware that runs, and adds inputs and errors, only on the CLI.
-func (e *Ext[S]) WithCLI[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (e *Ext[S]) WithCLI[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "cli", m)
 }
 
 // WithMCP adds a middleware that runs, and adds inputs and errors, only on MCP.
-func (e *Ext[S]) WithMCP[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (e *Ext[S]) WithMCP[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "mcp", m)
 }
 
 // WithCRON adds a middleware that runs, and adds inputs and errors, only on cron.
-func (e *Ext[S]) WithCRON[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (e *Ext[S]) WithCRON[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "cron", m)
 }
 
 // WithWS adds a middleware that runs, and adds inputs and errors, only on WebSocket.
-func (e *Ext[S]) WithWS[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
+func (e *Ext[S]) WithWS[I any, L Failures](m func(context.Context, I, Next) Result[L]) *S {
 	return addMiddleware(e, "ws", m)
 }
 
-// WithGRPC adds a middleware that runs, and adds inputs and errors, only on gRPC.
-func (e *Ext[S]) WithGRPC[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
-	return addMiddleware(e, "grpc", m)
-}
-
-// WithQUEUE adds a middleware that runs, and adds inputs and errors, only on queued jobs.
-func (e *Ext[S]) WithQUEUE[I any, L failures](m func(context.Context, I, Next) Result[L]) *S {
-	return addMiddleware(e, "queue", m)
+// WithChannel adds a middleware that runs, and adds inputs and errors, only on a channel that
+// lives outside this module, for the extension of its package: queue.Queue adds WithQUEUE with
+// it, and grpc.Services adds WithGRPC.
+func (e *Ext[S]) WithChannel[I any, L Failures](_ channel.Key, ch string, m func(context.Context, I, Next) Result[L]) *S {
+	return addMiddleware(e, ch, m)
 }

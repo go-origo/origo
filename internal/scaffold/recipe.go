@@ -105,8 +105,14 @@ var Recipes = []Recipe{
 	{
 		Name:    "grpc",
 		Modules: []string{"grpc"},
-		Edits:   []Registration{channel(`grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})`, "grpc")},
-		Next:    `bind commands in routes.Register with a.GRPC("pkg.v1.Service/Method").`,
+		Edits: []Registration{
+			channel(`grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})`, "grpc"),
+			{
+				Dir: "app", Anchor: AppFields, Entry: "grpc.Services[App]",
+				Imports: []Import{{Path: origoPath + "/grpc"}}, Unless: []string{origoPath + "/grpc.Services"},
+			},
+		},
+		Next: `bind commands in routes.Register with a.GRPC("pkg.v1.Service/Method").`,
 	},
 	{
 		Name:    "hash",
@@ -166,8 +172,8 @@ var Recipes = []Recipe{
 		Edits: []Registration{
 			channel(`queue.New()`, "queue"),
 			{
-				Dir: "app", Anchor: AppFields, Entry: "queue.Console[App]",
-				Imports: []Import{{Path: origoPath + "/queue"}}, Unless: []string{origoPath + "/queue.Console"},
+				Dir: "app", Anchor: AppFields, Entry: "queue.Queue[App]",
+				Imports: []Import{{Path: origoPath + "/queue"}}, Unless: []string{origoPath + "/queue.Queue"},
 			},
 		},
 		Migrations: []MakeMigration{{

@@ -301,7 +301,7 @@ func TestAddMissingAnchors(t *testing.T) {
 	rewrite(t, dir, "bootstrap/bootstrap.go", "// Options returns", "func configure(*origo.Config, *origo.Env) {}\n\nfunc channels() []core.Channel { return []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})} }\n\n// Options returns")
 	p := add(t, m, "queue")
 	for i, want := range []string{
-		"\torigo.Section[migrate.Options](cfg).Migrations = migrations.All\n", "Channels is not a []core.Channel{...} literal", "\tqueue.Console[App]\n",
+		"\torigo.Section[migrate.Options](cfg).Migrations = migrations.All\n", "Channels is not a []core.Channel{...} literal", "\tqueue.Queue[App]\n",
 	} {
 		if len(p.Manual) != 3 || !strings.Contains(p.Manual[i], want) {
 			t.Fatalf("Manual[%d] lacks %q: %s", i, want, p.Manual)
@@ -333,7 +333,7 @@ func TestAddByHandTwice(t *testing.T) {
 	a.HTTP("GET /api/me").Command(accounts.Me)
 `}},
 		"app": {[]string{"queue", "auth"}, "app/app.go", [2]string{"type App struct", "type App = Demo\n\ntype Demo struct"}, 2,
-			[2]string{"core.Core[App]\n", "core.Core[App]\n\tqueue.Console[App]\n\tauth.Auth[App, models.User]\n"}},
+			[2]string{"core.Core[App]\n", "core.Core[App]\n\tqueue.Queue[App]\n\tauth.Auth[App, models.User]\n"}},
 		"a named Configure": {[]string{"sqlite", "auth", "mail/resend", "broker/redis"}, "bootstrap/bootstrap.go", named, 2, [2]string{"func unused() {", `func configure(cfg *origo.Config, env *origo.Env) {
 	origo.Section[migrate.Options](cfg).Migrations = migrations.All
 	broker(cfg, env)

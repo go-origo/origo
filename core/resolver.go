@@ -50,7 +50,7 @@ func resolverPacker[V any]() func(V) resolvedValue {
 }
 
 // Resolver registers a function for an ext field with the given name and output type.
-func (e *Ext[S]) Resolver[I, V any, L failures](name string, f func(context.Context, I) (V, Result[L])) {
+func (e *Ext[S]) Resolver[I, V any, L Failures](name string, f func(context.Context, I) (V, Result[L])) {
 	n := e.change()
 	if f == nil {
 		n.fail("the resolver is nil")

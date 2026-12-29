@@ -300,7 +300,7 @@ type Subscription struct {
 //
 // Subscribe runs f through the full origo pipeline (resolvers, middleware,
 // validation, handshake headers/cookies, and OnBuild hooks).
-func (e *Ext[S]) Subscribe[I, O any, L failures](event EventSpec, f func(context.Context, I) (O, Result[L])) {
+func (e *Ext[S]) Subscribe[I, O any, L Failures](event EventSpec, f func(context.Context, I) (O, Result[L])) {
 	var l L
 	n := e.open().n
 	if n.closed {

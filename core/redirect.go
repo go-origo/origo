@@ -64,7 +64,7 @@ func redirectIn(t reflect.Type) (index []int, ok bool) {
 
 // checkRedirect returns f, or f with a check of the Redirect in its output. Only
 // commands that redirect pay for it.
-func checkRedirect[I, O any, L failures](f func(context.Context, I) (O, Result[L])) func(context.Context, I) (O, Result[L]) {
+func checkRedirect[I, O any, L Failures](f func(context.Context, I) (O, Result[L])) func(context.Context, I) (O, Result[L]) {
 	index, ok := redirectIn(reflect.TypeFor[O]())
 	if !ok {
 		return f

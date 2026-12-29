@@ -106,7 +106,7 @@ func TestErrorIdentity(t *testing.T) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	o := options(channelgrpc.New(channelgrpc.Config{}))
 	baseRoutes := o.Routes
-	o.Routes = func(app *core.App) {
+	o.Routes = func(app *App) {
 		baseRoutes(app)
 		cmd = app.GRPC("todo.v1.Todos/Fail").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 			got := next(ctx)

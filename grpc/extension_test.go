@@ -7,19 +7,12 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/types/known/emptypb"
 
-	"github.com/go-origo/origo/core"
-
 	"github.com/go-origo/origo/internal/boot"
 )
 
-type optionsApp struct {
-	core.Core[optionsApp]
-	GRPCOptions[optionsApp]
-}
-
-func TestGRPCOptionsMethod(t *testing.T) {
+func TestAllowUnknownFieldsMethod(t *testing.T) {
 	s := New(Config{})
-	app := boot.New(optionsApp{}, s)
+	app := boot.New(testApp{}, s)
 	app.GRPC("demo.v1.Echo/Lenient").AllowUnknownFields(true).Command(echo)
 	cc := connect(t, app, s)
 	in := &emptypb.Empty{}

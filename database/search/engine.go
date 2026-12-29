@@ -125,7 +125,7 @@ func (b bounded) Search(ctx context.Context, index *Index, request Request) (Hit
 type waitKey struct{}
 
 // WithWait returns a ctx for which engines wait until their changes apply, as in
-// the commands of Console. Tests of an engine use it too.
+// the commands of Search. Tests of an engine use it too.
 func WithWait(ctx context.Context) context.Context { return context.WithValue(ctx, waitKey{}, true) }
 
 // Waits reports whether an Engine must wait until its change applies; see

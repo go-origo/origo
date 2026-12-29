@@ -35,7 +35,7 @@
 //   - sync runs it inside Dispatch, or after the commit in a transaction, where its error is
 //     logged as that of db.AfterCommit. It runs once, as on a worker, and Dispatch returns
 //     its error. Delay, At, Unique and Debounce are ignored and nothing is stored, so
-//     the commands of Console find no job. Chains, batches, OnFailure and Processed work, and a
+//     the commands of Queue find no job. Chains, batches, OnFailure and Processed work, and a
 //     job that asks to run again, as with Snooze, has failed. So has one dispatched by
 //     10,000 others that each dispatched the next, since it would never end.
 //   - discard checks the input and drops the job.
@@ -94,8 +94,8 @@
 // The app works its queues whenever it serves, next to HTTP and the other channels.
 // QUEUE_QUEUES names them with the jobs each runs at once: "default=5,mail=2". A queue
 // with 0 is only dispatched to, for another process to work: serve HTTP with
-// QUEUE_QUEUES=default=0 and run workers apart, with the queue:work command that Console
-// adds: embed queue.Console[App] in the app type. Every queue a job uses must be named,
+// QUEUE_QUEUES=default=0 and run workers apart, with the queue:work command that Queue
+// adds. Every queue a job uses must be named,
 // so that none is forgotten. Workers and jobs share the pool of origo/database: keep
 // DATABASE_MAX_CONNECTIONS above the number of jobs that run at once, or jobs that need a
 // second connection inside a transaction can wait for each other. On shutdown running
@@ -131,7 +131,7 @@
 // and reported, as origo.Config.Errors says, unless the job declares it. With the default of
 // 25 Attempts that is after about three weeks, so QUEUE_REPORT_FIRST_FAILURE=true reports the
 // error of the first attempt too. The text of an error is stored
-// with the job: the queue:failed and queue:retry commands of Console list and rerun what is
+// with the job: the queue:failed and queue:retry commands of Queue list and rerun what is
 // left. Failed jobs are kept until queue:flush deletes them: run it with --older from a
 // cron job.
 //
@@ -384,31 +384,38 @@ type (
 	failureKey  struct{}
 )
 
+// JobOption configures a job, such as Attempts(3). Pass it to QUEUE.
+type JobOption core.ChannelOption
+
+func jobOption(key, value any) JobOption {
+	return JobOption(core.NewChannelOption(channel.Key{}, key, value))
+}
+
 // On puts the job, or the jobs of a branch, in the named queue of Config.Queues
 // instead of DefaultQueue: a.QUEUE("emails.welcome", queue.On("mail")).
-func On(name string) core.QueueOption { return core.NewQueueOption(channel.Key{}, onKey{}, name) }
+func On(name string) JobOption { return jobOption(onKey{}, name) }
 
 // Attempts overrides Config.Attempts for a job or a branch of jobs. With 1 it is never
 // retried after an error.
-func Attempts(n int) core.QueueOption {
-	return core.NewQueueOption(channel.Key{}, attemptsKey{}, n)
+func Attempts(n int) JobOption {
+	return jobOption(attemptsKey{}, n)
 }
 
 // Timeout overrides Config.Timeout for a job or a branch of jobs.
-func Timeout(d time.Duration) core.QueueOption {
-	return core.NewQueueOption(channel.Key{}, timeoutKey{}, d)
+func Timeout(d time.Duration) JobOption {
+	return jobOption(timeoutKey{}, d)
 }
 
 // Priority orders the waiting jobs of a queue, from 1 (first, the default) to 4.
-func Priority(n int) core.QueueOption {
-	return core.NewQueueOption(channel.Key{}, priorityKey{}, n)
+func Priority(n int) JobOption {
+	return jobOption(priorityKey{}, n)
 }
 
 // Backoff sets how long a job, or each job of a branch, waits before each retry: the
 // last duration repeats. Without it the wait grows with the fourth power of the number
 // of errors, from a second to about three weeks in all for 25 attempts.
-func Backoff(waits ...time.Duration) core.QueueOption {
-	return core.NewQueueOption(channel.Key{}, backoffKey{}, waits)
+func Backoff(waits ...time.Duration) JobOption {
+	return jobOption(backoffKey{}, waits)
 }
 
 type failureHook struct {
@@ -422,8 +429,8 @@ type failureHook struct {
 // not called for a job whose worker died during the last attempt, and can run twice if the
 // worker dies right after it. With one of Config.Drivers it is called for the first, but
 // not when the worker dies between storing the failure and calling it.
-func OnFailure[T any](f func(ctx context.Context, in T, err error) error) core.QueueOption {
-	return core.NewQueueOption(channel.Key{}, failureKey{}, &failureHook{reflect.TypeFor[T](), func(ctx context.Context, in any, err error) error {
+func OnFailure[T any](f func(ctx context.Context, in T, err error) error) JobOption {
+	return jobOption(failureKey{}, &failureHook{reflect.TypeFor[T](), func(ctx context.Context, in any, err error) error {
 		return f(ctx, in.(T), err)
 	}})
 }

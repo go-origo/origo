@@ -4,7 +4,7 @@ create database/migrations/migrations.go
 update .env.example
     DATABASE_URL=postgres://localhost:5432/demo
 update app/app.go
-    queue.Console[App]
+    queue.Queue[App]
 update bootstrap/bootstrap.go
     // The migrate commands run these. migrate:fresh, which drops every table, runs only
     // where APP_ENV is local; on PostgreSQL it also needs FreshSchema, such as "public".
@@ -81,7 +81,7 @@ import (
 // App is the type every command is registered on.
 type App struct {
 	core.Core[App]
-	queue.Console[App]
+	queue.Queue[App]
 }
 
 -- bootstrap/bootstrap.go --

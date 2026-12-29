@@ -65,20 +65,25 @@ func (p *provider) Send(_ context.Context, m mail.Message) error {
 	return nil
 }
 
+type testApp struct {
+	core.Core[testApp]
+	queue.Queue[testApp]
+}
+
 type app struct {
 	t   *testing.T
-	app *core.App
+	app *testApp
 	run *core.Command[core.NoInput, core.NoOutput]
 	f   func(context.Context) error
 	out bytes.Buffer
 }
 
-func options(env map[string]string, p *provider, routes func(*core.App)) origo.Options[core.App] {
+func options(env map[string]string, p *provider, routes func(*testApp)) origo.Options[testApp] {
 	vars := map[string]string{"MAIL_FROM_ADDRESS": "shop@example.com"}
 	for k, v := range env {
 		vars[k] = v
 	}
-	return origo.Options[core.App]{
+	return origo.Options[testApp]{
 		Env:    origo.NewEnv(vars),
 		Config: origo.Config{Channels: []core.Channel{queue.New()}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
@@ -88,12 +93,12 @@ func options(env map[string]string, p *provider, routes func(*core.App)) origo.O
 	}
 }
 
-func start(t *testing.T, o origo.Options[core.App]) *app {
+func start(t *testing.T, o origo.Options[testApp]) *app {
 	t.Helper()
 	h := &app{t: t}
 	routes := o.Routes
 	o.Channels = append(slices.Clip(o.Channels), cli.New(cli.Config{Out: &h.out}))
-	o.Routes = func(a *core.App) {
+	o.Routes = func(a *testApp) {
 		if routes != nil {
 			routes(a)
 		}
@@ -110,7 +115,7 @@ func start(t *testing.T, o origo.Options[core.App]) *app {
 }
 
 // startDB is start with a database that has the tables of the queue.
-func startDB(t *testing.T, o origo.Options[core.App]) *app {
+func startDB(t *testing.T, o origo.Options[testApp]) *app {
 	t.Helper()
 	dsn := os.Getenv("ORIGO_TEST_POSTGRES_DSN")
 	if dsn == "" {
@@ -121,11 +126,6 @@ func startDB(t *testing.T, o origo.Options[core.App]) *app {
 	o.Configure = func(cfg *origo.Config, env *origo.Env) {
 		configure(cfg, env)
 		origo.Section[db.Config](cfg).Drivers = []db.Driver{postgres.Driver}
-	}
-	o.Routes = func(a *core.App) {
-		if o.Channels != nil {
-			queue.Register(a)
-		}
 	}
 	o, _ = dbtest.Isolate(t, o)
 	h := start(t, o)
@@ -325,7 +325,7 @@ func TestQueueOfTheJob(t *testing.T) {
 func TestJobOfTheApp(t *testing.T) {
 	p := &provider{}
 	mine := queue.Job[mail.Queued]("mail.send")
-	o, jobs := queuetest.Isolate(options(nil, p, func(a *core.App) {
+	o, jobs := queuetest.Isolate(options(nil, p, func(a *testApp) {
 		a.QUEUE("mail.send", queue.Attempts(5)).Command(mail.Deliver)
 	}))
 	h := start(t, o)

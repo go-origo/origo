@@ -75,6 +75,19 @@ func TestNewCommandDefaultChannels(t *testing.T) {
 	}
 }
 
+// The method GRPC comes from an extension, so without it the registration would not compile.
+func TestNewCommandNeedsGRPC(t *testing.T) {
+	_, m := newApp(t, "http", "cli")
+	mc := MakeCommand{Ref: "todos.Complete", With: []string{"http", "grpc"}}
+	if _, err := NewCommand(m, mc); err == nil || !strings.Contains(err.Error(), "run origo add grpc first") {
+		t.Errorf("without grpc.Services: %v", err)
+	}
+	add(t, m, "grpc")
+	if p, err := NewCommand(m, mc); err != nil || !strings.Contains(p.Next, `.GRPC("todos.v1.Todos/Complete")`) {
+		t.Errorf("with grpc.Services: %v", err)
+	}
+}
+
 // TestNewCommandBuilds leaves grpc out, so it builds offline: the gRPC binding
 // is checked in TestNewCommandRejects.
 func TestNewCommandBuilds(t *testing.T) {
