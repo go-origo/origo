@@ -3,7 +3,7 @@ module github.com/go-origo/origo/database/sqlite
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261229091050-b5f05fe0770f
+	github.com/go-origo/origo v0.4.1-0.20261229093326-4f1d0eaf5b99
 	modernc.org/sqlite v1.64.0
 )
 
