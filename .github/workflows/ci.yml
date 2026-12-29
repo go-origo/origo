@@ -95,6 +95,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # a pull request's merge commit and its parents
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -206,6 +208,8 @@ jobs:
         env:
           ORIGO_TEST_POSTGRES_DSN: postgres://origo:origo@127.0.0.1:5432/origo_test?sslmode=disable
           ORIGO_TEST_STRIPE_MOCK_URL: http://127.0.0.1:12111
+          # main tests them all, also against new entries of the vulnerability database.
+          CHANGED_SINCE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: bash .github/scripts/test-modules.sh ${{ matrix.modules }}
 
       - name: Install fish for the shell completion tests
