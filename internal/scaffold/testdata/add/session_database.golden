@@ -105,7 +105,10 @@ type App struct {
 // is skipped.
 func New(t testing.TB, with ...func(*Options)) *App {
 	t.Helper()
-	env := map[string]string{"APP_ENV": "testing"}
+	env := map[string]string{
+		"APP_ENV":      "testing",
+		"QUEUE_DRIVER": "sync", // a job runs as soon as it is dispatched
+	}
 	if url := os.Getenv("DATABASE_URL"); url != "" {
 		env["DATABASE_URL"] = url
 	}
