@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"unicode"
@@ -128,7 +127,8 @@ func (g *generator) operations() ([]*operation, error) {
 		place := c.At + " (" + b.String() + ")"
 		op := &operation{cmd: c}
 		if c.Func != "" {
-			op.group, op.name = splitFunc(c.Func)
+			group, name := channel.SplitFunc(c.Func)
+			op.group, op.name = group, lowerCamel(name)
 		}
 		if c.OperationID != "" {
 			op.name = c.OperationID
@@ -203,15 +203,6 @@ func (g *generator) used(ops []*operation) []string {
 		}
 	}
 	return slices.Sorted(maps.Keys(seen))
-}
-
-// splitFunc splits "example.com/app/todos.Service.Create" into "todos" and "create".
-func splitFunc(fn string) (group, name string) {
-	pkg, rest, _ := strings.Cut(fn[strings.LastIndex(fn, "/")+1:], ".")
-	if s, err := url.PathUnescape(pkg); err == nil { // the compiler writes yaml.v3 as yaml%2ev3
-		pkg = s
-	}
-	return pkg, lowerCamel(rest[strings.LastIndex(rest, ".")+1:])
 }
 
 // lowerCamel lowers the first word of a Go name: "GetURL" is getURL, "HTTPStatus" httpStatus.

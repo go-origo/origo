@@ -239,3 +239,40 @@ func TestLazyOpenAPIWhenDisabled(t *testing.T) {
 		}
 	})
 }
+
+func listItems(context.Context, core.NoInput) (string, core.NoErrors) { return "", nil }
+
+func TestOpenAPINamesFromFunctions(t *testing.T) {
+	literal := func(context.Context, core.NoInput) (string, core.NoErrors) { return "", nil }
+	app, _ := build(t, Config{}, func(app *API) {
+		app.HTTP("GET /auto").Command(ok)
+		app.HTTP("GET /tags").Doc(core.Doc{Tags: []string{"Shop"}}).Command(fail)
+		app.HTTP("GET /id").Doc(core.Doc{OperationID: "goneItem"}).Command(gone)
+		app.HTTP("GET /twice").Command(listItems)
+		app.HTTP("POST /twice").Command(listItems)
+		app.HTTP("GET /taken").Doc(core.Doc{OperationID: "web.createItem"}).Command(literal)
+		app.HTTP("POST /items/{id}").Command(createItem)
+		app.HTTP("GET /literal").Command(literal)
+	})
+	paths := at(t, specOf(t, app), "paths")
+	for _, c := range []struct{ method, path, tag, id string }{
+		{"get", "/auto", "web", "web.ok"},
+		{"get", "/tags", "Shop", "web.fail"},
+		{"get", "/id", "web", "goneItem"},
+		{"get", "/twice", "web", ""},
+		{"post", "/twice", "web", ""},
+		{"get", "/taken", "", "web.createItem"},
+		{"post", "/items/{id}", "web", ""},
+		{"get", "/literal", "", ""},
+	} {
+		op := at(t, paths, c.path, c.method).(map[string]any)
+		id, _ := op["operationId"].(string)
+		tag := ""
+		if tags, _ := op["tags"].([]any); len(tags) == 1 {
+			tag, _ = tags[0].(string)
+		}
+		if tag != c.tag || id != c.id {
+			t.Errorf("%s %s: tag %q, operationId %q, want %q, %q", c.method, c.path, tag, id, c.tag, c.id)
+		}
+	}
+}
