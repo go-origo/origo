@@ -60,13 +60,13 @@ func TestBuildErrors(t *testing.T) {
 			a.QUEUE("x.y", queue.OnFailure(func(context.Context, int, error) error { return nil })).Command(nop)
 		},
 		"a listener of queue.Processed can't be queued": func(a *testApp) {
-			a.ONQUEUED(queue.Processed, "x.y").Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			a.QUEUE("x.y", queue.When(queue.Processed)).Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
-		`ON and QUEUE can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "name")`: func(a *testApp) {
+		`ON and QUEUE can't share a chain, also when ON is on a branch above: write QUEUE("x.y", queue.When(event))`: func(a *testApp) {
 			a.ON(orderPaid).QUEUE("x.y").Command(nop)
 		},
 		`queue "mail" is not in`: func(a *testApp) {
-			a.ONQUEUED(orderPaid, "x.y", queue.On("mail")).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			a.QUEUE("x.y", queue.When(orderPaid), queue.On("mail")).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
 		"queue can't run a stream command": func(a *testApp) {
 			a.QUEUE("x.y").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })

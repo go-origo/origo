@@ -45,6 +45,14 @@ func NewChannelOption(_ channel.Key, key, value any) ChannelOption {
 	return ChannelOption{setting{key, value}}
 }
 
+type listenKey struct{}
+
+// NewListenOption makes the ChannelOption with which the job of a chain also runs when event
+// is dispatched, for queue.When. A chain can have more than one.
+func NewListenOption(_ channel.Key, event EventSpec) ChannelOption {
+	return ChannelOption{setting{listenKey{}, event}}
+}
+
 func (o HTTPOption) setting() setting    { return o.s }
 func (o CLIOption) setting() setting     { return o.s }
 func (o MCPOption) setting() setting     { return o.s }

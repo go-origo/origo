@@ -369,7 +369,7 @@ func TestPaymentReachesTheQueue(t *testing.T) {
 	routes := o.Register
 	o.Register = func(a *billinge2e.App) {
 		routes(a)
-		a.ONQUEUED(billing.CheckoutCompleted, fulfil.Name()).Command(func(context.Context, billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
+		a.QUEUE(fulfil.Name(), queue.When(billing.CheckoutCompleted)).Command(func(context.Context, billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
 		})
 	}

@@ -109,7 +109,7 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 	return b.s.channelNames[name] != nil
 }
 
-// QueueListeners sets the function with which Dispatch queues the listeners of ONQUEUED.
+// QueueListeners sets the function with which Dispatch queues the listeners of queue.When.
 func (b *Built) QueueListeners(_ channel.Key, enqueue func(ctx context.Context, listener *Info, in any) error) {
 	b.s.events.enqueue = enqueue
 }

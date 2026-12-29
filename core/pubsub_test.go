@@ -394,7 +394,7 @@ func TestSubscribeAndOnBuildValidation(t *testing.T) {
 		}, "does not match listener input"},
 		{"duplicate On on same command", func(a *App) {
 			a.ON(testCreated).ON(testCreated).Command(okUnkeyed)
-		}, `duplicate On("todo.created")`},
+		}, `the command listens to "todo.created" twice`},
 		{"conflicting event types across On and Subscribe", func(a *App) {
 			a.ON(Event[pubEvent]("same")).Command(okUnkeyed)
 			a.WS("same").Subscribe(Event[wrongPayload]("same"), okUnkeyed)

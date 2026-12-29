@@ -137,7 +137,7 @@
 //
 // # Events, chains and batches
 //
-// A listener added with a.ONQUEUED(orders.Paid, "orders.invoice").Command(f) runs
+// The listener a.QUEUE("orders.invoice", queue.When(orders.Paid)).Command(f) runs
 // as a job queued in the transaction that dispatches the event; one that fails on sync does
 // not stop the other listeners. Chain runs jobs one after
 // another, and Batch runs them together and then others. A job of a batch that
@@ -394,6 +394,16 @@ func jobOption(key, value any) JobOption {
 // On puts the job, or the jobs of a branch, in the named queue of Config.Queues
 // instead of DefaultQueue: a.QUEUE("emails.welcome", queue.On("mail")).
 func On(name string) JobOption { return jobOption(onKey{}, name) }
+
+// When also queues the job each time event is dispatched, in the transaction that dispatches
+// it, with the payload as its input:
+//
+//	a.QUEUE("orders.invoice", queue.When(orders.Paid)).Command(orders.SendInvoice)
+//
+// Repeat it for a job with more than one event. ON is for a listener that runs at once.
+func When(event core.EventSpec) JobOption {
+	return JobOption(core.NewListenOption(channel.Key{}, event))
+}
 
 // Attempts overrides Config.Attempts for a job or a branch of jobs. With 1 it is never
 // retried after an error.
