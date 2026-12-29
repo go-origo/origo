@@ -196,11 +196,14 @@ func testReportFirstFailure(t *testing.T, on target) {
 		return errors.Join(queue.Job[core.NoInput]("fails").Dispatch(ctx, core.NoInput{}), queue.Job[core.NoInput]("declares").Dispatch(ctx, core.NoInput{}))
 	})
 	h.serve()
-	eventually(t, "the jobs", func() bool { return len(l.all()) == 2 })
+	// A worker of a store puts the job back before it reports the error, so another one can
+	// run and report the last attempt first.
+	eventually(t, "the jobs", func() bool { return len(l.all()) == 2 && len(h.reports()) >= 2 })
 	var got []string
 	for _, r := range h.reports() {
 		got = append(got, fmt.Sprint(r.at.Job, " ", r.at.Number))
 	}
+	slices.Sort(got)
 	if want := []string{"fails 1", "fails 3"}; !slices.Equal(got, want) {
 		t.Errorf("reported %q, want %q", got, want)
 	}
