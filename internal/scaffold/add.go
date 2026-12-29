@@ -438,7 +438,7 @@ func (a *adder) register(reg Registration) (bool, error) {
 // link imports the modules nothing else in the app imports.
 func (a *adder) link() error {
 	for name, f := range a.tree.planned {
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == testsFile.Path {
 			continue
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), name, f.after, parser.ImportsOnly)
@@ -561,6 +561,12 @@ func needsTests(root string) (bool, error) {
 		return false, err
 	} else if !declared["App"] {
 		return false, fmt.Errorf("app/ has no type App, which %s starts", testsFile.Path)
+	}
+	switch _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(testsFile.Path))); {
+	case err == nil:
+		return false, fmt.Errorf("%s exists without %s, and the generated test starts the app with %s.%s, as origo new writes it: rename the file first", testsFile.Path, want, dir, want)
+	case !errors.Is(err, fs.ErrNotExist):
+		return false, err
 	}
 	return true, nil
 }

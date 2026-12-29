@@ -112,7 +112,9 @@ func New(t testing.TB, with ...func(*Options)) *App {
 	opts := bootstrap.Options()
 	opts.Env = origo.NewEnv(env)
 	for _, change := range with {
-		change(&opts)
+		if change != nil {
+			change(&opts)
+		}
 	}
 	opts, d := dbtest.Isolate(t, opts)
 	a := &App{Client: origotest.New(t, opts), DB: d}
