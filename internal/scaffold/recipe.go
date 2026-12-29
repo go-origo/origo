@@ -60,6 +60,9 @@ type Template struct {
 // directory in it.
 var storageIgnore = Template{Path: "storage/.gitignore", Name: "new/storage.gitignore.tmpl"}
 
+// testsFile starts the app for its tests. The tests the generators write need it.
+var testsFile = Template{Path: "tests/tests.go", Name: "new/tests.go.tmpl", Declares: "New"}
+
 // EnvVar is a variable a recipe documents in .env.example and sets in .env.
 type EnvVar struct {
 	Name, Example, Comment string
@@ -218,6 +221,7 @@ var Recipes = []Recipe{
 		Modules: []string{"auth", "cache"},
 		check:   checkAuth,
 		Files: []Template{
+			testsFile,
 			{Path: "models/user.go", Name: "auth/user.go.tmpl"},
 			{Path: "accounts/accounts.go", Name: "auth/accounts.go.tmpl"},
 			{Path: "accounts/accounts_test.go", Name: "auth/accounts_test.go.tmpl"},
@@ -323,6 +327,7 @@ func database(name, driver, url string) Recipe {
 		Name: name, Needs: []string{"cli"}, Modules: []string{"database/migrate", "database/" + driver},
 		Files: []Template{
 			{Path: "database/migrations/migrations.go", Name: "new/migrations.go.tmpl", Declares: "All"},
+			testsFile,
 		},
 		Edits: []Registration{
 			{Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: `{{template "new/migrate.tmpl" .}}`, Imports: []Import{

@@ -199,7 +199,7 @@ func NewProject(p Project) (*Plan, error) {
 		{"README.md", "new/README.md.tmpl"},
 	}
 	if d.DB() {
-		files = append(files, struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"})
+		files = append(files, struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"}, struct{ name, tmpl string }{testsFile.Path, testsFile.Name})
 	}
 	if d.SQLite {
 		files = append(files, struct{ name, tmpl string }{storageIgnore.Path, storageIgnore.Name})

@@ -19,3 +19,4 @@ create main.go
 create models/user.go
 create routes/routes.go
 create storage/.gitignore
+create tests/tests.go

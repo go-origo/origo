@@ -153,8 +153,13 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 		return nil, fmt.Errorf("%s/ already holds package %s: the commands of a resource get a package of their own", r.Package, pkg)
 	}
 
+	postgres := false
 	if mod, err := os.ReadFile(filepath.Join(m.Root, "go.mod")); err == nil {
-		r.SQLite = requires(mod, origoPath+"/database/sqlite")
+		r.SQLite, postgres = requires(mod, origoPath+"/database/sqlite"), requires(mod, origoPath+"/database/postgres")
+	}
+	missing, err := needsTests(m.Root)
+	if err != nil {
+		return nil, err
 	}
 
 	owned := !mr.Shared && hasAuth(m.Root)
@@ -239,6 +244,16 @@ func NewResource(m Module, mr MakeResource) (*Plan, error) {
 			return nil, err
 		}
 		if err := p.Add(f.name, body); err != nil {
+			return nil, err
+		}
+	}
+
+	if missing {
+		body, err := render(testsFile.Name, appData{Module: m.Path, SQLite: r.SQLite, PostgreSQL: postgres})
+		if err != nil {
+			return nil, err
+		}
+		if err := p.Add(testsFile.Path, body); err != nil {
 			return nil, err
 		}
 	}

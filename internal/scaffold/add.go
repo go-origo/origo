@@ -33,6 +33,7 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 		}
 	}
 	a := &adder{m: m, tree: newTree(m.Root), now: now}
+	a.tests = slices.ContainsFunc(features, func(f string) bool { return f == "db" || f == "sqlite" || f == "auth" })
 	if _, _, err := a.tree.find("bootstrap", BootstrapOptions); err != nil {
 		return nil, fmt.Errorf("%w: origo add works in an app laid out by origo new", err)
 	}
@@ -105,6 +106,7 @@ type adder struct {
 	imported, refers map[string]bool
 	links            []Registration // the BootstrapImport ones, which come last
 	broker           bool           // one of the recipes is a broker
+	tests            bool           // write testsFile, if missing, to an app that has a database already
 	manual           []string
 }
 
@@ -242,7 +244,7 @@ func (a *adder) scan() error {
 			}
 			base := d.Name()
 			_, nested := os.Stat(filepath.Join(name, "go.mod"))
-			if base[0] == '.' || base[0] == '_' || base == "vendor" || base == "testdata" || base == "node_modules" || nested == nil {
+			if name == filepath.Join(root, path.Dir(testsFile.Path)) || base[0] == '.' || base[0] == '_' || base == "vendor" || base == "testdata" || base == "node_modules" || nested == nil {
 				return filepath.SkipDir
 			}
 			return nil
@@ -328,6 +330,9 @@ func (a *adder) file(f Template) (bool, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
+	if f.Path == testsFile.Path && !a.addsTests() {
+		return false, nil
+	}
 	_, declared, err := readPackage(filepath.Join(a.m.Root, filepath.FromSlash(path.Dir(f.Path))))
 	if err != nil {
 		return false, err
@@ -345,6 +350,14 @@ func (a *adder) file(f Template) (bool, error) {
 	}
 	a.tree.create(f.Path, p.Files[0].Body, 0)
 	return true, nil
+}
+
+// addsTests reports whether to write testsFile. An app may do without it, or have a package
+// of its own there.
+func (a *adder) addsTests() bool {
+	postgres, sqlite := a.database()
+	missing, err := needsTests(a.m.Root)
+	return err == nil && missing && (a.tests || !postgres && !sqlite)
 }
 
 // migration plans mm, unless the app has a migration of the same name or again is set, and
@@ -515,7 +528,8 @@ func checkAuth(a *adder) (presence, error) {
 	case accounts != "":
 		why = "the app already has a package in accounts"
 	default:
-		return absent, nil
+		_, err := needsTests(a.m.Root)
+		return absent, err
 	}
 	return absent, fmt.Errorf(`auth: %s, so nothing was changed. To log its users in:
 
@@ -526,6 +540,29 @@ func checkAuth(a *adder) (presence, error) {
   - say who may call each command: a field with ext:"auth", WithAuth or Public.
 
 See go doc %s/auth`, why, origoPath)
+}
+
+// needsTests reports whether the app in root lacks tests.New, which the tests the generators
+// write start with, and fails when it has another package in its place.
+func needsTests(root string) (bool, error) {
+	dir, want := path.Dir(testsFile.Path), testsFile.Declares
+	pkg, declared, err := readPackage(filepath.Join(root, dir))
+	switch {
+	case err != nil:
+		return false, err
+	case pkg != "" && pkg != dir:
+		return false, fmt.Errorf("%s/ holds package %s, and the generated test starts the app with %s.%s, as origo new writes it: move that package first", dir, pkg, dir, want)
+	case declared[want]:
+		return false, nil
+	case declared["App"] || declared["Options"]:
+		return false, fmt.Errorf("%s/ declares App or Options but not %s, and the generated test starts the app with %s.%s, as origo new writes it: rename them first", dir, want, dir, want)
+	}
+	if _, declared, err := readPackage(filepath.Join(root, "app")); err != nil {
+		return false, err
+	} else if !declared["App"] {
+		return false, fmt.Errorf("app/ has no type App, which %s starts", testsFile.Path)
+	}
+	return true, nil
 }
 
 // checkBroker refuses a second broker.
