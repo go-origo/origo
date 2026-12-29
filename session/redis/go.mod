@@ -3,8 +3,8 @@ module github.com/go-origo/origo/session/redis
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261229091050-b5f05fe0770f
-	github.com/go-origo/origo/session v0.4.1-0.20261229091050-b5f05fe0770f
+	github.com/go-origo/origo v0.4.1-0.20261229095000-4c3689fcab2e
+	github.com/go-origo/origo/session v0.4.1-0.20261229095000-4c3689fcab2e
 	github.com/redis/go-redis/v9 v9.24.1
 )
 
