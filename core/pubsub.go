@@ -84,7 +84,7 @@ type eventDefinition struct {
 // Listener failures do not skip later listeners or prevent publication. Dispatch
 // joins listener, encoding and broker errors. Retrying may repeat side effects.
 //
-// A listener that also has a QUEUE address runs as a job of origo/queue instead.
+// A listener added with ONQUEUED of origo/queue runs as a job instead.
 // Dispatch queues it first, in the database transaction of ctx if there is one, and
 // fails without running anything else when it can't: return that error, so that the
 // transaction rolls back. With QUEUE_DRIVER=sync the job runs at once, and its failure
@@ -105,7 +105,7 @@ type pendingListener struct {
 	call   func(ctx context.Context, in any) error
 }
 
-// queuedListener is a listener with a QUEUE address: Dispatch queues it as a job.
+// queuedListener is a listener of ONQUEUED: Dispatch queues it as a job.
 type queuedListener struct {
 	info  *Info
 	input func(payload any) any
@@ -257,21 +257,49 @@ func (e *Ext[S]) Events() *Events {
 }
 
 // ON attaches the chain to a domain event so its Command runs as an in-process
-// listener whenever the event is dispatched. With QUEUE in the same chain it runs as a
-// background job instead, which survives a crash and is retried: see Events.
+// listener whenever the event is dispatched. ONQUEUED of origo/queue runs it as a
+// background job instead, which survives a crash and is retried: see Events. ON can't be
+// in one chain with QUEUE or ONQUEUED.
 func (e *Ext[S]) ON(event EventSpec) *S {
 	x := e.open()
+	if x.n.checkEvent(event) {
+		x.n.events = append(x.n.events, event)
+	}
+	return x.self
+}
+
+// ListenQueued makes the Command of the chain a listener of event that runs as the job
+// name, for ONQUEUED of queue.Queue.
+func (e *Ext[S]) ListenQueued(_ channel.Key, event EventSpec, name string, opts ...ChannelOption) *S {
+	x := e.open()
+	// The event comes first, so that the errors of connect name ONQUEUED. A chain that is
+	// closed or has a job name already keeps what it has: connect refuses the new one.
+	if _, taken := x.n.address["queue"]; !taken && !x.n.closed && x.n.checkEvent(event) {
+		x.n.queued = event
+	}
+	return x.connect("queue", name, settings(opts))
+}
+
+func (n *node) checkEvent(event EventSpec) bool {
 	if isNil(event) {
-		x.n.fail("the event is nil")
-		return x.self
+		n.fail("the event is nil")
+		return false
 	}
 	name, _, _ := event.eventMeta()
 	if !validEventName(name) {
-		x.n.fail("invalid event name %q: must be non-empty, contain no '/' or whitespace, and not start with '$'", name)
-		return x.self
+		n.fail("invalid event name %q: must be non-empty, contain no '/' or whitespace, and not start with '$'", name)
+		return false
 	}
-	x.n.events = append(x.n.events, event)
-	return x.self
+	return true
+}
+
+// checkQueuedON refuses a job name together with ON, also that of a branch above. ON with
+// QUEUE used to queue the listener: running it at once would lose the retries unnoticed. A
+// plain ON under a branch with a QUEUE prefix is fine: it has no job name and never was a job.
+func (n *node) checkQueuedON() {
+	if _, ok := n.address["queue"]; ok && len(n.allEvents()) > 0 {
+		n.fail(`ON and %s can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "name") for a listener that runs as a job, or ON alone for one that runs at once`, n.trigger("queue"))
+	}
 }
 
 func (n *node) allEvents() []EventSpec {
@@ -340,7 +368,7 @@ func (e *Ext[S]) Subscribe[I, O any, L Failures](event EventSpec, f func(context
 
 	for _, ch := range []string{"http", "cli", "mcp", "cron", "grpc", "queue"} {
 		if _, ok := n.address[ch]; ok {
-			n.fail("Subscribe only supports WS, not %s", strings.ToUpper(ch))
+			n.fail("Subscribe only supports WS, not %s", n.trigger(ch))
 		}
 	}
 	if wsAddr, ok := n.address["ws"]; !ok || wsAddr == "" {

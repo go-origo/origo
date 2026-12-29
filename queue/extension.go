@@ -15,8 +15,8 @@ import (
 //		queue.Queue[App]
 //	}
 //
-// It adds QUEUE and WithQUEUE to the chains and, to an app with the cli channel, CLI-only
-// commands:
+// It adds QUEUE, ONQUEUED and WithQUEUE to the chains and, to an app with the cli channel,
+// CLI-only commands:
 //
 //   - queue:work works the queues without serving the other channels, with --queue=a,b,
 //     --workers=N, --stop-when-empty, --max-jobs=N and --max-time=1h, after which it lets
@@ -47,6 +47,14 @@ func (q *Queue[S]) Setup(app *core.App) error {
 // before Branch they apply to every job in it.
 func (q *Queue[S]) QUEUE(name string, opts ...JobOption) *S {
 	return q.Connect(channel.Key{}, "queue", name, channelOptions(opts...)...)
+}
+
+// ONQUEUED makes the command a listener of event that runs as the job name: dispatching the
+// event stores the job, in the same transaction, and a worker runs it, with the retries and
+// options of QUEUE. A chain takes one ONQUEUED, and not before Branch. ON is for a listener
+// that runs at once.
+func (q *Queue[S]) ONQUEUED(event core.EventSpec, name string, opts ...JobOption) *S {
+	return q.ListenQueued(channel.Key{}, event, name, channelOptions(opts...)...)
 }
 
 // WithQUEUE adds a middleware that runs, and adds inputs and errors, only on queued jobs.
