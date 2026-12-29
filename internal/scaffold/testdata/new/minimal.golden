@@ -113,6 +113,7 @@ package config
 import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/mcp"
 	"github.com/go-origo/origo/web"
 )
@@ -121,14 +122,17 @@ import (
 // origo.AppOf(ctx).
 const Version = "0.1.0"
 
-// Origo configures every channel of the app. A nil channel is absent.
+// Origo configures the app. Channels lists everything that can call it.
 func Origo() origo.Config {
 	return origo.Config{
-		App:  origo.AppConfig{Name: "demo", Version: Version},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
-		CLI:  &cli.Config{},
-		// MCP answers on stdio with "demo mcp", and on HTTP at /mcp.
-		MCP: &mcp.Config{Name: "demo", Path: "/mcp"},
+		Name:    "demo",
+		Version: Version,
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+			// MCP answers on stdio with "demo mcp", and on HTTP at /mcp.
+			mcp.New(mcp.Config{Name: "demo", Path: "/mcp"}),
+		},
 	}
 }
 
@@ -199,10 +203,10 @@ import (
 func TestGreet(t *testing.T) {
 	var cmd *core.Command[hello.GreetInput, hello.GreetOutput]
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{
-			HTTP: &web.Config{},
-			CLI:  &cli.Config{},
-			MCP:  &mcp.Config{Path: "/mcp"},
+		Channels: []core.Channel{
+			web.New(web.Config{}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{Path: "/mcp"}),
 		},
 		Routes: func(a *core.App) {
 			cmd = a.HTTP("POST /api/hello").CLI("hello").MCP("hello").

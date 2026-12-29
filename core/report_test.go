@@ -128,8 +128,8 @@ func TestEveryChannelReportsOnce(t *testing.T) {
 	app, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
 		Config: origo.Config{
-			HTTP: &web.Config{}, CLI: &cli.Config{Out: io.Discard, Err: io.Discard}, MCP: &mcp.Config{}, WS: &ws.Config{Path: "/ws"}, Cron: &cron.Config{},
-			Errors: origo.Errors{Report: hooks.hook},
+			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{Out: io.Discard, Err: io.Discard}), mcp.New(mcp.Config{}), ws.New(ws.Config{Path: "/ws"}), cron.New(cron.Config{})},
+			Errors:   origo.Errors{Report: hooks.hook},
 		},
 		Routes: func(a *core.App) {
 			inner := a.Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -193,7 +193,7 @@ func TestCronOnErrorHandlesTheError(t *testing.T) {
 		var fails, declares *core.Info
 		app, err := origo.New(origo.Options[core.App]{
 			Env:    origo.NewEnv(nil),
-			Config: origo.Config{Cron: &cron.Config{OnError: onError}, Errors: origo.Errors{Report: hooks.hook}},
+			Config: origo.Config{Channels: []core.Channel{cron.New(cron.Config{OnError: onError})}, Errors: origo.Errors{Report: hooks.hook}},
 			Routes: func(a *core.App) {
 				fails = a.CRON("@daily").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, errDisk }).Info()
 				declares = a.CRON("@daily").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[soldOut]) {
@@ -222,7 +222,7 @@ func reportApp(t *testing.T, errs origo.Errors, f func(ctx context.Context) erro
 	t.Helper()
 	app, err := origo.New(origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
-		Config: origo.Config{CLI: &cli.Config{Out: io.Discard, Err: io.Discard}, Errors: errs},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{Out: io.Discard, Err: io.Discard})}, Errors: errs},
 		Routes: func(a *core.App) {
 			a.CLI("do").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, f(ctx)
@@ -320,7 +320,7 @@ func TestCronJobCutOffByAShutdownIsReported(t *testing.T) {
 	started := make(chan struct{}, 1)
 	app, err := origo.New(origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
-		Config: origo.Config{Cron: &cron.Config{}, Errors: origo.Errors{Report: hooks.hook}},
+		Config: origo.Config{Channels: []core.Channel{cron.New(cron.Config{})}, Errors: origo.Errors{Report: hooks.hook}},
 		Routes: func(a *core.App) {
 			a.CRON("@every 1ms").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				started <- struct{}{}
@@ -348,9 +348,9 @@ func TestRecovererReportsAPanicOutsideACommand(t *testing.T) {
 	app, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
 		Config: origo.Config{
-			HTTP: &web.Config{Middleware: []func(http.Handler) http.Handler{middleware.Recoverer(), func(http.Handler) http.Handler {
+			Channels: []core.Channel{web.New(web.Config{Middleware: []func(http.Handler) http.Handler{middleware.Recoverer(), func(http.Handler) http.Handler {
 				return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { explode() })
-			}}},
+			}}})},
 			Errors: origo.Errors{Report: hooks.hook},
 		},
 	})
@@ -383,7 +383,7 @@ func TestReportInNestedCall(t *testing.T) {
 	var hooks hookLog
 	app, err := origo.New(origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
-		Config: origo.Config{CLI: &cli.Config{}, Errors: origo.Errors{Report: hooks.hook}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{})}, Errors: origo.Errors{Report: hooks.hook}},
 		Routes: func(a *core.App) {
 			inner := a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				origo.Report(ctx, errDisk)
@@ -500,7 +500,7 @@ func TestPanicWithADeclaredFailureIsInternal(t *testing.T) {
 	var hooks hookLog
 	app, err := origo.New(origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
-		Config: origo.Config{CLI: &cli.Config{}, Errors: origo.Errors{Report: hooks.hook}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{})}, Errors: origo.Errors{Report: hooks.hook}},
 		Routes: func(a *core.App) {
 			wrap := func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 				if err := next(ctx); err != nil {
@@ -528,8 +528,8 @@ func TestUnencodableOutputIsReportedOnce(t *testing.T) {
 	app, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
 		Config: origo.Config{
-			HTTP: &web.Config{}, CLI: &cli.Config{Out: io.Discard, Err: io.Discard}, MCP: &mcp.Config{}, WS: &ws.Config{Path: "/ws"}, Cron: &cron.Config{},
-			Errors: origo.Errors{Report: hooks.hook},
+			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{Out: io.Discard, Err: io.Discard}), mcp.New(mcp.Config{}), ws.New(ws.Config{Path: "/ws"}), cron.New(cron.Config{})},
+			Errors:   origo.Errors{Report: hooks.hook},
 		},
 		Routes: func(a *core.App) {
 			a.HTTP("POST /value").CLI("value").MCP("value").WS("x.value").Command(func(context.Context, core.NoInput) (any, core.NoErrors) {
@@ -560,8 +560,8 @@ func TestMCPCallbacksReport(t *testing.T) {
 	captureLog(t)
 	var hooks hookLog
 	config := origo.Config{
-		App: origo.AppConfig{Name: "shop"},
-		MCP: &mcp.Config{
+		Name: "shop",
+		Channels: []core.Channel{mcp.New(mcp.Config{
 			Resources: []mcp.Resource{
 				{URI: "x://fail", Read: func(context.Context) ([]mcp.ResourceContent, error) { return nil, errDisk }},
 				{URI: "x://crash", Read: func(context.Context) ([]mcp.ResourceContent, error) { panic(errDisk) }},
@@ -571,7 +571,7 @@ func TestMCPCallbacksReport(t *testing.T) {
 				}},
 			},
 			Prompts: []mcp.Prompt{{Name: "none", Get: func(context.Context, map[string]string) (*mcp.PromptResult, error) { return nil, nil }}},
-		},
+		})},
 		Errors: origo.Errors{Report: func(ctx context.Context, err error) {
 			if app, err := origo.AppOf(ctx); err != nil || app.Name != "shop" {
 				t.Errorf("AppOf in the hook = %v, %v", app, err)

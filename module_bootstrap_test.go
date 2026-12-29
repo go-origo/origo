@@ -65,7 +65,7 @@ func TestAppOf(t *testing.T) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	_, err := New(Options[core.App]{
 		Env:    NewEnv(map[string]string{"APP_VERSION": "2.0.0"}),
-		Config: Config{App: AppConfig{Name: "todos", Version: "1.0.0"}},
+		Config: Config{Name: "todos", Version: "1.0.0"},
 		Routes: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				var err error
@@ -145,7 +145,7 @@ var derivedModule = Register(Module[derivedConfig, derivedConfig]{
 })
 
 func TestModuleDefaultsBeforeValidate(t *testing.T) {
-	configure := func(cfg *Config, _ *Env) { cfg.App.Env = strings.ToLower(cfg.App.Env) }
+	configure := func(cfg *Config, _ *Env) { cfg.Env = strings.ToLower(cfg.Env) }
 	for _, tc := range []struct {
 		name string
 		env  map[string]string
@@ -156,7 +156,7 @@ func TestModuleDefaultsBeforeValidate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, err := New(Options[core.App]{
-				Env: NewEnv(tc.env), Config: Config{App: AppConfig{Name: "todos"}}, Configure: configure,
+				Env: NewEnv(tc.env), Config: Config{Name: "todos"}, Configure: configure,
 			})
 			if err != nil {
 				t.Fatal(err)

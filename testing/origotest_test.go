@@ -149,10 +149,12 @@ type handles struct {
 func newTestOptions(store *todoStore, h *handles) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Config: origo.Config{
-			App:  origo.AppConfig{Name: "Todos", Version: "1.0.0"},
-			HTTP: &web.Config{},
-			CLI:  &cli.Config{},
-			MCP:  &mcp.Config{RequireInitialize: true},
+			Name: "Todos", Version: "1.0.0",
+			Channels: []core.Channel{
+				web.New(web.Config{}),
+				cli.New(cli.Config{}),
+				mcp.New(mcp.Config{RequireInitialize: true}),
+			},
 		},
 		Routes: func(app *core.App) {
 			app.Resolver("auth", func(_ context.Context, in tokenInput) (user, core.Err[signInFirst]) {
@@ -265,7 +267,7 @@ func TestHTTPCLIMCPAssertions(t *testing.T) {
 
 func TestHTTPTakesAWholeURL(t *testing.T) {
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Routes: func(a *core.App) {
 			a.HTTP("GET /files/{path...}").Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, r.Host+" "+r.PathValue("path")+" "+r.URL.RawQuery)
@@ -287,7 +289,7 @@ func TestNewOptionsDoNotMutateCallerConfig(t *testing.T) {
 	httpCfg := &web.Config{Title: "Original"}
 	cliCfg := &cli.Config{}
 	opts := origo.Options[core.App]{
-		Config: origo.Config{HTTP: httpCfg, CLI: cliCfg},
+		Config: origo.Config{Channels: []core.Channel{web.New(*httpCfg), cli.New(*cliCfg)}},
 		Routes: func(app *core.App) {
 			app.HTTP("GET /ping").CLI("ping").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 				return "pong", nil
@@ -295,9 +297,7 @@ func TestNewOptionsDoNotMutateCallerConfig(t *testing.T) {
 		},
 	}
 
-	c := origotest.New(t, opts, origotest.WithConfig(func(cfg *origo.Config) {
-		cfg.HTTP.Title = "Overridden"
-	}))
+	c := origotest.New(t, opts, origotest.WithHTTP(web.Config{Title: "Overridden"}))
 	c.HTTP("GET /ping").OK().JSON("", "pong")
 	c.CLI("ping").OK().JSON("", "pong")
 
@@ -352,7 +352,7 @@ func TestParitySuccessAndFailures(t *testing.T) {
 		// Stateless echo command verifies identical output across Call, HTTP, CLI, and MCP.
 		var echo *core.Command[createInput, todo]
 		ec := origotest.New(t, origo.Options[core.App]{
-			Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}},
+			Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
 			Routes: func(app *core.App) {
 				app.Resolver("auth", func(_ context.Context, in tokenInput) (user, core.Err[signInFirst]) {
 					if in.Token == "" {

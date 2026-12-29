@@ -280,7 +280,7 @@ func TestSameCommandAcrossChannels(t *testing.T) {
 	c := origotest.New(t, origo.Options[core.App]{
 		Env: origo.NewEnv(map[string]string{"DATABASE_URL": "fake://h/d"}),
 		Config: origo.Config{
-			HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{Path: "/mcp"},
+			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"})},
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{fakeDriver(rec)}

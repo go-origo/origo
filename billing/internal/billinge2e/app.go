@@ -60,8 +60,8 @@ func Options() origo.Options[App] {
 			{Name: "2026_12_28_100000_create_billing_tables", Run: billing.CreateTables},
 		}})},
 		Config: origo.Config{
-			App:  origo.AppConfig{Name: "reports"},
-			HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{Path: "/mcp"}, WS: &ws.Config{},
+			Name:     "reports",
+			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"}), ws.New(ws.Config{})},
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver, postgres.Driver}

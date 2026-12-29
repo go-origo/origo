@@ -26,7 +26,7 @@ type sometimesOut struct {
 func TestParitySometimes(t *testing.T) {
 	var cmd *core.Command[sometimesEdit, sometimesOut]
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
 		Routes: func(a *core.App) {
 			cmd = a.HTTP("PATCH /todos/{id}").CLI("edit").MCP("edit").Command(func(_ context.Context, in sometimesEdit) (sometimesOut, core.NoErrors) {
 				s := "title:"
@@ -60,7 +60,7 @@ type sometimesNested struct {
 func TestParityNestedSometimesStaysAbsent(t *testing.T) {
 	var cmd *core.Command[sometimesNested, sometimesOut]
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
 		Routes: func(a *core.App) {
 			cmd = a.HTTP("POST /details").CLI("details").MCP("details").Command(func(_ context.Context, in sometimesNested) (sometimesOut, core.NoErrors) {
 				_, present := in.Details.Title.Get()

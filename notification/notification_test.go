@@ -431,7 +431,7 @@ func TestHTTPFailures(t *testing.T) {
 	} {
 		url, hits := receiver(t, c.status, c.header, "no_service\n")
 		o := options(setup{env: private})
-		o.Config.Clock = func() time.Time { return now }
+		o.Clock = func() time.Time { return now }
 		run(t, o, func(ctx context.Context) {
 			err := notification.Send[any](ctx, on(slack.Message{Text: "x"}), notification.Route("slack", url))
 			if !errors.Is(err, c.is) || !errors.Is(err, notification.ErrDelivery) || fate(err) != c.fate || !strings.Contains(err.Error(), `"no_service\n"`) {
@@ -788,7 +788,7 @@ func TestBroadcastReachesTheBroker(t *testing.T) {
 	o, _ := mailtest.Isolate(options(setup{routes: func(a *core.App) {
 		a.WS("notifications").Subscribe(broadcast.Event, func(context.Context, core.NoInput) (string, core.NoErrors) { return "user:1", nil })
 	}}))
-	o.Config = origo.Config{Broker: broker, HTTP: &web.Config{}, WS: &ws.Config{}, Clock: func() time.Time { return time.Unix(0, 0).UTC() }}
+	o.Config = origo.Config{Broker: broker, Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}, Clock: func() time.Time { return time.Unix(0, 0).UTC() }}
 	run(t, o, func(ctx context.Context) {
 		if err := notification.Send(ctx, paid{3}, ana, &user{ID: 2}); err != nil {
 			t.Error(err)

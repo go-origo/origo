@@ -94,7 +94,7 @@ func (c *Core[S]) Exec(ctx context.Context, args ...string) error {
 				return nil
 			}
 		}
-		return errors.New("origo: nothing to serve: use a command, or add an HTTP channel (origo.Config.HTTP or web.New)")
+		return errors.New("origo: nothing to serve: use a command, or add web.New to Channels")
 	case 1:
 		c.n.stopping.Store(&ctx)
 		return servers[0].Serve(k, ctx)

@@ -96,7 +96,7 @@ func TestPasswordResetWithoutADatabase(t *testing.T) {
 			return core.NoOutput{}, nil
 		})
 	})
-	o.Config.CLI = &cli.Config{}
+	o.Channels = append(o.Channels, cli.New(cli.Config{}))
 	configure := o.Configure
 	o.Configure = func(cfg *origo.Config, env *origo.Env) {
 		configure(cfg, env)

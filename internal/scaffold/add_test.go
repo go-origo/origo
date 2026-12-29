@@ -254,17 +254,17 @@ func TestAddEditedConfigure(t *testing.T) {
 		want                  string // in the file, or in Manual when it starts with !
 	}{
 		"empty":          {want: "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}"},
-		"other settings": {body: "cfg.App.Description = env.String(\"ABOUT\", \"\")", params: "cfg *origo.Config, env *origo.Env", want: "[]mail.Driver{ses.Driver}"},
+		"other settings": {body: "cfg.Description = env.String(\"ABOUT\", \"\")", params: "cfg *origo.Config, env *origo.Env", want: "[]mail.Driver{ses.Driver}"},
 		"one driver":     {mail + "\n" + resend, "", "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}", "[]mail.Driver{resend.Driver, ses.Driver}"},
 		"a variable": {mail + "\n" + resend, "", "m := origo.Section[mail.Config](cfg)\nm.From.Name = \"Demo\"\nm.Drivers = []mail.Driver{\n\tresend.Driver, // ours\n}",
 			"\t\t\t\tresend.Driver, // ours\n\t\t\t\tses.Driver,\n"},
 		"an alias":        {"m " + mail, "", "origo.Section[m.Config](cfg).Timeout = 0", "origo.Section[m.Config](cfg).Drivers = []m.Driver{ses.Driver}"},
 		"there already":   {mail + "\namazon " + ses, "", "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{amazon.Driver}", "[]mail.Driver{amazon.Driver}"},
-		"a condition":     {mail + "\n" + resend, "", "if cfg.App.Env == \"local\" {\n\torigo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}\n}", "!in another way"},
+		"a condition":     {mail + "\n" + resend, "", "if cfg.Env == \"local\" {\n\torigo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}\n}", "!in another way"},
 		"a function":      {mail, "", "origo.Section[mail.Config](cfg).Drivers = drivers()", "!in another way"},
 		"twice":           {mail + "\n" + resend, "", "m := origo.Section[mail.Config](cfg)\nm.Drivers = []mail.Driver{}\nm.Drivers = []mail.Driver{resend.Driver}", "!in another way"},
 		"a whole config":  {mail + "\n" + resend, "", "*origo.Section[mail.Config](cfg) = mail.Config{Drivers: []mail.Driver{resend.Driver}}", "!in another way"},
-		"an early return": {body: "if cfg.App.Env == \"local\" {\n\treturn\n}", want: "!returns early"},
+		"an early return": {body: "if cfg.Env == \"local\" {\n\treturn\n}", want: "!returns early"},
 		"a renamed cfg":   {params: "c *origo.Config, _ *origo.Env", want: "!named c, not cfg"},
 		"a clash":         {imports: `ses "example.com/demo/hello"`, body: "_ = ses.Greet", want: "!ses already names"},
 	} {
@@ -299,6 +299,12 @@ func TestAddEditedConfigure(t *testing.T) {
 	}
 }
 
+// httpAndCLI is how origo new lists the channels of an app with http and cli.
+const httpAndCLI = `Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+		},`
+
 // An app that does not look like one of origo new gets what still fits, and the lines
 // that do not.
 func TestAddMissingAnchors(t *testing.T) {
@@ -307,7 +313,8 @@ func TestAddMissingAnchors(t *testing.T) {
 	rewrite(t, dir, "bootstrap/bootstrap.go", "Configure: func(", "Configure: configure(func(")
 	rewrite(t, dir, "bootstrap/bootstrap.go", "Options() origo.Options[app.App] {", "Options() origo.Options[app.App] {\n\tconfigure := func(f func(*origo.Config, *origo.Env)) func(*origo.Config, *origo.Env) { return f }\n")
 	rewrite(t, dir, "bootstrap/bootstrap.go", "\t\t},\n\t\tRoutes", "\t\t}),\n\t\tRoutes")
-	rewrite(t, dir, "config/origo.go", "HTTP:", "Channels: channels(),\nHTTP:")
+	rewrite(t, dir, "config/origo.go", httpAndCLI, "Channels: channels(),")
+	rewrite(t, dir, "config/origo.go", "// Origo configures", "func channels() []core.Channel { return []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})} }\n\n// Origo configures")
 	p := add(t, m, "queue")
 	for i, want := range []string{
 		"app declares no struct App", "\tc := origo.Section[db.Config](cfg)\n", "Channels is not a []core.Channel{...} literal", "\tqueue.Console[App]\n",
@@ -327,7 +334,7 @@ func TestAddMissingAnchors(t *testing.T) {
 // A second run repeats what the first left by hand, until the app has it in any form.
 func TestAddByHandTwice(t *testing.T) {
 	const configure = "Configure: func(cfg *origo.Config, _ *origo.Env) {"
-	early := [2]string{configure, configure + "\n\t\t\tif cfg.App.Env == \"local\" {\n\t\t\t\treturn\n\t\t\t}\n"}
+	early := [2]string{configure, configure + "\n\t\t\tif cfg.Env == \"local\" {\n\t\t\t\treturn\n\t\t\t}\n"}
 	named := [2]string{configure, "Configure: configure,\n\t\tRoutes: routes.Register,\n\t}\n}\n\nfunc unused() {\n\t_ = origo.Options[int]{\n\t\tConfigure: func(cfg *origo.Config, _ *origo.Env) {"}
 	routes := [2]string{"func Register(a *app.App) {\n", "func Register(r *app.App) {\n\ta := r\n"}
 	for name, c := range map[string]struct {
@@ -356,8 +363,8 @@ func TestAddByHandTwice(t *testing.T) {
 }
 
 func unused() {`}},
-		"an early return": {[]string{"broker/redis"}, "bootstrap/bootstrap.go", early, 1, [2]string{"if cfg.App.Env", "broker(cfg, env)\n\t\t\tif cfg.App.Env"}},
-		"the channels":    {[]string{"grpc"}, "config/origo.go", [2]string{"HTTP:", "Channels: channels(),\nHTTP:"}, 1, [2]string{"// Origo", "func channels() []core.Channel { return []core.Channel{grpc.New(grpc.Config{})} }\n\n// Origo"}},
+		"an early return": {[]string{"broker/redis"}, "bootstrap/bootstrap.go", early, 1, [2]string{"if cfg.Env", "broker(cfg, env)\n\t\t\tif cfg.Env"}},
+		"the channels":    {[]string{"grpc"}, "config/origo.go", [2]string{httpAndCLI, "Channels: channels(),"}, 1, [2]string{"// Origo", "func channels() []core.Channel { return []core.Channel{grpc.New(grpc.Config{})} }\n\n// Origo"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, m := newApp(t, "http", "cli")

@@ -214,8 +214,10 @@ func TestBuildErrors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
-				HTTP: &web.Config{},
-				CLI:  &cli.Config{},
+				Channels: []core.Channel{
+					web.New(web.Config{}),
+					cli.New(cli.Config{}),
+				},
 			}, c.do)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("got  %v\nwant %s", err, c.want)
@@ -229,8 +231,10 @@ func TestBuildErrors(t *testing.T) {
 	// The command without a channel needs no login check: clients do not reach it, as the
 	// job of a module.
 	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
-		HTTP: &web.Config{},
-		CLI:  &cli.Config{},
+		Channels: []core.Channel{
+			web.New(web.Config{}),
+			cli.New(cli.Config{}),
+		},
 	}, func(a *app.App) {
 		a.Public().HTTP("POST /tree").Command(echo[tree])
 		a.HTTP("POST /embedded").Command(echo[embedded])
@@ -272,7 +276,7 @@ func TestWithoutExtension(t *testing.T) {
 		"no tag": func(a *bare) { a.HTTP("POST /x").Command(echo[noTag]) },
 		"typo":   func(a *bare) { a.HTTP("POST /x").Command(echo[typo]) },
 	} {
-		if _, err := origo.New(origo.Options[bare]{Config: origo.Config{HTTP: &web.Config{}}, Routes: f}); err == nil {
+		if _, err := origo.New(origo.Options[bare]{Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: f}); err == nil {
 			t.Errorf("%s: the user could come from a client", name)
 		}
 	}

@@ -72,8 +72,9 @@ var (
 // maxConfirmInput caps how much stdin a confirmation prompt reads.
 const maxConfirmInput = 1024
 
-// CommandLine is the channel. origo.New and origo.Run build it from origo.Config.CLI.
+// CommandLine is the channel. List it in origo.Config.Channels.
 type CommandLine struct {
+	given   Config // what New received
 	in      io.Reader
 	out     io.Writer
 	errOut  io.Writer
@@ -88,6 +89,7 @@ type CommandLine struct {
 
 // New creates the command line channel.
 func New(cfg Config) *CommandLine {
+	given := cfg
 	if cfg.In == nil {
 		cfg.In = os.Stdin
 	}
@@ -98,6 +100,7 @@ func New(cfg Config) *CommandLine {
 		cfg.Err = os.Stderr
 	}
 	return &CommandLine{
+		given:   given,
 		in:      cfg.In,
 		out:     cfg.Out,
 		errOut:  cfg.Err,
@@ -111,6 +114,10 @@ func New(cfg Config) *CommandLine {
 func (c *CommandLine) useColor(w io.Writer) bool {
 	return !c.noColor && term.ColorEnabled(w)
 }
+
+// Config returns the configuration New received, before its defaults. origo.New reads it to
+// apply the environment and Options.Configure to a copy.
+func (c *CommandLine) Config(channel.Key) Config { return c.given }
 
 // Name returns "cli".
 func (*CommandLine) Name() string { return "cli" }

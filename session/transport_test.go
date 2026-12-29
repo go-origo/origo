@@ -33,7 +33,7 @@ func serve(t *testing.T, cfg *web.Config, routes func(*core.App)) *httptest.Serv
 func serveWith(t *testing.T, env *origo.Env, clock func() time.Time, cfg *web.Config, wsCfg *ws.Config, routes func(*core.App)) *httptest.Server {
 	t.Helper()
 	app, err := origo.New(origo.Options[core.App]{
-		Env: env, Config: origo.Config{HTTP: cfg, WS: wsCfg, Clock: clock}, Routes: routes,
+		Env: env, Config: origo.Config{Channels: []core.Channel{web.New(*cfg), ws.New(*wsCfg)}, Clock: clock}, Routes: routes,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +318,7 @@ func loggedIn(t *testing.T, routes func(*core.App)) (*hookStore, *httptest.Serve
 	t.Helper()
 	h := &hookStore{fakeStore: &fakeStore{records: map[string]session.Record{}}}
 	app, err := origo.New(origo.Options[core.App]{
-		Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{}, Broker: core.NewMemoryBroker()},
+		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}, Broker: core.NewMemoryBroker()},
 		Configure: func(c *origo.Config, _ *origo.Env) { origo.Section[session.Config](c).Store = h },
 		Routes: func(a *core.App) {
 			a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
@@ -583,12 +583,12 @@ func TestLogoutDuringTheHandshake(t *testing.T) {
 	var logout atomic.Pointer[func()]
 	app, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
-		Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{ConnectionKeys: func(context.Context) []string {
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{ConnectionKeys: func(context.Context) []string {
 			if f := logout.Swap(nil); f != nil { // the session is loaded, the connection not registered
 				(*f)()
 			}
 			return nil
-		}}},
+		}})}},
 		Routes: func(a *core.App) {
 			a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := session.SetUser(ctx, "7"); err != nil {

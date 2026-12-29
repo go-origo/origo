@@ -105,7 +105,7 @@ func register(ctx context.Context, in welcomeInput) (core.NoOutput, core.NoError
 func bootstrap(env map[string]string, sent *atomic.Int64) origo.Options[app] {
 	return origo.Options[app]{
 		Env:    origo.NewEnv(env),
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{Out: io.Discard}, Channels: []core.Channel{queue.New()}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{Out: io.Discard}), queue.New()}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[queue.Config](cfg).Drivers = []queue.Driver{redis.Driver}
 		},

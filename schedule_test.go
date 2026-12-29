@@ -40,7 +40,7 @@ func (p *purgeJob) Report(context.Context, core.NoInput) (core.NoOutput, core.No
 func scheduleOptions(log *lifeLog, job *purgeJob) Options[core.App] {
 	o := lifeOptions(log, nil)
 	berlin, _ := time.LoadLocation("Europe/Berlin")
-	o.Config = Config{HTTP: &web.Config{}, Cron: &cron.Config{Location: time.UTC}}
+	o.Config = Config{Channels: []core.Channel{web.New(web.Config{}), cron.New(cron.Config{Location: time.UTC})}}
 	o.Routes = func(a *core.App) {
 		a.HTTP("POST /purge").CRON("@every 1h").Command(job.Purge)
 		a.CRON("0 3 * * *", cron.Location(berlin)).Command(job.Report)
@@ -75,7 +75,7 @@ func TestBuiltinSchedule(t *testing.T) {
 		t.Fatalf("schedule:list --json = %d %s", code, out)
 	}
 
-	_, code, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
+	_, code, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
 		a.HTTP("GET /x").Command(greet)
 	}}, "schedule:list")
 	if code != 0 || out != "no scheduled jobs\n" {
@@ -123,7 +123,7 @@ func TestBuiltinEventList(t *testing.T) {
 	moved := core.KeyedEvent[greetIn]("todo.moved")
 	o := Options[core.App]{
 		Env:    NewEnv(nil),
-		Config: Config{HTTP: &web.Config{}, WS: &ws.Config{}, Broker: core.NewMemoryBroker()},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}, Broker: core.NewMemoryBroker()},
 		Routes: func(a *core.App) {
 			a.ON(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 			a.HTTP("GET /x").Command(greet)
@@ -149,7 +149,7 @@ func TestBuiltinEventList(t *testing.T) {
 	pinged := core.Event[greetIn]("todo.pinged")
 	_, code, out, _ = runBuiltin(t, Options[core.App]{
 		Env:    NewEnv(nil),
-		Config: Config{HTTP: &web.Config{}, Broker: core.NewMemoryBroker(), Broadcast: []core.EventSpec{pinged}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}, Broker: core.NewMemoryBroker(), Broadcast: []core.EventSpec{pinged}},
 		Routes: func(a *core.App) {
 			a.ON(archived).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
@@ -157,7 +157,7 @@ func TestBuiltinEventList(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `{"name":"todo.archived","keyed":true,"payload":`) || !strings.Contains(out, `{"name":"todo.pinged","broadcast":true,"payload":`) {
 		t.Fatalf("declarations = %d %s", code, out)
 	}
-	_, _, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
+	_, _, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
 		a.HTTP("GET /x").Command(greet)
 	}}, "event:list")
 	if out != "no events\n" {
@@ -167,7 +167,7 @@ func TestBuiltinEventList(t *testing.T) {
 
 func TestBuiltinScheduleUsesAppClock(t *testing.T) {
 	o := scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}})
-	o.Config.Clock = func() time.Time { return time.Date(2030, 6, 1, 12, 0, 0, 0, time.UTC) }
+	o.Clock = func() time.Time { return time.Date(2030, 6, 1, 12, 0, 0, 0, time.UTC) }
 	_, code, out, errOut := runBuiltin(t, o, "schedule:list", "--json")
 	if code != 0 || !strings.Contains(out, `"next":"2030-06-02T03:00:00+02:00"`) {
 		t.Fatalf("exit %d: %s%s", code, out, errOut)
@@ -255,7 +255,7 @@ func TestScheduleClearCache(t *testing.T) {
 		t.Fatalf("schedule:list = %d %q %q", code, out, errOut)
 	}
 	down = nil
-	noCron := Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: &web.Config{}}, Routes: func(a *core.App) { a.HTTP("GET /x").Command(greet) }}
+	noCron := Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) { a.HTTP("GET /x").Command(greet) }}
 	for _, o := range []Options[core.App]{o, noCron} {
 		if _, code, out, errOut := runBuiltin(t, o, "schedule:clear-cache"); code != 0 || out != "No overlap locks found.\n" {
 			t.Fatalf("schedule:clear-cache = %d %q %q", code, out, errOut)

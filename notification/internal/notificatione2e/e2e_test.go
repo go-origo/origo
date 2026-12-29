@@ -189,7 +189,7 @@ func TestInbox(t *testing.T) {
 		now := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
 		clock := origotest.FreezeTime(now)
 		o := options(url, nil)
-		o.Config.Clock = clock.Now
+		o.Clock = clock.Now
 		_, run := start(t, o)
 		mine := inbox.For(ana)
 		run(func(ctx context.Context) error {
@@ -331,7 +331,7 @@ func TestWorkers(t *testing.T) {
 		outcomes := map[string]int{}
 		var live []broadcast.Payload
 		o := options(url, map[string]string{"NOTIFICATION_SLACK_URL": team, "NOTIFICATION_QUEUE": "slow", "QUEUE_QUEUES": "default=2,slow=5"})
-		o.Config.Channels = []core.Channel{queue.New()}
+		o.Channels = []core.Channel{queue.New()}
 		o.Routes = func(a *core.App) {
 			a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 				mu.Lock()
@@ -441,7 +441,7 @@ func TestQueuedAllOrNone(t *testing.T) {
 		t.Skip("ORIGO_TEST_POSTGRES_DSN is not set")
 	}
 	o := options(dsn, nil)
-	o.Config.Channels = []core.Channel{queue.New()}
+	o.Channels = []core.Channel{queue.New()}
 	_, run := start(t, o)
 	run(func(ctx context.Context) error {
 		// JSONB does not store a NUL, which only the second job has.
@@ -460,7 +460,7 @@ func TestQueuedAllOrNone(t *testing.T) {
 func TestDeliverTwice(t *testing.T) {
 	onEach(t, func(t *testing.T, url string) {
 		o := options(url, nil)
-		o.Config.Channels = []core.Channel{queue.New()}
+		o.Channels = []core.Channel{queue.New()}
 		o, jobs := queuetest.Isolate(o)
 		o, _ = mailtest.Isolate(o)
 		_, run := start(t, o)

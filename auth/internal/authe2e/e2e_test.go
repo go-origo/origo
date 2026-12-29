@@ -29,6 +29,7 @@ import (
 	"github.com/go-origo/origo/session"
 	sessiondb "github.com/go-origo/origo/session/database"
 	origotest "github.com/go-origo/origo/testing"
+	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/web/middleware"
 
 	"github.com/go-origo/origo/auth/internal/authe2e/apitokens"
@@ -277,7 +278,8 @@ func TestThrottledLogin(t *testing.T) {
 			return user != nil, err
 		})
 	}, configure: func(c *origo.Config, _ *auth.Config) {
-		c.HTTP.Middleware = append(c.HTTP.Middleware, middleware.RealIP(netip.MustParsePrefix("192.0.2.0/24")))
+		h := origo.Section[web.Config](c)
+		h.Middleware = append(h.Middleware, middleware.RealIP(netip.MustParsePrefix("192.0.2.0/24")))
 	}})
 	b := e.browser()
 	try := func(email, pw string) *origotest.Result {
@@ -722,7 +724,7 @@ func TestNestedCallsSeeTheSameUser(t *testing.T) {
 			p, err := renameCmd.Call(auth.WithUser(ctx, &e2eUser), posts.RenameInput{ID: 1, Title: "by cron"})
 			return name{p.Title}, err
 		})
-	}, options: []origotest.Option{origotest.WithConfig(func(c *origo.Config) { c.Cron = &cron.Config{} })}})
+	}, options: []origotest.Option{origotest.WithConfig(func(c *origo.Config) { c.Channels = append(c.Channels, cron.New(cron.Config{})) })}})
 	e2eUser = e.ana
 	inner = handler(t, e.app)
 	ana := e.browser().login(false)

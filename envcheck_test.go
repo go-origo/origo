@@ -14,7 +14,7 @@ import (
 
 func envCheckOptions(vars map[string]string) Options[core.App] {
 	return Options[core.App]{
-		Config: Config{HTTP: &web.Config{}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    NewEnv(vars),
 		Configure: func(_ *Config, env *Env) {
 			_ = env.Require("API_KEY")

@@ -43,12 +43,11 @@ func scheduleWindow(ctx context.Context, in windowInput) (windowOutput, core.NoE
 // options describes the app. rpc is a parameter so tests can serve it on a bufconn.
 func options(rpc *grpc.Server) origo.Options[core.App] {
 	return origo.Options[core.App]{
-		Config: origo.Config{
-			App:  origo.AppConfig{Name: "todo-grpc"},
-			HTTP: &web.Config{Addr: "127.0.0.1:8081"},
-			CLI:  &cli.Config{},
-			// gRPC lives in its own module, so it is added through Channels.
-			Channels: []core.Channel{rpc},
+		Name: "todo-grpc",
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8081"}),
+			cli.New(cli.Config{}),
+			rpc,
 		},
 		Routes: func(app *core.App) {
 			app.HTTP("POST /windows").GRPC("todo.v1.Todos/ScheduleWindow").Command(scheduleWindow)

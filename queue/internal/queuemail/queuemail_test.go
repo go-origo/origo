@@ -80,7 +80,7 @@ func options(env map[string]string, p *provider, routes func(*core.App)) origo.O
 	}
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(vars),
-		Config: origo.Config{CLI: &cli.Config{}, Channels: []core.Channel{queue.New()}},
+		Config: origo.Config{Channels: []core.Channel{queue.New()}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[mail.Config](cfg).Transport = p
 		},
@@ -92,7 +92,7 @@ func start(t *testing.T, o origo.Options[core.App]) *app {
 	t.Helper()
 	h := &app{t: t}
 	routes := o.Routes
-	o.Config.CLI = &cli.Config{Out: &h.out}
+	o.Channels = append(slices.Clip(o.Channels), cli.New(cli.Config{Out: &h.out}))
 	o.Routes = func(a *core.App) {
 		if routes != nil {
 			routes(a)
@@ -123,7 +123,7 @@ func startDB(t *testing.T, o origo.Options[core.App]) *app {
 		origo.Section[db.Config](cfg).Drivers = []db.Driver{postgres.Driver}
 	}
 	o.Routes = func(a *core.App) {
-		if o.Config.Channels != nil {
+		if o.Channels != nil {
 			queue.Register(a)
 		}
 	}
@@ -171,7 +171,7 @@ func TestQueueJoinsTheTransaction(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := &provider{}
 			o := options(nil, p, nil)
-			o.Config.Channels = channels
+			o.Channels = channels
 			h := startDB(t, o)
 			if err := h.do(func(ctx context.Context) error {
 				return db.Transaction(ctx, func(ctx context.Context) error {

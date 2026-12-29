@@ -2,8 +2,8 @@
 // Use Run in main for the common one-liner, or New to get the built *S back without
 // running it (for tests, custom lifecycle and cleanup, or mounting web.Handler).
 //
-// Config has one pointer field per channel. A nil field leaves that channel out of the
-// app; a non-nil one enables it, and its zero fields select the channel's defaults.
+// Channels lists everything that can call the app; what is not listed is not there. The zero
+// fields of a channel's configuration select its defaults.
 // A Laravel-style layout keeps main.go to one line:
 //
 //	// main.go
@@ -12,21 +12,17 @@
 //	// bootstrap/app.go
 //	func Options() origo.Options[app.App] {
 //		return origo.Options[app.App]{
-//			Config: config.Origo(),
+//			Name:    "todos",
+//			Version: "1.0.0",
+//			Channels: []core.Channel{
+//				web.New(web.Config{Docs: &web.DocsConfig{}}),
+//				cli.New(cli.Config{}),
+//				mcp.New(mcp.Config{Path: "/mcp"}),
+//			},
 //			Configure: func(cfg *origo.Config, env *origo.Env) {
 //				origo.Section[hash.Config](cfg).Bcrypt.Cost = 13
 //			},
 //			Routes: routes.Register,
-//		}
-//	}
-//
-//	// config/origo.go
-//	func Origo() origo.Config {
-//		return origo.Config{
-//			App:  origo.AppConfig{Name: "todos", Version: "1.0.0"},
-//			HTTP: &web.Config{Addr: "127.0.0.1:8080"},
-//			CLI:  &cli.Config{},
-//			MCP:  &mcp.Config{Path: "/mcp"},
 //		}
 //	}
 //
@@ -134,23 +130,18 @@ func appOf(ctx context.Context, caller string) (AppConfig, error) {
 	return v.(AppConfig), nil
 }
 
-// Config configures an application and its channels. A nil channel field leaves that
-// channel out of the app.
+// Config configures an application. The settings of its modules are in Section.
 type Config struct {
-	App  AppConfig
-	HTTP *web.Config
-	CLI  *cli.Config
-	MCP  *mcp.Config
-	WS   *ws.Config
-	Cron *cron.Config
+	AppConfig
+	// Channels lists everything that can call the app: web.New, cli.New, mcp.New, ws.New,
+	// cron.New, and those of other modules, such as queue.New and grpc.New. A channel that is
+	// not listed is not there. The environment, such as HTTP_ADDR, and Configure, through
+	// Section, change the configuration of origo's own channels.
+	Channels []core.Channel
 	// Broker carries events exposed by WS subscriptions or listed in Broadcast.
 	Broker core.Broker
 	// Broadcast allows publishing specific events without a local WS route, for example from a worker.
 	Broadcast []core.EventSpec
-	// Channels adds channels from other modules, such as grpc.New, after the ones above.
-	// The channels above are configured only through their own field: passing one here,
-	// such as web.New, makes the app fail to build.
-	Channels []core.Channel
 	// Clock is the time core.Now returns in the app's invocations, and the time
 	// schedule:list computes next runs from. Nil uses time.Now. Tests set it with
 	// origotest.FreezeTime; it must be safe for concurrent use.
@@ -158,97 +149,97 @@ type Config struct {
 	// Errors configures which unexpected errors are reported, and where to.
 	Errors Errors
 
+	// http to cron are copies of the configurations of origo's own channels in Channels, nil
+	// for one that is not there. origins holds the channels they come from.
+	http    *web.Config
+	cli     *cli.Config
+	mcp     *mcp.Config
+	ws      *ws.Config
+	cron    *cron.Config
+	origins [5]core.Channel
+
 	// sections holds each registered Module's configuration, by type, for Section.
 	sections map[reflect.Type]any
 	errs     []error
 }
 
-// clone returns a shallow copy of Config with each non-nil channel config copied,
-// so environment overrides and Configure never mutate the caller's structs.
+// clone returns a copy of Config with its own lists and channel configurations, so
+// environment overrides and Configure never change the caller's.
 func (c Config) clone() Config {
 	out := c
 	out.sections, out.errs = nil, nil
 	out.Broadcast = slices.Clone(c.Broadcast)
-	if c.HTTP != nil {
-		v := *c.HTTP
-		out.HTTP = &v
-	}
-	if c.CLI != nil {
-		v := *c.CLI
-		out.CLI = &v
-	}
-	if c.MCP != nil {
-		v := *c.MCP
-		out.MCP = &v
-	}
-	if c.WS != nil {
-		v := *c.WS
-		out.WS = &v
-	}
-	if c.Cron != nil {
-		v := *c.Cron
-		out.Cron = &v
-	}
-	if c.Channels != nil {
-		out.Channels = slices.Clone(c.Channels)
-	}
+	out.Channels = slices.Clone(c.Channels)
+	out.readChannels()
 	return out
 }
 
-// channels builds the configured channels in a fixed order: HTTP, CLI, MCP, WS, Cron,
-// then Channels. The caller's channel configs are copied, never changed.
+// readChannels updates http to cron from Channels. The configuration of a channel that was
+// already there keeps its changes.
+func (c *Config) readChannels() {
+	readChannel[*web.Server](c.Channels, &c.http, &c.origins[0])
+	readChannel[*cli.CommandLine](c.Channels, &c.cli, &c.origins[1])
+	readChannel[*mcp.Server](c.Channels, &c.mcp, &c.origins[2])
+	readChannel[*ws.Server](c.Channels, &c.ws, &c.origins[3])
+	readChannel[*cron.Scheduler](c.Channels, &c.cron, &c.origins[4])
+}
+
+func readChannel[T interface {
+	core.Channel
+	comparable
+	Config(channel.Key) C
+}, C any](chs []core.Channel, cfg **C, origin *core.Channel) {
+	var none T
+	for _, ch := range chs {
+		if t, ok := ch.(T); ok && t != none {
+			if *origin != ch {
+				given := t.Config(channel.Key{})
+				*cfg, *origin = &given, ch
+			}
+			return
+		}
+	}
+	*cfg, *origin = nil, nil
+}
+
+// channels returns the channels of the app: origo's own, rebuilt with their final
+// configuration, in a fixed order, then the others. A second one of a kind stays in the
+// list, so that the app build reports it.
 func (c Config) channels() []core.Channel {
 	var chs []core.Channel
-	if c.HTTP != nil {
-		cfg := *c.HTTP
-		cfg.Title = cmp.Or(cfg.Title, c.App.Name)
-		cfg.Version = cmp.Or(cfg.Version, c.App.Version)
-		cfg.Description = cmp.Or(cfg.Description, c.App.Description)
+	if c.http != nil {
+		cfg := *c.http
+		cfg.Title = cmp.Or(cfg.Title, c.Name)
+		cfg.Version = cmp.Or(cfg.Version, c.Version)
+		cfg.Description = cmp.Or(cfg.Description, c.Description)
 		chs = append(chs, web.New(cfg))
 	}
-	if c.CLI != nil {
-		cfg := *c.CLI
-		cfg.Name = cmp.Or(cfg.Name, c.App.Name)
+	if c.cli != nil {
+		cfg := *c.cli
+		cfg.Name = cmp.Or(cfg.Name, c.Name)
 		chs = append(chs, cli.New(cfg))
 	}
-	if c.MCP != nil {
-		cfg := *c.MCP
-		cfg.Name = cmp.Or(cfg.Name, c.App.Name)
-		cfg.Version = cmp.Or(cfg.Version, c.App.Version)
+	if c.mcp != nil {
+		cfg := *c.mcp
+		cfg.Name = cmp.Or(cfg.Name, c.Name)
+		cfg.Version = cmp.Or(cfg.Version, c.Version)
 		chs = append(chs, mcp.New(cfg))
 	}
-	if c.WS != nil {
-		chs = append(chs, ws.New(*c.WS))
+	if c.ws != nil {
+		chs = append(chs, ws.New(*c.ws))
 	}
-	if c.Cron != nil {
-		chs = append(chs, cron.New(*c.Cron))
+	if c.cron != nil {
+		chs = append(chs, cron.New(*c.cron))
 	}
+	origins := c.origins
 	for _, ch := range c.Channels {
-		if _, ok := fieldOf[nameOf(ch)]; ok {
-			ch = misplaced{ch}
+		if i := slices.IndexFunc(origins[:], func(o core.Channel) bool { return o != nil && o == ch }); i >= 0 {
+			origins[i] = nil
+			continue
 		}
 		chs = append(chs, ch)
 	}
 	return chs
-}
-
-// fieldOf maps each built-in channel to its Config field.
-var fieldOf = map[string]string{"http": "HTTP", "cli": "CLI", "mcp": "MCP", "ws": "WS", "cron": "Cron"}
-
-// nameOf tolerates nil so that the app build, not this package, reports it.
-func nameOf(ch core.Channel) string {
-	if ch == nil {
-		return ""
-	}
-	return ch.Name()
-}
-
-// misplaced keeps the channel's name, so a duplicate is still reported, and fails Build.
-type misplaced struct{ core.Channel }
-
-func (m misplaced) Attach(channel.Key, *core.Built) error {
-	name := m.Name()
-	return fmt.Errorf("origo: the %s channel is configured with Config.%s, not Config.Channels", name, fieldOf[name])
 }
 
 // Options describes a whole application: its extensions, its configuration, its
@@ -257,8 +248,9 @@ type Options[S any] struct {
 	// App is the application value with its extensions configured. Its zero value is
 	// fine when the extensions need no configuration. S must be a struct that embeds
 	// core.Core[S] by value.
-	App    S
-	Config Config
+	App S
+	// Config is embedded, so an app writes its fields here: Name, Channels and the others.
+	Config
 	// Env supplies environment variables that override enabled channel settings in
 	// Config and are passed to Configure. When nil, New and Run read the process
 	// environment and a .env file in the working directory (process variables win), and
@@ -270,6 +262,10 @@ type Options[S any] struct {
 	EnvPrefix string
 	// Configure adjusts Config after built-in environment overrides are applied,
 	// receiving the same *Env. Errors recorded on env fail New and Run.
+	//
+	// List the channels in Channels and use Configure only to change their settings, with
+	// Section: a channel that Configure itself adds or replaces does not get the variables
+	// of the environment, such as HTTP_ADDR, and Section does not find one it adds.
 	Configure func(cfg *Config, env *Env)
 	// Routes registers the commands. It may be nil.
 	Routes func(*S)
@@ -362,12 +358,13 @@ func configure[S any](o Options[S]) (Config, *Env, error) {
 	} else {
 		env = ReadEnv("")
 	}
-	cfg := o.Config.clone()
+	cfg := o.clone() // of its Config
 	prefixed := env.WithPrefix(o.EnvPrefix)
 	applyEnv(&cfg, prefixed)
 	readModules(&cfg, prefixed)
 	if o.Configure != nil {
 		o.Configure(&cfg, env)
+		cfg.readChannels()
 	}
 	urlErr := resolveURLs(&cfg, prefixed)
 	deriveModules(&cfg)
@@ -403,7 +400,7 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 		}
 	}()
 	channels := cfg.channels()
-	if cfg.WS != nil || cfg.Broker != nil {
+	if cfg.ws != nil || cfg.Broker != nil {
 		var server *ws.Server
 		for _, ch := range channels {
 			if s, ok := ch.(*ws.Server); ok {

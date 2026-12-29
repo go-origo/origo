@@ -29,10 +29,12 @@ func deployOptions(vars map[string]string, cfg Config) Options[core.App] {
 func TestBuiltinDeployCheck(t *testing.T) {
 	const secret = "s3cr3t-deploy-value"
 	open := Config{
-		HTTP: &web.Config{Docs: &web.DocsConfig{}, ReadTimeout: web.NoTimeout},
-		CLI:  &cli.Config{Yes: true},
-		MCP:  &mcp.Config{Path: "/mcp"},
-		WS:   &ws.Config{IdleTimeout: ws.NoTimeout},
+		Channels: []core.Channel{
+			web.New(web.Config{Docs: &web.DocsConfig{}, ReadTimeout: web.NoTimeout}),
+			cli.New(cli.Config{Yes: true}),
+			mcp.New(mcp.Config{Path: "/mcp"}),
+			ws.New(ws.Config{IdleTimeout: ws.NoTimeout}),
+		},
 	}
 	_, code, out, _ := runBuiltin(t, deployOptions(map[string]string{"APP_ENV": "staging", "HTTP_ADDR": "localhost:9000", "MCP_ALLOWED_ORIGINS": secret}, open), "deploy:check")
 	if code != 1 {
@@ -63,9 +65,11 @@ func TestBuiltinDeployCheck(t *testing.T) {
 	}
 
 	ready := Config{
-		HTTP: &web.Config{Addr: ":8080", Health: "/up", CrossOrigin: http.NewCrossOriginProtection()},
-		MCP:  &mcp.Config{Path: "/mcp", AllowedHosts: []string{"api.example.com"}, RequireInitialize: true},
-		WS:   &ws.Config{AllowedHosts: []string{"api.example.com"}},
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: ":8080", Health: "/up", CrossOrigin: http.NewCrossOriginProtection()}),
+			mcp.New(mcp.Config{Path: "/mcp", AllowedHosts: []string{"api.example.com"}, RequireInitialize: true}),
+			ws.New(ws.Config{AllowedHosts: []string{"api.example.com"}}),
+		},
 	}
 	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1.2.3", "APP_URL": "https://api.example.com", "API_SECRET": secret}
 	if _, code, out, errOut := runBuiltin(t, deployOptions(vars, ready), "deploy:check"); code != 0 || out != "ready for production\n" {
@@ -88,7 +92,7 @@ func TestBuiltinDeployCheckEnvFile(t *testing.T) {
 	if err := os.WriteFile(file, []byte("APP_ENV=production\nAPP_VERSION=1\nAPP_URL=https://api.example.com\nAPI_SECRET=x\nHTTP_ADDR=:80\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	o := deployOptions(nil, Config{HTTP: &web.Config{Health: "-", CrossOrigin: http.NewCrossOriginProtection()}})
+	o := deployOptions(nil, Config{Channels: []core.Channel{web.New(web.Config{Health: "-", CrossOrigin: http.NewCrossOriginProtection()})}})
 	if _, code, out, errOut := runBuiltin(t, o, "deploy:check", "--env-file", file); code != 0 || out != "ready for production\n" {
 		t.Fatalf("--env-file = %d %q %s", code, out, errOut)
 	}
@@ -107,7 +111,7 @@ func TestBuiltinDeployCheckEnvFile(t *testing.T) {
 func TestModuleDeploy(t *testing.T) {
 	log := &lifeLog{}
 	o := lifeOptions(log, func(a, _ *lifeConfig) { a.DeployMessage = "pool without TLS" })
-	o.Config.HTTP = &web.Config{}
+	o.Channels = append(o.Channels, web.New(web.Config{}))
 	o.Routes = func(a *core.App) { a.HTTP("GET /x").Command(greet) }
 	_, _, out, _ := runBuiltin(t, o, "deploy:check")
 	if !strings.Contains(out, "warning deploy-module: lifea: pool without TLS") || len(log.get()) != 0 {
@@ -118,7 +122,7 @@ func TestModuleDeploy(t *testing.T) {
 // What a module uses is information: it comes last and never fails, even with --strict.
 func TestModuleUses(t *testing.T) {
 	vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1", "APP_URL": "https://api.example.com", "API_SECRET": "x"}
-	o := deployOptions(vars, Config{HTTP: &web.Config{Addr: ":80", Health: "/up", CrossOrigin: http.NewCrossOriginProtection()}})
+	o := deployOptions(vars, Config{Channels: []core.Channel{web.New(web.Config{Addr: ":80", Health: "/up", CrossOrigin: http.NewCrossOriginProtection()})}})
 	message := ""
 	o.Configure = func(cfg *Config, _ *Env) {
 		c := Section[lifeAConfig](cfg)
@@ -152,9 +156,9 @@ func TestDeployCheckCORS(t *testing.T) {
 		"disabled": {cors: web.CORSConfig{AllowCredentials: true}, disable: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cfg := Config{HTTP: &web.Config{
+			cfg := Config{Channels: []core.Channel{web.New(web.Config{
 				Addr: ":8080", CrossOrigin: http.NewCrossOriginProtection(), CORS: tc.cors, DisableCORS: tc.disable,
-			}}
+			})}}
 			vars := map[string]string{"APP_ENV": "production", "APP_VERSION": "1.2.3", "API_SECRET": "x"}
 			_, code, out, errOut := runBuiltin(t, deployOptions(vars, cfg), "deploy:check")
 			if code != 0 || strings.Contains(out, "warning deploy-cors") != tc.warns {

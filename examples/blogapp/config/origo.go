@@ -5,6 +5,7 @@ package config
 import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/web"
 )
 
@@ -12,11 +13,14 @@ import (
 // origo.AppOf(ctx).
 const Version = "0.1.0"
 
-// Origo configures every channel of the app. A nil channel is absent.
+// Origo configures the app. Channels lists everything that can call it.
 func Origo() origo.Config {
 	return origo.Config{
-		App:  origo.AppConfig{Name: "blogapp", Version: Version},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}},
-		CLI:  &cli.Config{},
+		Name:    "blogapp",
+		Version: Version,
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+		},
 	}
 }

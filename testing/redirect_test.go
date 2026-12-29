@@ -51,7 +51,7 @@ func TestRedirect(t *testing.T) {
 	var open *core.Command[OpenInput, core.Redirect]
 	var enter *core.Command[core.NoInput, loginOutput]
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{OpenAPIPath: "/openapi.json"}, CLI: &cli.Config{}, MCP: &mcp.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{OpenAPIPath: "/openapi.json"}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
 		Env: origo.NewEnv(map[string]string{
 			"APP_URL":          "https://api.example.com",
 			"APP_FRONTEND_URL": "https://app.example.com",

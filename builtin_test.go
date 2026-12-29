@@ -61,7 +61,7 @@ func inspectAudit(ctx context.Context, _ core.NoInput, next core.Next) core.NoEr
 }
 
 func fullConfig() Config {
-	return Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}}
+	return Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}}
 }
 
 func runBuiltin(t *testing.T, o Options[core.App], args ...string) (handled bool, code int, stdout, stderr string) {
@@ -92,9 +92,11 @@ func TestBuiltinRouteList(t *testing.T) {
 
 func TestBuiltinRouteListMounts(t *testing.T) {
 	cfg := fullConfig()
-	cfg.HTTP.Mounts = []web.Mount{{Path: "/assets/", Handler: http.NotFoundHandler()}}
 	o := inspectOptions(cfg)
-	o.Configure = func(cfg *Config, _ *Env) { Section[mountedConfig](cfg).Path = "/files/" }
+	o.Configure = func(cfg *Config, _ *Env) {
+		Section[web.Config](cfg).Mounts = []web.Mount{{Path: "/assets/", Handler: http.NotFoundHandler()}}
+		Section[mountedConfig](cfg).Path = "/files/"
+	}
 	_, code, out, errOut := runBuiltin(t, o, "route:list", "--channel=http")
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
@@ -118,7 +120,7 @@ func TestBuiltinRouteListMounts(t *testing.T) {
 }
 
 func TestBuiltinWithoutCLIChannel(t *testing.T) {
-	o := inspectOptions(Config{HTTP: &web.Config{}})
+	o := inspectOptions(Config{Channels: []core.Channel{web.New(web.Config{})}})
 	svc := &inspectService{}
 	o.Routes = func(a *core.App) {
 		a.HTTP("POST /items").Command(svc.Create)
@@ -291,7 +293,7 @@ func TestBuiltinHelp(t *testing.T) {
 
 func TestReservedCLICommand(t *testing.T) {
 	o := Options[core.App]{
-		Config: Config{CLI: &cli.Config{}},
+		Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Env:    NewEnv(nil),
 		Routes: func(a *core.App) { a.CLI("about").Command(greet) },
 	}
@@ -303,7 +305,7 @@ func TestReservedCLICommand(t *testing.T) {
 func TestBuiltinStopsModules(t *testing.T) {
 	log := &lifeLog{}
 	o := lifeOptions(log, nil)
-	o.Config = Config{HTTP: &web.Config{}}
+	o.Config = Config{Channels: []core.Channel{web.New(web.Config{})}}
 	o.Routes = func(a *core.App) { a.HTTP("GET /x").Command(greet) }
 	if _, code, _, errOut := runBuiltin(t, o, "route:list"); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
@@ -329,7 +331,7 @@ func TestBuiltinStopsModules(t *testing.T) {
 func TestBuiltinAppWithExtensions(t *testing.T) {
 	var out, errOut bytes.Buffer
 	o := Options[checkedApp]{
-		Config: Config{HTTP: &web.Config{}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    NewEnv(map[string]string{"APP_NAME": "extended"}),
 		Routes: func(a *checkedApp) { a.HTTP("GET /x").Command(greet) },
 	}
@@ -340,7 +342,7 @@ func TestBuiltinAppWithExtensions(t *testing.T) {
 
 func TestBuiltinListKeepsBindingIDs(t *testing.T) {
 	o := Options[core.App]{
-		Config: Config{CLI: &cli.Config{}},
+		Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Env:    NewEnv(map[string]string{"APP_NAME": "\x1b]0;pwned\x07"}),
 		Routes: func(a *core.App) {
 			a.CLI("a/b c").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })

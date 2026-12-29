@@ -1,5 +1,5 @@
 update config/origo.go
-    Channels: []core.Channel{grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})},
+    grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})
 run go get github.com/go-origo/origo/grpc@v0.5.0
 run go mod tidy
 
@@ -22,12 +22,15 @@ import (
 // origo.AppOf(ctx).
 const Version = "0.1.0"
 
-// Origo configures every channel of the app. A nil channel is absent.
+// Origo configures the app. Channels lists everything that can call it.
 func Origo() origo.Config {
 	return origo.Config{
-		App:      origo.AppConfig{Name: "demo", Version: Version},
-		HTTP:     &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
-		CLI:      &cli.Config{},
-		Channels: []core.Channel{grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})},
+		Name:    "demo",
+		Version: Version,
+		Channels: []core.Channel{
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{}),
+			grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true}),
+		},
 	}
 }

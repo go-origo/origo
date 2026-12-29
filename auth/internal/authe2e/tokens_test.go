@@ -261,7 +261,8 @@ func TestSessionBehindABasicProxy(t *testing.T) {
 	login := origotest.JSON(users.LoginInput{Email: "ana@example.com", Password: password})
 	e := start(t, setup{configure: func(o *origo.Config, c *auth.Config) {
 		tokensOn(o, c)
-		o.HTTP.Middleware = append(o.HTTP.Middleware, dropBasic)
+		h := origo.Section[web.Config](o)
+		h.Middleware = append(h.Middleware, dropBasic)
 	}, routes: tokenRoutes})
 	b := e.browser()
 	b.send("POST /login", basic, login).OK()

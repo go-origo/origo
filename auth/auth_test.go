@@ -61,7 +61,7 @@ func me(_ context.Context, in account) (user, core.NoErrors) { return in.User, n
 func options[S any](app S, ana *user, routes func(*S)) origo.Options[S] {
 	return origo.Options[S]{
 		App:    app,
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    origo.NewEnv(map[string]string{"HASH_DRIVER": "bcrypt", "HASH_BCRYPT_COST": "4"}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = oneUser{ana}

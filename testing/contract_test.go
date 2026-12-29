@@ -35,7 +35,7 @@ func newContractClient(t *testing.T) (*origotest.Client, *contractHandles) {
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	h := &contractHandles{}
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
 		Routes: func(app *core.App) {
 			h.undeclared = app.HTTP("POST /undeclared").CLI("undeclared").MCP("undeclared").Command(
 				func(context.Context, getInput) (todo, core.NoErrors) {

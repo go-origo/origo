@@ -33,7 +33,7 @@ func inApp(t *testing.T, configure func(*httpclient.Config), fn func(ctx context
 	var run *core.Command[core.NoInput, core.NoOutput]
 	app, err := origo.New(origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
-		Config: origo.Config{CLI: &cli.Config{}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			if configure != nil {
 				configure(origo.Section[httpclient.Config](cfg))

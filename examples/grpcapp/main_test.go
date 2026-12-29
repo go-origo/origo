@@ -129,7 +129,7 @@ func TestErrorIdentity(t *testing.T) {
 func TestProtoCommand(t *testing.T) {
 	var out bytes.Buffer
 	o := options(channelgrpc.New(channelgrpc.Config{}))
-	o.Config.CLI = &cli.Config{Out: &out}
+	o.Channels[1] = cli.New(cli.Config{Out: &out})
 	app, err := origo.New(o)
 	if err != nil {
 		t.Fatal(err)

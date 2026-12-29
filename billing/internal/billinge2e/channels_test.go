@@ -35,7 +35,7 @@ func TestChannels(t *testing.T) {
 			return next(user(ctx), req)
 		},
 	)}})
-	o.Config.Channels = append(o.Config.Channels, rpc)
+	o.Channels = append(o.Channels, rpc)
 	var app *billinge2e.App
 	routes := o.Routes
 	o.Routes = func(a *billinge2e.App) {
