@@ -3,8 +3,8 @@ module github.com/go-origo/origo/cache/redis
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228115746-830a09b675ca
-	github.com/go-origo/origo/cache v0.4.1-0.20261228115746-830a09b675ca
+	github.com/go-origo/origo v0.4.1-0.20261229091050-b5f05fe0770f
+	github.com/go-origo/origo/cache v0.4.1-0.20261229091050-b5f05fe0770f
 	github.com/redis/go-redis/v9 v9.24.1
 )
 
