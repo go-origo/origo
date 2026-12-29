@@ -424,7 +424,7 @@ type childProcess struct {
 }
 
 var (
-	errNoMigrate   = errors.New("the app has no migrate command, so --migrate does nothing: origo add sqlite adds a database")
+	errNoMigrate   = errors.New("the app has no migrate command, so --migrate does nothing: it needs origo/database/migrate")
 	errMigrateAsks = errors.New("the app does not start: origo migrate asks before it writes to this database, since APP_ENV is production or not set. Run it yourself, and origo dev without --migrate; waiting for a change")
 )
 

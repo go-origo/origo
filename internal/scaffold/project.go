@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"go/build"
 	"io/fs"
-	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -37,9 +36,6 @@ var templates = func() *template.Template {
 	}
 	return t
 }()
-
-// base are the features the templates of new write. The recipes add the others.
-var base = []string{"http", "cli", "mcp", "ws", "cron", "db", "sqlite", "grpc"}
 
 // DefaultChannels are the channels of origo new --minimal.
 var DefaultChannels = []string{"http", "cli", "mcp"}
@@ -75,6 +71,9 @@ type projectData struct {
 // DB reports whether the app has a database.
 func (d projectData) DB() bool { return d.SQLite || d.PostgreSQL }
 
+// Prefix comes before the HTTP paths of the app.
+func (projectData) Prefix() string { return apiGroup.Prefix }
+
 func (d projectData) Snake() string { return Snake(d.Name) }
 
 // Drivers are the packages of database/ with the drivers of the app.
@@ -91,7 +90,11 @@ func (d projectData) Drivers() []string {
 
 // ReplacePath is the directory of an origo module in the checkout of Replace.
 func (d projectData) ReplacePath(sub string) string {
-	return quotePath(strings.TrimRight(strings.ReplaceAll(d.Replace, `\`, "/"), "/") + sub)
+	return quotePath(d.checkout() + sub)
+}
+
+func (d projectData) checkout() string {
+	return strings.TrimRight(strings.ReplaceAll(d.Replace, `\`, "/"), "/")
 }
 
 // ChannelList is "HTTP, CLI and MCP".
@@ -173,6 +176,9 @@ func NewProject(p Project) (*Plan, error) {
 	if d.HTTP {
 		d.Hello.HTTP, d.Hello.Group = "POST /hello", apiGroup
 	}
+	if d.Auth { // which wants to know who may call a command
+		d.Hello.Group.Name += ".Public()"
+	}
 	if d.CLI {
 		d.Hello.CLI = "hello"
 	}
@@ -199,7 +205,7 @@ func NewProject(p Project) (*Plan, error) {
 		{"README.md", "new/README.md.tmpl"},
 	}
 	if d.DB() {
-		files = append(files, struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"}, struct{ name, tmpl string }{testsFile.Path, testsFile.Name})
+		files = append(files, struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"}, struct{ name, tmpl string }{testsFile, "new/tests.go.tmpl"})
 	}
 	if d.SQLite {
 		files = append(files, struct{ name, tmpl string }{storageIgnore.Path, storageIgnore.Name})
@@ -228,42 +234,12 @@ func NewProject(p Project) (*Plan, error) {
 	if d.Auth {
 		plan.Next += fmt.Sprintf("curl --json '{\"name\":\"Ada\",\"email\":\"ada@example.com\",\"password\":\"correct horse\"}' localhost:8080%s/register   # in another terminal\n", apiGroup.Prefix)
 	}
-	if slices.ContainsFunc(p.With, func(f string) bool { return !slices.Contains(base, f) || f == "db" || f == "sqlite" }) {
-		if err := plan.add(p.Module, p.With, p.Now); err != nil {
+	if !p.Minimal {
+		if err := plan.apply(d, want); err != nil {
 			return nil, err
 		}
 	}
 	return plan, nil
-}
-
-// add applies the recipes of features to the new app that p writes. They read an app from
-// disk, so it is written to a temporary directory first.
-func (p *Plan) add(module string, features []string, now time.Time) error {
-	dir, err := os.MkdirTemp("", "origo-new-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := p.Write(dir); err != nil {
-		return err
-	}
-	added, err := NewAdd(Module{Root: dir, Path: module}, features, now)
-	if err != nil {
-		return err
-	}
-	if len(added.Manual) > 0 {
-		return fmt.Errorf("scaffold: a new app lacks the place of a recipe: %s", strings.Join(added.Manual, "\n"))
-	}
-	for i, f := range p.Files {
-		if at := slices.IndexFunc(added.Edits, func(e Edit) bool { return e.Path == f.Path }); at >= 0 {
-			p.Files[i].Body = added.Edits[at].After
-		}
-	}
-	p.Files = append(p.Files, added.Files...)
-	if len(added.Run) > 0 {
-		p.Run = added.Run
-	}
-	return nil
 }
 
 // validVersion accepts vMAJOR.MINOR.PATCH with an optional -prerelease, which

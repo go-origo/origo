@@ -9,8 +9,8 @@ import (
 
 const origoPath = "github.com/go-origo/origo"
 
-// Recipe is what origo add writes for one feature or driver. The entries, paths and
-// examples are text/template sources that see an appData.
+// Recipe is what origo new adds to the app for one feature or driver. The entries, paths and
+// examples are text/template sources that see a projectData.
 type Recipe struct {
 	Name string
 	// Needs lists the recipes this one builds on, which come before it in Recipes.
@@ -24,42 +24,20 @@ type Recipe struct {
 	Env        []EnvVar
 	// Ignore are lines of .gitignore.
 	Ignore []string
-	// Next is printed once the recipe is added: how to use it.
-	Next string
-	// check, if set, runs first. It reports what the app has of the recipe, or why it can't
-	// be added.
-	check func(*adder) (presence, error)
-	// finish, if set, runs after the edits and reports whether it changes anything. again is
-	// set for a recipe that was added before.
-	finish func(a *adder, again bool) (bool, error)
 }
 
-// presence is what an app has of a recipe before it is added.
-type presence int
-
-const (
-	absent presence = iota
-	// added is set when origo add ran before. The app may have changed since, so only edits
-	// that are not there are made: files and migrations it lacks were removed.
-	added
-	// own is set when the app wires the feature in a way of its own.
-	own
-)
-
-// Template is a file a recipe creates, unless it exists.
+// Template is a file a recipe creates.
 type Template struct {
 	Path string // relative to the module root
 	Name string // of the template, in templates/
-	// Declares skips the file when its package already declares this name.
-	Declares string
 }
 
 // storageIgnore keeps what the app writes to storage out of the repository, and the
 // directory in it.
 var storageIgnore = Template{Path: "storage/.gitignore", Name: "new/storage.gitignore.tmpl"}
 
-// testsFile starts the app for its tests. The tests the generators write need it.
-var testsFile = Template{Path: "tests/tests.go", Name: "new/tests.go.tmpl", Declares: "New"}
+// testsFile starts the app for its tests, in an app with a database.
+const testsFile = "tests/tests.go"
 
 // EnvVar is a variable a recipe documents in .env.example and sets in .env.
 type EnvVar struct {
@@ -71,50 +49,20 @@ type EnvVar struct {
 	Generate func() string
 }
 
-// Recipes are the values of origo add, each after those it needs. A new feature or driver
-// is a new entry.
+// Recipes are the values of origo new --with, each after those it needs. A new feature or
+// driver is a new entry. The templates of new/ write the channels and the database, which
+// are here for what they need.
 var Recipes = []Recipe{
-	{
-		Name:  "http",
-		Edits: []Registration{channel(`web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}})`, "web")},
-		Env:   []EnvVar{{Name: "HTTP_ADDR", Example: "127.0.0.1:8080"}},
-		Next:  `bind commands in routes.Register on api := a.HTTP("/api").Branch(), with api.HTTP("POST /path"): pages on other origins may call the paths under /api.`,
-	},
-	{
-		Name:  "cli",
-		Edits: []Registration{channel(`cli.New(cli.Config{})`, "cli")},
-		Next:  `bind commands in routes.Register with a.CLI("name").`,
-	},
-	{
-		Name:  "mcp",
-		Edits: []Registration{channel(`mcp.New(mcp.Config{ {{- if .HTTP}}Path: "/mcp"{{end}}})`, "mcp")},
-		Next:  `bind commands in routes.Register with a.MCP("tool_name"); the app serves them on stdio with "<app> mcp".`,
-	},
-	{
-		Name:  "ws",
-		Needs: []string{"http"},
-		Edits: []Registration{channel(`ws.New(ws.Config{})`, "ws")},
-		Next:  `bind commands in routes.Register with a.WS("method").`,
-	},
-	{
-		Name:  "cron",
-		Edits: []Registration{channel(`cron.New(cron.Config{})`, "cron")},
-		Next:  `schedule commands in routes.Register with a.CRON("@every 1h").`,
-	},
-	database("db", "postgres", "postgres://localhost:5432/{{.Snake}}"),
-	database("sqlite", "sqlite", "sqlite://storage/app.db"),
-	{
-		Name:    "grpc",
-		Modules: []string{"grpc"},
-		Edits: []Registration{
-			channel(`grpc.New(grpc.Config{Addr: "127.0.0.1:9090", Reflection: true})`, "grpc"),
-			{
-				Dir: "app", Anchor: AppFields, Entry: "grpc.Services[App]",
-				Imports: []Import{{Path: origoPath + "/grpc"}}, Unless: []string{origoPath + "/grpc.Services"},
-			},
-		},
-		Next: `bind commands in routes.Register with a.GRPC("pkg.v1.Service/Method").`,
-	},
+	{Name: "http"},
+	{Name: "cli"},
+	{Name: "mcp"},
+	{Name: "ws", Needs: []string{"http"}},
+	{Name: "cron"},
+	{Name: "db", Needs: []string{"cli"}},
+	{Name: "sqlite", Needs: []string{"cli"}},
+	{Name: "grpc", Edits: []Registration{{
+		Dir: "app", Anchor: AppFields, Entry: "grpc.Services[App]", Imports: []Import{{Path: origoPath + "/grpc"}},
+	}}},
 	{
 		Name:    "hash",
 		Modules: []string{"hash"},
@@ -123,14 +71,12 @@ var Recipes = []Recipe{
 			Name: "HASH_KEY", Generate: randomKey,
 			Comment: "Encrypts values and remember cookies: openssl rand -base64 32 makes one.",
 		}},
-		Next: `call hash.Make(ctx, password) and hash.Check(ctx, password, hashed) from a command.`,
 	},
 	{
 		Name:    "cache",
 		Modules: []string{"cache"},
 		Edits:   []Registration{linked("cache")},
 		Env:     []EnvVar{{Name: "CACHE_DRIVER", Example: "memory"}},
-		Next:    `call cache.Remember, cache.Put or cache.Get on the ctx of a command.`,
 	},
 	{
 		Name:    "mail",
@@ -140,7 +86,6 @@ var Recipes = []Recipe{
 			{Name: "MAIL_DRIVER", Example: "log", Comment: "log writes the messages to the log instead of sending them."},
 			{Name: "MAIL_FROM_ADDRESS", Example: "hello@example.com"},
 		},
-		Next: `call mail.Send(ctx, msg) or mail.To(user).Send(ctx, mailable) from a command.`,
 	},
 	{
 		Name:    "drive",
@@ -152,7 +97,6 @@ var Recipes = []Recipe{
 			{Name: "DRIVE_ROOT", Example: "storage/app"},
 			{Name: "DRIVE_SIGNING_KEY", Generate: randomKey, Comment: "Signs temporary URLs: openssl rand -base64 32 makes one."},
 		},
-		Next: `call drive.Put, drive.Get or drive.Disk(name) on the ctx of a command.`,
 	},
 	{
 		Name:    "session",
@@ -161,9 +105,8 @@ var Recipes = []Recipe{
 		Edits:   []Registration{linked("session", "auth")},
 		Env: []EnvVar{{
 			Name: "SESSION_DRIVER", Example: "{{if .Auth}}database{{else}}memory{{end}}",
-			Comment: "{{if .Auth}}" + databaseSessions + "{{else}}" + memorySessions + "{{end}}.",
+			Comment: "{{if .Auth}}database keeps the sessions in a table{{else}}memory ends the sessions when the app restarts{{end}}.",
 		}},
-		Next: `call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.`,
 	},
 	{
 		Name:    "queue",
@@ -173,14 +116,13 @@ var Recipes = []Recipe{
 			channel(`queue.New()`, "queue"),
 			{
 				Dir: "app", Anchor: AppFields, Entry: "queue.Queue[App]",
-				Imports: []Import{{Path: origoPath + "/queue"}}, Unless: []string{origoPath + "/queue.Queue"},
+				Imports: []Import{{Path: origoPath + "/queue"}},
 			},
 		},
 		Migrations: []MakeMigration{{
 			Name: "create_queue_tables", call: "queue.Migrate(ctx)", noTransaction: true,
 			doc: "creates the tables of origo/queue", imports: []Import{{Path: origoPath + "/queue"}},
 		}},
-		Next: `bind a command in routes.Register with a.QUEUE("emails.welcome"), and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in). Run origo migrate first.`,
 	},
 
 	driver("mail/resend", "mail",
@@ -216,9 +158,7 @@ var Recipes = []Recipe{
 		Name:    "auth",
 		Needs:   []string{"http", "db", "hash", "session/database"},
 		Modules: []string{"auth", "cache"},
-		check:   checkAuth,
 		Files: []Template{
-			testsFile,
 			{Path: "models/user.go", Name: "auth/user.go.tmpl"},
 			{Path: "accounts/accounts.go", Name: "auth/accounts.go.tmpl"},
 			{Path: "accounts/accounts_test.go", Name: "auth/accounts_test.go.tmpl"},
@@ -230,35 +170,19 @@ var Recipes = []Recipe{
 		Edits: []Registration{
 			{Dir: "app", Anchor: AppFields, Entry: "auth.Auth[App, models.User]", Imports: []Import{
 				{Path: origoPath + "/auth"}, {Path: "{{.Module}}/models"},
-			}, Unless: []string{origoPath + "/auth.Auth"}},
+			}},
+			{Dir: "routes", Anchor: RoutesRegister, Entry: accountRoutes(), Imports: []Import{
+				{Path: origoPath + "/core"}, {Path: "{{.Module}}/accounts"},
+			}},
 		},
-		finish: finishAuth,
-		Next: `POST {{.Prefix}}/register, POST {{.Prefix}}/login, POST {{.Prefix}}/logout and GET {{.Prefix}}/me are in accounts/. Run origo migrate first. ` +
-			"A new command takes the user with `ext:\"auth\"`, or goes behind WithAuth or Public, or the app does not start. With origo dev running, try:\n\n" +
-			`	curl --json '{"name":"Ada","email":"ada@example.com","password":"correct horse"}' localhost:8080{{.Prefix}}/register`,
 	},
 	{
 		Name: "docker",
 		Files: []Template{
-			{Path: "Dockerfile", Name: "add/Dockerfile.tmpl"},
-			{Path: ".dockerignore", Name: "add/dockerignore.tmpl"},
+			{Path: "Dockerfile", Name: "feature/Dockerfile.tmpl"},
+			{Path: ".dockerignore", Name: "feature/dockerignore.tmpl"},
 		},
 		Ignore: []string{".env.production"},
-		Next: `docker build -t {{.Snake}} . builds the image, for every role of the app. No .env goes into it: write the variables of production in .env.production, without quotes around the values, which Docker would keep{{if .HTTP}}, and without HTTP_ADDR, so that the app listens on PORT, 8080 in the image{{end}}. Then, in this order:
-
-	docker run --rm --env-file .env.production {{.Snake}} deploy:check   # what the configuration lacks
-	docker run --rm{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}} migrate --yes  # with a database, before each release
-	docker run{{if .HTTP}} -p 8080:8080{{end}}{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}}
-	docker run --stop-timeout 40{{if .SQLite}} -v {{.Snake}}-data:/home/nonroot{{end}} --env-file .env.production {{.Snake}} queue:work  # with origo/queue, a worker
-{{- if .SQLite}}
-
-The volume {{.Snake}}-data keeps the database file, which would go away with its container. Every container that uses it runs on the same machine.
-{{- end}}
-
-With a worker, give the container that serves -e QUEUE_QUEUES=default=0, or it works the queues too: name every queue there, as in default=0,mail=0.
-{{- if .HTTP}}
-
-The app answers health checks at Health of web.Config, /up in an app of origo new.{{end}}`,
 	},
 }
 
@@ -275,12 +199,12 @@ var Features = func() []string {
 func channel(entry, pkg string) Registration {
 	return Registration{
 		Dir: "bootstrap", Anchor: BootstrapChannels, Entry: entry,
-		Imports: []Import{{Path: origoPath + "/core"}, {Path: origoPath + "/" + pkg}}, Unless: []string{origoPath + "/" + pkg + ".New"},
+		Imports: []Import{{Path: origoPath + "/core"}, {Path: origoPath + "/" + pkg}},
 	}
 }
 
 // linked imports the module pkg in bootstrap, unless the app imports it, or one of the
-// modules that do, anywhere else.
+// modules in or, anywhere else.
 func linked(pkg string, or ...string) Registration {
 	r := blank(pkg, strings.ToUpper(pkg)+"_* configures it")
 	for _, p := range or {
@@ -304,7 +228,6 @@ func driver(name, module string, env ...EnvVar) Recipe {
 	return Recipe{
 		Name: name, Needs: []string{path.Dir(name)}, Modules: []string{module}, Env: env,
 		Edits: []Registration{blank(name, env[0].Name+"="+env[0].Example)},
-		Next:  env[0].Name + "=" + env[0].Example + " selects it: see .env.example.",
 	}
 }
 
@@ -313,31 +236,6 @@ func driver(name, module string, env ...EnvVar) Recipe {
 func table(r Recipe, migration, call string, imports ...Import) Recipe {
 	r.Needs = append(r.Needs, "db")
 	r.Migrations = []MakeMigration{{Name: migration, call: call, imports: imports, doc: "creates the table of origo/" + r.Name}}
-	r.Next += " Run origo migrate first."
-	return r
-}
-
-// database wires origo/database with the driver of database/<driver>.
-func database(name, driver, url string) Recipe {
-	r := Recipe{
-		Name: name, Needs: []string{"cli"}, Modules: []string{"database/migrate", "database/" + driver},
-		Files: []Template{
-			{Path: "database/migrations/migrations.go", Name: "new/migrations.go.tmpl", Declares: "All"},
-			testsFile,
-		},
-		Edits: []Registration{
-			{Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: `{{template "new/migrate.tmpl" .}}`, Imports: []Import{
-				{Path: origoPath + "/database/migrate"}, {Path: "{{.Module}}/database/migrations"},
-			}, Unless: []string{"{{.Module}}/database/migrations.All"}},
-			blank("database/"+driver, "a driver for DATABASE_URL"),
-		},
-		Env:  []EnvVar{{Name: "DATABASE_URL", Example: url}},
-		Next: `origo make:migration --register create_posts_table writes a migration, and origo migrate creates the tables of DATABASE_URL.`,
-	}
-	if driver == "sqlite" {
-		r.Env[0].Comment = "A file in storage, created on first use."
-		r.Files = append(r.Files, storageIgnore)
-	}
 	return r
 }
 
@@ -345,15 +243,30 @@ func database(name, driver, url string) Recipe {
 func broker(name, url string) Recipe {
 	return Recipe{
 		Name: "broker/" + name, Modules: []string{"broker/" + name},
-		check: checkBroker(name),
-		Files: []Template{{Path: "bootstrap/broker.go", Name: "add/broker_" + name + ".go.tmpl", Declares: "broker"}},
-		Edits: []Registration{{Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: "broker(cfg, env)", Unless: []string{"{{.Module}}/bootstrap.broker"}}},
+		Files: []Template{{Path: "bootstrap/broker.go", Name: "feature/broker_" + name + ".go.tmpl"}},
+		Edits: []Registration{{Dir: "bootstrap", Anchor: BootstrapConfigure, Entry: "broker(cfg, env)"}},
 		Env: []EnvVar{{
 			Name: "BROKER_URL", Example: url, Optional: true,
 			Comment: "Shares events between the instances of the app; without it they stay in the process.",
 		}},
-		Next: "BROKER_URL turns it on: see .env.example.",
 	}
+}
+
+// accountRoutes registers the commands of accounts: with auth, every command that clients
+// reach says who may call it.
+func accountRoutes() string {
+	var lines []string
+	for _, c := range []struct{ guard, http, fn, summary string }{
+		{".Public().With(accounts.LimitRegister)", "POST /register", "Register", "creates an account and logs it in"},
+		{".Public()", "POST /login", "Login", "logs a user in"},
+		{".WithAuth()", "POST /logout", "Logout", "logs the user out"},
+		{"", "GET /me", "Me", "returns the logged-in user"},
+	} {
+		lines = append(lines, Command{
+			Package: "accounts", Func: c.fn, Summary: c.summary, HTTP: c.http, Group: Group{Name: apiGroup.Name + c.guard},
+		}.Bind())
+	}
+	return strings.Join(lines, "\n\t")
 }
 
 func randomKey() string {

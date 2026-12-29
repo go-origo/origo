@@ -42,14 +42,15 @@ go test ./...           # run it, and origo check, before you finish
 gofmt -w .
 ```
 
-Some files are not worth writing by hand:
+{{if .DB}}Write a migration with:
 
 ```sh
-{{- if .DB}}
 origo make:migration --register add_note_to_orders_table
-{{- end}}
-origo add mail/resend   # a feature or a driver: files, wiring, variables and modules
 ```
+
+{{end}}Each feature or driver, such as `mail/resend`, is a Go module: its guide on
+https://go-origo.github.io/website/docs/how-to/add-a-module has the import, the wiring and the
+variables.
 
 ## Conventions
 

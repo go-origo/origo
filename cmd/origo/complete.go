@@ -178,7 +178,7 @@ func complete(ctx context.Context, dir, pkg string, words []string, cur string, 
 		})
 		return completion{directive: directiveSpace, candidates: c}
 	}
-	return positional(cmd, cur)
+	return positional(cmd)
 }
 
 // commandFlags returns the flags of one of origo's commands, as the command
@@ -235,20 +235,12 @@ func flagValues(cmd string, f *flag.Flag, prefix, value string) completion {
 }
 
 // positional completes the arguments of origo's commands.
-func positional(cmd, cur string) completion {
+func positional(cmd string) completion {
 	switch cmd {
 	case "new":
 		return completion{directive: directiveDirs}
 	case "diff":
 		return completion{directive: directiveFiles + " json"}
-	case "add":
-		var c []candidate
-		for _, f := range scaffold.Features {
-			if strings.HasPrefix(f, cur) {
-				c = append(c, candidate{value: f})
-			}
-		}
-		return completion{directive: directiveSpace, candidates: c}
 	case "check", "model:show", "event:list":
 		return completion{directive: directiveDirs, candidates: []candidate{{"./...", "every package of the module"}}}
 	}

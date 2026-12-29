@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the image of a new app with the Dockerfile of origo add docker, on this checkout,
+# Builds the image of a new app with the Dockerfile of origo new --with=docker, on this checkout,
 # and serves it: usage: test-docker.sh [name of the image and container]
 set -euo pipefail
 
@@ -16,8 +16,7 @@ trap cleanup EXIT
 GOWORK=off go -C "$tmp" work init "$PWD" "$PWD/cmd/origo"
 GOWORK="$tmp/go.work" go build -o "$tmp/origo" ./cmd/origo
 export GOWORK=off
-"$tmp/origo" -C "$tmp" new --replace "$PWD" shop
-"$tmp/origo" -C "$tmp/shop" add docker
+"$tmp/origo" -C "$tmp" new --replace "$PWD" --with=http,cli,db,sqlite,hash,cache,mail,drive,session,auth,docker shop
 go -C "$tmp/shop" mod tidy
 # The checkout go.mod points at is outside the build context: vendor it.
 go -C "$tmp/shop" mod vendor
