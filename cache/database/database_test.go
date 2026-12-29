@@ -321,10 +321,12 @@ func TestNamedConnection(t *testing.T) {
 func TestPrune(t *testing.T) {
 	d := isolated(t)
 	if err := d.Run(func(ctx context.Context) error {
-		if err := cache.Put(ctx, "short", 1, 50*time.Millisecond); err != nil {
+		// The first write also deletes expired rows: were it "short", a slow machine could
+		// let it expire before that, and leave nothing to Prune.
+		if err := cache.Put(ctx, "long", 1, time.Hour); err != nil {
 			return err
 		}
-		if err := cache.Put(ctx, "long", 1, time.Hour); err != nil {
+		if err := cache.Put(ctx, "short", 1, 50*time.Millisecond); err != nil {
 			return err
 		}
 		time.Sleep(100 * time.Millisecond)
