@@ -3,8 +3,6 @@ package scaffold
 import (
 	"strings"
 	"unicode"
-
-	"github.com/go-origo/origo/internal/dbmeta"
 )
 
 // words splits an identifier written in any common case (CreatePost,
@@ -56,9 +54,3 @@ func Camel(s string) string {
 
 // Snake is create_post.
 func Snake(s string) string { return strings.Join(words(s), "_") }
-
-// Kebab is create-post.
-func Kebab(s string) string { return strings.Join(words(s), "-") }
-
-// Table is the table name model.Of gives a type: Post is posts.
-func Table(typeName string) string { return dbmeta.TableName(typeName) }

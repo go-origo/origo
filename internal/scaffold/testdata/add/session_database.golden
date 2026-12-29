@@ -15,7 +15,7 @@ update bootstrap/bootstrap.go
 run go get github.com/go-origo/origo/database/migrate@v0.5.0 github.com/go-origo/origo/database/postgres@v0.5.0 github.com/go-origo/origo/session@v0.5.0 github.com/go-origo/origo/session/database@v0.5.0
 run go mod tidy
 
-db: origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.
+db: origo make:migration --register create_posts_table writes a migration, and origo migrate creates the tables of DATABASE_URL.
 session: call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.
 session/database: SESSION_DRIVER=database selects it: see .env.example. Run origo migrate first.
 

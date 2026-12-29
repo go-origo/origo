@@ -9,7 +9,7 @@ import (
 )
 
 // TestTestsPackage writes tests/tests.go to an app that gets a database, and to an older one
-// when a generated test needs it.
+// when the test of auth needs it.
 func TestTestsPackage(t *testing.T) {
 	t.Parallel()
 	const file = "tests/tests.go"
@@ -56,10 +56,6 @@ func TestTestsPackage(t *testing.T) {
 			t.Errorf("origo add %s does not write it", f)
 		}
 	}
-	post := MakeResource{Name: "Post", Now: resourceNow}
-	if p, err := NewResource(m, post); !writes(p, err) {
-		t.Error("make:resource does not write it")
-	}
 
 	// A package of the app in its place.
 	for src, want := range map[string]string{
@@ -68,19 +64,12 @@ func TestTestsPackage(t *testing.T) {
 		"package tests\n\nfunc Helper() {}\n": "exists without New",
 	} {
 		writeTestFile(t, dir, file, src)
-		if _, err := NewResource(m, post); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("make:resource over %q: %v", src, err)
-		}
 		if _, err := NewAdd(m, []string{"auth"}, addNow); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("auth over %q: %v", src, err)
 		}
 		if p, err := NewAdd(m, []string{"sqlite"}, addNow); writes(p, err) {
 			t.Errorf("sqlite over %q", src)
 		}
-	}
-	writeTestFile(t, dir, file, "package tests\n\nfunc New() {}\n")
-	if p, err := NewResource(m, post); writes(p, err) {
-		t.Error("make:resource replaces the New of the app")
 	}
 }
 

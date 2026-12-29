@@ -141,13 +141,8 @@ func TestOwnCommands(t *testing.T) {
 	if r := runFake(t, "", nil, "version"); r.code != 0 || !strings.HasPrefix(r.stdout, "origo ") {
 		t.Errorf("version: %+v", r)
 	}
-	for cmd, want := range map[string]string{
-		"make:jbo":        "unknown generator make:jbo (did you mean make:job?)",
-		"make:everything": "unknown generator make:everything: one of make:command, ",
-	} {
-		if r := runFake(t, "", nil, cmd); r.code != 2 || len(r.builds) != 0 || !strings.Contains(r.stderr, want) {
-			t.Errorf("%s: %+v", cmd, r)
-		}
+	if r := runFake(t, "", nil, "make:command", "todos.Complete"); r.code != 2 || len(r.builds) != 0 || !strings.Contains(r.stderr, "unknown generator make:command: origo has only make:migration") {
+		t.Errorf("make:command: %+v", r)
 	}
 	if r := runFake(t, "", nil, "--"); r.code != 0 || len(r.builds) != 1 {
 		t.Errorf("-- alone did not run the app: %+v", r)

@@ -101,7 +101,7 @@ var Recipes = []Recipe{
 	{
 		Name:  "cron",
 		Edits: []Registration{channel(`cron.New(cron.Config{})`, "cron")},
-		Next:  `schedule commands in routes.Register with a.CRON("@every 1h"), or write one with origo make:job.`,
+		Next:  `schedule commands in routes.Register with a.CRON("@every 1h").`,
 	},
 	database("db", "postgres", "postgres://localhost:5432/{{.Snake}}"),
 	database("sqlite", "sqlite", "sqlite://storage/app.db"),
@@ -226,9 +226,9 @@ var Recipes = []Recipe{
 			{Path: "accounts/accounts.go", Name: "auth/accounts.go.tmpl"},
 			{Path: "accounts/accounts_test.go", Name: "auth/accounts_test.go.tmpl"},
 		},
-		Migrations: []MakeMigration{{Name: "create_users_table", fields: []field{
-			{Blueprint: `String("name")`}, {Blueprint: `String("email").Unique()`},
-			{Blueprint: `String("password")`}, {Blueprint: `String("remember_token").Nullable()`},
+		Migrations: []MakeMigration{{Name: "create_users_table", fields: []string{
+			`String("name")`, `String("email").Unique()`,
+			`String("password")`, `String("remember_token").Nullable()`,
 		}}},
 		Edits: []Registration{
 			{Dir: "app", Anchor: AppFields, Entry: "auth.Auth[App, models.User]", Imports: []Import{
@@ -336,7 +336,7 @@ func database(name, driver, url string) Recipe {
 			blank("database/"+driver, "a driver for DATABASE_URL"),
 		},
 		Env:  []EnvVar{{Name: "DATABASE_URL", Example: url}},
-		Next: `origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.`,
+		Next: `origo make:migration --register create_posts_table writes a migration, and origo migrate creates the tables of DATABASE_URL.`,
 	}
 	if driver == "sqlite" {
 		r.Env[0].Comment = "A file in storage, created on first use."

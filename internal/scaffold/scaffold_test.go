@@ -140,18 +140,15 @@ func TestPlanPrintWritesNothing(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	for _, c := range []struct{ in, pascal, camel, snake, kebab string }{
-		{"CreatePost", "CreatePost", "createPost", "create_post", "create-post"},
-		{"create_post", "CreatePost", "createPost", "create_post", "create-post"},
-		{"HTTPServer", "HttpServer", "httpServer", "http_server", "http-server"},
-		{"userID2", "UserId2", "userId2", "user_id2", "user-id2"},
+	for _, c := range []struct{ in, pascal, camel, snake string }{
+		{"CreatePost", "CreatePost", "createPost", "create_post"},
+		{"create_post", "CreatePost", "createPost", "create_post"},
+		{"HTTPServer", "HttpServer", "httpServer", "http_server"},
+		{"userID2", "UserId2", "userId2", "user_id2"},
 	} {
-		if got := []string{Pascal(c.in), Camel(c.in), Snake(c.in), Kebab(c.in)}; !slices.Equal(got, []string{c.pascal, c.camel, c.snake, c.kebab}) {
+		if got := []string{Pascal(c.in), Camel(c.in), Snake(c.in)}; !slices.Equal(got, []string{c.pascal, c.camel, c.snake}) {
 			t.Errorf("%s: got %v", c.in, got)
 		}
-	}
-	if Table("Post") != "posts" || Table("Category") != "categories" {
-		t.Errorf("Table: %s %s", Table("Post"), Table("Category"))
 	}
 }
 

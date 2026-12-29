@@ -1,6 +1,6 @@
 // Package posts holds the commands that create, read, list, change and
-// delete models.Post records. make:resource wrote them as a
-// starting point: change their inputs, outputs and rules as the app needs.
+// delete models.Post records. Copy them for a model of your own, and change
+// their inputs, outputs and rules as the app needs.
 package posts
 
 import (

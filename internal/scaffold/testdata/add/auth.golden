@@ -36,7 +36,7 @@ update routes/routes.go
 run go get github.com/go-origo/origo/database/migrate@v0.5.0 github.com/go-origo/origo/database/postgres@v0.5.0 github.com/go-origo/origo/hash@v0.5.0 github.com/go-origo/origo/session@v0.5.0 github.com/go-origo/origo/session/database@v0.5.0 github.com/go-origo/origo/auth@v0.5.0 github.com/go-origo/origo/cache@v0.5.0
 run go mod tidy
 
-db: origo make:resource --register Post writes a model with its migration and commands, and origo migrate creates the tables of DATABASE_URL.
+db: origo make:migration --register create_posts_table writes a migration, and origo migrate creates the tables of DATABASE_URL.
 hash: call hash.Make(ctx, password) and hash.Check(ctx, password, hashed) from a command.
 session: call session.Put, session.Value or, after a login, session.SetUser on the ctx of a command served over HTTP.
 session/database: SESSION_DRIVER=database selects it: see .env.example. Run origo migrate first.
@@ -439,7 +439,7 @@ func Options() origo.Options[app.App] {
 
 -- routes/routes.go --
 // Package routes registers the commands of the app on its channels. Add each new
-// command here: origo make:command prints the line, and adds it with --register.
+// command here.
 package routes
 
 import (

@@ -1,4 +1,4 @@
-// Package scaffold writes the files that origo new and origo make:* generate.
+// Package scaffold writes the files that origo new, add and make:migration generate.
 //
 // A generator builds a Plan, the whole set of files it would create, before it
 // touches the filesystem. Write checks every path first and creates nothing if
@@ -6,9 +6,9 @@
 // a generator never overwrites a file, and removes what it created if a later
 // file fails. Print is the --dry-run: it lists the files and writes none.
 //
-// Register edits existing files, for --register: it plans the registrations a
-// generator prints as its next step, such as the line in routes.Register, as
-// edits of the files that hold them. NewAdd plans the edits of a Recipe, for
+// Register edits existing files, for --register: it plans the registrations
+// make:migration prints as its next step, the entry of migrations.All, as edits
+// of the files that hold them. NewAdd plans the edits of a Recipe, for
 // origo add. Write applies them
 // after the creates, each through a temporary file renamed into place, refuses
 // a file that changed since it was planned, and restores every edited file if
@@ -47,9 +47,6 @@ type Plan struct {
 	Registrations []Registration
 	// Edits are the existing files Write rewrites, planned by Register.
 	Edits []Edit
-	// After is the part of Next that still applies once Register added the
-	// registrations, such as how to run the generated test.
-	After string
 	// Manual holds what the plan could not add to the app's files, each with the reason
 	// and the lines to add by hand.
 	Manual []string

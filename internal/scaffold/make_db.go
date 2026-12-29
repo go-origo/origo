@@ -30,8 +30,9 @@ type MakeMigration struct {
 	// instead of the one its name gives.
 	Create, Table string
 	Now           time.Time
-	// fields are the columns a create migration adds besides id and the timestamps.
-	fields []field
+	// fields are the Blueprint calls a create migration adds besides id and the timestamps,
+	// such as String("name").
+	fields []string
 	// call replaces the body with a call of a module's own migration, which imports and
 	// doc describe; noTransaction is for one that can't run in a transaction.
 	call, doc     string
@@ -74,7 +75,7 @@ func (mm MakeMigration) add(m Module, p *Plan) (string, error) {
 	data := struct {
 		Package, Func, Name, Table, Call, Doc string
 		Create, NewPackage                    bool
-		Fields                                []field
+		Fields                                []string
 		Imports                               []Import
 	}{Func: Camel(mm.Name), Name: mm.Name, Call: mm.call, Doc: mm.doc, Fields: mm.fields, Imports: mm.imports}
 	switch {
@@ -132,94 +133,6 @@ func (mm MakeMigration) entry(full string) string {
 		entry += ", NoTransaction: true"
 	}
 	return entry + "}"
-}
-
-// MakeModel describes the model origo make:model generates.
-type MakeModel struct {
-	Name       string // an exported Go type, such as Post
-	Dir        string // models by default
-	Migration  bool
-	Factory    bool
-	FactoryDir string // database/factories by default
-	// MigrationDir is where --migration writes, database/migrations by default.
-	MigrationDir string
-	Now          time.Time
-	// fields are the columns besides ID and the timestamps, in the model, its
-	// migration and its factory.
-	fields []field
-}
-
-// NewModel plans a model, and with Migration and Factory its migration and
-// factory, as one plan: a collision in any of them writes none.
-func NewModel(m Module, mm MakeModel) (*Plan, error) {
-	if !token.IsIdentifier(mm.Name) || !token.IsExported(mm.Name) {
-		return nil, fmt.Errorf("%q: a model is an exported Go type, such as Post", mm.Name)
-	}
-	if mm.Dir == "" {
-		mm.Dir = "models"
-	}
-	if mm.FactoryDir == "" {
-		mm.FactoryDir = "database/factories"
-	}
-	for _, dir := range []string{mm.Dir, mm.FactoryDir} {
-		if err := relDir(dir); err != nil {
-			return nil, err
-		}
-	}
-	pkg, declared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(mm.Dir)))
-	if err != nil {
-		return nil, err
-	}
-	data := struct {
-		Package, Type, Table      string
-		ModelPackage, ModelImport string
-		ModelAlias, NewPackage    bool
-		Fields                    []field
-	}{Package: packageName(pkg, mm.Dir), Type: mm.Name, Table: Table(mm.Name), Fields: mm.fields, NewPackage: pkg == ""}
-	if pkg == "main" {
-		return nil, fmt.Errorf("%s is package main, which cannot be imported", mm.Dir)
-	}
-	if declared[mm.Name] {
-		return nil, fmt.Errorf("%s already declares %s", mm.Dir, mm.Name)
-	}
-	data.ModelPackage, data.ModelImport, data.ModelAlias = data.Package, m.Path+"/"+mm.Dir, data.Package != path.Base(mm.Dir)
-	p := &Plan{}
-	body, err := render("db/model.go.tmpl", data)
-	if err != nil {
-		return nil, err
-	}
-	if err := p.Add(mm.Dir+"/"+Snake(mm.Name)+".go", body); err != nil {
-		return nil, err
-	}
-	if mm.Migration {
-		entry, err := MakeMigration{Name: "create_" + data.Table + "_table", Dir: mm.MigrationDir, Now: mm.Now, fields: mm.fields}.add(m, p)
-		if err != nil {
-			return nil, err
-		}
-		p.Next = entry
-	}
-	if mm.Factory {
-		fpkg, fdeclared, err := readPackage(filepath.Join(m.Root, filepath.FromSlash(mm.FactoryDir)))
-		if err != nil {
-			return nil, err
-		}
-		if fdeclared[mm.Name] {
-			return nil, fmt.Errorf("%s already declares %s", mm.FactoryDir, mm.Name)
-		}
-		fdata := data
-		fdata.Package, fdata.NewPackage = packageName(fpkg, mm.FactoryDir), fpkg == ""
-		if fdata.Package == data.ModelPackage {
-			return nil, fmt.Errorf("--factory-dir %s: the factories need a package other than the model's", mm.FactoryDir)
-		}
-		body, err := render("db/factory.go.tmpl", fdata)
-		if err != nil {
-			return nil, err
-		}
-		if err := p.Add(mm.FactoryDir+"/"+Snake(mm.Name)+".go", body); err != nil {
-			return nil, err
-		}
-	}
-	return p, nil
 }
 
 // MigrationFile is a migration in database/migrations, as its file is now.

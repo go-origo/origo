@@ -6,15 +6,11 @@ made by the `origo` command:
 ```sh
 origo new --with=http,cli,db --origo-version v0.3.0 \
 	--module github.com/go-origo/origo/examples/blogapp blogapp
-cd blogapp
-origo make:resource --channels=http,cli Post
 ```
 
-then wired as `make:resource` prints (the model in `bootstrap`, the migration
-in `migrations.All`, the commands in `routes`), which `make:resource --register`
-now does itself. It lives in the `examples`
-module, so it has no `go.mod` of its own, and the generated `hello` command
-was removed.
+The model `Post`, with its migration, factory, commands and test, is an example to
+copy for a model of your own. The app lives in the `examples` module, so it has no
+`go.mod` of its own, and the `hello` command of `origo new` was removed.
 
 ## Run it
 

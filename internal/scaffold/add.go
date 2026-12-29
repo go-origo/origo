@@ -90,7 +90,7 @@ func NewAdd(m Module, features []string, now time.Time) (*Plan, error) {
 	if err := a.dotenv(touched); err != nil {
 		return nil, err
 	}
-	p.Files, p.Edits, p.Manual, p.After = a.tree.files(), a.tree.edits(), a.manual, p.Next
+	p.Files, p.Edits, p.Manual = a.tree.files(), a.tree.edits(), a.manual
 	p.Run = a.commands(recipes)
 	return p, nil
 }

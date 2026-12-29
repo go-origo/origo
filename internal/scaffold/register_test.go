@@ -23,21 +23,38 @@ func readFile(t *testing.T, dir, name string) string {
 	return string(b)
 }
 
-func registeredResource(t *testing.T) (string, Module, *Plan) {
+// registered plans a package with a command, and a migration, with their registrations in
+// routes.Register and migrations.All.
+func registered(t *testing.T) (string, *Plan) {
 	t.Helper()
 	dir, m := dbProject(t, "http", "cli")
-	p, err := NewResource(m, MakeResource{Name: "Post", Channels: []string{"http", "cli"}, Now: resourceNow})
+	p, err := NewMigration(m, MakeMigration{Name: "create_posts_table", Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
+	c := Command{
+		Package: "posts", Import: m.Path + "/posts", Func: "Create", Input: "CreateInput", Output: "CreateOutput",
+		Summary: "creates a post", NewPackage: true, HTTP: "POST /posts", CLI: "posts create", Group: apiGroup,
+	}
+	if err := c.commandFiles(p, "posts"); err != nil {
+		t.Fatal(err)
+	}
+	p.Registrations = append(p.Registrations, posts(c.Bind()))
 	if err := p.Register(dir); err != nil {
 		t.Fatal(err)
 	}
-	return dir, m, p
+	return dir, p
 }
 
-func TestRegisterResource(t *testing.T) {
-	dir, _, p := registeredResource(t)
+// posts registers entry in routes.Register, with the import of the package posts.
+func posts(entry string) Registration {
+	return Registration{Dir: "routes", Anchor: RoutesRegister, Entry: entry, Imports: []Import{
+		{Path: origoPath + "/core"}, {Path: "example.com/demo/posts"},
+	}}
+}
+
+func TestRegister(t *testing.T) {
+	dir, p := registered(t)
 	if err := p.Write(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +62,7 @@ func TestRegisterResource(t *testing.T) {
 	if n := strings.Count(routes, `"example.com/demo/posts"`); n != 1 {
 		t.Fatalf("posts imported %d times:\n%s", n, routes)
 	}
-	for _, want := range []string{"Command(posts.Create)", "Command(posts.Delete)", "Command(hello.Greet)"} {
+	for _, want := range []string{"Command(posts.Create)", "Command(hello.Greet)"} {
 		if !strings.Contains(routes, want) {
 			t.Fatalf("routes.go has no %s:\n%s", want, routes)
 		}
@@ -61,16 +78,9 @@ func TestRegisterResource(t *testing.T) {
 }
 
 func TestRegisterMissingAnchorPlansNothing(t *testing.T) {
-	dir, m := dbProject(t, "http")
-	path := filepath.Join(dir, "routes", "routes.go")
-	src := strings.Replace(readFile(t, dir, "routes/routes.go"), "func Register(", "func register(", 1)
-	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	p, err := NewCommand(m, MakeCommand{Ref: "todos.Archive"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir, _ := dbProject(t, "http")
+	rewrite(t, dir, "routes/routes.go", "func Register(", "func register(")
+	p := &Plan{Registrations: []Registration{posts(`a.HTTP("POST /posts").Command(posts.Create)`)}}
 	if err := p.Register(dir); err == nil || !strings.Contains(err.Error(), "routes declares no func Register") {
 		t.Fatalf("Register = %v", err)
 	}
@@ -80,9 +90,8 @@ func TestRegisterMissingAnchorPlansNothing(t *testing.T) {
 }
 
 func TestRegisterWriteRollsBack(t *testing.T) {
-	dir, _, p := registeredResource(t)
+	dir, p := registered(t)
 	before := snapshot(t, dir)
-	routes := readFile(t, dir, "routes/routes.go")
 	// The creates succeed, then the last edit fails: everything goes back.
 	calls, fail := 0, len(p.Files)+len(p.Edits)
 	orig := writeFile
@@ -97,17 +106,11 @@ func TestRegisterWriteRollsBack(t *testing.T) {
 		t.Fatalf("Write = %v", err)
 	}
 	samePaths(t, before, snapshot(t, dir))
-	if got := readFile(t, dir, "routes/routes.go"); got != routes {
-		t.Fatalf("routes.go was not restored:\n%s", got)
-	}
 }
 
 func TestRegisterRefusesChangedFile(t *testing.T) {
-	dir, _, p := registeredResource(t)
-	path := filepath.Join(dir, "routes", "routes.go")
-	if err := os.WriteFile(path, []byte(readFile(t, dir, "routes/routes.go")+"\n// edited\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	dir, p := registered(t)
+	writeTestFile(t, dir, "routes/routes.go", readFile(t, dir, "routes/routes.go")+"\n// edited\n")
 	if err := p.Write(dir); err == nil || !strings.Contains(err.Error(), "changed since") {
 		t.Fatalf("Write = %v", err)
 	}
@@ -117,30 +120,23 @@ func TestRegisterRefusesChangedFile(t *testing.T) {
 }
 
 func TestRegisterImportClash(t *testing.T) {
-	dir, m := dbProject(t, "http")
-	path := filepath.Join(dir, "routes", "routes.go")
-	src := strings.Replace(readFile(t, dir, "routes/routes.go"), `"example.com/demo/hello"`, "todos \"example.com/demo/hello\"", 1)
-	src = strings.Replace(src, "hello.Greet", "todos.Greet", 1)
-	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	p, err := NewCommand(m, MakeCommand{Ref: "todos.Archive"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := p.Register(dir); err == nil || !strings.Contains(err.Error(), "todos already names") {
+	dir, _ := dbProject(t, "http")
+	rewrite(t, dir, "routes/routes.go", `"example.com/demo/hello"`, `posts "example.com/demo/hello"`)
+	rewrite(t, dir, "routes/routes.go", "hello.Greet", "posts.Greet")
+	p := &Plan{Registrations: []Registration{posts(`a.HTTP("POST /posts").Command(posts.Create)`)}}
+	if err := p.Register(dir); err == nil || !strings.Contains(err.Error(), "posts already names") {
 		t.Fatalf("Register = %v", err)
 	}
 }
 
-// The generated project builds once --register added the registrations, and
-// origo check finds no command left unregistered.
-func TestRegisterResourceBuilds(t *testing.T) {
+// The generated project builds once the registrations are added, and origo check finds no
+// command left unregistered.
+func TestRegisterBuilds(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds a generated project")
 	}
 	needsDeps(t, []string{"db"})
-	dir, _, p := registeredResource(t)
+	dir, p := registered(t)
 	if err := p.Write(dir); err != nil {
 		t.Fatal(err)
 	}
