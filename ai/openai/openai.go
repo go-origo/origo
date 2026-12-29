@@ -122,15 +122,24 @@ func arguments(c ai.Call) string {
 }
 
 type responses struct {
-	api provider.API
-	// name is that of the driver, which owns the reasoning it gets.
+	api  provider.API
 	name string
+}
+
+// owner is the NativeTo of the answers to req. OpenCode has models of many vendors, and one
+// can't read the encrypted reasoning of another.
+func (c *responses) owner(req ai.Request) string {
+	if c.name == OpenCodeName {
+		return c.name + ":" + req.Model
+	}
+	return c.name
 }
 
 func (c *responses) header(req ai.Request) http.Header {
 	h := authorization(c.api)
 	if c.name == OpenCodeName {
 		// OpenCode wants an ID that stays the same in a conversation, for its prompt cache.
+		// ponytail: conversations that start the same share it, until Request has an ID.
 		start := sha256.New()
 		_, _ = fmt.Fprintf(start, "%q %q", req.Model, req.Instructions)
 		if len(req.Messages) > 0 {
@@ -147,7 +156,7 @@ func (c *responses) body(req ai.Request) (object, error) {
 	}
 	var input []any
 	for _, m := range req.Messages {
-		if m.NativeTo == c.name && len(m.Native) > 0 {
+		if m.NativeTo == c.owner(req) && len(m.Native) > 0 {
 			var items []jsontext.Value
 			if err := json.Unmarshal(m.Native, &items); err != nil {
 				return nil, err
@@ -289,7 +298,7 @@ func (c *responses) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.C
 						yield(ai.Chunk{}, err)
 						return
 					}
-					step.Message.Native, step.Message.NativeTo = native, c.name
+					step.Message.Native, step.Message.NativeTo = native, c.owner(req)
 				}
 				step.Message.Text = text.String()
 				step.Usage = ai.Usage{InputTokens: e.Response.Usage.Input, OutputTokens: e.Response.Usage.Output}

@@ -92,6 +92,36 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+// The start of a step can have the first text, or the whole call.
+func TestStartWithContent(t *testing.T) {
+	s := providertest.Serve(t, []string{
+		`{"event_type":"step.start","index":0,"step":{"type":"thought"}}`,
+		`{"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":null}}`,
+		`{"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"Based"}]}}`,
+		`{"event_type":"step.delta","index":1,"delta":{"type":"text","text":" on"}}`,
+		`{"event_type":"step.start","index":2,"step":{"type":"function_call","id":"a","name":"x","arguments":{"n":1},"signature":"s"}}`,
+		`{"event_type":"step.start","index":3,"step":{"type":"function_call","id":"b","name":"y","arguments":{}}}`,
+		`{"event_type":"interaction.completed","interaction":{"status":"requires_action"}}`,
+	}, []string{
+		`{"event_type":"step.start","index":0,"step":{"type":"model_output","content":[{"type":"text","text":"cut"}]}}`,
+	})
+	text, step, err := providertest.Generate(t.Context(), gemini.Driver, url(s.URL), ai.Request{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"type":"thought"},{"content":[{"text":"Based on","type":"text"}],"type":"model_output"},` +
+		`{"arguments":{"n":1},"id":"a","name":"x","signature":"s","type":"function_call"},{"arguments":{},"id":"b","name":"y","type":"function_call"}]`
+	if text != "Based on" || step.Message.Text != text || string(step.Message.Native) != want {
+		t.Errorf("text = %q, step = %+v", text, step)
+	}
+	if c := step.Message.Calls; len(c) != 2 || string(c[0].Input) != `{"n":1}` || string(c[1].Input) != "{}" {
+		t.Errorf("calls = %+v", c)
+	}
+	if _, step, err = providertest.Generate(t.Context(), gemini.Driver, url(s.URL), ai.Request{Model: "m"}); step != nil || err != nil {
+		t.Errorf("a cut stream has no step: %+v, %v", step, err)
+	}
+}
+
 func TestFailures(t *testing.T) {
 	for event, kind := range map[string]error{
 		`{"event_type":"error","error":{"code":"too_many_requests","message":"slow"}}`:        ai.ErrRateLimited,

@@ -159,6 +159,25 @@ type open struct {
 	summary                    []jsontext.Value
 }
 
+// start returns the text of the answer that the start of a step can already have.
+func (o *open) start() (string, error) {
+	var content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if data := o.step["content"]; data.Kind() == '[' {
+		if err := json.Unmarshal(data, &content); err != nil {
+			return "", err
+		}
+	}
+	for _, c := range content {
+		if c.Type == "text" {
+			o.text.WriteString(c.Text)
+		}
+	}
+	return o.text.String(), nil
+}
+
 // add reads a delta and returns the text of the answer in it. It skips the types it does not
 // know, as the API asks.
 func (o *open) add(data jsontext.Value) (string, error) {
@@ -183,7 +202,7 @@ func (o *open) add(data jsontext.Value) (string, error) {
 	o.text.WriteString(d.Text)
 	o.signature.WriteString(d.Signature)
 	o.arguments.WriteString(d.Arguments)
-	if len(d.Content) > 0 {
+	if d.Content.Kind() == '{' {
 		o.summary = append(o.summary, d.Content)
 	}
 	return d.Text, nil
@@ -214,7 +233,10 @@ func (c *client) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.Chun
 			var e event
 			var delta string
 			err := json.Unmarshal(data, &e)
-			if o := steps[e.Index]; err == nil && e.Type == "step.delta" && o != nil {
+			if err == nil && e.Type == "step.start" {
+				steps[e.Index] = &open{step: e.Step}
+				delta, err = steps[e.Index].start()
+			} else if o := steps[e.Index]; err == nil && e.Type == "step.delta" && o != nil {
 				delta, err = o.add(e.Delta)
 			}
 			if err != nil {
@@ -229,9 +251,7 @@ func (c *client) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.Chun
 				}
 				yield(ai.Chunk{}, c.api.Failed(0, e.Error))
 				return
-			case "step.start":
-				steps[e.Index] = &open{step: e.Step}
-			case "step.delta":
+			case "step.start", "step.delta":
 				written.WriteString(delta)
 				if delta != "" && !yield(ai.Chunk{Text: delta}, nil) {
 					return
