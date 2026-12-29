@@ -192,7 +192,6 @@ func NewProject(p Project) (*Plan, error) {
 		{"main.go", "new/main.go.tmpl"},
 		{"app/app.go", "new/app.go.tmpl"},
 		{"bootstrap/bootstrap.go", "new/bootstrap.go.tmpl"},
-		{"config/origo.go", "new/config.go.tmpl"},
 		{"routes/routes.go", "new/routes.go.tmpl"},
 		{".env.example", "new/env.example.tmpl"},
 		{".gitignore", "new/gitignore.tmpl"},
@@ -200,8 +199,7 @@ func NewProject(p Project) (*Plan, error) {
 		{"README.md", "new/README.md.tmpl"},
 	}
 	if d.DB() {
-		files = append(files, struct{ name, tmpl string }{"app/migrations.go", "new/app_migrations.go.tmpl"},
-			struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"})
+		files = append(files, struct{ name, tmpl string }{"database/migrations/migrations.go", "new/migrations.go.tmpl"})
 	}
 	if d.SQLite {
 		files = append(files, struct{ name, tmpl string }{storageIgnore.Path, storageIgnore.Name})

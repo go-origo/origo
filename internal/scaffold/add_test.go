@@ -197,7 +197,7 @@ func nothing(t *testing.T, m Module, features ...string) {
 func tokens(t *testing.T, m Module) []string {
 	t.Helper()
 	var out []string
-	for _, name := range []string{"app/app.go", "bootstrap/bootstrap.go", "config/origo.go", "routes/routes.go", "database/migrations/migrations.go"} {
+	for _, name := range []string{"app/app.go", "bootstrap/bootstrap.go", "routes/routes.go", "database/migrations/migrations.go"} {
 		if _, err := os.Stat(filepath.Join(m.Root, name)); err != nil {
 			continue
 		}
@@ -246,55 +246,42 @@ func TestRecipesInAnyOrder(t *testing.T) {
 	}
 }
 
-// TestAddEditedConfigure adds a driver where the user changed Configure.
+// TestAddEditedConfigure adds migrations where the user changed Configure.
 func TestAddEditedConfigure(t *testing.T) {
-	const mail, resend, ses = `"github.com/go-origo/origo/mail"`, `"github.com/go-origo/origo/mail/resend"`, `"github.com/go-origo/origo/mail/ses"`
+	const line = "origo.Section[migrate.Options](cfg).Migrations = migrations.All"
 	for name, c := range map[string]struct {
-		imports, params, body string
-		want                  string // in the file, or in Manual when it starts with !
+		imports, configure string
+		want               string // in the file, or in Manual when it starts with !
 	}{
-		"empty":          {want: "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}"},
-		"other settings": {body: "cfg.Description = env.String(\"ABOUT\", \"\")", params: "cfg *origo.Config, env *origo.Env", want: "[]mail.Driver{ses.Driver}"},
-		"one driver":     {mail + "\n" + resend, "", "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}", "[]mail.Driver{resend.Driver, ses.Driver}"},
-		"a variable": {mail + "\n" + resend, "", "m := origo.Section[mail.Config](cfg)\nm.From.Name = \"Demo\"\nm.Drivers = []mail.Driver{\n\tresend.Driver, // ours\n}",
-			"\t\t\t\tresend.Driver, // ours\n\t\t\t\tses.Driver,\n"},
-		"an alias":        {"m " + mail, "", "origo.Section[m.Config](cfg).Timeout = 0", "origo.Section[m.Config](cfg).Drivers = []m.Driver{ses.Driver}"},
-		"there already":   {mail + "\namazon " + ses, "", "origo.Section[mail.Config](cfg).Drivers = []mail.Driver{amazon.Driver}", "[]mail.Driver{amazon.Driver}"},
-		"a condition":     {mail + "\n" + resend, "", "if cfg.Env == \"local\" {\n\torigo.Section[mail.Config](cfg).Drivers = []mail.Driver{resend.Driver}\n}", "!in another way"},
-		"a function":      {mail, "", "origo.Section[mail.Config](cfg).Drivers = drivers()", "!in another way"},
-		"twice":           {mail + "\n" + resend, "", "m := origo.Section[mail.Config](cfg)\nm.Drivers = []mail.Driver{}\nm.Drivers = []mail.Driver{resend.Driver}", "!in another way"},
-		"a whole config":  {mail + "\n" + resend, "", "*origo.Section[mail.Config](cfg) = mail.Config{Drivers: []mail.Driver{resend.Driver}}", "!in another way"},
-		"an early return": {body: "if cfg.Env == \"local\" {\n\treturn\n}", want: "!returns early"},
-		"a renamed cfg":   {params: "c *origo.Config, _ *origo.Env", want: "!named c, not cfg"},
-		"a clash":         {imports: `ses "example.com/demo/hello"`, body: "_ = ses.Greet", want: "!ses already names"},
+		"none":            {want: "Configure: func(cfg *origo.Config, _ *origo.Env) {\n"},
+		"empty":           {configure: "func(_ *origo.Config, _ *origo.Env) {}", want: "Configure: func(cfg *origo.Config, _ *origo.Env) {\n"},
+		"other settings":  {configure: "func(cfg *origo.Config, env *origo.Env) {\ncfg.Description = env.String(\"ABOUT\", \"\")\n}", want: "env.String(\"ABOUT\", \"\")\n"},
+		"an early return": {configure: "func(cfg *origo.Config, _ *origo.Env) {\nif cfg.Env == \"local\" {\n\treturn\n}\n}", want: "!returns early"},
+		"a renamed cfg":   {configure: "func(c *origo.Config, _ *origo.Env) {}", want: "!named c, not cfg"},
+		"a function":      {configure: "configure()", want: "!declares no Configure"},
+		"a clash":         {imports: `migrate "example.com/demo/hello"`, configure: "func(_ *origo.Config, _ *origo.Env) { _ = migrate.Greet }", want: "!migrate already names"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, m := newApp(t, "cli")
-			params := c.params
-			if params == "" {
-				params = "cfg *origo.Config, _ *origo.Env"
+			if c.configure != "" {
+				rewrite(t, dir, "bootstrap/bootstrap.go", "Routes: ", "Configure: "+c.configure+",\n\t\tRoutes: ")
 			}
-			rewrite(t, dir, "bootstrap/bootstrap.go", "Configure: func(cfg *origo.Config, _ *origo.Env) {", "Configure: func("+params+") {\n"+c.body)
 			rewrite(t, dir, "bootstrap/bootstrap.go", "import (", "import (\n"+c.imports+"\n")
-			before := readFile(t, dir, "bootstrap/bootstrap.go")
-			p := add(t, m, "mail/ses")
+			p := add(t, m, "sqlite")
 			after := readFile(t, dir, "bootstrap/bootstrap.go")
 			if want, ok := strings.CutPrefix(c.want, "!"); ok {
-				if len(p.Manual) != 1 || !strings.Contains(p.Manual[0], want) || !strings.Contains(p.Manual[0], "\torigo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}\n") {
+				if len(p.Manual) != 1 || !strings.Contains(p.Manual[0], want) || !strings.Contains(p.Manual[0], "\t"+line+"\n") {
 					t.Errorf("Manual lacks %q or the line: %s", want, p.Manual)
 				}
-				if strings.Contains(after, ".Driver{ses.Driver") || c.imports == "" && after != before && !strings.Contains(after, `_ "github.com/go-origo/origo/mail"`) {
-					t.Errorf("bootstrap was changed:\n%s", after)
-				}
-				if !strings.Contains(readFile(t, dir, ".env.example"), "# MAIL_DRIVER=ses\n") {
-					t.Error("the rest was not done")
+				if strings.Contains(after, line) || !strings.Contains(after, `_ "github.com/go-origo/origo/database/sqlite"`) {
+					t.Errorf("bootstrap.go:\n%s", after)
 				}
 				return
 			}
-			if len(p.Manual) > 0 || !strings.Contains(after, c.want) {
+			if len(p.Manual) > 0 || !strings.Contains(after, c.want) || !strings.Contains(after, line) {
 				t.Errorf("%s\nno %q in:\n%s", p.Manual, c.want, after)
 			}
-			nothing(t, m, "mail/ses")
+			nothing(t, m, "sqlite")
 		})
 	}
 }
@@ -310,21 +297,15 @@ const httpAndCLI = `Channels: []core.Channel{
 func TestAddMissingAnchors(t *testing.T) {
 	dir, m := newApp(t, "http", "cli")
 	rewrite(t, dir, "app/app.go", "type App struct", "type Demo struct")
-	rewrite(t, dir, "bootstrap/bootstrap.go", "Configure: func(", "Configure: configure(func(")
-	rewrite(t, dir, "bootstrap/bootstrap.go", "Options() origo.Options[app.App] {", "Options() origo.Options[app.App] {\n\tconfigure := func(f func(*origo.Config, *origo.Env)) func(*origo.Config, *origo.Env) { return f }\n")
-	rewrite(t, dir, "bootstrap/bootstrap.go", "\t\t},\n\t\tRoutes", "\t\t}),\n\t\tRoutes")
-	rewrite(t, dir, "config/origo.go", httpAndCLI, "Channels: channels(),")
-	rewrite(t, dir, "config/origo.go", "// Origo configures", "func channels() []core.Channel { return []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})} }\n\n// Origo configures")
+	rewrite(t, dir, "bootstrap/bootstrap.go", httpAndCLI, "Channels: channels(),\n\t\tConfigure: configure,")
+	rewrite(t, dir, "bootstrap/bootstrap.go", "// Options returns", "func configure(*origo.Config, *origo.Env) {}\n\nfunc channels() []core.Channel { return []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})} }\n\n// Options returns")
 	p := add(t, m, "queue")
 	for i, want := range []string{
-		"app declares no struct App", "\tc := origo.Section[db.Config](cfg)\n", "Channels is not a []core.Channel{...} literal", "\tqueue.Console[App]\n",
+		"\torigo.Section[migrate.Options](cfg).Migrations = migrations.All\n", "Channels is not a []core.Channel{...} literal", "\tqueue.Console[App]\n",
 	} {
-		if len(p.Manual) != 4 || !strings.Contains(p.Manual[i], want) {
+		if len(p.Manual) != 3 || !strings.Contains(p.Manual[i], want) {
 			t.Fatalf("Manual[%d] lacks %q: %s", i, want, p.Manual)
 		}
-	}
-	if boot := readFile(t, dir, "bootstrap/bootstrap.go"); !strings.Contains(boot, "App: app.App{Migrations: migrate.New[app.App]") {
-		t.Errorf("bootstrap.go:\n%s", boot)
 	}
 	if all := readFile(t, dir, "database/migrations/migrations.go"); !strings.Contains(all, "Run: createQueueTables, NoTransaction: true}") {
 		t.Errorf("migrations.go:\n%s", all)
@@ -333,9 +314,9 @@ func TestAddMissingAnchors(t *testing.T) {
 
 // A second run repeats what the first left by hand, until the app has it in any form.
 func TestAddByHandTwice(t *testing.T) {
-	const configure = "Configure: func(cfg *origo.Config, _ *origo.Env) {"
-	early := [2]string{configure, configure + "\n\t\t\tif cfg.Env == \"local\" {\n\t\t\t\treturn\n\t\t\t}\n"}
-	named := [2]string{configure, "Configure: configure,\n\t\tRoutes: routes.Register,\n\t}\n}\n\nfunc unused() {\n\t_ = origo.Options[int]{\n\t\tConfigure: func(cfg *origo.Config, _ *origo.Env) {"}
+	const last = "\t\tRoutes: routes.Register,\n\t}\n}\n"
+	early := [2]string{last, "\t\tConfigure: func(cfg *origo.Config, _ *origo.Env) {\n\t\t\tif cfg.Env == \"local\" {\n\t\t\t\treturn\n\t\t\t}\n\t\t},\n" + last}
+	named := [2]string{last, "\t\tConfigure: configure,\n" + last + "\nfunc unused() {}\n"}
 	routes := [2]string{"func Register(a *app.App) {\n", "func Register(r *app.App) {\n\ta := r\n"}
 	for name, c := range map[string]struct {
 		features []string
@@ -351,20 +332,16 @@ func TestAddByHandTwice(t *testing.T) {
 	a.WithAuth().HTTP("POST /api/logout").Command(accounts.Logout)
 	a.HTTP("GET /api/me").Command(accounts.Me)
 `}},
-		"app": {[]string{"queue", "auth"}, "app/app.go", [2]string{"type App struct", "type App = Demo\n\ntype Demo struct"}, 3,
-			[2]string{"core.Core[App]\n", "core.Core[App]\n\tMigrations\n\tqueue.Console[App]\n\tauth.Auth[App, models.User]\n"}},
-		"a named Configure": {[]string{"sqlite", "auth", "broker/redis", "mail/resend"}, "bootstrap/bootstrap.go", named, 5, [2]string{"func unused() {", `func configure(cfg *origo.Config, env *origo.Env) {
-	c := origo.Section[db.Config](cfg)
-	c.Models = append(c.Models, model.Of[models.User]())
-	c.Drivers = append(c.Drivers, sqlite.Driver)
-	s, m := origo.Section[session.Config](cfg), origo.Section[mail.Config](cfg)
-	s.Drivers, m.Drivers = append(s.Drivers, sessiondb.Driver), append(m.Drivers, resend.Driver)
+		"app": {[]string{"queue", "auth"}, "app/app.go", [2]string{"type App struct", "type App = Demo\n\ntype Demo struct"}, 2,
+			[2]string{"core.Core[App]\n", "core.Core[App]\n\tqueue.Console[App]\n\tauth.Auth[App, models.User]\n"}},
+		"a named Configure": {[]string{"sqlite", "auth", "mail/resend", "broker/redis"}, "bootstrap/bootstrap.go", named, 2, [2]string{"func unused() {", `func configure(cfg *origo.Config, env *origo.Env) {
+	origo.Section[migrate.Options](cfg).Migrations = migrations.All
 	broker(cfg, env)
 }
 
 func unused() {`}},
 		"an early return": {[]string{"broker/redis"}, "bootstrap/bootstrap.go", early, 1, [2]string{"if cfg.Env", "broker(cfg, env)\n\t\t\tif cfg.Env"}},
-		"the channels":    {[]string{"grpc"}, "config/origo.go", [2]string{httpAndCLI, "Channels: channels(),"}, 1, [2]string{"// Origo", "func channels() []core.Channel { return []core.Channel{grpc.New(grpc.Config{})} }\n\n// Origo"}},
+		"the channels":    {[]string{"grpc"}, "bootstrap/bootstrap.go", [2]string{httpAndCLI, "Channels: channels(),"}, 1, [2]string{"// Options", "func channels() []core.Channel { return []core.Channel{grpc.New(grpc.Config{})} }\n\n// Options"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir, m := newApp(t, "http", "cli")
@@ -386,12 +363,12 @@ func unused() {`}},
 				t.Errorf("the second run says %s", again.Next)
 			}
 			rewrite(t, dir, c.file, c.done[0], c.done[1])
-			imports := []string{"auth", "cache", "core", "grpc", "mail", "mail/resend", "queue", "session", "database/model", "database/sqlite"}
+			imports := []string{"auth", "cache", "core", "grpc", "mail", "mail/resend", "queue", "session", "database/migrate", "database/sqlite"}
 			var block strings.Builder
 			for _, im := range imports {
 				fmt.Fprintf(&block, "\t%q\n", origoPath+"/"+im)
 			}
-			fmt.Fprintf(&block, "\tdb %q\n\tsessiondb %q\n\t%q\n\t%q\n", origoPath+"/database", origoPath+"/session/database", m.Path+"/models", m.Path+"/accounts")
+			fmt.Fprintf(&block, "\tdb %q\n\tsessiondb %q\n\t%q\n\t%q\n\t%q\n", origoPath+"/database", origoPath+"/session/database", m.Path+"/models", m.Path+"/accounts", m.Path+"/database/migrations")
 			rewrite(t, dir, c.file, "import (\n", "import (\n"+block.String())
 			nothing(t, m, c.features...)
 		})
@@ -415,7 +392,7 @@ func unused() {`}},
 		rewrite(t, dir, "bootstrap/bootstrap.go", named[0], named[1])
 		add(t, m, "sqlite")
 		p := add(t, m, "auth", "mail/resend")
-		if s := strings.Join(p.Manual, "\n"); !strings.Contains(s, "c.Drivers = []db.Driver{sqlite.Driver}") || strings.Contains(s+fmt.Sprint(p.Run), "postgres") {
+		if s := strings.Join(p.Manual, "\n"); !strings.Contains(s, "migrations.All") || strings.Contains(s+fmt.Sprint(p.Run), "postgres") {
 			t.Errorf("Manual: %s\n%v", s, p.Run)
 		}
 		if _, err := NewAdd(m, []string{"queue"}, addNow); err == nil || !strings.Contains(err.Error(), "this app is on SQLite") {
@@ -429,7 +406,7 @@ func TestAddTwoDrivers(t *testing.T) {
 	dir, m := newApp(t, Preset...)
 	nothing(t, m, slices.DeleteFunc(slices.Clone(Preset), func(f string) bool { return f == "db" })...)
 	rewrite(t, dir, ".env", "DATABASE_URL=sqlite://storage/app.db", "DATABASE_URL=postgres://localhost/demo")
-	if p := add(t, m, "queue"); len(p.Manual) > 0 || !strings.Contains(readFile(t, dir, "config/origo.go"), "queue.New()") {
+	if p := add(t, m, "queue"); len(p.Manual) > 0 || !strings.Contains(readFile(t, dir, "bootstrap/bootstrap.go"), "queue.New()") {
 		t.Errorf("queue: %s", p.Manual)
 	}
 }
@@ -437,11 +414,11 @@ func TestAddTwoDrivers(t *testing.T) {
 // A line in a comment is not there.
 func TestAddCommentedOut(t *testing.T) {
 	dir, m := newApp(t, "http", "db")
-	rewrite(t, dir, "bootstrap/bootstrap.go", "c.Models = []db.Model{}", "c.Models = []db.Model{}\n// c.Models = append(c.Models, model.Of[models.User]())\n/* broker(cfg, env) */")
+	rewrite(t, dir, "bootstrap/bootstrap.go", ".Migrations = migrations.All", ".Migrations = migrations.All\n// auth\n/* broker(cfg, env) */")
 	rewrite(t, dir, "routes/routes.go", "Command(hello.Greet)\n", "Command(hello.Greet)\n// api.Public().HTTP(\"POST /login\").Command(accounts.Login)\n")
 	p := add(t, m, "auth", "broker/redis")
 	boot := readFile(t, dir, "bootstrap/bootstrap.go")
-	if len(p.Manual) > 0 || !strings.Contains(boot, "\t\t\t\tmodel.Of[models.User](),\n") || !strings.Contains(boot, "\n\t\t\tbroker(cfg, env)\n") {
+	if len(p.Manual) > 0 || !strings.Contains(boot, "\n\t\t\tbroker(cfg, env)\n") {
 		t.Errorf("%s\nbootstrap.go:\n%s", p.Manual, boot)
 	}
 	if !strings.Contains(readFile(t, dir, "routes/routes.go"), "\n\t\tCommand(accounts.Login)\n") {
@@ -454,7 +431,7 @@ func TestAddCommentedOut(t *testing.T) {
 func TestAddShortModule(t *testing.T) {
 	dir, _ := newAppFrom(t, Project{Name: "shop", Module: "shop", Replace: repoRoot(t), With: []string{"http", "cli"}})
 	add(t, Module{Root: dir, Path: "shop"}, "auth")
-	want := "\n\n\t\"shop/app\"\n\t\"shop/config\"\n\t\"shop/database/migrations\"\n\t\"shop/models\"\n\t\"shop/routes\"\n)"
+	want := "\n\n\t\"shop/app\"\n\t\"shop/database/migrations\"\n\t\"shop/routes\"\n)"
 	if boot := readFile(t, dir, "bootstrap/bootstrap.go"); !strings.Contains(boot, want) {
 		t.Errorf("bootstrap.go:\n%s", boot)
 	}
@@ -665,19 +642,6 @@ func TestAddAuth(t *testing.T) {
 		if routes := readFile(t, dir, "routes/routes.go"); len(p.Manual) > 0 || !strings.Contains(routes, `a.Public().With(accounts.LimitRegister).HTTP("POST /register").`) ||
 			!strings.Contains(readFile(t, dir, "accounts/accounts_test.go"), `c.HTTP("GET /me")`) {
 			t.Errorf("%s\nroutes.go:\n%s", p.Manual, routes)
-		}
-	})
-	t.Run("an app older than app.Migrations", func(t *testing.T) {
-		dir, m := newApp(t, "http", "db")
-		if err := os.Remove(filepath.Join(dir, "app", "migrations.go")); err != nil {
-			t.Fatal(err)
-		}
-		rewrite(t, dir, "app/app.go", "\tMigrations\n", "\tmigrate.Commands[App]\n")
-		rewrite(t, dir, "bootstrap/bootstrap.go", "app.App{Migrations:", "app.App{Commands:")
-		nothing(t, m, "db")
-		p := add(t, m, "auth")
-		if len(p.Manual) != 1 || !strings.Contains(p.Manual[0], "type Migrations = migrate.Commands[App]") {
-			t.Errorf("Manual: %s", p.Manual)
 		}
 	})
 }

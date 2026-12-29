@@ -120,15 +120,15 @@ func NewCommand(m Module, mc MakeCommand) (*Plan, error) {
 }
 
 // defaultChannels are those of DefaultChannels that the app of m configures, or all of them
-// when origo.Config is not where origo new puts it. With auth, a command that clients reach
+// when origo.Options is not where origo new puts it. With auth, a command that clients reach
 // goes behind WithAuth, which refuses the command line, so CLI is left to --with, and
 // reported.
 func defaultChannels(m Module) (with []string, leftCLI bool) {
-	_, src, err := newTree(m.Root).find("config", ConfigOrigo)
+	_, src, err := newTree(m.Root).find("bootstrap", BootstrapOptions)
 	if err != nil {
 		return DefaultChannels, false
 	}
-	channels, err := configChannels(src)
+	channels, err := optionsChannels(src)
 	if err != nil || channels == nil {
 		return DefaultChannels, false
 	}

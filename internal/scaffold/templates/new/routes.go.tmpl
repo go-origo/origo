@@ -13,7 +13,7 @@ import (
 func Register(a *app.App) {
 {{- if .HTTP}}
 	// The HTTP routes are under /api: the paths pages on other origins may call, unless
-	// web.Config.CORS in config says otherwise.
+	// web.Config.CORS in bootstrap says otherwise.
 	api := {{printf "a.HTTP(%q).Branch()" .Hello.Group.Prefix}}
 {{end}}
 	{{.Hello.Bind}}

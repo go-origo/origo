@@ -50,12 +50,6 @@ func TestRegisterResource(t *testing.T) {
 			t.Fatalf("routes.go has no %s:\n%s", want, routes)
 		}
 	}
-	boot := readFile(t, dir, "bootstrap/bootstrap.go")
-	for _, want := range []string{"model.Of[models.Post](),", `"example.com/demo/models"`, `"github.com/go-origo/origo/database/model"`} {
-		if !strings.Contains(boot, want) {
-			t.Fatalf("bootstrap.go has no %s:\n%s", want, boot)
-		}
-	}
 	if m := readFile(t, dir, "database/migrations/migrations.go"); !strings.Contains(m, "Run: createPostsTable},") {
 		t.Fatalf("migrations.go:\n%s", m)
 	}

@@ -222,8 +222,6 @@ func testResourceBuilds(t *testing.T, dsn string, with ...string) {
 			t.Fatal(err)
 		}
 	}
-	edit("bootstrap/bootstrap.go", "c.Models = []db.Model{", strings.TrimSuffix(snippet("Add it to db.Config.Models"), ","))
-	edit("bootstrap/bootstrap.go", "import (", "\n\t\"example.com/demo/models\"\n\t\"github.com/go-origo/origo/database/model\"")
 	edit("database/migrations/migrations.go", "var All = []migrate.Migration{", snippet("Add it to migrations.All"))
 	edit("routes/routes.go", "Command(hello.Greet)", "\n\t"+snippet("Register the commands"))
 	edit("routes/routes.go", "import (", "\n\t\"example.com/demo/posts\"")

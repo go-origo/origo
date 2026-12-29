@@ -10,8 +10,7 @@ documentation of the installed version with `go doc github.com/go-origo/origo` a
 | Path | What it holds |
 | --- | --- |
 | `main.go` | Runs `bootstrap.Options()`. |
-| `bootstrap/` | The whole app: drivers, models and settings of the modules, in `Configure`. |
-| `config/` | The channels and their settings. |
+| `bootstrap/` | The whole app: its channels, the drivers it imports and, in `Configure`, the settings of the modules. |
 | `routes/` | `Register`, which binds every command to its channels. |
 | `app/` | The `App` type: origo plus the extensions the app embeds. |
 | `hello/` | An example command with its test. |
@@ -19,7 +18,7 @@ documentation of the installed version with `go doc github.com/go-origo/origo` a
 | `accounts/` | The commands that register users and log them in and out. |
 {{- end}}
 {{- if .Auth}}
-| `models/` | The database models, one struct a table, listed in `c.Models` in `bootstrap/`. |
+| `models/` | The database models, one struct a table. |
 {{- end}}
 {{- if .DB}}
 | `database/migrations/` | The migrations, listed in `All`. |
@@ -74,7 +73,7 @@ origo add mail/resend   # a feature or a driver: files, wiring, variables and mo
   `Public()`. The generators write `WithAuth()`, which refuses the command line too: it has no
   logged-in user.
 {{- end}}
-- Only `bootstrap/`, `config/` and the environment configure things. Commands call the
+- Only `bootstrap/` and the environment configure things. Commands call the
   packages with their ctx{{if .DB}}, such as `model.Create(ctx, &order)`{{end}}{{if .Auth}} or `hash.Make(ctx, password)`{{end}}.
 - A new variable is documented in `.env.example`. No secret goes in the repository.
 {{- if .DB}}
