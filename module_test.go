@@ -162,13 +162,6 @@ func TestModuleReadsAnotherConfig(t *testing.T) {
 	}
 }
 
-func TestMigrationsNeedTheirPackage(t *testing.T) {
-	o := Options[core.App]{Env: NewEnv(nil), Config: Config{Migrations: []Migration{}}}
-	if _, err := New(o); err == nil || !strings.Contains(err.Error(), "import github.com/go-origo/origo/database/migrate") {
-		t.Fatalf("New = %v, want an error that names the import", err)
-	}
-}
-
 func TestModuleStatePerApp(t *testing.T) {
 	_, five, err := newCounterApp(t, Options[core.App]{Env: NewEnv(map[string]string{"COUNTER_START": "5"})})
 	if err != nil {

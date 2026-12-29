@@ -1,11 +1,12 @@
-// Package bootstrap describes the app: its name, what can call it, its
-// migrations and its routes. main.go only runs it.
+// Package bootstrap describes the app: its name, what can call it, the
+// settings of its modules and its routes. main.go only runs it.
 package bootstrap
 
 import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
 	"github.com/go-origo/origo/core"
+	"github.com/go-origo/origo/database/migrate"
 	_ "github.com/go-origo/origo/database/postgres" // the driver of DATABASE_URL
 	"github.com/go-origo/origo/web"
 
@@ -25,7 +26,10 @@ func Options() origo.Options[app.App] {
 			web.New(web.Config{Addr: "127.0.0.1:8080", Docs: &web.DocsConfig{}}),
 			cli.New(cli.Config{}),
 		},
-		Migrations: migrations.All,
-		Routes:     routes.Register,
+		// Configure is where modules take their settings, after the environment.
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[migrate.Options](cfg).Migrations = migrations.All
+		},
+		Routes: routes.Register,
 	}
 }

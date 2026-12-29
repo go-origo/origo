@@ -2,17 +2,15 @@
 // Goose, in a module of its own so that Goose stays out of the root module.
 //
 // Migrations are Go functions in an explicit list, named after the UTC time
-// they were written, which the app sets in its options:
+// they were written:
 //
 //	var All = []migrate.Migration{
 //		{Name: "2026_12_13_101500_create_posts", Run: createPosts},
 //	}
 //
-//	origo.Options[app.App]{Migrations: migrations.All}
+// An app sets them, like the other Options, in origo.Options.Configure:
 //
-// The other settings are in Options, for origo.Options.Configure to change:
-//
-//	origo.Section[migrate.Options](cfg).FreshSchema = "public"
+//	origo.Section[migrate.Options](cfg).Migrations = migrations.All
 //
 // The name gives the version Goose records (20261213101500); the list order
 // does not matter. A migration runs in a transaction that every db, model
@@ -55,14 +53,27 @@ import (
 )
 
 // Migration is one schema change.
-type Migration = origo.Migration
+type Migration struct {
+	// Name is YYYY_MM_DD_HHMMSS_description, a UTC time and lower snake
+	// case words.
+	Name string
+	// Run applies the change through db, model and schema calls on ctx.
+	Run func(ctx context.Context) error
+	// NoTransaction runs Run outside a transaction.
+	NoTransaction bool
+}
 
-// Seeder fills tables with data, such as system rows.
-type Seeder = origo.Seeder
+// Seeder fills tables with data, such as system rows. Prefer upserts or
+// unique constraints so that a seeder can run again.
+type Seeder struct {
+	Name string
+	Run  func(ctx context.Context) error
+}
 
 // Options configures the commands and functions of the package.
 type Options struct {
-	// Migrations and Seeders are, in the commands of an app, also those of origo.Config.
+	// Migrations and Seeders are what the commands run. An app that sets one of them in
+	// Configure, even to an empty list, has the commands.
 	Migrations []Migration
 	Seeders    []Seeder
 	// Environment names where the app runs, such as "local" or

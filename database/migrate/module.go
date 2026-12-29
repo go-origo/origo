@@ -1,14 +1,11 @@
 package migrate
 
 import (
-	"reflect"
-
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
-	"github.com/go-origo/origo/internal/channel"
 )
 
-// The module adds the commands to an app that sets origo.Config.Migrations or Seeders.
+// The module adds the commands to an app that sets Migrations or Seeders in Configure.
 var _ = origo.Register(origo.Module[Options, Options]{
 	Name:    "migrate",
 	Default: Options{Disposable: []string{"local"}},
@@ -25,14 +22,3 @@ var _ = origo.Register(origo.Module[Options, Options]{
 		return Register(app, o)
 	},
 })
-
-// ReadConfig is called by origo.
-func (o *Options) ReadConfig(_ channel.Key, of func(reflect.Type) any) {
-	cfg := of(reflect.TypeFor[origo.Config]()).(*origo.Config)
-	if cfg.Migrations != nil {
-		o.Migrations = append(cfg.Migrations, o.Migrations...)
-	}
-	if cfg.Seeders != nil {
-		o.Seeders = append(cfg.Seeders, o.Seeders...)
-	}
-}

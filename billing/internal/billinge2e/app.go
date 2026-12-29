@@ -53,13 +53,13 @@ func (u User) BillingCustomer() billing.Customer {
 func Options() origo.Options[App] {
 	return origo.Options[App]{
 		Config: origo.Config{
-			Migrations: []migrate.Migration{
-				{Name: "2026_12_28_100000_create_billing_tables", Run: billing.CreateTables},
-			},
 			Name:     "reports",
 			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"}), ws.New(ws.Config{})},
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[migrate.Options](cfg).Migrations = []migrate.Migration{
+				{Name: "2026_12_28_100000_create_billing_tables", Run: billing.CreateTables},
+			}
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver, postgres.Driver}
 		},
 		Routes: Routes,

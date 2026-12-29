@@ -174,6 +174,7 @@ func startMembers(t *testing.T, enrolled bool, users any, routes func(*memberApp
 		Config: base.Config, Env: base.Env,
 		Configure: func(cfg *origo.Config, env *origo.Env) {
 			base.Configure(cfg, env)
+			origo.Section[migrate.Options](cfg).Migrations = all
 			origo.Section[db.Config](cfg).Models = []db.Model{model.Of[Member](), model.Of[models.Post]()}
 			c := origo.Section[auth.Config](cfg)
 			c.Guard, c.Users = nil, users
@@ -185,7 +186,6 @@ func startMembers(t *testing.T, enrolled bool, users any, routes func(*memberApp
 			}
 		},
 	}
-	o.Migrations = all
 	o, e.d = dbtest.Isolate(t, o)
 	e.Client = origotest.New(t, o, origotest.WithClock(e.clock))
 	e.CLI("migrate", "--yes").OK()

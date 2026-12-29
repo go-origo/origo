@@ -73,10 +73,13 @@ func list(ctx context.Context, _ core.NoInput) (Titles, core.NoErrors) {
 func main() {
 	origo.Run(origo.Options[core.App]{
 		Channels: []core.Channel{cli.New(cli.Config{})},
-		Migrations: []migrate.Migration{
-			{Name: "2026_12_13_120000_create_posts", Run: createPosts},
+		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			m := origo.Section[migrate.Options](cfg)
+			m.Migrations = []migrate.Migration{
+				{Name: "2026_12_13_120000_create_posts", Run: createPosts},
+			}
+			m.Seeders = []migrate.Seeder{{Name: "posts", Run: seedPosts}}
 		},
-		Seeders: []migrate.Seeder{{Name: "posts", Run: seedPosts}},
 		Routes: func(app *core.App) {
 			app.CLI("posts").Command(list)
 		},

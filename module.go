@@ -369,22 +369,12 @@ func deriveModules(cfg *Config) {
 // validateModules runs every module's Validate on its final configuration, after those
 // that depend on another module's have read it.
 func validateModules(cfg *Config) error {
-	migrated := false
 	for _, c := range cfg.sections {
 		if r, ok := c.(channel.ConfigReader); ok {
-			r.ReadConfig(channel.Key{}, func(t reflect.Type) any {
-				if t == reflect.TypeFor[Config]() {
-					migrated = true
-					return cfg
-				}
-				return cfg.sections[t]
-			})
+			r.ReadConfig(channel.Key{}, func(t reflect.Type) any { return cfg.sections[t] })
 		}
 	}
 	var errs []error
-	if !migrated && (cfg.Migrations != nil || cfg.Seeders != nil) {
-		errs = append(errs, errors.New("origo: Migrations or Seeders is set, but nothing runs them: import github.com/go-origo/origo/database/migrate"))
-	}
 	for _, m := range registered() {
 		if c, ok := cfg.sections[m.config()]; ok {
 			if err := m.validate(c); err != nil {
