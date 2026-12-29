@@ -26,7 +26,7 @@ func clockApp(t *testing.T, opts ...origotest.Option) (*origotest.Client, *core.
 	var cmd *core.Command[core.NoInput, clockOut]
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.HTTP("GET /now").CLI("now").MCP("now").Command(func(ctx context.Context, _ core.NoInput) (clockOut, core.NoErrors) {
 				return clockOut{Now: core.Now(ctx)}, nil
 			})
@@ -101,7 +101,7 @@ func TestWithClockWinsOverConfigure(t *testing.T) {
 			c := origotest.New(t, origo.Options[core.App]{
 				Config:    origo.Config{Channels: []core.Channel{web.New(web.Config{})}, Clock: time.Now},
 				Configure: func(cfg *origo.Config, _ *origo.Env) { cfg.Clock = appClock },
-				Routes: func(a *core.App) {
+				Register: func(a *core.App) {
 					a.HTTP("GET /now").Command(func(ctx context.Context, _ core.NoInput) (clockOut, core.NoErrors) {
 						return clockOut{Now: core.Now(ctx)}, nil
 					})
@@ -140,7 +140,7 @@ func TestClockInMCPResourcesAndPrompts(t *testing.T) {
 				}}},
 			})},
 		},
-		Routes: func(*core.App) {},
+		Register: func(*core.App) {},
 	})
 	if err != nil {
 		t.Fatal(err)

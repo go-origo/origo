@@ -56,7 +56,7 @@ func newOptions(env map[string]string) origo.Options[app] {
 				},
 				Connect: func(string) (driver.Connector, error) { return fakeDB{}, nil }}}
 		},
-		Routes: func(a *app) {
+		Register: func(a *app) {
 			a.HTTP("POST /orders").Command(orders{a.Command(price)}.place)
 			a.HTTP("GET /orders/{id}").Command(track)
 		},

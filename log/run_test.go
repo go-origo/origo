@@ -98,7 +98,7 @@ func runApp() {
 				mcp.New(mcp.Config{}),
 			},
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.CLI("ping").MCP("ping").HTTP("GET /ping").Command(func(ctx context.Context, _ core.NoInput) (ping, core.NoErrors) {
 				slog.InfoContext(log.With(ctx, "tenant", 7), "pinged")
 				stdlog.Print("from the log package")

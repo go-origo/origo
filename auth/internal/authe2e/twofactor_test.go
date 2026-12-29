@@ -179,7 +179,7 @@ func startMembers(t *testing.T, enrolled bool, users any, routes func(*memberApp
 			c := origo.Section[auth.Config](cfg)
 			c.Guard, c.Users = nil, users
 		},
-		Routes: func(a *memberApp) {
+		Register: func(a *memberApp) {
 			memberRoutes(a)
 			if routes != nil {
 				routes(a)

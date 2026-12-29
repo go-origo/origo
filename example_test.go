@@ -35,7 +35,7 @@ func ExampleRun() {
 			web.New(web.Config{}),
 			cli.New(cli.Config{}),
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").Command(Greet)
 		},
 	})
@@ -47,7 +47,7 @@ func ExampleNew() {
 		Config: origo.Config{
 			Channels: []core.Channel{cli.New(cli.Config{Out: &out})},
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.CLI("greet").Command(Greet)
 		},
 	})
@@ -77,7 +77,7 @@ func ExampleReport() {
 				fmt.Printf("%s: %v\n", core.Current(ctx).Command, err)
 			}},
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.CLI("posts:save").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := errIndex; err != nil {
 					origo.Report(ctx, fmt.Errorf("index the post: %w", err))

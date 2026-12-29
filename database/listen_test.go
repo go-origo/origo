@@ -243,7 +243,7 @@ func newObservedHarness(t *testing.T, rec *recorder, observed *observetest.Recor
 			configure(c)
 			origo.Section[observerConfig](cfg).Recorder = observed
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			h.cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				h.err = h.body(ctx)
 				return core.NoOutput{}, nil

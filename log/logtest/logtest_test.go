@@ -49,7 +49,7 @@ func options(env map[string]string) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(env),
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			v1 := a.Before(func(ctx context.Context, in tenant) (context.Context, core.NoErrors) {
 				return log.With(ctx, "tenant", in.ID), nil
 			}).Branch()
@@ -205,7 +205,7 @@ func TestMiddlewareOfTheApp(t *testing.T) {
 func TestFailedCommandHasOneName(t *testing.T) {
 	t.Parallel()
 	o := options(nil)
-	o.Routes = func(a *core.App) { a.HTTP("POST /refunds").CLI("refund").Command(refund) }
+	o.Register = func(a *core.App) { a.HTTP("POST /refunds").CLI("refund").Command(refund) }
 	o, logs := logtest.Isolate(o)
 	c := origotest.New(t, o)
 	c.HTTP("POST /refunds").Status(http.StatusInternalServerError)
@@ -263,8 +263,8 @@ func TestIsolateReplacesTheConfiguration(t *testing.T) {
 func TestLoggersWithAttributesAndGroups(t *testing.T) {
 	t.Parallel()
 	o := options(nil)
-	routes := o.Routes
-	o.Routes = func(a *core.App) {
+	routes := o.Register
+	o.Register = func(a *core.App) {
 		routes(a)
 		a.CLI("grouped").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			slog.With("a", 1).WithGroup("g").With("b", 2).InfoContext(log.With(ctx, "tenant", 7), "grouped",

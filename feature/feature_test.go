@@ -128,7 +128,7 @@ func newApp(t *testing.T) *app {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[feature.Config](cfg).Stores = map[string]feature.Store{"own": a.s}
 		},
-		Routes: func(c *core.App) { a.cmd = c.Command(run) },
+		Register: func(c *core.App) { a.cmd = c.Command(run) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -664,7 +664,7 @@ func options(configure func(*feature.Config)) origo.Options[core.App] {
 				configure(origo.Section[feature.Config](cfg))
 			}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.With(feature.Require(newCheckout, byID)).HTTP("POST /checkout").CLI("checkout").MCP("checkout").
 				Command(func(context.Context, checkoutInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},

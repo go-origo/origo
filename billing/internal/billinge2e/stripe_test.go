@@ -50,12 +50,12 @@ func startStripe(t *testing.T) (*env, *stripetest.Server, *[]billing.CompletedCh
 
 	completed := &[]billing.CompletedCheckout{}
 	o := billinge2e.Options()
-	configure, routes := o.Configure, o.Routes
+	configure, routes := o.Configure, o.Register
 	o.Configure = func(cfg *origo.Config, env *origo.Env) {
 		configure(cfg, env)
 		origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
 	}
-	o.Routes = func(a *billinge2e.App) {
+	o.Register = func(a *billinge2e.App) {
 		routes(a)
 		a.WithAuth().HTTP("POST /change").Command(func(ctx context.Context, in billinge2e.SubscribeInput) (core.NoOutput, core.NoErrors) {
 			err := billing.For(in.User).Swap(ctx, "team")

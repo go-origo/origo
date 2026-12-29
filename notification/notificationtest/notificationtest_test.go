@@ -42,7 +42,7 @@ func TestFake(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[notification.Config](cfg).Channels = []notification.Channel{inbox.Channel}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				body(ctx)
 				return core.NoOutput{}, nil

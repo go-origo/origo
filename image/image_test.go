@@ -42,7 +42,7 @@ func run(t testing.TB, env map[string]string, f func(ctx context.Context), drive
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[image.Config](cfg).Drivers = drivers
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				f(ctx)
 				return core.NoOutput{}, nil

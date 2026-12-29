@@ -156,7 +156,7 @@ func newTestOptions(store *todoStore, h *handles) origo.Options[core.App] {
 				mcp.New(mcp.Config{RequireInitialize: true}),
 			},
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.Resolver("auth", func(_ context.Context, in tokenInput) (user, core.Err[signInFirst]) {
 				if in.Token == "" {
 					return user{}, signInFirst{}
@@ -268,7 +268,7 @@ func TestHTTPCLIMCPAssertions(t *testing.T) {
 func TestHTTPTakesAWholeURL(t *testing.T) {
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("GET /files/{path...}").Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = io.WriteString(w, r.Host+" "+r.PathValue("path")+" "+r.URL.RawQuery)
 			}))
@@ -290,7 +290,7 @@ func TestNewOptionsDoNotMutateCallerConfig(t *testing.T) {
 	cliCfg := &cli.Config{}
 	opts := origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(*httpCfg), cli.New(*cliCfg)}},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.HTTP("GET /ping").CLI("ping").Command(func(context.Context, core.NoInput) (string, core.NoErrors) {
 				return "pong", nil
 			})
@@ -353,7 +353,7 @@ func TestParitySuccessAndFailures(t *testing.T) {
 		var echo *core.Command[createInput, todo]
 		ec := origotest.New(t, origo.Options[core.App]{
 			Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
-			Routes: func(app *core.App) {
+			Register: func(app *core.App) {
 				app.Resolver("auth", func(_ context.Context, in tokenInput) (user, core.Err[signInFirst]) {
 					if in.Token == "" {
 						return user{}, signInFirst{}
@@ -381,7 +381,7 @@ func TestParitySuccessAndFailures(t *testing.T) {
 
 func TestWithChannelOptionsAndBodyContentType(t *testing.T) {
 	c := origotest.New(t, origo.Options[core.App]{
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.HTTP("POST /echo").CLI("echo").MCP("echo").Command(func(_ context.Context, in struct {
 				Text string `json:"text"`
 			}) (string, core.NoErrors) {

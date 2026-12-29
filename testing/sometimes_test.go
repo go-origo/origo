@@ -27,7 +27,7 @@ func TestParitySometimes(t *testing.T) {
 	var cmd *core.Command[sometimesEdit, sometimesOut]
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.HTTP("PATCH /todos/{id}").CLI("edit").MCP("edit").Command(func(_ context.Context, in sometimesEdit) (sometimesOut, core.NoErrors) {
 				s := "title:"
 				if v, ok := in.Title.Get(); ok {
@@ -61,7 +61,7 @@ func TestParityNestedSometimesStaysAbsent(t *testing.T) {
 	var cmd *core.Command[sometimesNested, sometimesOut]
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.HTTP("POST /details").CLI("details").MCP("details").Command(func(_ context.Context, in sometimesNested) (sometimesOut, core.NoErrors) {
 				_, present := in.Details.Title.Get()
 				return sometimesOut{Seen: fmt.Sprint("title present: ", present)}, nil

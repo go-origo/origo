@@ -512,7 +512,7 @@ func (s *source) place(node ast.Node, r Registration, entry string) (string, err
 			}
 			lit := node.(*ast.CompositeLit)
 			field := "Configure: func(cfg *origo.Config, " + env + " *origo.Env) {\n" + entry + "\n}"
-			if kv := setField(lit, "Routes"); kv != nil { // the routes stay last
+			if kv := setField(lit, "Register"); kv != nil { // Register stays last
 				s.insert(s.offset(kv.Pos()), field+",\n")
 			} else {
 				s.element(lit, field, false)

@@ -27,7 +27,7 @@ func TestStreamParity(t *testing.T) {
 	var cmd *core.StreamCommand[tickIn, tick]
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.HTTP("POST /ticks").CLI("ticks").MCP("ticks").Stream(func(_ context.Context, in tickIn, s *core.Stream[tick]) core.Err[tickGone] {
 				for i := range in.N {
 					if err := s.Send(tick{Seq: i}); err != nil {

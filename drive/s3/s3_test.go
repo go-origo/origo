@@ -813,7 +813,7 @@ func TestApp(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[drive.Config](cfg).Store = store
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, in appIO) (out appOut, _ core.NoErrors) {
 				err := drive.Put(ctx, in.Path, []byte("content"))
 				if err == nil {
@@ -850,7 +850,7 @@ func appOptions(env map[string]string) origo.Options[core.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[drive.Config](cfg).Drivers = []drive.Driver{s3.Driver}
 		},
-		Routes: func(*core.App) {},
+		Register: func(*core.App) {},
 	}
 }
 

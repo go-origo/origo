@@ -59,7 +59,7 @@ func newApp(t *testing.T, env map[string]string, configure func(*session.Config)
 			}
 			a.cfg = *c
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			run := func(ctx context.Context, _ core.NoInput) (out, core.NoErrors) {
 				v, err := a.step(ctx)
 				if err != nil {
@@ -760,7 +760,7 @@ func TestMountedMCPHasNoBrowserSession(t *testing.T) {
 		sc := origo.Section[session.Config](c)
 		sc.Store = f
 		sc.SaveUninitialized = true
-	}, Routes: func(a *core.App) {
+	}, Register: func(a *core.App) {
 		a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if err := session.SetUser(ctx, "alice"); err != nil {
 				t.Error(err)
@@ -914,9 +914,9 @@ func TestMultipartFilesAreRemoved(t *testing.T) {
 				}
 			})
 			app, err := origo.New(origo.Options[core.App]{
-				Env:    origo.NewEnv(nil),
-				Config: origo.Config{Channels: []core.Channel{web.New(web.Config{Mounts: []web.Mount{{Path: "/upload", Handler: upload}}})}},
-				Routes: func(*core.App) {},
+				Env:      origo.NewEnv(nil),
+				Config:   origo.Config{Channels: []core.Channel{web.New(web.Config{Mounts: []web.Mount{{Path: "/upload", Handler: upload}}})}},
+				Register: func(*core.App) {},
 			})
 			if err != nil {
 				t.Fatal(err)

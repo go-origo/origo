@@ -62,7 +62,7 @@ func cipher(t *testing.T, key, plain string) string {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	app, nerr := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(map[string]string{"HASH_KEY": key}),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				out, err = hash.NewEncrypted(plain).EncryptColumn(ctx)
 				return core.NoOutput{}, nil
@@ -441,9 +441,9 @@ func TestEncryptedColumnFailures(t *testing.T) {
 func TestEncryptedOutput(t *testing.T) {
 	app := func(routes func(*core.App)) origo.Options[core.App] {
 		return origo.Options[core.App]{
-			Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
-			Env:    origo.NewEnv(map[string]string{"HASH_KEY": newKey()}),
-			Routes: routes,
+			Config:   origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
+			Env:      origo.NewEnv(map[string]string{"HASH_KEY": newKey()}),
+			Register: routes,
 		}
 	}
 	client := origotest.New(t, app(func(a *core.App) {

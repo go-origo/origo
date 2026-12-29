@@ -72,7 +72,7 @@ func TestConfiguration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var config *core.Command[core.NoInput, Config]
-			opts := origo.Options[core.App]{Env: origo.NewEnv(tc.env), Routes: func(a *core.App) {
+			opts := origo.Options[core.App]{Env: origo.NewEnv(tc.env), Register: func(a *core.App) {
 				config = a.Command(func(ctx context.Context, _ core.NoInput) (Config, core.NoErrors) {
 					c, err := module.From(ctx)
 					return c, err

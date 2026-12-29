@@ -55,7 +55,7 @@ func instance(t *testing.T, url, prefix string) (run func(func(context.Context))
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				f(ctx)
 				return core.NoOutput{}, nil
@@ -238,7 +238,7 @@ func TestFailover(t *testing.T) {
 				Configure: func(cfg *origo.Config, _ *origo.Env) {
 					origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
 				},
-				Routes: func(a *core.App) {
+				Register: func(a *core.App) {
 					cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 						start := time.Now()
 						if err := cache.Put(ctx, "k", 1, time.Minute); err != nil {
@@ -309,7 +309,7 @@ func TestCronLocksAcrossInstances(t *testing.T) {
 			Configure: func(cfg *origo.Config, _ *origo.Env) {
 				origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
 			},
-			Routes: func(a *core.App) {
+			Register: func(a *core.App) {
 				a.CRON("@every 300ms", cron.OnOneRunner()).Command(job.Count)
 				a.CRON("@yearly", cron.WithoutOverlappingFor(time.Minute)).Command(job.Wait)
 			},

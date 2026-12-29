@@ -31,7 +31,7 @@ func callOptions(log *lifeLog) Options[core.App] {
 	o := lifeOptions(log, nil)
 	o.Channels = append(o.Channels, web.New(web.Config{}))
 	o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		a.HTTP("POST /greet").Command(greet)
 		a.HTTP("GET /todos/{id}").Command(func(context.Context, struct {
 			ID int `json:"id"`

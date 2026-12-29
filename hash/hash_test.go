@@ -37,7 +37,7 @@ func run(t *testing.T, env map[string]string, f func(ctx context.Context)) error
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	_, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(vars),
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				f(ctx)
 				return core.NoOutput{}, nil
@@ -227,7 +227,7 @@ func TestConfigureOverridesEnv(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[hash.Config](cfg).Driver = hash.Bcrypt
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
 				h, _ := hash.Make(ctx, "pw")
 				return h, nil
@@ -247,7 +247,7 @@ func TestStrongDefaults(t *testing.T) {
 	var cmd *core.Command[core.NoInput, string]
 	if _, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
 				h, _ := hash.Make(ctx, "pw")
 				return h, nil

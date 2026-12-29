@@ -384,7 +384,7 @@ func TestEmailVerificationKeyRotation(t *testing.T) {
 		"HASH_KEY": oldKey, "SESSION_DRIVER": target.sessions, "SESSION_URL": target.sessionURL,
 	})
 	var token string
-	o1.Routes = func(a *app.App) {
+	o1.Register = func(a *app.App) {
 		a.Public().HTTP("POST /mint").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			u := models.User{ID: 1, Name: "Ana", Email: "ana@example.com"}
 			err := auth.SendVerificationLinkWith(ctx, &u, func(_ context.Context, _ *models.User, raw string) error {
@@ -405,7 +405,7 @@ func TestEmailVerificationKeyRotation(t *testing.T) {
 		"HASH_KEY": newKey, "HASH_PREVIOUS_KEYS": oldKey,
 		"SESSION_DRIVER": target.sessions, "SESSION_URL": target.sessionURL,
 	})
-	o2.Routes = func(a *app.App) {
+	o2.Register = func(a *app.App) {
 		a.Public().HTTP("POST /verify").Command(func(ctx context.Context, in verifyInput) (models.User, core.NoErrors) {
 			u, err := auth.VerifyEmail[models.User](ctx, in.Token)
 			if err != nil {

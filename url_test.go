@@ -186,7 +186,7 @@ func TestURLOfContext(t *testing.T) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	_, err := New(Options[core.App]{
 		Env: NewEnv(map[string]string{"APP_URL": "https://api.example.com", "APP_FRONTEND_URL": "https://app.example.com/"}),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				var errs [3]error
 				app, errs[0] = AppOf(ctx)

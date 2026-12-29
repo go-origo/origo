@@ -65,7 +65,7 @@ func shopOptions(url string, drivers []db.Driver) origo.Options[flagShop] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = drivers
 		},
-		Routes: func(a *flagShop) {
+		Register: func(a *flagShop) {
 			a.With(feature.Require(newCheckout, user)).HTTP("POST /checkout").Command(func(context.Context, caller) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, nil
 			})

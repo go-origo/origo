@@ -115,14 +115,14 @@ func startStub(t *testing.T, vars map[string]string) (*env, *stub, *events) {
 	p, got := &stub{}, &events{}
 	p.answer(func(context.Context) ([]billing.Subscription, error) { return nil, nil })
 	o := billinge2e.Options()
-	configure, routes := o.Configure, o.Routes
+	configure, routes := o.Configure, o.Register
 	o.Configure = func(cfg *origo.Config, env *origo.Env) {
 		configure(cfg, env)
 		origo.Section[billing.Config](cfg).Drivers = []billing.Driver{{
 			Name: "stub", Open: func(string, string) (billing.Provider, error) { return p, nil },
 		}}
 	}
-	o.Routes = func(a *billinge2e.App) {
+	o.Register = func(a *billinge2e.App) {
 		routes(a)
 		a.HTTP("GET /customer").Command(func(ctx context.Context, in billinge2e.SubscribeInput) (string, core.NoErrors) {
 			id, err := billing.For(in.User).CustomerID(ctx)

@@ -30,7 +30,7 @@ func TestIsolate(t *testing.T) {
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		// Isolate also replaces the local driver, whatever APP_ENV is.
 		Env: origo.NewEnv(map[string]string{"SOCIAL_DRIVER": "local", "APP_URL": "https://api.example.com"}),
-		Routes: func(a *app) {
+		Register: func(a *app) {
 			a.HTTP("GET /auth/google").Command(func(ctx context.Context, _ core.NoInput) (core.Redirect, core.NoErrors) {
 				to, err := social.Redirect(ctx, social.Google)
 				return to, err

@@ -39,7 +39,7 @@ func options() origo.Options[core.App] {
 					Token(env.String("GITHUB_TOKEN", "")).Retry(3, 200*time.Millisecond),
 			}
 		},
-		Routes: func(a *core.App) { a.HTTP("GET /repos/{owner}/{name}").Command(Show) },
+		Register: func(a *core.App) { a.HTTP("GET /repos/{owner}/{name}").Command(Show) },
 	}
 }
 

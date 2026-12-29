@@ -68,7 +68,7 @@ func newEventApp(t *testing.T, rec *recorder) *eventApp {
 				e.mu.Unlock()
 			}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.ON(postCreated).Command(func(ctx context.Context, p PostCreatedData) (core.NoOutput, core.NoErrors) {
 				e.mu.Lock()
 				e.delivered = append(e.delivered, p.ID)

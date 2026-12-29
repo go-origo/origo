@@ -48,7 +48,7 @@ func inspectOptions(cfg Config) Options[core.App] {
 		Configure: func(_ *Config, env *Env) {
 			_ = env.String("SECRET_TOKEN", "")
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /items").CLI("item create").MCP("item_create").WithHTTP(inspectAudit).Command(svc.Create)
 			a.HTTP("GET /items").CLI("item list").Command(svc.List)
 			a.HTTP("GET /health").Command(svc.List)
@@ -122,7 +122,7 @@ func TestBuiltinRouteListMounts(t *testing.T) {
 func TestBuiltinWithoutCLIChannel(t *testing.T) {
 	o := inspectOptions(Config{Channels: []core.Channel{web.New(web.Config{})}})
 	svc := &inspectService{}
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		a.HTTP("POST /items").Command(svc.Create)
 		a.HTTP("GET /items").Command(svc.List)
 		a.HTTP("GET /health").Command(svc.List)
@@ -262,8 +262,8 @@ func TestBuiltinAboutModules(t *testing.T) {
 
 func TestBuiltinAboutDescribesTheBuiltApp(t *testing.T) {
 	o := inspectOptions(fullConfig())
-	routes := o.Routes
-	o.Routes = func(a *core.App) {
+	routes := o.Register
+	o.Register = func(a *core.App) {
 		routes(a)
 		c, err := counterModule.Of(a)
 		if err != nil {
@@ -293,9 +293,9 @@ func TestBuiltinHelp(t *testing.T) {
 
 func TestReservedCLICommand(t *testing.T) {
 	o := Options[core.App]{
-		Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
-		Env:    NewEnv(nil),
-		Routes: func(a *core.App) { a.CLI("about").Command(greet) },
+		Config:   Config{Channels: []core.Channel{cli.New(cli.Config{})}},
+		Env:      NewEnv(nil),
+		Register: func(a *core.App) { a.CLI("about").Command(greet) },
 	}
 	if _, err := New(o); err == nil || !strings.Contains(err.Error(), `"about" is reserved`) {
 		t.Fatalf("err = %v, want the reserved name", err)
@@ -306,7 +306,7 @@ func TestBuiltinStopsModules(t *testing.T) {
 	log := &lifeLog{}
 	o := lifeOptions(log, nil)
 	o.Config = Config{Channels: []core.Channel{web.New(web.Config{})}}
-	o.Routes = func(a *core.App) { a.HTTP("GET /x").Command(greet) }
+	o.Register = func(a *core.App) { a.HTTP("GET /x").Command(greet) }
 	if _, code, _, errOut := runBuiltin(t, o, "route:list"); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut)
 	}
@@ -317,7 +317,7 @@ func TestBuiltinStopsModules(t *testing.T) {
 
 	log = &lifeLog{}
 	o = lifeOptions(log, nil)
-	o.Routes = func(a *core.App) { a.HTTP("GET /x") } // unclosed chain fails Build
+	o.Register = func(a *core.App) { a.HTTP("GET /x") } // unclosed chain fails Build
 	if _, code, _, _ := runBuiltin(t, o, "route:list"); code == 0 {
 		t.Fatal("route:list succeeded on an app that does not build")
 	}
@@ -331,9 +331,9 @@ func TestBuiltinStopsModules(t *testing.T) {
 func TestBuiltinAppWithExtensions(t *testing.T) {
 	var out, errOut bytes.Buffer
 	o := Options[checkedApp]{
-		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Env:    NewEnv(map[string]string{"APP_NAME": "extended"}),
-		Routes: func(a *checkedApp) { a.HTTP("GET /x").Command(greet) },
+		Config:   Config{Channels: []core.Channel{web.New(web.Config{})}},
+		Env:      NewEnv(map[string]string{"APP_NAME": "extended"}),
+		Register: func(a *checkedApp) { a.HTTP("GET /x").Command(greet) },
 	}
 	if _, code := Builtin(o, []string{"about"}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "extended") {
 		t.Fatalf("exit %d: %s%s", code, out.String(), errOut.String())
@@ -344,7 +344,7 @@ func TestBuiltinListKeepsBindingIDs(t *testing.T) {
 	o := Options[core.App]{
 		Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Env:    NewEnv(map[string]string{"APP_NAME": "\x1b]0;pwned\x07"}),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.CLI("a/b c").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
 	}

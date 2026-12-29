@@ -28,7 +28,7 @@ func TestOperations(t *testing.T) {
 			c := origo.Section[drive.Config](cfg)
 			c.Disks = map[string]drive.DiskConfig{"public": {Visibility: drive.Public, BaseURL: "https://example.com/files"}}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /test").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				check := func(err error) {
 					t.Helper()
@@ -326,7 +326,7 @@ func TestEnvironment(t *testing.T) {
 func TestLocalRoot(t *testing.T) {
 	t.Chdir(t.TempDir())
 	opts := func(vars map[string]string) origo.Options[core.App] {
-		return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
+		return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Register: func(a *core.App) {
 			a.HTTP("POST /files").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				err := drive.Put(ctx, "a.txt", []byte("a"))
 				return core.NoOutput{}, err
@@ -374,7 +374,7 @@ func TestPutStreamRejectsUnexpectedEOF(t *testing.T) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	app, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				err := drive.PutStream(ctx, "cut.txt", &truncatedReader{data: []byte("partial")})
 				if !errors.Is(err, io.ErrUnexpectedEOF) {

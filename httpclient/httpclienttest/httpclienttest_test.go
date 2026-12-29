@@ -26,7 +26,7 @@ func inApp(t *testing.T, fake func(*httpclienttest.Fake), fn func(ctx context.Co
 	opts, f := httpclienttest.Isolate(origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("GET /").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				fn(ctx)
 				return core.NoOutput{}, nil

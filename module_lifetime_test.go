@@ -117,7 +117,7 @@ func lifeOptions(log *lifeLog, set func(a, b *lifeConfig)) Options[core.App] {
 func TestModuleStopReverseOnBuildFailure(t *testing.T) {
 	log := &lifeLog{}
 	o := lifeOptions(log, nil)
-	o.Routes = func(a *core.App) { a.HTTP("GET /x") } // unclosed chain fails Build
+	o.Register = func(a *core.App) { a.HTTP("GET /x") } // unclosed chain fails Build
 	if _, err := New(o); err == nil {
 		t.Fatal("New succeeded, want a Build error")
 	}
@@ -142,11 +142,11 @@ func TestModuleStopOnRoutesPanic(t *testing.T) {
 	log := &lifeLog{}
 	o := lifeOptions(log, nil)
 	sentinel := errors.New("routes panic")
-	o.Routes = func(*core.App) { panic(sentinel) }
+	o.Register = func(*core.App) { panic(sentinel) }
 	func() {
 		defer func() {
 			if p := recover(); p != sentinel {
-				t.Fatalf("recover = %v, want the Routes panic", p)
+				t.Fatalf("recover = %v, want the Register panic", p)
 			}
 		}()
 		_, _ = New(o)
@@ -184,7 +184,7 @@ func TestModuleLiveAcrossExecUntilClose(t *testing.T) {
 	o := lifeOptions(log, nil)
 	o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
 	var seen []bool
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		a.CLI("probe").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			s, err := lifeA.From(ctx)
 			if err != nil {
@@ -275,7 +275,7 @@ func TestModuleStopOnStartPanic(t *testing.T) { // M7
 func TestModuleStopOnBuildPanic(t *testing.T) { // M7
 	log := &lifeLog{}
 	o := lifeOptions(log, nil)
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		a.OnBuild(func(*core.Info) error { panic("build panicked") })
 		a.Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	}

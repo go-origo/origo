@@ -703,7 +703,7 @@ func TestStoresLifecycle(t *testing.T) {
 			Configure: func(cfg *origo.Config, _ *origo.Env) {
 				origo.Section[cache.Config](cfg).Drivers = []cache.Driver{{Name: "mine", Open: open}}
 			},
-			Routes: func(*core.App) {},
+			Register: func(*core.App) {},
 		}
 	}
 	app, err := origo.New(options("b"))
@@ -730,7 +730,7 @@ func TestStoresLifecycle(t *testing.T) {
 func TestDescribeAndDeploy(t *testing.T) {
 	builtin := func(command string, env map[string]string) string {
 		t.Helper()
-		o := origo.Options[core.App]{Env: origo.NewEnv(env), Routes: func(*core.App) {}, Configure: func(cfg *origo.Config, _ *origo.Env) {
+		o := origo.Options[core.App]{Env: origo.NewEnv(env), Register: func(*core.App) {}, Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[cache.Config](cfg).Drivers = []cache.Driver{{Name: "mine", Open: func(string) (cache.Store, error) { return cache.NewMemory(nil), nil }}}
 		}}
 		var out, errOut bytes.Buffer
@@ -771,7 +771,7 @@ func reportsApp(vars map[string]string) origo.Options[core.App] {
 			anyURL := func(string) error { return nil }
 			origo.Section[cache.Config](cfg).Drivers = []cache.Driver{{Name: "redis", Open: open}, {Name: "database", Open: open, Validate: anyURL}}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("GET /stats").Command(func(ctx context.Context, _ core.NoInput) (total, core.NoErrors) {
 				out, err := cache.Remember(ctx, "stats", time.Minute, count)
 				return out, err
@@ -856,7 +856,7 @@ func TestIsolateDefaultStore(t *testing.T) {
 func TestFakeContract(t *testing.T) {
 	o, _ := cachetest.Isolate(reportsApp(nil))
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			cachetest.Run(t, func(t *testing.T) cache.Store {
 				s, err := cache.StoreOf(ctx, "")

@@ -68,7 +68,7 @@ func newAppIn(t *testing.T, env, url string, opts migrate.Options) *testApp {
 			c.MaxConnections, c.MaxIdleConnections = 4, 4
 			c.Models = []db.Model{model.Of[Post]()}
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			if err := migrate.Register(app, opts); err != nil {
 				t.Fatal(err)
 			}

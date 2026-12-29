@@ -29,7 +29,7 @@ func TestSignedServing(t *testing.T) {
 		d.BaseURL = "http://example.test/files"
 		d.Now = func() time.Time { return now }
 		d.Disks = map[string]drive.DiskConfig{"public": {Driver: drive.Memory, Visibility: drive.Public}}
-	}, Routes: func(a *core.App) {
+	}, Register: func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if err := drive.Put(ctx, "file.txt", []byte("hello")); err != nil {
 				t.Fatal(err)
@@ -140,7 +140,7 @@ func TestSignedServing(t *testing.T) {
 
 func TestPutUpload(t *testing.T) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	_, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Routes: func(a *core.App) {
+	_, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Register: func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			header := func(name string, data []byte) *multipart.FileHeader {
 				var b bytes.Buffer
@@ -203,7 +203,7 @@ func TestSigningKeyRotationAndMissingKey(t *testing.T) {
 			d.PreviousSigningKeys = previous
 			d.BaseURL = "http://example.test/files"
 			d.Store = store
-		}, Routes: func(a *core.App) {
+		}, Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				fn(ctx)
 				return core.NoOutput{}, nil
@@ -272,7 +272,7 @@ func TestSignedURLsEscapingNamedDiskUploadPolicyAndVerify(t *testing.T) {
 				},
 			}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				// 1. Spoofed .png must fail WithAllowedTypes("image/png").
 				for name, body := range map[string][]byte{

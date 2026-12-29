@@ -33,7 +33,7 @@ func serve(t *testing.T, cfg *web.Config, routes func(*core.App)) *httptest.Serv
 func serveWith(t *testing.T, env *origo.Env, clock func() time.Time, cfg *web.Config, wsCfg *ws.Config, routes func(*core.App)) *httptest.Server {
 	t.Helper()
 	app, err := origo.New(origo.Options[core.App]{
-		Env: env, Config: origo.Config{Channels: []core.Channel{web.New(*cfg), ws.New(*wsCfg)}, Clock: clock}, Routes: routes,
+		Env: env, Config: origo.Config{Channels: []core.Channel{web.New(*cfg), ws.New(*wsCfg)}, Clock: clock}, Register: routes,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +320,7 @@ func loggedIn(t *testing.T, routes func(*core.App)) (*hookStore, *httptest.Serve
 	app, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}, Broker: core.NewMemoryBroker()},
 		Configure: func(c *origo.Config, _ *origo.Env) { origo.Section[session.Config](c).Store = h },
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := session.SetUser(ctx, "7"); err != nil {
 					t.Error(err)
@@ -589,7 +589,7 @@ func TestLogoutDuringTheHandshake(t *testing.T) {
 			}
 			return nil
 		}})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := session.SetUser(ctx, "7"); err != nil {
 					t.Error(err)

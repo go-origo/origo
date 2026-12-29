@@ -66,7 +66,7 @@ func Options() origo.Options[App] {
 			}
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver, postgres.Driver}
 		},
-		Routes: Routes,
+		Register: Routes,
 	}
 }
 

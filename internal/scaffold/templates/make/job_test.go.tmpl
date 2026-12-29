@@ -14,7 +14,7 @@ import (
 func Test{{.Name}}(t *testing.T) {
 	var cmd *core.Command[core.NoInput, {{.Package}}.{{.Output}}]
 	origotest.New(t, origo.Options[core.App]{
-		Routes: func(a *core.App) { cmd = a.Command({{.Package}}.{{.Name}}) },
+		Register: func(a *core.App) { cmd = a.Command({{.Package}}.{{.Name}}) },
 	})
 	out, err := cmd.Call(t.Context(), core.NoInput{})
 	if err != nil {

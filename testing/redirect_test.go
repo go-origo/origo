@@ -56,7 +56,7 @@ func TestRedirect(t *testing.T) {
 			"APP_URL":          "https://api.example.com",
 			"APP_FRONTEND_URL": "https://app.example.com",
 		}),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			open = a.HTTP("GET /i/{id}").CLI("open").MCP("open").Command(OpenInvoice)
 			enter = a.HTTP("POST /login").CLI("login").MCP("login").Command(login)
 			a.HTTP("GET /goto").CLI("goto").MCP("goto").Command(goTo)

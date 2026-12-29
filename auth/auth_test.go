@@ -66,7 +66,7 @@ func options[S any](app S, ana *user, routes func(*S)) origo.Options[S] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = oneUser{ana}
 		},
-		Routes: routes,
+		Register: routes,
 	}
 }
 

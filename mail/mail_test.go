@@ -27,7 +27,7 @@ func run(t *testing.T, configure func(*mail.Config), f func(context.Context)) er
 func runIn(t *testing.T, appEnv string, configure func(*mail.Config), f func(context.Context)) error {
 	t.Helper()
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"APP_ENV": appEnv}), Configure: func(cfg *origo.Config, _ *origo.Env) { configure(origo.Section[mail.Config](cfg)) }, Routes: func(a *core.App) {
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(map[string]string{"APP_ENV": appEnv}), Configure: func(cfg *origo.Config, _ *origo.Env) { configure(origo.Section[mail.Config](cfg)) }, Register: func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			f(ctx)
 			return core.NoOutput{}, nil
@@ -338,7 +338,7 @@ func TestNamedMailersEnv(t *testing.T) {
 		c.Drivers = []mail.Driver{{Name: "capture", Open: func(url string) (mail.Transport, error) { opened = append(opened, url); return f, nil }}}
 	}}
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if err := mail.Use("chain").Send(ctx, valid()); err != nil {
 				t.Error(err)
@@ -457,7 +457,7 @@ func TestAppClock(t *testing.T) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	opts := origo.Options[core.App]{Env: origo.NewEnv(nil), Configure: func(cfg *origo.Config, _ *origo.Env) {
 		origo.Section[mail.Config](cfg).Transport = transportFunc(func(ctx context.Context, _ mail.Message) error { got = append(got, core.Now(ctx)); return nil })
-	}, Routes: func(a *core.App) {
+	}, Register: func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if err := mail.Send(ctx, valid()); err != nil {
 				t.Error(err)

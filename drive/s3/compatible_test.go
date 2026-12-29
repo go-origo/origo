@@ -533,7 +533,7 @@ func bootstrapOptions(env *origo.Env) origo.Options[core.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[drive.Config](cfg).Drivers = []drive.Driver{Driver}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /avatar").Handler(http.HandlerFunc(storeAvatar))
 		},
 	}

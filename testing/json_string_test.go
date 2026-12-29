@@ -34,7 +34,7 @@ func TestQuotedNumbers(t *testing.T) {
 	var plain *core.Command[quotedInput, quotedInput]
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			plain = app.HTTP("POST /plain").CLI("plain").MCP("plain").Command(
 				func(_ context.Context, in quotedInput) (quotedInput, core.NoErrors) { return in, nil })
 		},

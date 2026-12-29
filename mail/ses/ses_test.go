@@ -366,7 +366,7 @@ func TestFailoverUnsupported(t *testing.T) {
 					c.Failover = []string{"ses", "backup"}
 					c.Mailers = map[string]mail.MailerConfig{"ses": {Transport: transport(t, f)}, "backup": {Transport: backup}}
 				},
-				Routes: func(a *core.App) {
+				Register: func(a *core.App) {
 					cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 						sendErr = mail.Send(ctx, m)
 						return core.NoOutput{}, nil
@@ -689,7 +689,7 @@ func TestApp(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[mail.Config](cfg).Drivers = []mail.Driver{ses.Driver}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := mail.To(mail.Addr("ada@example.com")).Bcc(mail.Addr("audit@example.com")).Use("ses").Send(ctx, mail.Message{Subject: "Hi", Text: "Welcome"}); err != nil {
 					t.Error(err)

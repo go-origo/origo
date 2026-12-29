@@ -41,7 +41,7 @@ func scheduleOptions(log *lifeLog, job *purgeJob) Options[core.App] {
 	o := lifeOptions(log, nil)
 	berlin, _ := time.LoadLocation("Europe/Berlin")
 	o.Config = Config{Channels: []core.Channel{web.New(web.Config{}), cron.New(cron.Config{Location: time.UTC})}}
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		a.HTTP("POST /purge").CRON("@every 1h").Command(job.Purge)
 		a.CRON("0 3 * * *", cron.Location(berlin)).Command(job.Report)
 		a.HTTP("GET /x").Command(greet)
@@ -75,7 +75,7 @@ func TestBuiltinSchedule(t *testing.T) {
 		t.Fatalf("schedule:list --json = %d %s", code, out)
 	}
 
-	_, code, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
+	_, code, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Register: func(a *core.App) {
 		a.HTTP("GET /x").Command(greet)
 	}}, "schedule:list")
 	if code != 0 || out != "no scheduled jobs\n" {
@@ -124,7 +124,7 @@ func TestBuiltinEventList(t *testing.T) {
 	o := Options[core.App]{
 		Env:    NewEnv(nil),
 		Config: Config{Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}, Broker: core.NewMemoryBroker()},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.ON(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 			a.HTTP("GET /x").Command(greet)
 			a.WS("todo.moved").Subscribe(moved, func(context.Context, core.NoInput) (string, core.NoErrors) { return "7", nil })
@@ -150,14 +150,14 @@ func TestBuiltinEventList(t *testing.T) {
 	_, code, out, _ = runBuiltin(t, Options[core.App]{
 		Env:    NewEnv(nil),
 		Config: Config{Channels: []core.Channel{web.New(web.Config{})}, Broker: core.NewMemoryBroker(), Broadcast: []core.EventSpec{pinged}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.ON(archived).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
 	}, "event:list", "--json")
 	if code != 0 || !strings.Contains(out, `{"name":"todo.archived","keyed":true,"payload":`) || !strings.Contains(out, `{"name":"todo.pinged","broadcast":true,"payload":`) {
 		t.Fatalf("declarations = %d %s", code, out)
 	}
-	_, _, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
+	_, _, out, _ = runBuiltin(t, Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Register: func(a *core.App) {
 		a.HTTP("GET /x").Command(greet)
 	}}, "event:list")
 	if out != "no events\n" {
@@ -191,7 +191,7 @@ func TestScheduleListLocks(t *testing.T) {
 	scheduleNow = func() time.Time { return time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC) }
 	t.Cleanup(func() { scheduleNow = time.Now })
 	o := scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}})
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		job := &purgeJob{}
 		a.CRON("0 3 * * *", cron.OnOneRunner()).Command(job.Report)
 		a.CRON("@every 5m", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(job.Purge)
@@ -232,7 +232,7 @@ func TestScheduleClearCache(t *testing.T) {
 		return false, down
 	}
 	o := scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}})
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		job := &purgeJob{}
 		a.CRON("0 3 * * *", cron.WithoutOverlapping()).Command(job.Report)
 		a.CRON("@every 5m", cron.WithoutOverlapping()).Command(job.Purge)
@@ -255,7 +255,7 @@ func TestScheduleClearCache(t *testing.T) {
 		t.Fatalf("schedule:list = %d %q %q", code, out, errOut)
 	}
 	down = nil
-	noCron := Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) { a.HTTP("GET /x").Command(greet) }}
+	noCron := Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(web.Config{})}}, Register: func(a *core.App) { a.HTTP("GET /x").Command(greet) }}
 	for _, o := range []Options[core.App]{o, noCron} {
 		if _, code, out, errOut := runBuiltin(t, o, "schedule:clear-cache"); code != 0 || out != "No overlap locks found.\n" {
 			t.Fatalf("schedule:clear-cache = %d %q %q", code, out, errOut)
@@ -288,7 +288,7 @@ func TestDeployCheckIgnoresLocks(t *testing.T) {
 	lockCache(t, false)
 	log := &lifeLog{}
 	o := scheduleOptions(log, nil)
-	o.Routes = func(a *core.App) { a.CRON("@daily", cron.OnOneRunner()).Command((&purgeJob{}).Report) }
+	o.Register = func(a *core.App) { a.CRON("@daily", cron.OnOneRunner()).Command((&purgeJob{}).Report) }
 	_, code, out, errOut := runBuiltin(t, o, "deploy:check")
 	if code != 0 || len(log.get()) != 0 {
 		t.Fatalf("deploy:check = %d, calls = %v, want no module started\n%s%s", code, log.get(), out, errOut)

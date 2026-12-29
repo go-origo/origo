@@ -69,7 +69,7 @@ func TestDormantAndOutsideInvocation(t *testing.T) {
 	var got error
 	_, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(nil),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				_, got = db.Exec(ctx, "SELECT 1")
 				return core.NoOutput{}, nil

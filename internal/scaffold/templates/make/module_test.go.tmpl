@@ -21,7 +21,7 @@ func TestModule(t *testing.T) {
 		Configure: func(c *origo.Config, _ *origo.Env) {
 			origo.Section[{{.Package}}.Config](c).Timeout = time.Second
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				s, err := {{.Package}}.From(ctx)
 				if err != nil {

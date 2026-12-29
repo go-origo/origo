@@ -21,7 +21,7 @@ func BenchmarkDefaultStore(b *testing.B) {
 	} {
 		b.Run(name, func(b *testing.B) {
 			var cmd *core.Command[core.NoInput, core.NoOutput]
-			_, err := origo.New(origo.Options[core.App]{Routes: func(a *core.App) {
+			_, err := origo.New(origo.Options[core.App]{Register: func(a *core.App) {
 				cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 					b.ReportAllocs()
 					for b.Loop() {

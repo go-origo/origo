@@ -35,7 +35,7 @@ func Test{{.Func}}(t *testing.T) {
 			mcp.New(mcp.Config{Path: "/mcp"}),
 {{- end}}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = {{.TestBind}}
 		},
 	})

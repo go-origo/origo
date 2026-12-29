@@ -157,7 +157,7 @@ func TestTwoApps(t *testing.T) {
 		app, err := origo.New(origo.Options[core.App]{
 			Env:    origo.NewEnv(nil),
 			Config: origo.Config{Broker: brokers[i], Broadcast: []core.EventSpec{created}},
-			Routes: func(a *core.App) {
+			Register: func(a *core.App) {
 				a.ON(created).Command(func(context.Context, note) (core.NoOutput, core.NoErrors) {
 					listened[i].Add(1)
 					return core.NoOutput{}, nil

@@ -22,7 +22,7 @@ func envCheckOptions(vars map[string]string) Options[core.App] {
 			_ = env.String("FEATURE", "")
 		},
 		// An unclosed chain fails Build: env:check must not get that far.
-		Routes: func(a *core.App) { a.HTTP("GET /x") },
+		Register: func(a *core.App) { a.HTTP("GET /x") },
 	}
 }
 

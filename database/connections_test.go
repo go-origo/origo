@@ -29,7 +29,7 @@ func twoConns(t *testing.T) (h *harness, def, other *recorder) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{fakeDriver(def), second}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			h.cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				h.err = h.body(ctx)
 				return core.NoOutput{}, nil

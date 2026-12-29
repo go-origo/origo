@@ -43,7 +43,7 @@ func newApp(t *testing.T, url string, maxConns int) (*core.App, *core.Command[co
 			c.Drivers = []db.Driver{sqlite.Driver}
 			c.MaxConnections, c.MaxIdleConnections = maxConns, 0
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, body(ctx)
 			})

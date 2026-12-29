@@ -232,7 +232,7 @@ func TestBuildCallsRoutes(t *testing.T) {
 	a, _, err := build(Options[core.App]{
 		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    NewEnv(nil),
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			called = true
 			register(app)
 		},
@@ -241,10 +241,10 @@ func TestBuildCallsRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !called {
-		t.Error("Routes was not called")
+		t.Error("Register was not called")
 	}
 	if err := a.Build(); err == nil || !strings.Contains(err.Error(), "channel CLI") {
-		t.Fatalf("Build = %v, want the commands registered by Routes", err)
+		t.Fatalf("Build = %v, want the commands registered by Register", err)
 	}
 }
 
@@ -278,7 +278,7 @@ func TestRun(t *testing.T) {
 		os.Args = append(os.Args[:1], os.Args[slices.Index(os.Args, "--")+1:]...)
 		Run(Options[core.App]{
 			Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
-			Routes: func(app *core.App) {
+			Register: func(app *core.App) {
 				app.CLI("fail").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[notFound]) {
 					return core.NoOutput{}, notFound{}
 				})
@@ -373,7 +373,7 @@ func TestNewBuildsAppWithoutRunning(t *testing.T) {
 				cli.New(cli.Config{Out: &out}),
 			},
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").Command(greet)
 		},
 	})
@@ -409,7 +409,7 @@ func TestNewAllowsNilRoutes(t *testing.T) {
 func TestNewReturnsBuildErrorWithCallerLine(t *testing.T) {
 	app, err := New(Options[core.App]{
 		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").Command(greet)
 		},
 	})
@@ -447,7 +447,7 @@ func TestNewWithCustomAppAndExtension(t *testing.T) {
 		Config: Config{
 			Channels: []core.Channel{web.New(web.Config{})},
 		},
-		Routes: func(a *customApp) {
+		Register: func(a *customApp) {
 			a.HTTP("POST /greet").Command(greet)
 		},
 	})
@@ -473,7 +473,7 @@ func TestWorkerBroadcast(t *testing.T) {
 	var local int
 	app, err := New(Options[core.App]{
 		Config: cfg, Env: NewEnv(nil),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.ON(private).ON(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) {
 				local++
 				return core.NoOutput{}, nil
@@ -539,7 +539,7 @@ func TestBroadcastWithWS(t *testing.T) {
 	opts := Options[core.App]{Config: cfg, Env: NewEnv(nil), Configure: func(c *Config, _ *Env) {
 		c.Broker = hub
 		c.Broadcast[0] = event
-	}, Routes: func(a *core.App) {
+	}, Register: func(a *core.App) {
 		a.WS("hello").Subscribe(event, func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	}}
 	app, err := New(opts)

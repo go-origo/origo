@@ -58,7 +58,7 @@ func TestIsolateHTTP(t *testing.T) {
 	opts, fake := drivetest.Isolate(origo.Options[core.App]{
 		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[drive.Config](cfg).Disks = original },
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /write").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := drive.Put(ctx, "a", []byte("default")); err != nil {
 					t.Error(err)

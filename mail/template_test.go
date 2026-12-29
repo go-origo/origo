@@ -70,7 +70,7 @@ func shop(env map[string]string, templates fs.FS, routes func(*core.App)) origo.
 		Env:       origo.NewEnv(vars),
 		Config:    origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[mail.Config](cfg).Templates = templates },
-		Routes:    routes,
+		Register:  routes,
 	}
 }
 

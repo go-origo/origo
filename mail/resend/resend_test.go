@@ -238,7 +238,7 @@ func sendFailover(t *testing.T, primary, backup mail.Transport, m mail.Message) 
 			c.Failover = []string{"api", "backup"}
 			c.Mailers = map[string]mail.MailerConfig{"api": {Transport: primary}, "backup": {Transport: backup}}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				sendErr = mail.Send(ctx, m)
 				return core.NoOutput{}, nil
@@ -460,7 +460,7 @@ func TestApp(t *testing.T) {
 			tr := transport(t, s)
 			c.Mailers = map[string]mail.MailerConfig{"api": {Transport: tr}}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := mail.To(mail.Addr("ada@example.com")).Use("api").Send(ctx, mail.Message{Subject: "Hi", Text: "Welcome"}); err != nil {
 					t.Error(err)

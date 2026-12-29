@@ -72,7 +72,7 @@ func bootstrap(env map[string]string, sent *atomic.Int64) origo.Options[userApp]
 				c.Drivers = []db.Driver{sqlite.Driver, postgres.Driver} // DATABASE_URL picks
 			}
 		},
-		Routes: func(a *userApp) {
+		Register: func(a *userApp) {
 			a.HTTP("POST /register").Command(register)
 			a.QUEUE("emails.welcome", queue.Attempts(5)).Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 				sent.Add(int64(in.UserID))

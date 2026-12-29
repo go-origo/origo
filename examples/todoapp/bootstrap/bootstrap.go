@@ -27,6 +27,6 @@ func Options() origo.Options[app.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).FindUser = config.FindUser
 		},
-		Routes: func(a *app.App) { routes.Register(a, todo) },
+		Register: func(a *app.App) { routes.Register(a, todo) },
 	}
 }

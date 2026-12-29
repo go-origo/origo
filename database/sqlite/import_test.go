@@ -36,7 +36,7 @@ func TestImportedDriver(t *testing.T) {
 			app, err := origo.New(origo.Options[core.App]{
 				Env:       origo.NewEnv(env),
 				Configure: func(cfg *origo.Config, _ *origo.Env) { tc.configure(origo.Section[db.Config](cfg)) },
-				Routes: func(a *core.App) {
+				Register: func(a *core.App) {
 					query = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 						_, err := db.Exec(ctx, "SELECT 1")
 						return core.NoOutput{}, err

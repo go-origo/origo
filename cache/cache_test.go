@@ -48,7 +48,7 @@ func run(t *testing.T, env map[string]string, configure func(*cache.Config), f f
 				configure(origo.Section[cache.Config](cfg))
 			}
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				f(ctx)
 				return core.NoOutput{}, nil
@@ -504,7 +504,7 @@ func TestRememberStaleStopAndError(t *testing.T) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	app, err := origo.New(origo.Options[core.App]{
 		Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[cache.Config](cfg).Now = c.Now },
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				v, err := cache.RememberStale(ctx, "stop", time.Minute, time.Minute, func(ctx context.Context) (int, error) {
 					if calls.Add(1) == 1 {
@@ -620,7 +620,7 @@ func TestAppClock(t *testing.T) {
 	var f func(ctx context.Context)
 	_, err := origo.New(origo.Options[core.App]{
 		Configure: func(cfg *origo.Config, _ *origo.Env) { cfg.Clock = c.Now },
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			cmd = app.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				f(ctx)
 				return core.NoOutput{}, nil
@@ -684,7 +684,7 @@ func TestDriverLifecycle(t *testing.T) {
 				}
 				c.Drivers = []cache.Driver{{Name: "mine", Open: func(url string) (cache.Store, error) { opened = url; return store, nil }}}
 			},
-			Routes: func(*core.App) {},
+			Register: func(*core.App) {},
 		})
 		if err != nil {
 			t.Fatal(err)

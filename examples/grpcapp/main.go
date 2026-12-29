@@ -55,7 +55,7 @@ func options(rpc *grpc.Server) origo.Options[App] {
 			cli.New(cli.Config{}),
 			rpc,
 		},
-		Routes: func(app *App) {
+		Register: func(app *App) {
 			app.HTTP("POST /windows").GRPC("todo.v1.Todos/ScheduleWindow").Command(scheduleWindow)
 			app.CLI("proto").Doc(core.Doc{Summary: "Print the proto3 schema"}).
 				Command(func(context.Context, core.NoInput) (protoFile, core.NoErrors) {

@@ -42,9 +42,9 @@ func SetAvatar(ctx context.Context, in AvatarInput) (core.NoOutput, core.Err[ima
 
 func TestSetAvatar(t *testing.T) {
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Env:    origo.NewEnv(nil),
-		Routes: func(app *core.App) { app.HTTP("PUT /users/{user}/avatar").Command(SetAvatar) },
+		Config:   origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
+		Env:      origo.NewEnv(nil),
+		Register: func(app *core.App) { app.HTTP("PUT /users/{user}/avatar").Command(SetAvatar) },
 	})
 	upload := func(data []byte) *origotest.Result {
 		return c.HTTP("PUT /users/7/avatar", origotest.JSON(map[string]any{"avatar": data}))

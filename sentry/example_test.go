@@ -20,7 +20,7 @@ func refreshSearch(context.Context) error { return errors.New("search is offline
 func Example() {
 	origo.Run(origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{})}},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.CLI("orders:import").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				if err := refreshSearch(ctx); err != nil {
 					origo.Report(ctx, fmt.Errorf("refresh search: %w", err))
