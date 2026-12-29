@@ -3,7 +3,7 @@ module github.com/go-origo/origo/webhook
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228111231-59757ab6552e
+	github.com/go-origo/origo v0.4.1-0.20261229092755-24fb56660c9d
 	github.com/go-origo/origo/hash v0.4.0
 	github.com/standard-webhooks/standard-webhooks/libraries v1.4.2
 )
