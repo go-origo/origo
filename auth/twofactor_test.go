@@ -171,7 +171,7 @@ func memberOptions[S any](app S, users any, routes func(*S)) origo.Options[S] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = users
 		},
-		Routes: routes,
+		Register: routes,
 	}
 }
 

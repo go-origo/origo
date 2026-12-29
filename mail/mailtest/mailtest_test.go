@@ -124,7 +124,7 @@ func TestIsolateHTTP(t *testing.T) {
 			c.From = mail.Addr("from@example.com")
 			c.Mailers = original
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /send").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				msg := mail.Message{To: []mail.Address{mail.Addr("to@example.com")}, Text: "hello"}
 				if err := mail.Send(ctx, msg); err != nil {

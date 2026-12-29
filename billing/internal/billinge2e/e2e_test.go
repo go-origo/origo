@@ -366,8 +366,8 @@ var fulfil = queue.Job[billing.CompletedCheckout]("orders.fulfil")
 func TestPaymentReachesTheQueue(t *testing.T) {
 	o, pay := billingtest.Isolate(billinge2e.Options())
 	o.Channels = append(o.Channels, queue.New())
-	routes := o.Routes
-	o.Routes = func(a *billinge2e.App) {
+	routes := o.Register
+	o.Register = func(a *billinge2e.App) {
 		routes(a)
 		a.ON(billing.CheckoutCompleted).QUEUE(fulfil.Name()).Command(func(context.Context, billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, nil
@@ -443,8 +443,8 @@ func localApp(t *testing.T) (boot func() *origotest.Client) {
 	boot = func() *origotest.Client {
 		o := billinge2e.Options()
 		o.Env = origo.NewEnv(map[string]string{"APP_ENV": "local", "DATABASE_URL": file})
-		routes := o.Routes
-		o.Routes = func(a *billinge2e.App) {
+		routes := o.Register
+		o.Register = func(a *billinge2e.App) {
 			routes(a)
 			for name, change := range map[string]func(billing.Account, context.Context) error{
 				"cancel":     func(a billing.Account, ctx context.Context) error { return a.Cancel(ctx) },
@@ -513,9 +513,9 @@ func TestFakeInSeveralProcesses(t *testing.T) {
 // As a real provider does, the fake sends an event again that the app did not take.
 func TestFakeSendsAgain(t *testing.T) {
 	o, pay := billingtest.Isolate(billinge2e.Options())
-	routes := o.Routes
+	routes := o.Register
 	var completed []string
-	o.Routes = func(a *billinge2e.App) {
+	o.Register = func(a *billinge2e.App) {
 		routes(a)
 		a.ON(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
 			completed = append(completed, in.ID)
@@ -570,7 +570,7 @@ func TestFakeKnowsTheListedPrices(t *testing.T) {
 func TestMistakes(t *testing.T) {
 	without := func(change func(*billinge2e.App)) origo.Options[billinge2e.App] {
 		o, _ := billingtest.Isolate(billinge2e.Options())
-		o.Routes = change
+		o.Register = change
 		return o
 	}
 	c := start(t, without(func(a *billinge2e.App) { a.HTTP("POST /subscribe").Command(billinge2e.Subscribe) }), nil)

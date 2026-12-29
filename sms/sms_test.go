@@ -45,7 +45,7 @@ func app(t *testing.T, env map[string]string, configure func(*sms.Config)) func(
 				configure(c)
 			}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			run = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				f(ctx)
 				return core.NoOutput{}, nil
@@ -521,7 +521,7 @@ func TestQueueDispatchesTheJob(t *testing.T) {
 				return nil
 			})}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /ship").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				err := sms.Use("alerts").To(phone).From("Acme").Delay(time.Minute).Send(ctx, queued("Your order has shipped"))
 				return core.NoOutput{}, err

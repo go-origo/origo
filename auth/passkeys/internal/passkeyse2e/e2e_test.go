@@ -97,7 +97,7 @@ func start(t *testing.T, s setup) *env {
 		"HASH_KEY":       base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef")),
 		"SESSION_DRIVER": target.sessions, "SESSION_URL": target.sessionURL, "SESSION_PREFIX": rand.Text() + ":",
 	})
-	configure, register := o.Configure, o.Routes
+	configure, register := o.Configure, o.Register
 	o.Configure = func(cfg *origo.Config, e *origo.Env) {
 		configure(cfg, e)
 		if !s.limited {
@@ -108,7 +108,7 @@ func start(t *testing.T, s setup) *env {
 			s.configure(cfg)
 		}
 	}
-	o.Routes = func(a *app.App) {
+	o.Register = func(a *app.App) {
 		register(a)
 		if s.routes != nil {
 			s.routes(a)

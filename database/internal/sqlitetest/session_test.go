@@ -87,7 +87,7 @@ func TestDatabaseSessions(t *testing.T) {
 					origo.Section[db.Config](cfg).Drivers = []db.Driver{target.driver}
 					origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver}
 				},
-				Routes: func(a *core.App) {
+				Register: func(a *core.App) {
 					a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 						session.Put(ctx, "theme", "dark")
 						if err := session.SetUser(ctx, "7"); err != nil {
@@ -202,7 +202,7 @@ func TestWebSocketSessionInATransaction(t *testing.T) {
 					origo.Section[db.Config](cfg).Drivers = []db.Driver{target.driver}
 					origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver}
 				},
-				Routes: func(a *core.App) {
+				Register: func(a *core.App) {
 					a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 						if err := session.SetUser(ctx, "7"); err != nil {
 							t.Error(err)
@@ -303,7 +303,7 @@ func TestDatabaseSessionsIgnoreTheNamedConnection(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /x").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				check := func(err error) {
 					t.Helper()

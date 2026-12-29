@@ -111,7 +111,7 @@ func options() origo.Options[core.App] {
 			})
 		}}})}},
 		Env: origo.NewEnv(nil),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.Resolver("auth", currentUser)
 			a.HTTP("GET /orders/{id}").Command(getOrder)
 			a.HTTP("POST /chat").Command(chat)
@@ -145,9 +145,9 @@ func run(t *testing.T, f func(ctx context.Context) error, replies ...aitest.Repl
 	t.Helper()
 	opts, model := aitest.Isolate(options())
 	model.Respond(replies...)
-	routes := opts.Routes
+	routes := opts.Register
 	var failed error
-	opts.Routes = func(a *core.App) {
+	opts.Register = func(a *core.App) {
 		routes(a)
 		a.HTTP("POST /run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			failed = f(ctx)
@@ -367,8 +367,8 @@ func TestCallsOfAStoppedAnswer(t *testing.T) {
 	native := &nativeProvider{}
 	o := options()
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) { origo.Section[ai.Config](cfg).Provider = native }
-	routes := o.Routes
-	o.Routes = func(a *core.App) {
+	routes := o.Register
+	o.Register = func(a *core.App) {
 		routes(a)
 		a.HTTP("POST /run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			res, err := ai.Prompt("hi").Run(ctx)

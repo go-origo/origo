@@ -61,7 +61,7 @@ func newCounterApp(t *testing.T, o Options[core.App]) (*core.App, *core.Command[
 	var cmd *core.Command[core.NoInput, counterConfig]
 	o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
 	o.Channels = append(o.Channels, web.New(web.Config{}))
-	o.Routes = func(a *core.App) { cmd = a.HTTP("GET /count").CLI("count").Command(readCounter) }
+	o.Register = func(a *core.App) { cmd = a.HTTP("GET /count").CLI("count").Command(readCounter) }
 	a, err := New(o)
 	return a, cmd, err
 }
@@ -194,7 +194,7 @@ func TestModuleReceivesReports(t *testing.T) {
 			order = append(order, fmt.Sprint("config before ", len(state.reported), " in the module"))
 			panic("only logged")
 		}}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.CLI("fail").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				state, _ = counterModule.From(ctx)
 				return core.NoOutput{}, broken

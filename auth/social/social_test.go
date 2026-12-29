@@ -56,7 +56,7 @@ func options(e *env, vars map[string]string, configure func(*social.Config)) ori
 				configure(origo.Section[social.Config](cfg))
 			}
 		},
-		Routes: func(a *app) {
+		Register: func(a *app) {
 			a.HTTP("GET /auth/{provider}").CLI("login").Command(func(ctx context.Context, in struct {
 				Provider social.Provider `json:"provider"`
 			}) (core.Redirect, core.NoErrors) {

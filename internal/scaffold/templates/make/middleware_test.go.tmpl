@@ -16,7 +16,7 @@ func Test{{.Name}}(t *testing.T) {
 	ran := false
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	origotest.New(t, origo.Options[core.App]{
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.With({{.Package}}.{{.Name}}).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				ran = true
 				return core.NoOutput{}, nil

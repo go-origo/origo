@@ -81,7 +81,7 @@ type App struct {
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its name, what can call it, the
-// settings of its modules and its routes. main.go only runs it.
+// settings of its modules and its commands. main.go only runs it.
 package bootstrap
 
 import (
@@ -109,7 +109,7 @@ func Options() origo.Options[app.App] {
 			// MCP answers on stdio with "demo mcp", and on HTTP at /mcp.
 			mcp.New(mcp.Config{Name: "demo", Path: "/mcp"}),
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }
 
@@ -185,7 +185,7 @@ func TestGreet(t *testing.T) {
 			cli.New(cli.Config{}),
 			mcp.New(mcp.Config{Path: "/mcp"}),
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.HTTP("POST /api/hello").CLI("hello").MCP("hello").
 				Doc(core.Doc{Summary: "Greets someone by name"}).
 				Command(hello.Greet)

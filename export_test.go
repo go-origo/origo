@@ -26,9 +26,9 @@ func (c exportingChannel) ExportFiles(channel.Key) (map[string][]byte, error) { 
 
 func exportOptions(ch core.Channel) Options[core.App] {
 	o := Options[core.App]{
-		Env:    NewEnv(nil),
-		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Routes: func(a *core.App) { a.HTTP("POST /greet").Command(greet) },
+		Env:      NewEnv(nil),
+		Config:   Config{Channels: []core.Channel{web.New(web.Config{})}},
+		Register: func(a *core.App) { a.HTTP("POST /greet").Command(greet) },
 	}
 	if ch != nil {
 		o.Channels = append(o.Channels, ch)
@@ -50,7 +50,7 @@ func TestBuiltinOpenAPIDump(t *testing.T) {
 	}
 	o := exportOptions(nil)
 	o.Config = Config{Channels: []core.Channel{cli.New(cli.Config{})}}
-	o.Routes = func(a *core.App) { a.CLI("greet").Command(greet) }
+	o.Register = func(a *core.App) { a.CLI("greet").Command(greet) }
 	if _, code, _, errOut := runBuiltin(t, o, "openapi:dump"); code == 0 || !strings.Contains(errOut, "no HTTP channel") {
 		t.Fatalf("openapi:dump without HTTP = %d %s", code, errOut)
 	}

@@ -4,6 +4,10 @@ What users of origo notice in each release, all modules together. The notes of a
 
 ## Unreleased
 
+### Breaking changes
+
+- `Routes` of `origo.Options` is now `Register`: rename `Routes: routes.Register` to `Register: routes.Register`. It receives the whole app, so events and queued and scheduled jobs go there too.
+
 ### Changed behavior
 
 - **Jobs run in the tests of new apps.** `tests.New` of an app made by `origo new` sets `QUEUE_DRIVER=sync`, so a job runs as soon as it is dispatched. It ignores delays and does not retry: test those with `queuetest.Isolate` or `QUEUE_DRIVER=database`. Existing apps keep their `tests/tests.go`.

@@ -105,9 +105,9 @@ func TestErrorIdentity(t *testing.T) {
 	wrapped := fmt.Errorf("schedule window: %w", want)
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	o := options(channelgrpc.New(channelgrpc.Config{}))
-	baseRoutes := o.Routes
-	o.Routes = func(app *App) {
-		baseRoutes(app)
+	baseRegister := o.Register
+	o.Register = func(app *App) {
+		baseRegister(app)
 		cmd = app.GRPC("todo.v1.Todos/Fail").With(func(ctx context.Context, _ core.NoInput, next core.Next) core.NoErrors {
 			got := next(ctx)
 			if got != wrapped {

@@ -392,7 +392,7 @@ func TestEnvOverridesDisabledChannelsIgnored(t *testing.T) {
 			"MCP_SESSION_TTL":       "bad",
 			"CRON_LOCATION":         "Mars/Olympus",
 		}),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.CLI("greet").Command(greet)
 		},
 	})
@@ -416,7 +416,7 @@ func TestNewAppliesEnvOverridesEndToEnd(t *testing.T) {
 			"HTTP_MAX_BODY_BYTES": "16",
 			"HTTP_OPENAPI_PATH":   "-",
 		}),
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /greet").Command(greet)
 		},
 	})
@@ -528,7 +528,7 @@ func TestNewConfigureCallbackAndRepeatability(t *testing.T) {
 			}
 			cfg.Name = env.Require("CUSTOM_NAME")
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /greet").Command(greet)
 		},
 	}
@@ -563,7 +563,7 @@ func TestNewDefaultReadsProcessEnv(t *testing.T) {
 	t.Setenv("APP_NAME", "FromProcessEnv")
 	app, err := New(Options[core.App]{
 		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /greet").Command(greet)
 		},
 	})
@@ -588,7 +588,7 @@ func TestNewReadsDotEnvFromWorkingDir(t *testing.T) {
 
 	app, err := New(Options[core.App]{
 		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /greet").Command(greet)
 		},
 	})

@@ -128,7 +128,7 @@ func TestRunSetsTheLogger(t *testing.T) {
 			Env:       NewEnv(nil),
 			Config:    Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 			Configure: func(cfg *Config, _ *Env) { Section[loggerConfig](cfg).Out = os.Stderr },
-			Routes: func(app *core.App) {
+			Register: func(app *core.App) {
 				slog.Info("in routes")
 				app.CLI("work").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 					slog.InfoContext(ctx, "in the command")

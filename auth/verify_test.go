@@ -140,7 +140,7 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = store
 		},
-		Routes: func(a *verifiableApp) {
+		Register: func(a *verifiableApp) {
 			a.ON(auth.Event[auth.EmailVerificationSent[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[verifiableUser]) (core.NoOutput, core.NoErrors) {
 				sentCount++
 				return core.NoOutput{}, nil
@@ -348,7 +348,7 @@ func TestEmailVerificationConfigAndMissingDependencies(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = store
 		},
-		Routes: func(a *verifiableApp) {
+		Register: func(a *verifiableApp) {
 			a.CLI("check").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				sendErr = auth.SendVerificationLinkWith(ctx, u, func(context.Context, *verifiableUser, string) error { return nil })
 				_, verifyErr = auth.VerifyEmail[verifiableUser](ctx, base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef")))
@@ -374,7 +374,7 @@ func TestEmailVerificationConfigAndMissingDependencies(t *testing.T) {
 				"ana": {Name: "ana", Email: "ana@example.com"},
 			}}
 		},
-		Routes: func(a *verifiableApp) {
+		Register: func(a *verifiableApp) {
 			a.CLI("check").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				_, noVerifierErr = auth.VerifyEmail[verifiableUser](ctx, "anything")
 				return core.NoOutput{}, nil

@@ -416,7 +416,7 @@ func TestApp(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[mail.Config](cfg).Drivers = []mail.Driver{postmark.Driver}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				ada := user{"Ada", "ada@example.com"}
 				if err := mail.To(ada).Send(ctx, orderShipped{OrderID: 42}); err != nil {

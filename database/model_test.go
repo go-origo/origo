@@ -285,7 +285,7 @@ func TestSameCommandAcrossChannels(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{fakeDriver(rec)}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.HTTP("GET /posts/{id}").CLI("post").MCP("find_post").Command(FindPost)
 		},
 	})

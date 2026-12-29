@@ -37,7 +37,7 @@ func TestErrorsAreReportedOnce(t *testing.T) {
 			defer mu.Unlock()
 			got, channels = append(got, err), append(channels, core.Current(ctx).Channel)
 		}}},
-		Routes: func(a *testApp) {
+		Register: func(a *testApp) {
 			ok := func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil }
 			a.GRPC("demo.Reports/Fails").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, broken })
 			a.GRPC("demo.Reports/Declares").Command(failWith(notFound{}))

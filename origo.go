@@ -22,7 +22,7 @@
 //			Configure: func(cfg *origo.Config, env *origo.Env) {
 //				origo.Section[hash.Config](cfg).Bcrypt.Cost = 13
 //			},
-//			Routes: routes.Register,
+//			Register: routes.Register,
 //		}
 //	}
 //
@@ -267,8 +267,10 @@ type Options[S any] struct {
 	// Section: a channel that Configure itself adds or replaces does not get the variables
 	// of the environment, such as HTTP_ADDR, and Section does not find one it adds.
 	Configure func(cfg *Config, env *Env)
-	// Routes registers the commands. It may be nil.
-	Routes func(*S)
+	// Register binds the commands to what starts them: HTTP routes, console commands, events,
+	// queued and scheduled jobs. It receives the app, so it can pass it on to a function of each
+	// feature. It may be nil.
+	Register func(*S)
 
 	// setLogger makes the modules' logger the default one. Only Run sets it.
 	setLogger bool
@@ -391,7 +393,7 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 	if o.setLogger && c.logger != nil {
 		slog.SetDefault(c.logger)
 	}
-	// A panic below, from a non-struct S or from Routes, keeps its identity; the
+	// A panic below, from a non-struct S or from Register, keeps its identity; the
 	// modules are stopped first and a Stop failure is dropped in its favor.
 	done := false
 	defer func() {
@@ -414,8 +416,8 @@ func build[S any](o Options[S]) (_ *S, _ *closer, err error) {
 	if a == nil {
 		panic(fmt.Sprintf("origo: %T is not a struct that embeds core.Core", o.App))
 	}
-	if o.Routes != nil {
-		o.Routes(a)
+	if o.Register != nil {
+		o.Register(a)
 	}
 	done = true
 	return a, c, nil

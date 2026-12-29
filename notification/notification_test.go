@@ -90,7 +90,7 @@ func options(s setup) origo.Options[core.App] {
 				s.configure(cfg, c)
 			}
 		},
-		Routes: s.routes,
+		Register: s.routes,
 	}
 }
 
@@ -98,8 +98,8 @@ func options(s setup) origo.Options[core.App] {
 func run(t *testing.T, o origo.Options[core.App], f func(context.Context)) {
 	t.Helper()
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	routes := o.Routes
-	o.Routes = func(a *core.App) {
+	routes := o.Register
+	o.Register = func(a *core.App) {
 		if routes != nil {
 			routes(a)
 		}

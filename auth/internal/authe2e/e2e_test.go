@@ -109,7 +109,7 @@ func start(t *testing.T, s setup) *env {
 	t.Helper()
 	e := &env{t: t}
 	o := options(s)
-	o.Routes = func(a *app.App) {
+	o.Register = func(a *app.App) {
 		e.app = a
 		routes.Register(a)
 		if s.routes != nil {
@@ -1072,7 +1072,7 @@ func TestForgottenCommandDoesNotStart(t *testing.T) {
 	} {
 		t.Run(label, func(t *testing.T) {
 			o := options(tc.setup)
-			o.Routes = tc.setup.routes
+			o.Register = tc.setup.routes
 			_, err := origo.New(o)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Errorf("err = %v", err)
@@ -1081,7 +1081,7 @@ func TestForgottenCommandDoesNotStart(t *testing.T) {
 	}
 	// On the CLI alone nobody has to say anything, and an embedded input counts.
 	o := options(setup{})
-	o.Routes = func(a *app.App) {
+	o.Register = func(a *app.App) {
 		a.CLI("x").Command(ok)
 		a.HTTP("GET /x").Command(func(context.Context, struct{ Viewer }) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	}

@@ -39,7 +39,7 @@ func inApp(t *testing.T, configure func(*httpclient.Config), fn func(ctx context
 				configure(origo.Section[httpclient.Config](cfg))
 			}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			run = a.CLI("run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				fn(ctx)
 				return core.NoOutput{}, nil

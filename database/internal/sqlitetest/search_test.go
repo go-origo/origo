@@ -115,7 +115,7 @@ func newSearch(t *testing.T, target target, env map[string]string, engine search
 			s.Drivers = []search.Driver{meilisearch.Driver}
 			s.Engine = engine
 		},
-		Routes: func(a *shop) { a.HTTP("GET /posts").Command(Search) },
+		Register: func(a *shop) { a.HTTP("GET /posts").Command(Search) },
 	})
 	app := searchApp{origotest.New(t, opts), d}
 	app.run(t, func(ctx context.Context) error {

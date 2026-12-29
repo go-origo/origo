@@ -35,7 +35,7 @@ func Test{{.Model}}Commands(t *testing.T) {
 		del    *core.Command[{{.Package}}.DeleteInput, core.NoOutput]
 	)
 	{{if .Owner}}started := {{end}}tests.New(t, func(o *tests.Options) {
-		o.Routes = func(a *app.App) {
+		o.Register = func(a *app.App) {
 			create = a.Command({{.Package}}.Create)
 			get = a.Command({{.Package}}.Get)
 			list = a.Command({{.Package}}.List)

@@ -227,7 +227,7 @@ func newHarnessWith(t testing.TB, rec *recorder, cfg origo.Config, configure fun
 				configure(c)
 			}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			h.cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				h.err = h.body(ctx)
 				return core.NoOutput{}, nil

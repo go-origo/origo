@@ -42,7 +42,7 @@ func throttled(t *testing.T, c *clock, limits ...cache.Limit) (*origotest.Client
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[cache.Config](cfg).Now = c.Now
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			byEmail := func(_ context.Context, in caller) string { return in.Email }
 			cmd = a.HTTP("POST /greet").CLI("greet").MCP("greet").WS("greet").With(cache.Throttle("greet", byEmail, limits...)).Command(greet)
 		},
@@ -154,7 +154,7 @@ func TestThrottleFunc(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[cache.Config](cfg).Now = newClock().Now
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.With(cache.ThrottleFunc("plan", func(_ context.Context, in caller) (string, []cache.Limit) {
 				max, ok := perMinute[in.Email]
 				if !ok {
@@ -318,7 +318,7 @@ func TestErrorIdentity(t *testing.T) {
 
 func BenchmarkHit(b *testing.B) {
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	_, err := origo.New(origo.Options[core.App]{Routes: func(a *core.App) {
+	_, err := origo.New(origo.Options[core.App]{Register: func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			b.ReportAllocs()
 			for b.Loop() {

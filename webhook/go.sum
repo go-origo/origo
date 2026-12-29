@@ -1,5 +1,5 @@
-github.com/go-origo/origo v0.5.0 h1:WgEVdIecDK/EE3bPszjJhYyVunkQ3HlhVPdtWp6A42Q=
-github.com/go-origo/origo v0.5.0/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.5.1-0.20261229142452-09d9be8b1400 h1:lIlQDFcoHvb3IOiqTHdffLycu6mqQuCs1lDOwJrgpwg=
+github.com/go-origo/origo v0.5.1-0.20261229142452-09d9be8b1400/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
 github.com/go-origo/origo/hash v0.5.0 h1:23bWoobZhcwWsNvoEFW+Q2PoGs0nNmkpNZiy2QPs0DE=
 github.com/go-origo/origo/hash v0.5.0/go.mod h1:gc/IPE3IVcji+BzeaJYwxLoA1AJt110uVUgYSx+EfQg=
 github.com/standard-webhooks/standard-webhooks/libraries v1.4.2 h1:A7/FofTuJ/zL1oZaw+K4BzGafKMcf3lg1gy6YWF8gPM=

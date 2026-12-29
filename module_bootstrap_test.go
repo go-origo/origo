@@ -66,7 +66,7 @@ func TestAppOf(t *testing.T) {
 	_, err := New(Options[core.App]{
 		Env:    NewEnv(map[string]string{"APP_VERSION": "2.0.0"}),
 		Config: Config{Name: "todos", Version: "1.0.0"},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				var err error
 				got, err = AppOf(ctx)

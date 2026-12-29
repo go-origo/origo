@@ -24,7 +24,7 @@ func reportOptions(hook func(context.Context, error)) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}, Errors: origo.Errors{Report: hook}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /import").CLI("import").MCP("import").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, fmt.Errorf("import: %w", errCorrupt)
 			})

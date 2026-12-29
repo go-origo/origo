@@ -1,5 +1,5 @@
 // Package bootstrap describes the app: its name, what can call it, the
-// settings of its modules and its routes. main.go only runs it.
+// settings of its modules and its commands. main.go only runs it.
 package bootstrap
 
 import (
@@ -30,6 +30,6 @@ func Options() origo.Options[app.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[migrate.Options](cfg).Migrations = migrations.All
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }

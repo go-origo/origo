@@ -276,7 +276,7 @@ func TestWithoutExtension(t *testing.T) {
 		"no tag": func(a *bare) { a.HTTP("POST /x").Command(echo[noTag]) },
 		"typo":   func(a *bare) { a.HTTP("POST /x").Command(echo[typo]) },
 	} {
-		if _, err := origo.New(origo.Options[bare]{Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: f}); err == nil {
+		if _, err := origo.New(origo.Options[bare]{Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Register: f}); err == nil {
 			t.Errorf("%s: the user could come from a client", name)
 		}
 	}
@@ -290,7 +290,7 @@ func TestWithoutExtension(t *testing.T) {
 	}
 
 	if _, err := origo.New(origo.Options[core.App]{
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.Resolver("c", func(context.Context, needB) (A, core.NoErrors) { return A{}, nil })
 			a.Resolver("c", func(context.Context, needA) (B, core.NoErrors) { return B{}, nil })
 		},

@@ -43,7 +43,7 @@ func newApp(authConfig auth.Config, cfg origo.Config, register func(*app.App)) (
 	return origo.New(origo.Options[app.App]{
 		Config:    cfg,
 		Configure: func(cfg *origo.Config, _ *origo.Env) { *origo.Section[auth.Config](cfg) = authConfig },
-		Routes:    register,
+		Register:  register,
 	})
 }
 

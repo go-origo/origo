@@ -52,7 +52,7 @@ func setupOptions(log *lifeLog, out *bytes.Buffer, do func(*core.App) error) Opt
 		Configure: func(cfg *Config, _ *Env) {
 			*Section[setupConfig](cfg) = setupConfig{Log: log, Do: do}
 		},
-		Routes: func(*setupApp) { log.add("routes") },
+		Register: func(*setupApp) { log.add("routes") },
 	}
 }
 

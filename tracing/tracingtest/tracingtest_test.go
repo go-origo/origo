@@ -34,7 +34,7 @@ func TestAssertSpan(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[tracing.Config](cfg).ServiceName = "shop"
 		},
-		Routes: func(a *app) {
+		Register: func(a *app) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				_, span := tracing.Start(ctx, "charge card", "order", 42, slog.Bool("paid", true),
 					attribute.StringSlice("tags", []string{"a"}), "ratio", 0.5, "attempt", uint64(2), "lonely")

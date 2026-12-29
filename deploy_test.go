@@ -22,7 +22,7 @@ func deployOptions(vars map[string]string, cfg Config) Options[core.App] {
 		Configure: func(_ *Config, env *Env) {
 			_ = env.Require("API_SECRET")
 		},
-		Routes: func(a *core.App) { a.HTTP("POST /greet").Command(greet) },
+		Register: func(a *core.App) { a.HTTP("POST /greet").Command(greet) },
 	}
 }
 
@@ -112,7 +112,7 @@ func TestModuleDeploy(t *testing.T) {
 	log := &lifeLog{}
 	o := lifeOptions(log, func(a, _ *lifeConfig) { a.DeployMessage = "pool without TLS" })
 	o.Channels = append(o.Channels, web.New(web.Config{}))
-	o.Routes = func(a *core.App) { a.HTTP("GET /x").Command(greet) }
+	o.Register = func(a *core.App) { a.HTTP("GET /x").Command(greet) }
 	_, _, out, _ := runBuiltin(t, o, "deploy:check")
 	if !strings.Contains(out, "warning deploy-module: lifea: pool without TLS") || len(log.get()) != 0 {
 		t.Fatalf("module deploy (calls %v):\n%s", log.get(), out)

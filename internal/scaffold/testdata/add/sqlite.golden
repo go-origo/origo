@@ -126,7 +126,7 @@ DATABASE_URL=sqlite://storage/app.db
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its name, what can call it, the
-// settings of its modules and its routes. main.go only runs it.
+// settings of its modules and its commands. main.go only runs it.
 package bootstrap
 
 import (
@@ -159,6 +159,6 @@ func Options() origo.Options[app.App] {
 			// where APP_ENV is local.
 			origo.Section[migrate.Options](cfg).Migrations = migrations.All
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }

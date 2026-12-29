@@ -28,7 +28,7 @@ func TestPostCommands(t *testing.T) {
 		del    *core.Command[posts.DeleteInput, core.NoOutput]
 	)
 	opts := bootstrap.Options()
-	opts.Routes = func(a *app.App) {
+	opts.Register = func(a *app.App) {
 		create = a.Command(posts.Create)
 		get = a.Command(posts.Get)
 		list = a.Command(posts.List)

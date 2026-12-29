@@ -89,7 +89,7 @@ func TestInstancesShareSessions(t *testing.T) {
 			Configure: func(cfg *origo.Config, _ *origo.Env) {
 				origo.Section[session.Config](cfg).Drivers = []session.Driver{redis.Driver}
 			},
-			Routes: func(a *core.App) {
+			Register: func(a *core.App) {
 				a.HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 					if err := session.SetUser(ctx, "7"); err != nil {
 						t.Error(err)

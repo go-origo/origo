@@ -37,8 +37,8 @@ func TestChannels(t *testing.T) {
 	)}})
 	o.Channels = append(o.Channels, rpc)
 	var app *billinge2e.App
-	routes := o.Routes
-	o.Routes = func(a *billinge2e.App) {
+	routes := o.Register
+	o.Register = func(a *billinge2e.App) {
 		app = a
 		routes(a)
 		a.WithSubscription("pro").GRPC("reports.v1.Reports/List").Command(billinge2e.Reports)

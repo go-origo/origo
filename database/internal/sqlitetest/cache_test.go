@@ -132,7 +132,7 @@ func TestDatabaseCacheInAnApp(t *testing.T) {
 				Config:    origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})}},
 				Env:       o.Env,
 				Configure: o.Configure,
-				Routes: func(a *app) {
+				Register: func(a *app) {
 					a.HTTP("GET /stats").Command(func(ctx context.Context, _ core.NoInput) (stats, core.NoErrors) {
 						out, err := cache.Remember(ctx, "stats", time.Minute, loadStats)
 						if err != nil {
@@ -178,7 +178,7 @@ func inNewApp(t *testing.T, url string, f func(context.Context)) {
 	t.Helper()
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	o := cacheOptions(url)
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			f(ctx)
 			return core.NoOutput{}, nil

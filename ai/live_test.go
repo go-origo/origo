@@ -28,8 +28,8 @@ func TestLive(t *testing.T) {
 			}
 			o := options()
 			o.Env = origo.NewEnv(map[string]string{"AI_DRIVER": d.Name, "AI_URL": url, "AI_MODEL": os.Getenv(prefix + "_MODEL")})
-			routes := o.Routes
-			o.Routes = func(a *core.App) {
+			routes := o.Register
+			o.Register = func(a *core.App) {
 				routes(a)
 				a.HTTP("POST /live").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 					agent := ai.Agent("live").Instructions("Always look orders up with the tool. Be brief.").Tools(lookupOrder)

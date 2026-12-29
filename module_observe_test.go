@@ -68,7 +68,7 @@ func TestModuleObserve(t *testing.T) {
 				Section[outerObserveConfig](cfg).Log = log
 				Section[innerObserveConfig](cfg).Log = log
 			},
-			Routes: func(a *core.App) { a.HTTP("GET /ping").Command(observedPing) },
+			Register: func(a *core.App) { a.HTTP("GET /ping").Command(observedPing) },
 		})
 		if err != nil {
 			t.Fatal(err)

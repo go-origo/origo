@@ -1,5 +1,5 @@
-github.com/go-origo/origo v0.5.0 h1:WgEVdIecDK/EE3bPszjJhYyVunkQ3HlhVPdtWp6A42Q=
-github.com/go-origo/origo v0.5.0/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.5.1-0.20261229142452-09d9be8b1400 h1:lIlQDFcoHvb3IOiqTHdffLycu6mqQuCs1lDOwJrgpwg=
+github.com/go-origo/origo v0.5.1-0.20261229142452-09d9be8b1400/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
 golang.org/x/crypto v0.61.0 h1:+NM0C+V6ik1W6g+IfnOCluS/oMe9xRcsUPWL5QRmLqU=
 golang.org/x/crypto v0.61.0/go.mod h1:TGXmdml0XUWQoOrnHpTCpkjJrNiVRC+uPNmK7V7E5Zs=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=

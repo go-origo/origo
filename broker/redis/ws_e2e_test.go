@@ -190,7 +190,7 @@ var wsAudit = core.Event[wsNote]("internal.audit")
 func wsApp(t *testing.T, url, p string, listened *atomic.Int64) (*core.App, *httptest.Server) {
 	t.Helper()
 	broker := open(t, url, p)
-	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: broker, Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{IdleTimeout: ws.NoTimeout})}}, Routes: func(a *core.App) {
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: broker, Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{IdleTimeout: ws.NoTimeout})}}, Register: func(a *core.App) {
 		a.Resolver("auth", func(_ context.Context, in struct {
 			Token string `ws:"header=X-Token"`
 		}) (string, core.Err[wsDenied]) {
@@ -450,7 +450,7 @@ func testCloseConnections(t *testing.T, url, p string) {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	var closeUser *core.Command[core.NoInput, core.NoOutput]
-	worker, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: open(t, url, p)}, Routes: func(a *core.App) {
+	worker, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: open(t, url, p)}, Register: func(a *core.App) {
 		closeUser = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if err := ws.CloseConnections(ctx, "alice"); err != nil {
 				t.Error(err)

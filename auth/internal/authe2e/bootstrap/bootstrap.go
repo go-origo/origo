@@ -40,6 +40,6 @@ func Options() origo.Options[app.App] {
 			// Without this line users log in with the session only.
 			origo.Section[auth.Config](cfg).Guard = auth.Via(apitokens.User).OrSession()
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }

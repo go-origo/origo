@@ -109,7 +109,7 @@ func bootstrap(env map[string]string, sent *atomic.Int64) origo.Options[app] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[queue.Config](cfg).Drivers = []queue.Driver{redis.Driver}
 		},
-		Routes: func(a *app) {
+		Register: func(a *app) {
 			a.HTTP("POST /register").Command(register)
 			a.QUEUE("emails.welcome", queue.Attempts(5)).Command(func(_ context.Context, in welcomeInput) (core.NoOutput, core.NoErrors) {
 				sent.Add(int64(in.UserID))
@@ -169,7 +169,7 @@ func TestShortOutage(t *testing.T) {
 	m := miniredis.RunT(t)
 	var runs atomic.Int64
 	o := bootstrap(map[string]string{"QUEUE_DRIVER": "redis", "QUEUE_URL": "redis://" + m.Addr(), "QUEUE_POLL_INTERVAL": "100ms"}, nil)
-	o.Routes = func(a *app) {
+	o.Register = func(a *app) {
 		a.HTTP("POST /register").Command(register)
 		a.QUEUE("emails.welcome", queue.Attempts(1)).Command(func(context.Context, welcomeInput) (core.NoOutput, core.NoErrors) {
 			runs.Add(1)

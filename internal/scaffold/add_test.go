@@ -264,7 +264,7 @@ func TestAddEditedConfigure(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir, m := newApp(t, "cli")
 			if c.configure != "" {
-				rewrite(t, dir, "bootstrap/bootstrap.go", "Routes: ", "Configure: "+c.configure+",\n\t\tRoutes: ")
+				rewrite(t, dir, "bootstrap/bootstrap.go", "Register: ", "Configure: "+c.configure+",\n\t\tRegister: ")
 			}
 			rewrite(t, dir, "bootstrap/bootstrap.go", "import (", "import (\n"+c.imports+"\n")
 			p := add(t, m, "sqlite")
@@ -314,7 +314,7 @@ func TestAddMissingAnchors(t *testing.T) {
 
 // A second run repeats what the first left by hand, until the app has it in any form.
 func TestAddByHandTwice(t *testing.T) {
-	const last = "\t\tRoutes: routes.Register,\n\t}\n}\n"
+	const last = "\t\tRegister: routes.Register,\n\t}\n}\n"
 	early := [2]string{last, "\t\tConfigure: func(cfg *origo.Config, _ *origo.Env) {\n\t\t\tif cfg.Env == \"local\" {\n\t\t\t\treturn\n\t\t\t}\n\t\t},\n" + last}
 	named := [2]string{last, "\t\tConfigure: configure,\n" + last + "\nfunc unused() {}\n"}
 	routes := [2]string{"func Register(a *app.App) {\n", "func Register(r *app.App) {\n\ta := r\n"}

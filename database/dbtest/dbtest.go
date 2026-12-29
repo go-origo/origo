@@ -87,14 +87,14 @@ func Isolate[S any](t testing.TB, o origo.Options[S]) (origo.Options[S], *DB) {
 		Schema: "dbtest_" + strings.ToLower(rand.Text()[:16]),
 		faker:  factory.NewFaker(factory.SeedOf(t.Name())),
 	}
-	configure, routes := o.Configure, o.Routes
+	configure, routes := o.Configure, o.Register
 	o.Configure = func(cfg *origo.Config, env *origo.Env) {
 		if configure != nil {
 			configure(cfg, env)
 		}
 		d.configure(origo.Section[db.Config](cfg))
 	}
-	o.Routes = func(s *S) {
+	o.Register = func(s *S) {
 		if routes != nil {
 			routes(s)
 		}

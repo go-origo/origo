@@ -89,16 +89,16 @@ func options(env map[string]string, p *provider, routes func(*testApp)) origo.Op
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[mail.Config](cfg).Transport = p
 		},
-		Routes: routes,
+		Register: routes,
 	}
 }
 
 func start(t *testing.T, o origo.Options[testApp]) *app {
 	t.Helper()
 	h := &app{t: t}
-	routes := o.Routes
+	routes := o.Register
 	o.Channels = append(slices.Clip(o.Channels), cli.New(cli.Config{Out: &h.out}))
-	o.Routes = func(a *testApp) {
+	o.Register = func(a *testApp) {
 		if routes != nil {
 			routes(a)
 		}

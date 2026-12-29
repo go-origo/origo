@@ -36,9 +36,9 @@ func nop(context.Context, welcome) (core.NoOutput, core.NoErrors) { return core.
 
 func options(env map[string]string, routes func(*testApp)) origo.Options[testApp] {
 	return origo.Options[testApp]{
-		Env:    origo.NewEnv(env),
-		Config: origo.Config{Channels: []core.Channel{queue.New()}},
-		Routes: routes,
+		Env:      origo.NewEnv(env),
+		Config:   origo.Config{Channels: []core.Channel{queue.New()}},
+		Register: routes,
 	}
 }
 
@@ -97,8 +97,8 @@ func TestConfigErrors(t *testing.T) {
 func call(t *testing.T, o origo.Options[testApp], f func(context.Context) error) error {
 	t.Helper()
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	routes := o.Routes
-	o.Routes = func(a *testApp) {
+	routes := o.Register
+	o.Register = func(a *testApp) {
 		if routes != nil {
 			routes(a)
 		}

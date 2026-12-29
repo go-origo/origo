@@ -80,7 +80,7 @@ func main() {
 			}
 			m.Seeders = []migrate.Seeder{{Name: "posts", Run: seedPosts}}
 		},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.CLI("posts").Command(list)
 		},
 	})

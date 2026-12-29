@@ -184,7 +184,7 @@ func options(dsn string, env map[string]string) origo.Options[core.App] {
 				mcp.New(mcp.Config{}),
 			},
 		},
-		Routes: routes,
+		Register: routes,
 	}
 }
 
@@ -321,7 +321,7 @@ func TestJobTag(t *testing.T) {
 	o, ch := options(s.dsn, nil), &jobs{}
 	o.Channels = []core.Channel{ch}
 	var info *core.Info
-	o.Routes = func(a *core.App) {
+	o.Register = func(a *core.App) {
 		info = a.Connect(channel.Key{}, "queue", "imports.run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			refresh(ctx)
 			return core.NoOutput{}, nil

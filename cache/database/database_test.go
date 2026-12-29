@@ -99,7 +99,7 @@ func TestCronOverlapLock(t *testing.T) {
 	during := 0
 	app, d := isolatedApp(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{cron.New(cron.Config{})}},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.CRON("@yearly", cron.WithoutOverlapping()).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				during = locks(ctx)
 				return core.NoOutput{}, nil

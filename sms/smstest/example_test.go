@@ -44,7 +44,7 @@ func options() origo.Options[core.App] {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[sms.Config](cfg).Drivers = []sms.Driver{telnyx.Driver, twilio.Driver}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			a.HTTP("POST /login/code").Command(sendCode)
 			a.HTTP("POST /orders/ship").Command(ship)
 		},

@@ -49,7 +49,7 @@ HTTP_ADDR=127.0.0.1:8080
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its name, what can call it, the
-// settings of its modules and its routes. main.go only runs it.
+// settings of its modules and its commands. main.go only runs it.
 package bootstrap
 
 import (
@@ -77,6 +77,6 @@ func Options() origo.Options[app.App] {
 		Configure: func(cfg *origo.Config, env *origo.Env) {
 			broker(cfg, env)
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }

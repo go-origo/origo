@@ -28,7 +28,7 @@ func TestInternalErrorLogCarriesRequestID(t *testing.T) {
 
 	c := origotest.New(t, origo.Options[core.App]{
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{Middleware: []func(http.Handler) http.Handler{middleware.RequestID()}})}},
-		Routes: func(app *core.App) {
+		Register: func(app *core.App) {
 			app.HTTP("POST /fail").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				return core.NoOutput{}, errors.New("db timeout")
 			})

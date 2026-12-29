@@ -6,7 +6,7 @@ cron: schedule commands in routes.Register with a.CRON("@every 1h"), or write on
 
 -- bootstrap/bootstrap.go --
 // Package bootstrap describes the app: its name, what can call it, the
-// settings of its modules and its routes. main.go only runs it.
+// settings of its modules and its commands. main.go only runs it.
 package bootstrap
 
 import (
@@ -33,6 +33,6 @@ func Options() origo.Options[app.App] {
 			cli.New(cli.Config{}),
 			cron.New(cron.Config{}),
 		},
-		Routes: routes.Register,
+		Register: routes.Register,
 	}
 }

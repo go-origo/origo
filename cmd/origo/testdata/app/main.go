@@ -17,8 +17,8 @@ func greet(_ context.Context, in in) (string, core.NoErrors) { return "hi " + in
 
 func main() {
 	origo.Run(origo.Options[core.App]{
-		Config: origo.Config{Name: "testapp", Channels: []core.Channel{cli.New(cli.Config{})}},
-		Env:    origo.NewEnv(nil),
-		Routes: func(a *core.App) { a.CLI("greet").Command(greet) },
+		Config:   origo.Config{Name: "testapp", Channels: []core.Channel{cli.New(cli.Config{})}},
+		Env:      origo.NewEnv(nil),
+		Register: func(a *core.App) { a.CLI("greet").Command(greet) },
 	})
 }

@@ -54,7 +54,7 @@ func serveFiles(t *testing.T, vars map[string]string, routes ...func(*core.App))
 	app, err := origo.New(origo.Options[core.App]{
 		Env:    origo.NewEnv(vars),
 		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}, Clock: clock.Now},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				body(ctx)
 				return core.NoOutput{}, nil
@@ -531,7 +531,7 @@ func TestDisksShareTheBaseURL(t *testing.T) {
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[drive.Config](cfg).Store = remoteStore{drive.NewMemoryStore()}
 		},
-		Routes: func(a *core.App) {
+		Register: func(a *core.App) {
 			link = a.Command(func(ctx context.Context, _ core.NoInput) (string, core.NoErrors) {
 				u, err := drive.Disk("public").URL(ctx, "logo.png")
 				return u, err
@@ -616,7 +616,7 @@ func TestHandMountedServeHandlerWins(t *testing.T) {
 	opts := drive.ServeOptions{AllowPublic: true, AllowUpload: true}
 	for name, o := range map[string]origo.Options[core.App]{
 		"mount": {Config: origo.Config{Channels: []core.Channel{web.New(web.Config{Mounts: []web.Mount{{Path: "/files/", Handler: byHand(opts)}}})}}},
-		"route": {Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
+		"route": {Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Register: func(a *core.App) {
 			a.HTTP("GET /files/{path...}").Handler(byHand(opts))
 			a.HTTP("PUT /files/{path...}").Handler(byHand(opts))
 		}},
@@ -749,7 +749,7 @@ func TestAvatarUpload(t *testing.T) {
 			opts, files := drivetest.Isolate(origo.Options[core.App]{
 				Env:    origo.NewEnv(vars),
 				Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
-				Routes: func(a *core.App) {
+				Register: func(a *core.App) {
 					a.HTTP("POST /avatar/upload").Command(func(ctx context.Context, _ core.NoInput) (drive.SignedUpload, core.NoErrors) {
 						if disk != "" {
 							up, err := drive.Disk(disk).TemporaryUploadURL(ctx, "avatars/1", time.Minute)

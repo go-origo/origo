@@ -35,7 +35,7 @@ func TestColorEnabledOnBuffer(t *testing.T) {
 func TestBoxAlignment(t *testing.T) {
 	plain := Box([][]string{
 		{"origo Server v0.4.0", "http://127.0.0.1:8080"},
-		{"Routes: 12"},
+		{"Register: 12"},
 	}, false)
 	lines := strings.Split(strings.TrimSuffix(plain, "\n"), "\n")
 	if len(lines) != 6 {
@@ -53,7 +53,7 @@ func TestBoxAlignment(t *testing.T) {
 
 	colored := Box([][]string{
 		{Paint(true, Bold+Violet, "origo") + " " + Paint(true, Cyan, "v0.4.0")},
-		{Paint(true, Green, "Routes: 12")},
+		{Paint(true, Green, "Register: 12")},
 	}, true)
 	cLines := strings.Split(strings.TrimSuffix(colored, "\n"), "\n")
 	wantColoredLen := VisibleLen(cLines[0])

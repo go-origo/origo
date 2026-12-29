@@ -152,7 +152,7 @@ func TestHTTPReplacesCallingApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cmd *core.Command[core.NoInput, core.NoOutput]
-	_, err = New(Options[core.App]{Env: NewEnv(nil), Routes: func(a *core.App) {
+	_, err = New(Options[core.App]{Env: NewEnv(nil), Register: func(a *core.App) {
 		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/check", nil))
 			return core.NoOutput{}, nil
@@ -204,7 +204,7 @@ func TestModuleMounts(t *testing.T) {
 			channels = append(channels, web.New(*app))
 		}
 		return New(Options[core.App]{
-			Env: NewEnv(nil), Channels: channels, Routes: routes,
+			Env: NewEnv(nil), Channels: channels, Register: routes,
 			Configure: func(cfg *Config, _ *Env) {
 				Section[mountedConfig](cfg).Path = one
 				Section[rivalConfig](cfg).Path = two
