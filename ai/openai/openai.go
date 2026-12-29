@@ -1,14 +1,22 @@
-// Package openai has two drivers of origo/ai, on net/http: Driver for the Responses API of
-// OpenAI (https://developers.openai.com/api), and Compatible for the Chat Completions API,
-// which Ollama, vLLM, OpenRouter, Groq and others speak too.
+// Package openai has three drivers of origo/ai, on net/http: Driver for the Responses API of
+// OpenAI (https://developers.openai.com/api), OpenCode for the same API at OpenCode, and
+// Compatible for the Chat Completions API, which Ollama, vLLM, OpenRouter, Groq and others
+// speak too.
 //
 // Add them in bootstrap and select one with AI_DRIVER:
 //
-//	origo.Section[ai.Config](cfg).Drivers = []ai.Driver{openai.Driver, openai.Compatible}
+//	origo.Section[ai.Config](cfg).Drivers = []ai.Driver{openai.Driver, openai.OpenCode, openai.Compatible}
 //
 //	AI_DRIVER=openai
 //	AI_URL=openai://KEY@default
 //	AI_MODEL=gpt-6.2-sol
+//
+// OpenCode, with every paid text model of https://opencode.ai/docs/console/models, those of
+// Anthropic and Google included. It keeps its free models for its own client:
+//
+//	AI_DRIVER=opencode
+//	AI_URL=opencode://KEY@default
+//	AI_MODEL=claude-sonnet-5-6
 //
 // Ollama on this machine, and a service with a key:
 //
@@ -18,15 +26,18 @@
 //
 //	AI_URL=https://KEY@openrouter.ai/api/v1
 //
-// Driver asks OpenAI not to store the responses. The reasoning of the model goes back to it
+// Driver and OpenCode ask not to store the responses. The reasoning of the model goes back to it
 // between the steps of a run, encrypted, in ai.Message.Native.
 package openai
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"iter"
 	"net/http"
 	"strings"
@@ -38,10 +49,13 @@ import (
 const (
 	// Name is the AI_DRIVER value that selects Driver.
 	Name = "openai"
+	// OpenCodeName is the AI_DRIVER value that selects OpenCode.
+	OpenCodeName = "opencode"
 	// CompatibleName is the AI_DRIVER value that selects Compatible.
 	CompatibleName = "openai-compatible"
 
-	base = "https://api.openai.com/v1"
+	base         = "https://api.openai.com/v1"
+	openCodeBase = "https://opencode.ai/inference/openai/v1"
 )
 
 // Driver connects origo/ai to OpenAI. Add it to ai.Config.Drivers.
@@ -50,7 +64,17 @@ var Driver = driver(Name, func(url string) (ai.Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &responses{api("OpenAI", address, key)}, nil
+	return &responses{api("OpenAI", address, key), Name}, nil
+})
+
+// OpenCode connects origo/ai to the models of OpenCode, which translates the Responses API for
+// those that speak another. Add it to ai.Config.Drivers.
+var OpenCode = driver(OpenCodeName, func(url string) (ai.Provider, error) {
+	address, key, err := provider.ParseURL(url, OpenCodeName, openCodeBase)
+	if err != nil {
+		return nil, err
+	}
+	return &responses{api("OpenCode", address, key), OpenCodeName}, nil
 })
 
 // Compatible connects origo/ai to a server with the Chat Completions API of OpenAI. Add it to
@@ -97,7 +121,25 @@ func arguments(c ai.Call) string {
 	return string(c.Input)
 }
 
-type responses struct{ api provider.API }
+type responses struct {
+	api provider.API
+	// name is that of the driver, which owns the reasoning it gets.
+	name string
+}
+
+func (c *responses) header(req ai.Request) http.Header {
+	h := authorization(c.api)
+	if c.name == OpenCodeName {
+		// OpenCode wants an ID that stays the same in a conversation, for its prompt cache.
+		start := sha256.New()
+		_, _ = fmt.Fprintf(start, "%q %q", req.Model, req.Instructions)
+		if len(req.Messages) > 0 {
+			_, _ = fmt.Fprintf(start, " %q", req.Messages[0].Text)
+		}
+		h.Set("X-Opencode-Session", "ses_"+hex.EncodeToString(start.Sum(nil)[:16]))
+	}
+	return h
+}
 
 func (c *responses) body(req ai.Request) (object, error) {
 	if req.Model == "" {
@@ -105,7 +147,7 @@ func (c *responses) body(req ai.Request) (object, error) {
 	}
 	var input []any
 	for _, m := range req.Messages {
-		if m.NativeTo == Name && len(m.Native) > 0 {
+		if m.NativeTo == c.name && len(m.Native) > 0 {
 			var items []jsontext.Value
 			if err := json.Unmarshal(m.Native, &items); err != nil {
 				return nil, err
@@ -187,7 +229,7 @@ func (c *responses) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.C
 		step := &ai.Step{Finish: ai.FinishStop}
 		var text strings.Builder
 		var items []jsontext.Value
-		for data, err := range c.api.Stream(ctx, "/responses", authorization(c.api), body) {
+		for data, err := range c.api.Stream(ctx, "/responses", c.header(req), body) {
 			if err != nil {
 				yield(ai.Chunk{}, err)
 				return
@@ -247,7 +289,7 @@ func (c *responses) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.C
 						yield(ai.Chunk{}, err)
 						return
 					}
-					step.Message.Native, step.Message.NativeTo = native, Name
+					step.Message.Native, step.Message.NativeTo = native, c.name
 				}
 				step.Message.Text = text.String()
 				step.Usage = ai.Usage{InputTokens: e.Response.Usage.Input, OutputTokens: e.Response.Usage.Output}

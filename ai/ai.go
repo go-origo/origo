@@ -44,11 +44,14 @@
 //	import (
 //		"github.com/go-origo/origo/ai"
 //		"github.com/go-origo/origo/ai/anthropic"
+//		"github.com/go-origo/origo/ai/gemini"
 //		"github.com/go-origo/origo/ai/openai"
 //	)
 //
 //	Configure: func(cfg *origo.Config, env *origo.Env) {
-//		origo.Section[ai.Config](cfg).Drivers = []ai.Driver{anthropic.Driver, openai.Driver, openai.Compatible}
+//		origo.Section[ai.Config](cfg).Drivers = []ai.Driver{
+//			anthropic.Driver, gemini.Driver, openai.Driver, openai.OpenCode, openai.Compatible,
+//		}
 //	},
 //
 // Claude:
@@ -62,6 +65,18 @@
 //	AI_DRIVER=openai
 //	AI_URL=openai://KEY@default
 //	AI_MODEL=gpt-6.2-sol
+//
+// Gemini:
+//
+//	AI_DRIVER=gemini
+//	AI_URL=gemini://KEY@default
+//	AI_MODEL=gemini-helium
+//
+// OpenCode, with the paid models of all of these and others behind one key:
+//
+//	AI_DRIVER=opencode
+//	AI_URL=opencode://KEY@default
+//	AI_MODEL=claude-sonnet-5-6
 //
 // Ollama, or another server with the Chat Completions API of OpenAI:
 //

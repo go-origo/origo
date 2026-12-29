@@ -9,6 +9,7 @@ import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/ai"
 	"github.com/go-origo/origo/ai/anthropic"
+	"github.com/go-origo/origo/ai/gemini"
 	"github.com/go-origo/origo/ai/openai"
 	"github.com/go-origo/origo/core"
 	origotest "github.com/go-origo/origo/testing"
@@ -18,7 +19,7 @@ import (
 // ORIGO_TEST_<DRIVER>_URL and ORIGO_TEST_<DRIVER>_MODEL, such as
 // ORIGO_TEST_OPENAI_COMPATIBLE_URL=http://localhost:11434/v1.
 func TestLive(t *testing.T) {
-	for _, d := range []ai.Driver{anthropic.Driver, openai.Driver, openai.Compatible} {
+	for _, d := range []ai.Driver{anthropic.Driver, gemini.Driver, openai.Driver, openai.OpenCode, openai.Compatible} {
 		t.Run(d.Name, func(t *testing.T) {
 			prefix := "ORIGO_TEST_" + strings.ToUpper(strings.ReplaceAll(d.Name, "-", "_"))
 			url := os.Getenv(prefix + "_URL")
