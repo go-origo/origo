@@ -4,6 +4,10 @@ What users of origo notice in each release, all modules together. The notes of a
 
 ## Unreleased
 
+### Changed behavior
+
+- **Jobs run in the tests of new apps.** `tests.New` of an app made by `origo new` sets `QUEUE_DRIVER=sync`, so a job runs as soon as it is dispatched. It ignores delays and does not retry: test those with `queuetest.Isolate` or `QUEUE_DRIVER=database`. Existing apps keep their `tests/tests.go`.
+
 ## v0.5.0 - 2026-12-29
 
 ### Breaking changes
