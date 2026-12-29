@@ -12,7 +12,8 @@
 #      checks and their Release runs pass;
 #   5. tag <module>/vX.Y.Z for each of the eleven on that merge commit;
 #   6. steps 4 and 5 again for queue/redis, which requires queue, and auth/passkeys, which
-#      requires auth.
+#      requires auth;
+#   7. run starter.yml, which publishes the output of origo new to go-origo/starter.
 #
 # Steps overlap where nothing orders them: the proxy serves a tag as soon as it
 # is pushed, so each PR is prepared and checked while the Release runs it
@@ -299,6 +300,37 @@ tag_modules "${drivers[@]}"
 land_bump last "${last[@]}"
 tag_modules "${last[@]}"
 join
+
+# 7. The starter, whose app requires modules of every step.
+starter_tag() {
+	GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --tags https://github.com/go-origo/starter "refs/tags/$version" >/dev/null 2>&1
+}
+
+# starter_run FILTER: the ID of the last Starter run of version that the jq FILTER selects.
+starter_run() {
+	gh run list --workflow starter.yml --limit 50 --json databaseId,displayTitle,status \
+		-q "[.[] | select(.displayTitle == \"Starter $version\" and $1)][0].databaseId // empty"
+}
+
+if starter_tag; then
+	echo "go-origo/starter has $version already."
+else
+	say "Publishing go-origo/starter $version"
+	id=$(starter_run '.status != "completed"') # left by an interrupted release.sh
+	if [[ -z $id ]]; then
+		last=$(starter_run true)
+		gh workflow run starter.yml --ref main -f "version=$version"
+		for _ in $(seq 60); do
+			id=$(starter_run ".databaseId != ${last:-0}")
+			[[ -n $id ]] && break
+			sleep 5
+		done
+		[[ -n $id ]] || die "no Starter run started for $version"
+	fi
+	gh run watch "$id" --exit-status --interval 15 >/dev/null ||
+		die "the Starter run failed: $(gh run view "$id" --json url -q .url)"
+	starter_tag || die "the Starter run passed, but go-origo/starter has no tag $version"
+fi
 
 git switch -q "${start:-main}" 2>/dev/null || git switch -q main
 say "origo $version is released: $(gh release view "$version" --json url -q .url 2>/dev/null || echo "tag $version")"
