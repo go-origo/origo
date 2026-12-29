@@ -4,9 +4,13 @@
 // Migrations are Go functions in an explicit list, named after the UTC time
 // they were written:
 //
-//	var Migrations = []migrate.Migration{
+//	var All = []migrate.Migration{
 //		{Name: "2026_12_13_101500_create_posts", Run: createPosts},
 //	}
+//
+// An app sets them, like the other Options, in origo.Options.Configure:
+//
+//	origo.Section[migrate.Options](cfg).Migrations = migrations.All
 //
 // The name gives the version Goose records (20261213101500); the list order
 // does not matter. A migration runs in a transaction that every db, model
@@ -19,7 +23,7 @@
 //
 // db.AfterCommit and event dispatch fail inside a migration, since the
 // commit belongs to Goose. Migrations never run by themselves: run them with
-// the CLI commands Register adds (migrate, migrate:status, db:seed,
+// the CLI commands of Register (migrate, migrate:status, db:seed,
 // migrate:fresh), which no other channel exposes, or with Up.
 //
 // On SQLite, Goose uses its sqlite3 dialect and the migration lock is a
@@ -68,6 +72,8 @@ type Seeder struct {
 
 // Options configures the commands and functions of the package.
 type Options struct {
+	// Migrations and Seeders are what the commands run. An app that sets one of them in
+	// Configure, even to an empty list, has the commands.
 	Migrations []Migration
 	Seeders    []Seeder
 	// Environment names where the app runs, such as "local" or
@@ -75,7 +81,8 @@ type Options struct {
 	// confirm, unless --yes, in "production" and when neither is set.
 	Environment string
 	// Disposable lists the environments where migrate:fresh may drop
-	// FreshSchema. It never runs in an empty or "production" environment.
+	// FreshSchema. It never runs in an empty or "production" environment. In the
+	// commands of an app the default is "local".
 	Disposable []string
 	// FreshSchema is the one schema migrate:fresh drops and recreates. It is
 	// required on PostgreSQL; on SQLite empty means "main", the only one.

@@ -61,10 +61,7 @@ func (m Member) AuthRememberToken() string {
 type memberApp struct {
 	core.Core[memberApp]
 	auth.Auth[memberApp, Member]
-	Migrations
 }
-
-type Migrations = migrate.Commands[memberApp]
 
 type codeInput struct {
 	Code string `json:"code"`
@@ -174,9 +171,10 @@ func startMembers(t *testing.T, enrolled bool, users any, routes func(*memberApp
 		return schema.Table(ctx, "users", func(t *schema.Blueprint) { t.Text("two_factor").Nullable() })
 	}})
 	o := origo.Options[memberApp]{
-		App: memberApp{Migrations: migrate.New[memberApp](migrate.Options{Migrations: all})}, Config: base.Config, Env: base.Env,
+		Config: base.Config, Env: base.Env,
 		Configure: func(cfg *origo.Config, env *origo.Env) {
 			base.Configure(cfg, env)
+			origo.Section[migrate.Options](cfg).Migrations = all
 			origo.Section[db.Config](cfg).Models = []db.Model{model.Of[Member](), model.Of[models.Post]()}
 			c := origo.Section[auth.Config](cfg)
 			c.Guard, c.Users = nil, users

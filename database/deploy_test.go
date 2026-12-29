@@ -29,6 +29,7 @@ func TestDeployWithoutURL(t *testing.T) {
 		want bool
 	}{
 		"no database":        {Config{}, false},
+		"a driver":           {Config{Drivers: make([]Driver, 1)}, true},
 		"models":             {Config{Models: models}, true},
 		"a named connection": {Config{Models: models, Connections: map[string]string{"reports": "sqlite://r.db"}}, false},
 		"a URL":              {Config{Models: models, URL: "sqlite://app.db"}, false},

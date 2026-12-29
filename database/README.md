@@ -21,7 +21,6 @@ package main
 
 import (
 	"context"
-	"log"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
@@ -75,19 +74,13 @@ func main() {
 	origo.Run(origo.Options[core.App]{
 		Channels: []core.Channel{cli.New(cli.Config{})},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			c := origo.Section[db.Config](cfg)
-			c.Models = []db.Model{model.Of[Post]()}
+			m := origo.Section[migrate.Options](cfg)
+			m.Migrations = []migrate.Migration{
+				{Name: "2026_12_13_120000_create_posts", Run: createPosts},
+			}
+			m.Seeders = []migrate.Seeder{{Name: "posts", Run: seedPosts}}
 		},
 		Routes: func(app *core.App) {
-			err := migrate.Register(app, migrate.Options{
-				Migrations: []migrate.Migration{
-					{Name: "2026_12_13_120000_create_posts", Run: createPosts},
-				},
-				Seeders: []migrate.Seeder{{Name: "posts", Run: seedPosts}},
-			})
-			if err != nil {
-				log.Panic(err)
-			}
 			app.CLI("posts").Command(list)
 		},
 	})

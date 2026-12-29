@@ -741,8 +741,8 @@ func Ping(ctx context.Context) error {
 // which holds the password.
 func deploy(c Config) []string {
 	var out []string
-	if c.URL == "" && len(c.Connections) == 0 && len(c.Models) > 0 {
-		out = append(out, "DATABASE_URL is not set, but the app has models: every query will fail")
+	if c.URL == "" && len(c.Connections) == 0 && len(c.Drivers)+len(c.Models) > 0 {
+		out = append(out, "DATABASE_URL is not set, but the app has a database driver or models: every query will fail")
 	}
 	if w := urlWarning("DATABASE_URL", c.URL); w != "" {
 		out = append(out, w)

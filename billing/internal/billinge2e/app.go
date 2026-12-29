@@ -26,11 +26,7 @@ type App struct {
 	core.Core[App]
 	auth.Auth[App, User]
 	billing.Billing[App, User]
-	Migrations
 }
-
-// Migrations is an alias so that the embedded field does not hide Core.Commands.
-type Migrations = migrate.Commands[App]
 
 // User is who logs in and who pays.
 type User struct {
@@ -56,14 +52,14 @@ func (u User) BillingCustomer() billing.Customer {
 // Options returns the whole app for origo.Run.
 func Options() origo.Options[App] {
 	return origo.Options[App]{
-		App: App{Migrations: migrate.New[App](migrate.Options{Migrations: []migrate.Migration{
-			{Name: "2026_12_28_100000_create_billing_tables", Run: billing.CreateTables},
-		}})},
 		Config: origo.Config{
 			Name:     "reports",
 			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"}), ws.New(ws.Config{})},
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[migrate.Options](cfg).Migrations = []migrate.Migration{
+				{Name: "2026_12_28_100000_create_billing_tables", Run: billing.CreateTables},
+			}
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver, postgres.Driver}
 		},
 		Routes: Routes,

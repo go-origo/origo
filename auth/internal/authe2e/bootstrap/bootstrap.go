@@ -29,12 +29,12 @@ import (
 // Options returns the whole app for origo.Run.
 func Options() origo.Options[app.App] {
 	return origo.Options[app.App]{
-		App: app.App{Migrations: migrate.New[app.App](migrate.Options{Migrations: migrations.All})},
 		Config: origo.Config{
 			Name:     "blog",
 			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"}), ws.New(ws.Config{})},
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
+			origo.Section[migrate.Options](cfg).Migrations = migrations.All
 			c := origo.Section[db.Config](cfg)
 			c.Models = []db.Model{model.Of[models.User](), model.Of[models.Post](), model.Of[models.SocialAccount]()}
 			// Without this line users log in with the session only.

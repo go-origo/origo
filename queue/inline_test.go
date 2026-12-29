@@ -395,7 +395,7 @@ func TestDeploy(t *testing.T) {
 		var stdout, stderr strings.Builder
 		origo.Builtin(options(map[string]string{"QUEUE_DRIVER": driver}, nil), []string{"deploy:check"}, &stdout, &stderr)
 		out := stdout.String()
-		if !strings.Contains(out, "deploy-env") || !strings.Contains(out, want) || strings.Contains(out, "deploy-module") != (want != "") {
+		if !strings.Contains(out, "deploy-env") || !strings.Contains(out, want) || strings.Contains(out, "deploy-module: queue") != (want != "") {
 			t.Errorf("QUEUE_DRIVER=%q: want %q in\n%s%s", driver, want, out, &stderr)
 		}
 	}
