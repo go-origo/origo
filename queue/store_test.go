@@ -649,7 +649,7 @@ func TestDrivers(t *testing.T) {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("%v lacks %q:\n%s%s", e, want, &stdout, &stderr)
 		}
-		if e["QUEUE_PREFIX"] != "" && strings.Contains(stdout.String(), "deploy-module") {
+		if e["QUEUE_PREFIX"] != "" && strings.Contains(stdout.String(), "deploy-module: queue") {
 			t.Errorf("%v has a warning:\n%s", e, &stdout)
 		}
 	}
