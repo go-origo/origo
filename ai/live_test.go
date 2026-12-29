@@ -27,7 +27,6 @@ func TestLive(t *testing.T) {
 			}
 			o := options()
 			o.Env = origo.NewEnv(map[string]string{"AI_DRIVER": d.Name, "AI_URL": url, "AI_MODEL": os.Getenv(prefix + "_MODEL")})
-			o.Configure = func(cfg *origo.Config, _ *origo.Env) { origo.Section[ai.Config](cfg).Drivers = []ai.Driver{d} }
 			routes := o.Routes
 			o.Routes = func(a *core.App) {
 				routes(a)

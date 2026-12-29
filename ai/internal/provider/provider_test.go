@@ -143,4 +143,7 @@ func TestOutputSchema(t *testing.T) {
 	if _, strict, _ := OutputSchema(&core.Schema{Type: "object", AdditionalProperties: &core.Schema{Type: "string"}}); strict {
 		t.Error("a map is not strict")
 	}
+	if _, strict, _ := OutputSchema(&core.Schema{Type: "object", Properties: map[string]*core.Schema{"a": {Description: "any"}}, Required: []string{"a"}}); strict {
+		t.Error("a field with any value is not strict")
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,36 +29,47 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 			return nil, err
 		}
 	}
-	req.Messages = append(slices.Clone(p.history), UserMessage(p.prompt))
 	maxSteps := p.o.maxSteps
 	if maxSteps < 1 {
 		maxSteps = DefaultMaxSteps
 	}
-	res := &Response[T]{}
+	res := &Response[T]{Messages: append(slices.Clone(p.history), UserMessage(p.prompt))}
 	retried := false
-	for range maxSteps {
+	for {
+		req.Messages = res.Messages
 		step, err := st.step(ctx, req, emit)
 		if err != nil {
-			return nil, err
+			warnUnavailable(ctx, req, err)
+			return res, err
 		}
+		calls := step.Message.Calls
 		if step.Finish != FinishToolCalls {
-			// The input of a call can be cut off too.
+			// The input of a call can be cut off too, and Native may hold the call.
 			step.Message.Calls = nil
-			if step.Finish != FinishStop {
+			if step.Finish != FinishStop || len(calls) > 0 {
 				step.Message.Native, step.Message.NativeTo = nil, ""
 			}
 		}
-		req.Messages = append(req.Messages, step.Message)
 		res.Steps++
 		res.Usage.InputTokens += step.Usage.InputTokens
 		res.Usage.OutputTokens += step.Usage.OutputTokens
-		res.Text, res.Finish, res.Messages = step.Message.Text, step.Finish, req.Messages
+		res.Text, res.Finish, res.Messages = step.Message.Text, step.Finish, append(res.Messages, step.Message)
+		last := res.Steps == maxSteps
 		if len(step.Message.Calls) > 0 {
-			results, err := runTools(ctx, tools, step.Message.Calls, emit)
-			if err != nil {
-				return nil, err
+			results := Message{Role: RoleTool}
+			if last {
+				err = fmt.Errorf("%w: agent %q did not answer in %d", ErrTooManySteps, p.o.agent, maxSteps)
+			} else {
+				results.Results, err = runTools(ctx, tools, calls, emit)
 			}
-			req.Messages = append(req.Messages, results)
+			// Providers refuse a conversation with a call that has no result.
+			for _, c := range calls[len(results.Results):] {
+				results.Results = append(results.Results, Result{ID: c.ID, Name: c.Name, Content: "the run ended before this tool ran", IsError: true})
+			}
+			res.Messages = append(res.Messages, results)
+			if err != nil {
+				return res, err
+			}
 			continue
 		}
 		if !structured {
@@ -65,20 +77,33 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 			return res, nil
 		}
 		if step.Finish != FinishStop {
-			return nil, fmt.Errorf("%w: the model stopped before the end: %s", ErrInvalidOutput, step.Finish)
+			return res, fmt.Errorf("%w: the model stopped before the end: %s", ErrInvalidOutput, step.Finish)
 		}
 		var out T
-		if err = st.decode(res.Text, &out); err == nil {
+		if err = channel.UnmarshalJSON([]byte(res.Text), &out); err == nil {
+			err = st.built.CheckValue(channel.Key{}, &out)
+			if _, invalid := errors.AsType[*core.Error](err); err != nil && !invalid {
+				return res, err // a mistake in the tags of T, not in the answer
+			}
+		}
+		if err == nil {
 			res.Output = out
 			return res, nil
 		}
-		if retried {
-			return nil, fmt.Errorf("%w: %w", ErrInvalidOutput, &hidden{err})
+		if retried || last {
+			return res, fmt.Errorf("%w: %w", ErrInvalidOutput, &hidden{err})
 		}
 		retried = true
-		req.Messages = append(req.Messages, UserMessage("That answer does not fit the schema: "+err.Error()+"\nAnswer again."))
+		res.Messages = append(res.Messages, UserMessage("That answer does not fit the schema: "+err.Error()+"\nAnswer again."))
 	}
-	return nil, fmt.Errorf("%w: agent %q did not answer in %d", ErrTooManySteps, p.o.agent, maxSteps)
+}
+
+// warnUnavailable logs err when clients see it as unavailable: core logs only internal errors,
+// so nothing else tells of an outage. A caller that has left is not a failure of the provider.
+func warnUnavailable(ctx context.Context, req Request, err error) {
+	if errors.Is(err, publicUnavailable) && !errors.Is(ctx.Err(), context.Canceled) {
+		slog.WarnContext(ctx, "ai request failed", "error", err, "agent", req.Agent, "model", req.Model)
+	}
 }
 
 // hidden keeps clients from seeing the validation errors of an Output as those of their own
@@ -135,14 +160,6 @@ func (st *state) outputSchema(t reflect.Type) (*core.Schema, error) {
 	return &o, nil
 }
 
-// decode reads the answer of the model into out, a pointer to a struct.
-func (st *state) decode(text string, out any) error {
-	if err := channel.UnmarshalJSON([]byte(text), out); err != nil {
-		return err
-	}
-	return st.built.CheckValue(channel.Key{}, out)
-}
-
 // step asks the model once.
 func (st *state) step(ctx context.Context, req Request, emit func(Event) error) (*Step, error) {
 	ctx, cancel := context.WithTimeout(ctx, st.timeout)
@@ -182,14 +199,15 @@ func (st *state) step(ctx context.Context, req Request, emit func(Event) error) 
 	return nil, &Error{Detail: "the answer of the provider ended early", Err: errors.New("no end of the step")}
 }
 
-func runTools(ctx context.Context, tools map[string]*command, calls []Call, emit func(Event) error) (Message, error) {
-	m := Message{Role: RoleTool}
+// runTools returns the results of the calls it started, also along with an error.
+func runTools(ctx context.Context, tools map[string]*command, calls []Call, emit func(Event) error) ([]Result, error) {
+	var results []Result
 	for _, c := range calls {
 		if err := ctx.Err(); err != nil {
-			return m, err
+			return results, err
 		}
 		if err := emit(Event{Type: EventToolCall, Call: &c}); err != nil {
-			return m, err
+			return results, err
 		}
 		r := Result{ID: c.ID, Name: c.Name}
 		if t := tools[c.Name]; t != nil {
@@ -197,14 +215,17 @@ func runTools(ctx context.Context, tools map[string]*command, calls []Call, emit
 		} else {
 			r.Content, r.IsError = "there is no tool with this name", true
 		}
-		// What failed for a run that is over is no answer to the model.
-		if err := ctx.Err(); err != nil {
-			return m, err
+		err := ctx.Err()
+		if err != nil && r.IsError { // what failed for a run that is over is no answer
+			r.Content = "the run ended while this tool ran: it may have had its effect"
+		}
+		results = append(results, r)
+		if err != nil {
+			return results, err
 		}
 		if err := emit(Event{Type: EventToolResult, Result: &r}); err != nil {
-			return m, err
+			return results, err
 		}
-		m.Results = append(m.Results, r)
 	}
-	return m, nil
+	return results, nil
 }
