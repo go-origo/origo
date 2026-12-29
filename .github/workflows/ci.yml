@@ -163,6 +163,13 @@ jobs:
           "$RUNNER_TEMP/origo" check --no-vet ./...
           "$RUNNER_TEMP/origo" -C examples check --no-vet ./...
 
+      # The tests of internal/scaffold build apps with these modules, offline.
+      - name: Download the dependencies of generated apps
+        if: matrix.part == 'root'
+        run: |
+          go -C hash mod download
+          go -C mail mod download
+
       - name: Run race detector & coverage
         if: matrix.part == 'root'
         run: go test -race -shuffle=on -coverprofile=coverage.out -covermode=atomic ./...
