@@ -75,29 +75,29 @@ type EnvVar struct {
 var Recipes = []Recipe{
 	{
 		Name:  "http",
-		Edits: []Registration{channelField(`HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}`, "web")},
+		Edits: []Registration{channel(`web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}})`, "web")},
 		Env:   []EnvVar{{Name: "HTTP_ADDR", Example: "127.0.0.1:8080"}},
 		Next:  `bind commands in routes.Register on api := a.HTTP("/api").Branch(), with api.HTTP("POST /path"): pages on other origins may call the paths under /api.`,
 	},
 	{
 		Name:  "cli",
-		Edits: []Registration{channelField(`CLI: &cli.Config{}`, "cli")},
+		Edits: []Registration{channel(`cli.New(cli.Config{})`, "cli")},
 		Next:  `bind commands in routes.Register with a.CLI("name").`,
 	},
 	{
 		Name:  "mcp",
-		Edits: []Registration{channelField(`MCP: &mcp.Config{ {{- if .HTTP}}Path: "/mcp"{{end}}}`, "mcp")},
+		Edits: []Registration{channel(`mcp.New(mcp.Config{ {{- if .HTTP}}Path: "/mcp"{{end}}})`, "mcp")},
 		Next:  `bind commands in routes.Register with a.MCP("tool_name"); the app serves them on stdio with "<app> mcp".`,
 	},
 	{
 		Name:  "ws",
 		Needs: []string{"http"},
-		Edits: []Registration{channelField(`WS: &ws.Config{}`, "ws")},
+		Edits: []Registration{channel(`ws.New(ws.Config{})`, "ws")},
 		Next:  `bind commands in routes.Register with a.WS("method").`,
 	},
 	{
 		Name:  "cron",
-		Edits: []Registration{channelField(`Cron: &cron.Config{}`, "cron")},
+		Edits: []Registration{channel(`cron.New(cron.Config{})`, "cron")},
 		Next:  `schedule commands in routes.Register with a.Cron("@every 1h"), or write one with origo make:job.`,
 	},
 	database("db", "postgres", "postgres://localhost:5432/{{.Snake}}"),
@@ -268,12 +268,7 @@ var Features = func() []string {
 	return names
 }()
 
-// channelField sets a field of origo.Config, whose type is in the package pkg of origo.
-func channelField(entry, pkg string) Registration {
-	return Registration{Dir: "config", Anchor: ConfigOrigo, Entry: entry, Imports: []Import{{Path: origoPath + "/" + pkg}}}
-}
-
-// channel lists a channel of the module pkg in origo.Config.Channels.
+// channel lists the channel of the package pkg in origo.Config.Channels.
 func channel(entry, pkg string) Registration {
 	return Registration{
 		Dir: "config", Anchor: ConfigChannels, Entry: entry,

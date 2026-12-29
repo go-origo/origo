@@ -48,7 +48,7 @@ func ship(ctx context.Context, in shipInput) (core.NoOutput, core.NoErrors) {
 func options() origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(map[string]string{"MAIL_FROM_ADDRESS": "shop@example.com"}),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Routes: func(a *core.App) { a.HTTP("POST /orders/{id}/ship").Command(ship) },
 	}
 }

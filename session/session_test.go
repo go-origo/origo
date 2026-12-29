@@ -51,7 +51,7 @@ func newApp(t *testing.T, env map[string]string, configure func(*session.Config)
 	a := &testApp{clock: origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))}
 	a.Client = origotest.New(t, origo.Options[core.App]{
 		Env:    origo.NewEnv(env),
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{Path: "/mcp"}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[session.Config](cfg)
 			if configure != nil {
@@ -756,7 +756,7 @@ func TestMountedMCPHasNoBrowserSession(t *testing.T) {
 		return &mcp.PromptResult{}, nil
 	}}}}
 	f := &fakeStore{records: map[string]session.Record{}}
-	client := origotest.New(t, origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}, MCP: cfg}, Configure: func(c *origo.Config, _ *origo.Env) {
+	client := origotest.New(t, origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), mcp.New(*cfg)}}, Configure: func(c *origo.Config, _ *origo.Env) {
 		sc := origo.Section[session.Config](c)
 		sc.Store = f
 		sc.SaveUninitialized = true
@@ -915,7 +915,7 @@ func TestMultipartFilesAreRemoved(t *testing.T) {
 			})
 			app, err := origo.New(origo.Options[core.App]{
 				Env:    origo.NewEnv(nil),
-				Config: origo.Config{HTTP: &web.Config{Mounts: []web.Mount{{Path: "/upload", Handler: upload}}}},
+				Config: origo.Config{Channels: []core.Channel{web.New(web.Config{Mounts: []web.Mount{{Path: "/upload", Handler: upload}}})}},
 				Routes: func(*core.App) {},
 			})
 			if err != nil {

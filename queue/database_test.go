@@ -103,7 +103,7 @@ func start(t *testing.T, on target, tables bool, routes func(*core.App), env ...
 			return core.NoOutput{}, h.f(ctx)
 		})
 	})
-	o.Config.CLI = &cli.Config{Out: &h.out}
+	o.Channels = append(o.Channels, cli.New(cli.Config{Out: &h.out}))
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 		origo.Section[db.Config](cfg).Drivers = []db.Driver{on.driver}
 		origo.Section[queue.Config](cfg).Store = on.store

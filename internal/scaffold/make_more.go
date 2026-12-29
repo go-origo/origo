@@ -168,7 +168,7 @@ func NewJob(m Module, mj MakeJob) (*Plan, error) {
 
 	a.Cron(%s).Doc(core.Doc{Summary: %s}).Command(%s.%s)
 
-The app needs the cron channel: Cron: &cron.Config{} in origo.Config (config),
+The app needs the cron channel: cron.New(cron.Config{}) in Channels (config),
 importing "github.com/go-origo/origo/cron". "origo schedule:list" shows its
 next run, "origo schedule:run %s.%s" runs it now.
 `, d.Import, strconv.Quote(mj.Schedule), strconv.Quote(sentence(d.Summary)), d.Package, d.Name, d.Package, d.Name)

@@ -129,7 +129,7 @@ func TestDatabaseCacheInAnApp(t *testing.T) {
 			o := cacheOptions(target.url)
 			opts, _ := dbtest.Isolate(t, origo.Options[app]{
 				App:       app{Migrations: migrate.New[app](migrate.Options{Migrations: migrations})},
-				Config:    origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}},
+				Config:    origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})}},
 				Env:       o.Env,
 				Configure: o.Configure,
 				Routes: func(a *app) {
@@ -320,7 +320,7 @@ func TestDatabaseCacheLockHasOneWinner(t *testing.T) {
 func TestDatabaseCacheClock(t *testing.T) {
 	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 500_300, time.UTC)) // 0.5003ms
 	o := cacheOptions(newFile(t))
-	o.Config.Clock = clock.Now
+	o.Clock = clock.Now
 	_, run := cacheApp(t, o)
 	run(func(ctx context.Context) {
 		must(t, cachedb.CreateTable(ctx))
@@ -377,7 +377,7 @@ func TestDatabaseCachePrunesOnWrites(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			clock := origotest.FreezeTime(time.Now())
 			o := cacheOptions(target.url)
-			o.Config.Clock = clock.Now
+			o.Clock = clock.Now
 			_, run := cacheApp(t, o)
 			run(func(ctx context.Context) {
 				left := func(want int64) {

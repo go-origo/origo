@@ -36,7 +36,7 @@ func pay(ctx context.Context, in payInput) (core.NoOutput, core.NoErrors) {
 func options() origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Routes: func(a *core.App) { a.HTTP("POST /orders/{id}/pay").Command(pay) },
 	}
 }

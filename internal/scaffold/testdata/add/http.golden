@@ -2,7 +2,7 @@ create .env
 update .env.example
     HTTP_ADDR=127.0.0.1:8080
 update config/origo.go
-    HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
+    web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}})
 run go mod tidy
 
 http: bind commands in routes.Register on api := a.HTTP("/api").Branch(), with api.HTTP("POST /path"): pages on other origins may call the paths under /api.
@@ -39,6 +39,7 @@ package config
 import (
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/cli"
+	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/web"
 )
 
@@ -46,11 +47,14 @@ import (
 // origo.AppOf(ctx).
 const Version = "0.1.0"
 
-// Origo configures every channel of the app. A nil channel is absent.
+// Origo configures the app. Channels lists everything that can call it.
 func Origo() origo.Config {
 	return origo.Config{
-		App:  origo.AppConfig{Name: "demo", Version: Version},
-		CLI:  &cli.Config{},
-		HTTP: &web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}},
+		Name:    "demo",
+		Version: Version,
+		Channels: []core.Channel{
+			cli.New(cli.Config{}),
+			web.New(web.Config{Addr: "127.0.0.1:8080", Health: "/up", Docs: &web.DocsConfig{}}),
+		},
 	}
 }

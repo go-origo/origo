@@ -89,7 +89,7 @@ func TestLoggerMiddlewareIsOutermost(t *testing.T) {
 	}
 	a, err := New(Options[core.App]{
 		Env:    NewEnv(nil),
-		Config: Config{HTTP: &web.Config{Middleware: []func(http.Handler) http.Handler{named("app")}}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{Middleware: []func(http.Handler) http.Handler{named("app")}})}},
 		Configure: func(cfg *Config, _ *Env) {
 			*Section[loggerConfig](cfg) = loggerConfig{Out: io.Discard, Life: &lifeLog{}, Middleware: named("logger")}
 			Section[taggedConfig](cfg).Tag = "v1"
@@ -126,7 +126,7 @@ func TestRunSetsTheLogger(t *testing.T) {
 		os.Args = append(os.Args[:1], os.Args[slices.Index(os.Args, "--")+1:]...)
 		Run(Options[core.App]{
 			Env:       NewEnv(nil),
-			Config:    Config{CLI: &cli.Config{}},
+			Config:    Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 			Configure: func(cfg *Config, _ *Env) { Section[loggerConfig](cfg).Out = os.Stderr },
 			Routes: func(app *core.App) {
 				slog.Info("in routes")

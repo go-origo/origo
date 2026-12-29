@@ -128,11 +128,11 @@ func defaultChannels(m Module) (with []string, leftCLI bool) {
 	if err != nil {
 		return DefaultChannels, false
 	}
-	keys, err := configKeys(src)
-	if err != nil {
+	channels, err := configChannels(src)
+	if err != nil || channels == nil {
 		return DefaultChannels, false
 	}
-	with = slices.DeleteFunc(slices.Clone(DefaultChannels), func(ch string) bool { return !keys[strings.ToUpper(ch)] })
+	with = slices.DeleteFunc(slices.Clone(DefaultChannels), func(ch string) bool { return !channels[ch] })
 	if i := slices.Index(with, "cli"); i >= 0 && len(with) > 1 && hasAuth(m.Root) {
 		return slices.Delete(with, i, i+1), true
 	}

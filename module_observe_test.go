@@ -63,7 +63,7 @@ func TestModuleObserve(t *testing.T) {
 	serve := func(log *[]string) {
 		app, err := New(Options[core.App]{
 			Env:    NewEnv(nil),
-			Config: Config{HTTP: &web.Config{}},
+			Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 			Configure: func(cfg *Config, _ *Env) {
 				Section[outerObserveConfig](cfg).Log = log
 				Section[innerObserveConfig](cfg).Log = log

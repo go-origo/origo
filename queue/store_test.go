@@ -566,7 +566,7 @@ func TestStoreRecordsAStep(t *testing.T) {
 		a.Queue("emails.welcome").Command(nop)
 		queue.Register(a)
 	})
-	o.Config.CLI = &cli.Config{Out: io.Discard}
+	o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
 	m := newMemory()
 	o.Configure = func(cfg *origo.Config, _ *origo.Env) { origo.Section[queue.Config](cfg).Store = m }
 	o, jobs := queuetest.Isolate(o, welcomeJob)
@@ -575,7 +575,7 @@ func TestStoreRecordsAStep(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	o.Config.Channels = []core.Channel{queue.New()}
+	o.Channels = []core.Channel{queue.New(), cli.New(cli.Config{Out: io.Discard})}
 	app, err := origo.New(o)
 	if err != nil {
 		t.Fatal(err)
@@ -664,7 +664,7 @@ func TestPrefixWarning(t *testing.T) {
 			a.Queue("emails.welcome").Command(nop)
 			queue.Register(a)
 		})
-		o.Config.CLI = &cli.Config{Out: io.Discard}
+		o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
 		o.Configure = func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[queue.Config](cfg).Drivers = []queue.Driver{{
 				Name: "memory",

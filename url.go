@@ -77,9 +77,9 @@ func isHex(c byte) bool {
 
 // resolveURLs fills App.URL and App.FrontendURL with their defaults, and checks them.
 func resolveURLs(cfg *Config, env *Env) error {
-	app := &cfg.App
+	app := &cfg.AppConfig
 	var err, frontendErr error
-	app.URL, err = publicURL(env.key("APP_URL"), cmp.Or(app.URL, localURL(cfg.HTTP)))
+	app.URL, err = publicURL(env.key("APP_URL"), cmp.Or(app.URL, localURL(cfg.http)))
 	if app.FrontendURL == "" {
 		app.FrontendURL = app.URL
 	} else {

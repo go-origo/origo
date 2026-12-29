@@ -323,11 +323,25 @@ func registered() []module {
 //		origo.Section[hash.Config](cfg).Rounds = 14
 //	},
 //
+// The configurations of web, cli, mcp, ws and cron are sections too, when Channels lists
+// the channel:
+//
+//	origo.Section[web.Config](cfg).Middleware = middleware
+//
 // Outside Configure, or for a C no module registered, it returns a throwaway value
 // and New and Run fail.
 func Section[C any](cfg *Config) *C {
 	if v, ok := cfg.sections[reflect.TypeFor[C]()]; ok {
 		return v.(*C)
+	}
+	for _, own := range []any{cfg.http, cfg.cli, cfg.mcp, cfg.ws, cfg.cron} {
+		if c, ok := own.(*C); ok {
+			if c != nil {
+				return c
+			}
+			cfg.errs = append(cfg.errs, fmt.Errorf("origo: Section[%v]: Channels does not list this channel", reflect.TypeFor[C]()))
+			return new(C)
+		}
 	}
 	cfg.errs = append(cfg.errs, fmt.Errorf("origo: Section[%v]: no module uses this configuration type", reflect.TypeFor[C]()))
 	return new(C)
@@ -346,7 +360,7 @@ func readModules(cfg *Config, env *Env) {
 func deriveModules(cfg *Config) {
 	for _, m := range registered() {
 		if c, ok := cfg.sections[m.config()]; ok {
-			m.derive(c, cfg.App)
+			m.derive(c, cfg.AppConfig)
 		}
 	}
 }
@@ -406,7 +420,7 @@ func unreadModuleVars(env *Env) error {
 // keyed by module, for Registered.From, plus the app's close function under
 // channel.CloseKey. When a Start fails, the modules that did start are stopped
 // again and their errors are joined after the start failures. It adds the modules'
-// HTTP middleware and mounts to cfg.HTTP, and their Report hooks to that of cfg.Errors.
+// HTTP middleware and mounts to cfg.http, and their Report hooks to that of cfg.Errors.
 func startModules(cfg *Config) (map[any]any, *closer, error) {
 	mods := registered()
 	values := make(map[any]any, len(mods)+3)
@@ -454,7 +468,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 		if report := m.report(v); report != nil {
 			reporters.Report = append(reporters.Report, report)
 		}
-		if cfg.HTTP != nil {
+		if cfg.http != nil {
 			switch mw := m.middleware(v); {
 			case mw == nil:
 			case logger != nil:
@@ -463,7 +477,7 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 				middleware = append(middleware, mw)
 			}
 			for _, mount := range m.mounts(v) {
-				if !mounted(cfg.HTTP.Mounts, mount.Path) {
+				if !mounted(cfg.http.Mounts, mount.Path) {
 					mount.Handler = channel.ModuleHandler{Handler: mount.Handler, Module: m.name()}
 					mounts = append(mounts, mount)
 				}
@@ -474,15 +488,15 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	if len(errs) > 0 {
 		return nil, nil, errors.Join(append(errs, c.unwind())...)
 	}
-	// cfg.HTTP is the app's own copy, but its slices may be the caller's.
+	// cfg.http is the app's own copy, but its slices may be the caller's.
 	if len(outer)+len(middleware) > 0 {
-		cfg.HTTP.Middleware = slices.Concat(outer, cfg.HTTP.Middleware, middleware)
+		cfg.http.Middleware = slices.Concat(outer, cfg.http.Middleware, middleware)
 	}
 	if len(mounts) > 0 {
-		cfg.HTTP.Mounts = slices.Concat(cfg.HTTP.Mounts, mounts)
+		cfg.http.Mounts = slices.Concat(cfg.http.Mounts, mounts)
 	}
-	if cfg.HTTP != nil {
-		for _, m := range cfg.HTTP.Mounts {
+	if cfg.http != nil {
+		for _, m := range cfg.http.Mounts {
 			h, _ := m.Handler.(channel.ModuleHandler)
 			c.mounts = append(c.mounts, &manifest.Mount{Path: m.Path, Module: h.Module})
 		}
@@ -494,10 +508,10 @@ func startModules(cfg *Config) (map[any]any, *closer, error) {
 	if cfg.Clock != nil {
 		values[channel.ClockKey{}] = cfg.Clock
 	}
-	values[appConfigKey{}] = cfg.App
-	values[channel.AppEnvKey{}] = cfg.App.Env
+	values[appConfigKey{}] = cfg.AppConfig
+	values[channel.AppEnvKey{}] = cfg.Env
 	values[channel.ReportersKey{}] = reporters
-	c.app = cfg.App
+	c.app = cfg.AppConfig
 	c.clock = cfg.Clock
 	return values, c, nil
 }

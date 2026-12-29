@@ -60,8 +60,10 @@ func TestHTTPMiddlewareReachesTheApp(t *testing.T) {
 		a, err := New(Options[core.App]{
 			Env: NewEnv(nil),
 			Config: Config{
-				HTTP:  &web.Config{Middleware: own, Mounts: []web.Mount{{Path: "/raw/", Handler: mount}}},
-				WS:    &ws.Config{},
+				Channels: []core.Channel{
+					web.New(web.Config{Middleware: own, Mounts: []web.Mount{{Path: "/raw/", Handler: mount}}}),
+					ws.New(ws.Config{}),
+				},
 				Clock: func() time.Time { return frozen },
 			},
 			Configure: func(cfg *Config, _ *Env) { Section[taggedConfig](cfg).Tag = "v1" },
@@ -102,12 +104,12 @@ func TestHTTPMiddlewareReachesTheApp(t *testing.T) {
 func TestMountReachesTheAppWithoutMiddleware(t *testing.T) {
 	a, err := New(Options[core.App]{
 		Env: NewEnv(nil),
-		Config: Config{HTTP: &web.Config{Mounts: []web.Mount{{Path: "/raw", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		Config: Config{Channels: []core.Channel{web.New(web.Config{Mounts: []web.Mount{{Path: "/raw", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if _, err := taggedModule.From(r.Context()); err != nil {
 				t.Error(err)
 			}
 			_, _ = io.WriteString(w, "ok")
-		})}}}},
+		})}}})}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +143,7 @@ func TestHTTPReplacesCallingApp(t *testing.T) {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { check(r.Context()); next.ServeHTTP(w, r) })
 		},
 	}, Mounts: []web.Mount{{Path: "/check", Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { check(r.Context()) })}}}
-	receiver, err := New(Options[core.App]{Env: NewEnv(nil), Config: Config{HTTP: cfg, Clock: func() time.Time { return frozen }}, Configure: func(c *Config, _ *Env) { Section[taggedConfig](c).Tag = "receiver" }})
+	receiver, err := New(Options[core.App]{Env: NewEnv(nil), Config: Config{Channels: []core.Channel{web.New(*cfg)}, Clock: func() time.Time { return frozen }}, Configure: func(c *Config, _ *Env) { Section[taggedConfig](c).Tag = "receiver" }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,8 +199,12 @@ func TestModuleMounts(t *testing.T) {
 		return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, s) })
 	}
 	build := func(app *web.Config, one, two string, routes func(*core.App)) (*core.App, error) {
+		var channels []core.Channel
+		if app != nil {
+			channels = append(channels, web.New(*app))
+		}
 		return New(Options[core.App]{
-			Env: NewEnv(nil), Config: Config{HTTP: app}, Routes: routes,
+			Env: NewEnv(nil), Channels: channels, Routes: routes,
 			Configure: func(cfg *Config, _ *Env) {
 				Section[mountedConfig](cfg).Path = one
 				Section[rivalConfig](cfg).Path = two

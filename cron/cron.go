@@ -57,6 +57,7 @@ type App interface {
 
 // Scheduler runs commands configured with Cron on schedule.
 type Scheduler struct {
+	given    Config // what New received
 	cfg      Config
 	jobs     []*job
 	byInfo   map[*core.Info]*job
@@ -74,11 +75,16 @@ type job struct {
 
 // New constructs a cron channel with the given configuration.
 func New(cfg Config) *Scheduler {
+	given := cfg
 	if cfg.Location == nil {
 		cfg.Location = time.UTC
 	}
-	return &Scheduler{cfg: cfg}
+	return &Scheduler{given: given, cfg: cfg}
 }
+
+// Config returns the configuration New received, before its defaults. origo.New reads it to
+// apply the environment and Options.Configure to a copy.
+func (s *Scheduler) Config(channel.Key) Config { return s.given }
 
 // Name returns "cron".
 func (*Scheduler) Name() string { return "cron" }

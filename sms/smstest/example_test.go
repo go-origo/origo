@@ -40,7 +40,7 @@ func options() origo.Options[core.App] {
 		Env: origo.NewEnv(map[string]string{
 			"SMS_DRIVER": "telnyx", "SMS_URL": "telnyx://KEY@default", "SMS_FROM": "+15555550100",
 		}),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[sms.Config](cfg).Drivers = []sms.Driver{telnyx.Driver, twilio.Driver}
 		},

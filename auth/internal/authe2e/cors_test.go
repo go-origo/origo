@@ -60,7 +60,7 @@ func TestTrustedOriginUsesTheSession(t *testing.T) {
 	const spa, evil = "https://app.example.com", "https://evil.example.com"
 	e := start(t, setup{routes: underAPI, configure: func(cfg *origo.Config, c *auth.Config) {
 		c.Guard = nil
-		cfg.HTTP.CORS = web.CORSConfig{AllowedOrigins: []string{spa}, AllowCredentials: true}
+		origo.Section[web.Config](cfg).CORS = web.CORSConfig{AllowedOrigins: []string{spa}, AllowCredentials: true}
 		trusted := http.NewCrossOriginProtection()
 		if err := trusted.AddTrustedOrigin(spa); err != nil {
 			t.Fatal(err)

@@ -85,7 +85,7 @@ func TestInstancesShareSessions(t *testing.T) {
 	instance := func(prefix string) *origotest.Client {
 		return origotest.New(t, origo.Options[core.App]{
 			Env:    origo.NewEnv(map[string]string{"SESSION_DRIVER": "redis", "SESSION_URL": url, "SESSION_PREFIX": prefix}),
-			Config: origo.Config{HTTP: &web.Config{}},
+			Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 			Configure: func(cfg *origo.Config, _ *origo.Env) {
 				origo.Section[session.Config](cfg).Drivers = []session.Driver{redis.Driver}
 			},

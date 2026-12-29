@@ -74,7 +74,7 @@ func options(vars map[string]string) origo.Options[core.App] {
 	}
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(all),
-		Config: origo.Config{CLI: &cli.Config{}, Channels: []core.Channel{queue.New()}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{}), queue.New()}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver, postgres.Driver}
 		},

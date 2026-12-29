@@ -190,7 +190,7 @@ var wsAudit = core.Event[wsNote]("internal.audit")
 func wsApp(t *testing.T, url, p string, listened *atomic.Int64) (*core.App, *httptest.Server) {
 	t.Helper()
 	broker := open(t, url, p)
-	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: broker, HTTP: &web.Config{}, WS: &ws.Config{IdleTimeout: ws.NoTimeout}}, Routes: func(a *core.App) {
+	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Broker: broker, Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{IdleTimeout: ws.NoTimeout})}}, Routes: func(a *core.App) {
 		a.Resolver("auth", func(_ context.Context, in struct {
 			Token string `ws:"header=X-Token"`
 		}) (string, core.Err[wsDenied]) {
@@ -432,11 +432,13 @@ func testCloseConnections(t *testing.T, url, p string) {
 	}
 	app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{
 		Broker: open(t, url, p),
-		HTTP:   &web.Config{Middleware: []func(http.Handler) http.Handler{withToken}},
-		WS: &ws.Config{IdleTimeout: ws.NoTimeout, ConnectionKeys: func(ctx context.Context) []string {
-			token, _ := ctx.Value(wsTokenKey{}).(string)
-			return []string{token}
-		}},
+		Channels: []core.Channel{
+			web.New(web.Config{Middleware: []func(http.Handler) http.Handler{withToken}}),
+			ws.New(ws.Config{IdleTimeout: ws.NoTimeout, ConnectionKeys: func(ctx context.Context) []string {
+				token, _ := ctx.Value(wsTokenKey{}).(string)
+				return []string{token}
+			}}),
+		},
 	}})
 	if err != nil {
 		t.Fatal(err)

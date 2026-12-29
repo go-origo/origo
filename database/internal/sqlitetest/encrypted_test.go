@@ -441,7 +441,7 @@ func TestEncryptedColumnFailures(t *testing.T) {
 func TestEncryptedOutput(t *testing.T) {
 	app := func(routes func(*core.App)) origo.Options[core.App] {
 		return origo.Options[core.App]{
-			Config: origo.Config{HTTP: &web.Config{}},
+			Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 			Env:    origo.NewEnv(map[string]string{"HASH_KEY": newKey()}),
 			Routes: routes,
 		}

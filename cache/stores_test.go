@@ -765,7 +765,7 @@ func reportsApp(vars map[string]string) origo.Options[core.App] {
 	count := func(context.Context) (total, error) { return total{Orders: 3}, nil }
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(vars),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			open := func(string) (cache.Store, error) { return nil, errors.New("no server in tests") }
 			anyURL := func(string) error { return nil }

@@ -32,7 +32,7 @@ func Show(ctx context.Context, in ShowInput) (Repo, core.NoErrors) {
 func options() origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(map[string]string{"GITHUB_TOKEN": "t0ken"}),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, env *origo.Env) {
 			origo.Section[httpclient.Config](cfg).Clients = map[string]*httpclient.Client{
 				"github": httpclient.BaseURL("https://api.github.com").

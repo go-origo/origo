@@ -365,7 +365,7 @@ var fulfil = queue.Job[billing.CompletedCheckout]("orders.fulfil")
 
 func TestPaymentReachesTheQueue(t *testing.T) {
 	o, pay := billingtest.Isolate(billinge2e.Options())
-	o.Config.Channels = append(o.Config.Channels, queue.New())
+	o.Channels = append(o.Channels, queue.New())
 	routes := o.Routes
 	o.Routes = func(a *billinge2e.App) {
 		routes(a)

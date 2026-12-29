@@ -142,7 +142,7 @@ func TestDispatchChecks(t *testing.T) {
 func TestDelayUsesTheAppClock(t *testing.T) {
 	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) { a.Queue("emails.welcome").Command(nop) }))
-	o.Config.Clock = func() time.Time { return now }
+	o.Clock = func() time.Time { return now }
 	if err := call(t, o, func(ctx context.Context) error {
 		return welcomeJob.Dispatch(ctx, welcome{UserID: 1}, queue.Delay(time.Minute))
 	}); err != nil {
@@ -169,7 +169,7 @@ func TestReservedInputField(t *testing.T) {
 func TestDispatchOptions(t *testing.T) {
 	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) { a.Queue("emails.welcome").Command(nop) }))
-	o.Config.Clock = func() time.Time { return now }
+	o.Clock = func() time.Time { return now }
 	if err := call(t, o, func(ctx context.Context) error {
 		in, debounce := welcome{UserID: 1}, queue.Debounce("k", time.Hour, time.Minute)
 		for name, opts := range map[string][]queue.Option{
@@ -212,7 +212,7 @@ type ownApp struct {
 func TestConsole(t *testing.T) {
 	var out bytes.Buffer
 	app, err := origo.New(origo.Options[ownApp]{Env: origo.NewEnv(nil), Config: origo.Config{
-		CLI: &cli.Config{Out: &out}, Channels: []core.Channel{queue.New()},
+		Channels: []core.Channel{cli.New(cli.Config{Out: &out}), queue.New()},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestConfigureReplacesABadVariable(t *testing.T) {
 func TestDispatchWithoutChannel(t *testing.T) {
 	dispatch := func(ctx context.Context) error { return welcomeJob.Dispatch(ctx, welcome{UserID: 1}) }
 	o := options(nil, nil)
-	o.Config.Channels = nil
+	o.Channels = nil
 	if err := call(t, o, dispatch); err == nil || !strings.Contains(err.Error(), "no queue channel") {
 		t.Errorf("without a channel = %v", err)
 	}

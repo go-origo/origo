@@ -73,7 +73,7 @@ func list(ctx context.Context, _ core.NoInput) (Titles, core.NoErrors) {
 
 func main() {
 	origo.Run(origo.Options[core.App]{
-		Config: origo.Config{CLI: &cli.Config{}},
+		Channels: []core.Channel{cli.New(cli.Config{})},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
 			c.Models = []db.Model{model.Of[Post]()}

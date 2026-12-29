@@ -65,7 +65,7 @@ func bootstrap(env map[string]string, sent *atomic.Int64) origo.Options[userApp]
 			}},
 		}})},
 		Config: origo.Config{
-			HTTP: &web.Config{}, CLI: &cli.Config{Out: io.Discard}, Channels: []core.Channel{queue.New()},
+			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{Out: io.Discard}), queue.New()},
 		},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			if c := origo.Section[db.Config](cfg); c.URL != "" {

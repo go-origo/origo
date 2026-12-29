@@ -42,7 +42,7 @@ func price(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 // newOptions returns an app that takes orders. Its database is fake.
 func newOptions(env map[string]string) origo.Options[app] {
 	return origo.Options[app]{
-		Config: origo.Config{App: origo.AppConfig{Name: "shop"}, HTTP: &web.Config{}},
+		Config: origo.Config{Name: "shop", Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    origo.NewEnv(env),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)

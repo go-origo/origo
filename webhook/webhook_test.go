@@ -29,7 +29,7 @@ func (q *fakeQueue) Attach(_ channel.Key, b *core.Built) error {
 }
 
 func options(vars map[string]string, channels ...core.Channel) origo.Options[core.App] {
-	return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{CLI: &cli.Config{}, Channels: channels}}
+	return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{Channels: append(channels, cli.New(cli.Config{}))}}
 }
 
 func TestSetup(t *testing.T) {

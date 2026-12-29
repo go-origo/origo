@@ -137,7 +137,7 @@ func TestGuardInputThatDoesNotBind(t *testing.T) {
 		}).Or(func(_ context.Context, in failing) (*models.User, error) { return nil, nil })
 	}, routes: func(a *app.App) {
 		a.Cron("@daily").CLI("who").Command(func(_ context.Context, in viewer) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
-	}, options: []origotest.Option{origotest.WithConfig(func(c *origo.Config) { c.Cron = &cron.Config{} })}})
+	}, options: []origotest.Option{origotest.WithConfig(func(c *origo.Config) { c.Channels = append(c.Channels, cron.New(cron.Config{})) })}})
 	bad := origotest.Header("X-Key", "abc")
 	e.HTTP("GET /me", token(anaToken), bad).OK().JSON("name", "Ana")
 	e.HTTP("GET /me", bad).Status(401)

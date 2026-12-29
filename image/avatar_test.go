@@ -42,7 +42,7 @@ func SetAvatar(ctx context.Context, in AvatarInput) (core.NoOutput, core.Err[ima
 
 func TestSetAvatar(t *testing.T) {
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    origo.NewEnv(nil),
 		Routes: func(app *core.App) { app.HTTP("PUT /users/{user}/avatar").Command(SetAvatar) },
 	})

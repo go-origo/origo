@@ -56,7 +56,7 @@ func TestRunWithoutVisibility(t *testing.T) {
 func TestIsolateHTTP(t *testing.T) {
 	original := map[string]drive.DiskConfig{"public": {Visibility: drive.Public}}
 	opts, fake := drivetest.Isolate(origo.Options[core.App]{
-		Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}},
+		Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[drive.Config](cfg).Disks = original },
 		Routes: func(a *core.App) {
 			a.HTTP("POST /write").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
