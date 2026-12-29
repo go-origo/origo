@@ -13,41 +13,7 @@ source:
 checksum:
   name_template: "checksums.txt"
 
-changelog:
-  sort: asc
-  use: git
-  filters:
-    exclude:
-      - "^Merge pull request"
-      - "^Merge branch"
-  groups:
-    - title: Features
-      regexp: '^.*?\bfeat(\([^)]+\))?!?:.+$'
-      order: 0
-    - title: Bug Fixes
-      regexp: '^.*?\bfix(\([^)]+\))?!?:.+$'
-      order: 1
-    - title: Performance
-      regexp: '^.*?\bperf(\([^)]+\))?!?:.+$'
-      order: 2
-    - title: Documentation
-      regexp: '^.*?\bdocs(\([^)]+\))?!?:.+$'
-      order: 3
-    - title: Tests
-      regexp: '^.*?\btest(\([^)]+\))?!?:.+$'
-      order: 4
-    - title: Refactoring
-      regexp: '^.*?\brefactor(\([^)]+\))?!?:.+$'
-      order: 5
-    - title: Chores & Maintenance
-      regexp: '^.*?\bchore(\([^)]+\))?!?:.+$'
-      order: 6
-    - title: CI & Build
-      regexp: '^.*?\b(ci|build)(\([^)]+\))?!?:.+$'
-      order: 7
-    - title: Other Changes
-      order: 999
-
+# The entries come from CHANGELOG.md, which release.yml passes with --release-notes.
 release:
   github:
     owner: go-origo

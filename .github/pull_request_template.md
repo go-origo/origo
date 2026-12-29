@@ -10,4 +10,4 @@
 
 ## Compatibility, privacy and migration impact
 
-<!-- Breaking changes, new variables or migrations, modules to release, data that is logged or sent. "None" is fine. -->
+<!-- Breaking changes, new variables or migrations, modules to release, data that is logged or sent. "None" is fine. What users notice also goes in CHANGELOG.md, under Unreleased. -->
