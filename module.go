@@ -170,6 +170,7 @@ func (r *Registered[C, T]) stopper(state any) func(context.Context) error {
 }
 
 func (r *Registered[C, T]) derive(cfg any, app AppConfig) {
+	drivers.Settle(cfg.(*C))
 	if r.m.Defaults != nil {
 		r.m.Defaults(cfg.(*C), app)
 	}

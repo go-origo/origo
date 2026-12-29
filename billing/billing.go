@@ -103,7 +103,8 @@ type Config struct {
 	// Driver is Fake, the default, or the name of one of Drivers (BILLING_DRIVER).
 	Driver string
 	// Drivers are the drivers Driver may name besides Fake.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// URL is the address and key of the provider (BILLING_URL). For Fake it is the address
 	// of the app, http://localhost:8080 by default.

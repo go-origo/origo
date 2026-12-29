@@ -186,7 +186,8 @@ type Config struct {
 	// connection, else sync. QUEUE_DRIVER.
 	Driver string
 	// Drivers are the drivers Driver may name besides the built-in ones.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// URL is the address of one of Drivers, such as redis://localhost:6379/0. QUEUE_URL.
 	URL string

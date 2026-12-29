@@ -160,7 +160,8 @@ type Config struct {
 	// ones, and the message would wait.
 	Queue string
 	// Drivers are additional drivers besides Log.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// Transport replaces the default sender with a custom Transport. Whoever sets it
 	// closes it.

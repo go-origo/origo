@@ -311,7 +311,8 @@ type Config struct {
 	// "pt-BR". Empty is "en". A view in another one defines the block lang.
 	Lang string
 	// Drivers are additional drivers besides Log, SMTP, and Failover.
-	// Importing the package of one adds it. Append to them for one of the app.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// Transport replaces the default mailer with a custom Transport (such as
 	// mailtest.Fake). Whoever sets it closes it.
