@@ -143,6 +143,8 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
           govulncheck ./...
 
+      # Every module shares ~/.cache/golangci-lint, so this step alone restores and saves it: each
+      # restore unpacks about 17,000 files, which takes longer than linting a module.
       - name: Run golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
@@ -152,6 +154,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: grpc
 
       - name: Test gRPC
@@ -163,9 +166,10 @@ jobs:
           go test -race -shuffle=on -count=1 ./...
 
       - name: Run golangci-lint for hash
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: hash
 
       - name: Test hash
@@ -180,6 +184,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: cache
 
       - name: Test cache
@@ -194,6 +199,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: mail
 
       - name: Test mail
@@ -208,6 +214,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: sms
 
       - name: Test sms
@@ -222,6 +229,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: image
 
       - name: Test image
@@ -236,6 +244,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: sentry
 
       - name: Test sentry
@@ -250,6 +259,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: drive
 
       - name: Test drive
@@ -264,6 +274,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: feature
 
       # Its tests on a database are in database/internal/sqlitetest, which test-workspace.sh runs.
@@ -279,6 +290,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: billing
 
       # Its tests on a database are in billing/internal/billinge2e, which test-workspace.sh runs.
@@ -296,6 +308,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: httpclient
 
       - name: Test httpclient
@@ -310,6 +323,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: session
 
       - name: Test session
@@ -324,6 +338,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: log
 
       - name: Test log
@@ -338,6 +353,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: queue
 
       - name: Test queue
@@ -354,6 +370,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: auth
 
       # Its tests on a database are in auth/internal/authe2e, which test-workspace.sh runs.
@@ -369,6 +386,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: webhook
 
       # Its tests on a database are in webhook/internal/webhooke2e, which test-workspace.sh runs.
@@ -384,6 +402,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: notification
 
       # Its tests on a database and with the queue are in notification/internal/notificatione2e, which test-workspace.sh runs.
@@ -413,6 +432,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: auth/passkeys
 
       # Its tests on a database are in auth/passkeys/internal/passkeyse2e, which test-workspace.sh runs.
@@ -428,6 +448,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: tracing
 
       - name: Test tracing
@@ -442,6 +463,7 @@ jobs:
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
+          skip-cache: true
           working-directory: examples
 
       - name: Test the gRPC example
