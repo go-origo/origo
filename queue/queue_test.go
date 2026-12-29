@@ -62,7 +62,7 @@ func TestBuildErrors(t *testing.T) {
 		"a listener of queue.Processed can't be queued": func(a *testApp) {
 			a.ONQUEUED(queue.Processed, "x.y").Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
-		`ON and QUEUE can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "name")`: func(a *testApp) {
+		`ON and QUEUE can't share a chain, also when ON is on a branch above: write ONQUEUED(event, "x.y")`: func(a *testApp) {
 			a.ON(orderPaid).QUEUE("x.y").Command(nop)
 		},
 		`queue "mail" is not in`: func(a *testApp) {
