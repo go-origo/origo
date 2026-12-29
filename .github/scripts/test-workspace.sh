@@ -1,5 +1,21 @@
 #!/usr/bin/env bash
+# Checks the nested modules against this checkout: usage: test-workspace.sh [part]
+# Without a part it runs them all; CI runs each in a job of its own:
+#   lint       vet, linters and govulncheck of the modules that build only here
+#   slow       the tests of queue and auth, which mostly wait
+#   tests      the tests of every other module but cmd/origo
+#   generated  cmd/origo, the TypeScript client and the projects origo new generates
 set -euo pipefail
+
+part=${1:-all}
+case "$part" in
+all | lint | slow | tests | generated) ;;
+*)
+	echo "unknown part $part" >&2
+	exit 1
+	;;
+esac
+runs() { [ "$part" = all ] || [ "$part" = "$1" ]; }
 
 cd "$(dirname "$0")/../.."
 workspace=$(mktemp -d)
@@ -40,40 +56,58 @@ GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cac
 # without it, outside CI; the SQLite ones need no server and always run.
 export GOWORK="$workspace/go.work"
 workspace_modules=(database/postgres database/sqlite database/migrate database/search database/internal/pgparse database/internal/sqlitetest cmd/origo cache/redis cache/database mail/ses drive/s3 session/database session/redis queue/redis broker/redis broker/postgres auth/internal/authe2e billing/internal/billinge2e webhook/internal/webhooke2e notification/internal/notificatione2e auth/passkeys/internal/passkeyse2e)
-go vet ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/search/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/... ./cache/redis/... ./cache/database/... ./mail/ses/... ./drive/s3/... ./session/database/... ./session/redis/... ./queue/redis/... ./broker/redis/... ./broker/postgres/... ./auth/internal/authe2e/... ./billing/internal/billinge2e/... ./webhook/internal/webhooke2e/... ./notification/internal/notificatione2e/... ./auth/passkeys/internal/passkeyse2e/...
-GOOS=windows go vet ./cmd/origo/...
+if runs lint; then
+	go vet ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/search/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/... ./cache/redis/... ./cache/database/... ./mail/ses/... ./drive/s3/... ./session/database/... ./session/redis/... ./queue/redis/... ./broker/redis/... ./broker/postgres/... ./auth/internal/authe2e/... ./billing/internal/billinge2e/... ./webhook/internal/webhooke2e/... ./notification/internal/notificatione2e/... ./auth/passkeys/internal/passkeyse2e/...
+	GOOS=windows go vet ./cmd/origo/...
 
-# Most of these modules have third-party dependencies, as grpc and hash do: lint them and check them for vulnerabilities here too. CI
-# installs every tool; locally a missing linter is reported and skipped.
-run_tool() {
-	local tool=$1
-	shift
-	if command -v "$tool" >/dev/null 2>&1; then
-		"$tool" "$@"
-	elif [ -n "${CI:-}" ]; then
-		echo "$tool is required in CI" >&2
-		exit 1
-	else
-		echo "skipping $tool $* (not installed)" >&2
-	fi
-}
-for module in "${workspace_modules[@]}"; do
-	(cd "$module" && run_tool staticcheck ./...)
-	(cd "$module" && run_tool golangci-lint run ./...)
-	if command -v govulncheck >/dev/null 2>&1; then
-		(cd "$module" && govulncheck ./...)
-	else
-		(cd "$module" && go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...)
-	fi
-done
+	# Most of these modules have third-party dependencies, as grpc and hash do: lint them and check them for vulnerabilities here too. CI
+	# installs every tool; locally a missing linter is reported and skipped.
+	run_tool() {
+		local tool=$1
+		shift
+		if command -v "$tool" >/dev/null 2>&1; then
+			"$tool" "$@"
+		elif [ -n "${CI:-}" ]; then
+			echo "$tool is required in CI" >&2
+			exit 1
+		else
+			echo "skipping $tool $* (not installed)" >&2
+		fi
+	}
+	for module in "${workspace_modules[@]}"; do
+		(cd "$module" && run_tool staticcheck ./...)
+		(cd "$module" && run_tool golangci-lint run ./...)
+		if command -v govulncheck >/dev/null 2>&1; then
+			(cd "$module" && govulncheck ./...)
+		else
+			(cd "$module" && go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...)
+		fi
+	done
+fi
 
-go test -race -shuffle=on -count=1 ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./cache/database/... ./mail/... ./mail/ses/... ./sms/... ./drive/... ./drive/s3/... ./image/... ./httpclient/... ./session/... ./sentry/... ./log/... ./queue/... ./feature/... ./queue/redis/... ./auth/... ./auth/internal/authe2e/... ./billing/... ./ai/... ./billing/internal/billinge2e/... ./tracing/... ./webhook/... ./notification/... ./webhook/internal/webhooke2e/... ./notification/internal/notificatione2e/... ./auth/passkeys/... ./auth/passkeys/internal/passkeyse2e/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/... ./examples/... ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/search/... ./database/internal/pgparse/... ./database/internal/sqlitetest/... ./cmd/origo/...
+# These two packages take minutes, most of them waiting, so they share a job.
+slow='^github.com/go-origo/origo/(queue|auth/internal/authe2e)$'
+packages=$(go list ./grpc/... ./hash/... ./cache/... ./cache/redis/... ./cache/database/... ./mail/... ./mail/ses/... ./sms/... ./drive/... ./drive/s3/... ./image/... ./httpclient/... ./session/... ./sentry/... ./log/... ./queue/... ./feature/... ./queue/redis/... ./auth/... ./auth/internal/authe2e/... ./billing/... ./ai/... ./billing/internal/billinge2e/... ./tracing/... ./webhook/... ./notification/... ./webhook/internal/webhooke2e/... ./notification/internal/notificatione2e/... ./auth/passkeys/... ./auth/passkeys/internal/passkeyse2e/... ./session/database/... ./session/redis/... ./broker/redis/... ./broker/postgres/... ./examples/... ./database/postgres/... ./database/sqlite/... ./database/migrate/... ./database/search/... ./database/internal/pgparse/... ./database/internal/sqlitetest/...)
+if runs slow; then
+	[ "$(grep -Ec "$slow" <<<"$packages")" = 2 ] || { echo "a slow package moved: fix $slow" >&2; exit 1; }
+	# shellcheck disable=SC2046 # one import path a word
+	go test -race -shuffle=on -count=1 $(grep -E "$slow" <<<"$packages")
+fi
+if runs tests; then
+	# shellcheck disable=SC2046 # one import path a word
+	go test -race -shuffle=on -count=1 $(grep -Ev "$slow" <<<"$packages")
+fi
+if runs generated; then
+	go test -race -shuffle=on -count=1 ./cmd/origo/...
+fi
 
 # examples/blogapp reads DATABASE_URL like any app; give it the test DSN
 # here only, since an empty DATABASE_URL fails startup closed.
-if [ -n "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
+if runs tests && [ -n "${ORIGO_TEST_POSTGRES_DSN:-}" ]; then
 	DATABASE_URL="$ORIGO_TEST_POSTGRES_DSN" go test -race -shuffle=on -count=1 ./examples/blogapp/...
 fi
+
+runs generated || exit 0
 
 # The client of origo client:ts, type-checked and run with Bun, also against
 # examples/todoapp. TypeScript comes from the npm registry.
