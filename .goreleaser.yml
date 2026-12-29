@@ -13,44 +13,33 @@ source:
 checksum:
   name_template: "checksums.txt"
 
-changelog:
-  sort: asc
-  use: git
-  filters:
-    exclude:
-      - "^Merge pull request"
-      - "^Merge branch"
-  groups:
-    - title: Features
-      regexp: '^.*?\bfeat(\([^)]+\))?!?:.+$'
-      order: 0
-    - title: Bug Fixes
-      regexp: '^.*?\bfix(\([^)]+\))?!?:.+$'
-      order: 1
-    - title: Performance
-      regexp: '^.*?\bperf(\([^)]+\))?!?:.+$'
-      order: 2
-    - title: Documentation
-      regexp: '^.*?\bdocs(\([^)]+\))?!?:.+$'
-      order: 3
-    - title: Tests
-      regexp: '^.*?\btest(\([^)]+\))?!?:.+$'
-      order: 4
-    - title: Refactoring
-      regexp: '^.*?\brefactor(\([^)]+\))?!?:.+$'
-      order: 5
-    - title: Chores & Maintenance
-      regexp: '^.*?\bchore(\([^)]+\))?!?:.+$'
-      order: 6
-    - title: CI & Build
-      regexp: '^.*?\b(ci|build)(\([^)]+\))?!?:.+$'
-      order: 7
-    - title: Other Changes
-      order: 999
-
+# The entries come from CHANGELOG.md, which release.yml passes with --release-notes.
 release:
   github:
     owner: go-origo
     name: origo
   draft: false
   prerelease: auto
+  header: |
+    <div align="center">
+
+    <img src="https://raw.githubusercontent.com/go-origo/origo/{{ .Tag }}/docs/logo.svg" alt="" width="140">
+
+    <em>Write a typed Go function once and run it over HTTP, CLI, MCP, WebSocket, gRPC or cron.</em>
+
+    [Quickstart](https://github.com/go-origo/origo/blob/{{ .Tag }}/README.md#quickstart) · [Docs](https://go-origo.github.io/website/docs) · [Examples](https://github.com/go-origo/origo/tree/{{ .Tag }}/examples) · [Reference](https://pkg.go.dev/github.com/go-origo/origo@{{ .Tag }})
+
+    </div>
+
+    ```sh
+    go install github.com/go-origo/origo/cmd/origo@{{ .Tag }}
+    ```
+  footer: |
+    <details>
+    <summary><b>Verify the source archive</b></summary>
+
+    ```sh
+    sha256sum -c checksums.txt --ignore-missing
+    ```
+
+    </details>

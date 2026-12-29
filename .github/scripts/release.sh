@@ -2,7 +2,7 @@
 # Release origo vX.Y.Z and its nested modules, end to end, in the order
 # release.yml requires:
 #
-#   1. tag vX.Y.Z on main (CI there must have passed);
+#   1. tag vX.Y.Z on main (CI there must have passed, and CHANGELOG.md must have its section);
 #   2. PR making grpc, hash, cache, image, httpclient, mail, drive, sms, session, sentry, feature, tracing, log, billing, ai, broker/redis, broker/postgres, database/postgres, database/sqlite, database/migrate and cmd/origo require vX.Y.Z,
 #      merged once its checks and the root Release run pass;
 #   3. tag <module>/vX.Y.Z for each of them on the merge commit, one push per tag;
@@ -239,6 +239,8 @@ else
 	say "Tagging $version on main ($(git log -1 --format='%h %s' "$sha"))"
 	ci=$(gh run list --workflow ci.yml --commit "$sha" --limit 1 --json conclusion -q '.[0].conclusion // empty')
 	[[ $ci == success ]] || die "CI on main ($sha) is '${ci:-not run}', not success"
+	git show "$sha:CHANGELOG.md" | bash .github/scripts/release-notes.sh "$version" >/dev/null ||
+		die "no release notes for $version on main"
 	git tag -a "$version" "$sha" -m "origo $version"
 	git push -q origin "refs/tags/$version"
 	watch_releases "$version"

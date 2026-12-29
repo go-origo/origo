@@ -66,7 +66,7 @@ See also [AGENTS.md](AGENTS.md) and the Go standards under `docs/go/` when prese
 
 ## Commit Messages
 
-We use [Conventional Commits](https://www.conventionalcommits.org/) (consumed by [`.goreleaser.yml`](.goreleaser.yml) to generate release changelogs):
+We use [Conventional Commits](https://www.conventionalcommits.org/):
 
 - `feat(scope): ...`: new user-facing capability
 - `fix(scope): ...`: bug fix
@@ -84,12 +84,13 @@ Before opening a pull request, verify:
 - [ ] `just release-check` passes if tooling/release files changed
 - [ ] No unintended changes to `go.mod` or untracked artifacts (`coverage.out`, compiled binaries)
 - [ ] Documentation (`README.md`, `ROADMAP.md`, and `go-origo/website`) updated for any public API or behavioral change
+- [ ] [`CHANGELOG.md`](CHANGELOG.md) has an entry under `Unreleased` if users notice the change ([what to write](AGENTS.md#collaboration-rules))
 - [ ] Commit messages follow Conventional Commits
 
 
 ## Releasing the Go modules
 
-1. Push the root tag `vX.Y.Z` and wait for the release workflow to finish. Check that the root version resolves through the public Go module proxy with `GOPROXY=https://proxy.golang.org go mod download github.com/go-origo/origo@vX.Y.Z`.
+1. In `CHANGELOG.md`, rename `Unreleased` to `vX.Y.Z - YYYY-MM-DD`, add an empty `Unreleased` above it, and merge that. The section becomes the notes of the release, which fails without it. Then push the root tag `vX.Y.Z` and wait for the release workflow to finish. Check that the root version resolves through the public Go module proxy with `GOPROXY=https://proxy.golang.org go mod download github.com/go-origo/origo@vX.Y.Z`.
 2. In `grpc/go.mod`, remove the local `replace github.com/go-origo/origo => ..` and set the root requirement to the published version. Run `go -C grpc mod tidy` and `just test`, then commit the module changes.
 3. Push the gRPC tag `grpc/vX.Y.Z` from that commit. The workflow checks that `grpc/go.mod` points directly to a stable root tag available from the public Go module proxy and has no replacements. Once the workflow passes, verify the release from a separate Go module with `go get github.com/go-origo/origo/grpc@vX.Y.Z`.
 4. Bump the examples to the new release: `go -C examples get github.com/go-origo/origo@vX.Y.Z github.com/go-origo/origo/grpc@vX.Y.Z && go -C examples mod tidy`, then `just test`. The `examples/` module has no `replace` directives, so standalone tests use published framework versions. Run `just test-workspace` to check unpublished changes.
