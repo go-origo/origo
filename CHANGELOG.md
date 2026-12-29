@@ -9,6 +9,8 @@ What users of origo notice in each release, all modules together. The notes of a
 - `Routes` of `origo.Options` is now `Register`: rename `Routes: routes.Register` to `Register: routes.Register`. It receives the whole app, so events and queued and scheduled jobs go there too.
 - `origo make:migration` is the only generator left. `make:command`, `make:job`, `make:model`, `make:event`, `make:middleware`, `make:module`, `make:resource` and `make:test` are gone: write that code by hand, where your app keeps it. The [blog example](examples/blogapp) has a model with its commands and test to copy.
 
+- A listener that runs as a job is `ONQUEUED`, and `ON` with `QUEUE` in one chain, or in a branch of it, fails at startup. `a.ON(orders.Paid).QUEUE("orders.invoice", opts...).Command(f)` becomes `a.ONQUEUED(orders.Paid, "orders.invoice", opts...).Command(f)`. The job runs as before.
+
 ### Changed behavior
 
 - **Jobs run in the tests of new apps.** `tests.New` of an app made by `origo new` sets `QUEUE_DRIVER=sync`, so a job runs as soon as it is dispatched. It ignores delays and does not retry: test those with `queuetest.Isolate` or `QUEUE_DRIVER=database`. Existing apps keep their `tests/tests.go`.

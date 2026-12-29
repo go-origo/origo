@@ -246,7 +246,10 @@ func setup() {
 	app.Chain(func(chain *core.App) {
 		chain.With(mw)
 	})
+	app.ONQUEUED()
 }
+
+func (c *CustomExt[S]) ONQUEUED() *S { return c.Set("queued", true) }
 `,
 			},
 			want: []string{
@@ -261,6 +264,7 @@ func setup() {
 				"app.go:55: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
 				"app.go:56: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
 				"app.go:57: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
+				"app.go:60: unclosed origo chain (missing .Command, .Stream, .Branch, or .Handler)",
 			},
 		},
 		{

@@ -119,6 +119,7 @@ type node struct {
 	middlewares []*middleware
 	address     map[string]string
 	events      []EventSpec
+	queued      EventSpec // the event of ONQUEUED, whose job name is address["queue"]
 	meta        map[any]any
 	doc         Doc
 	chain       bool
@@ -392,7 +393,7 @@ func (e *Ext[S]) connect(ch, address string, opts []setting) *S {
 		return x.self
 	}
 	if _, ok := x.n.address[ch]; ok {
-		x.n.fail("%s is already in this chain", strings.ToUpper(ch))
+		x.n.fail("%s is already in this chain", x.n.trigger(ch))
 		return x.self
 	}
 	x.n.address[ch] = address
@@ -407,6 +408,14 @@ func (e *Ext[S]) connect(ch, address string, opts []setting) *S {
 		x.n.meta[o.key] = o.value
 	}
 	return x.self
+}
+
+// trigger names the method that gave the chain its address on ch.
+func (n *node) trigger(ch string) string {
+	if ch == "queue" && n.queued != nil {
+		return "ONQUEUED"
+	}
+	return strings.ToUpper(ch)
 }
 
 // HTTP is a method and a path, as in net/http: "POST /todos". Before Branch it is a prefix,
@@ -506,6 +515,9 @@ func (e *Ext[S]) Branch() *S {
 		return x.self
 	}
 	x.n.closed = true
+	if x.n.queued != nil {
+		x.n.fail("ONQUEUED cannot be used before Branch: write it on each command")
+	}
 	for ch, a := range x.n.address {
 		if ch == "cron" {
 			x.n.fail("CRON cannot be used as a Branch prefix")
@@ -558,7 +570,7 @@ func (e *Ext[S]) Handler(h http.Handler) {
 	}
 	for _, ch := range []string{"cli", "mcp", "cron", "ws", "grpc", "queue"} {
 		if _, ok := n.address[ch]; ok {
-			n.fail("Handler only supports HTTP, not %s", strings.ToUpper(ch))
+			n.fail("Handler only supports HTTP, not %s", n.trigger(ch))
 		}
 	}
 	if httpAddr, ok := n.address["http"]; !ok || httpAddr == "" {
