@@ -29,7 +29,7 @@ func bindModule(app *core.App, name string, o modulejob.Options) (*core.App, err
 	if _, ok := st.cfg.Queues[DefaultQueue]; o.Queue == "" && !ok {
 		o.Queue = slices.Min(slices.Collect(maps.Keys(st.cfg.Queues)))
 	}
-	return app.Queue(name, On(cmp.Or(o.Queue, DefaultQueue)), Attempts(o.Attempts), Backoff(o.Backoff...)), nil
+	return app.QUEUE(name, On(cmp.Or(o.Queue, DefaultQueue)), Attempts(o.Attempts), Backoff(o.Backoff...)), nil
 }
 
 func dispatchModule(ctx context.Context, name string, in any, delay time.Duration) error {

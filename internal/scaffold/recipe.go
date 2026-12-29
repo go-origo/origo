@@ -98,7 +98,7 @@ var Recipes = []Recipe{
 	{
 		Name:  "cron",
 		Edits: []Registration{channel(`cron.New(cron.Config{})`, "cron")},
-		Next:  `schedule commands in routes.Register with a.Cron("@every 1h"), or write one with origo make:job.`,
+		Next:  `schedule commands in routes.Register with a.CRON("@every 1h"), or write one with origo make:job.`,
 	},
 	database("db", "postgres", "postgres://localhost:5432/{{.Snake}}"),
 	database("sqlite", "sqlite", "sqlite://storage/app.db"),
@@ -174,7 +174,7 @@ var Recipes = []Recipe{
 			Name: "create_queue_tables", call: "queue.Migrate(ctx)", noTransaction: true,
 			doc: "creates the tables of origo/queue", imports: []Import{{Path: origoPath + "/queue"}},
 		}},
-		Next: `bind a command in routes.Register with a.Queue("emails.welcome"), and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in). Run origo migrate first.`,
+		Next: `bind a command in routes.Register with a.QUEUE("emails.welcome"), and dispatch it with queue.Job[Input]("emails.welcome").Dispatch(ctx, in). Run origo migrate first.`,
 	},
 
 	driver("mail/resend", "mail", "",

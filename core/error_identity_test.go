@@ -78,11 +78,11 @@ func TestErrorIdentity(t *testing.T) {
 					case "mcp":
 						chain = chain.WithMCP(mw).MCP("call")
 					case "cron":
-						chain = chain.WithCron(mw).Cron("@every 1m")
+						chain = chain.WithCRON(mw).CRON("@every 1m")
 					case "ws":
 						chain = chain.WithWS(mw).WS("call")
 					case "queue":
-						chain = chain.WithQueue(mw).Queue("test.call")
+						chain = chain.WithQUEUE(mw).QUEUE("test.call")
 					case "grpc":
 						chain = chain.WithGRPC(mw).GRPC("test.Calls/Call")
 					}

@@ -2,7 +2,7 @@ update config/origo.go
     cron.New(cron.Config{})
 run go mod tidy
 
-cron: schedule commands in routes.Register with a.Cron("@every 1h"), or write one with origo make:job.
+cron: schedule commands in routes.Register with a.CRON("@every 1h"), or write one with origo make:job.
 
 -- config/origo.go --
 // Package config holds the settings of every channel. Environment variables

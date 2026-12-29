@@ -28,7 +28,7 @@ func TestServeExecutionAndGracefulShutdown(t *testing.T) {
 		once   sync.Once
 	)
 	app := boot.New(core.App{}, cron.New(cron.Config{}))
-	app.Cron("@every 10ms").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+	app.CRON("@every 10ms").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 		if core.Current(ctx).Channel != "cron" {
 			t.Errorf("Channel = %q, want cron", core.Current(ctx).Channel)
 		}
@@ -71,7 +71,7 @@ func TestServeWaitsForActiveJob(t *testing.T) {
 		finished  atomic.Bool
 	)
 	app := boot.New(core.App{}, cron.New(cron.Config{}))
-	app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	app.CRON("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		enterOnce.Do(func() { close(entered) })
 		<-release
 		finished.Store(true)
@@ -147,7 +147,7 @@ func TestServeOverlapSuppressionAndAllowance(t *testing.T) {
 			probeOnce  sync.Once
 		)
 		app := boot.New(core.App{}, cron.New(cron.Config{Overlap: false}))
-		app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		app.CRON("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			slowStarts.Add(1)
 			if slowActive.Add(1) != 1 {
 				t.Errorf("concurrent slow execution observed")
@@ -157,7 +157,7 @@ func TestServeOverlapSuppressionAndAllowance(t *testing.T) {
 			<-release
 			return core.NoOutput{}, nil
 		})
-		app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		app.CRON("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			if probeTicks.Add(1) >= 6 {
 				probeOnce.Do(func() { close(probeReady) })
 			}
@@ -191,7 +191,7 @@ func TestServeOverlapSuppressionAndAllowance(t *testing.T) {
 			release   = make(chan struct{})
 		)
 		app := boot.New(core.App{}, cron.New(cron.Config{Overlap: true}))
-		app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		app.CRON("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			cur := active.Add(1)
 			for {
 				prev := maxActive.Load()
@@ -241,7 +241,7 @@ func TestServeOnErrorAndDefaultLogger(t *testing.T) {
 				once.Do(func() { close(errSeen) })
 			},
 		}))
-		cmd := app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
+		cmd := app.CRON("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
 			return core.NoOutput{}, cronFailure{Detail: "bad"}
 		})
 
@@ -270,7 +270,7 @@ func TestServeOnErrorAndDefaultLogger(t *testing.T) {
 		defer slog.SetDefault(prev)
 
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
-		cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
+		cmd := app.CRON("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
 			return core.NoOutput{}, errors.New("offline")
 		})
 		if err := cron.Trigger(t.Context(), app, cmd.Info()); err == nil {
@@ -291,7 +291,7 @@ func TestOnErrorPanicRecovered(t *testing.T) {
 	app := boot.New(core.App{}, cron.New(cron.Config{
 		OnError: func(*core.Info, error) { panic("boom") },
 	}))
-	cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
+	cmd := app.CRON("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[cronFailure]) {
 		return core.NoOutput{}, cronFailure{Detail: "bad"}
 	})
 	if err := cron.Trigger(t.Context(), app, cmd.Info()); err == nil {
@@ -311,7 +311,7 @@ func TestServeInFakeTime(t *testing.T) {
 		var runs []time.Time
 		var mu sync.Mutex
 		app := boot.New(core.App{}, cron.New(cron.Config{Location: time.UTC}))
-		app.Cron("0 3 * * *").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		app.CRON("0 3 * * *").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			mu.Lock()
 			runs = append(runs, time.Now())
 			mu.Unlock()

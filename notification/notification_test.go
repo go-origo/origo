@@ -272,11 +272,11 @@ func TestPartialFailureAndEvents(t *testing.T) {
 	url, _ := receiver(t, 200, nil, "")
 	var got []string
 	o, sent := mailtest.Isolate(options(setup{env: private, routes: func(a *core.App) {
-		a.On(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
+		a.ON(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
 			got = append(got, "sent "+d.Notification+" "+d.Channel+" "+d.Recipient)
 			return core.NoOutput{}, errors.New("a listener's error is only logged")
 		})
-		a.On(notification.Failed).Command(func(_ context.Context, f notification.Failure) (core.NoOutput, core.NoErrors) {
+		a.ON(notification.Failed).Command(func(_ context.Context, f notification.Failure) (core.NoOutput, core.NoErrors) {
 			got = append(got, "failed "+f.Channel+" "+f.Error)
 			return core.NoOutput{}, nil
 		})
@@ -562,7 +562,7 @@ func TestMailHasAnIdempotencyKey(t *testing.T) {
 	o := options(setup{
 		configure: func(cfg *origo.Config, _ *notification.Config) { origo.Section[mail.Config](cfg).Transport = tr },
 		routes: func(a *core.App) {
-			a.On(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
+			a.ON(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
 				ids = append(ids, d.ID)
 				return core.NoOutput{}, nil
 			})

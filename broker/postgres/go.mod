@@ -3,7 +3,7 @@ module github.com/go-origo/origo/broker/postgres
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261229093402-f504746677fe
+	github.com/go-origo/origo v0.4.1-0.20261229084755-ab797e400cbc
 	github.com/jackc/pgx/v5 v5.13.0
 )
 

@@ -141,11 +141,11 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 			origo.Section[auth.Config](cfg).Users = store
 		},
 		Routes: func(a *verifiableApp) {
-			a.On(auth.Event[auth.EmailVerificationSent[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[verifiableUser]) (core.NoOutput, core.NoErrors) {
+			a.ON(auth.Event[auth.EmailVerificationSent[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[verifiableUser]) (core.NoOutput, core.NoErrors) {
 				sentCount++
 				return core.NoOutput{}, nil
 			})
-			a.On(auth.Event[auth.EmailVerified[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerified[verifiableUser]) (core.NoOutput, core.NoErrors) {
+			a.ON(auth.Event[auth.EmailVerified[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerified[verifiableUser]) (core.NoOutput, core.NoErrors) {
 				verifiedCount++
 				return core.NoOutput{}, nil
 			})

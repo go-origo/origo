@@ -57,8 +57,8 @@ func scheduled(j *jobs, store cache.Store) origo.Options[core.App] {
 			origo.Section[cache.Config](cfg).Store = store
 		},
 		Routes: func(a *core.App) {
-			a.Cron("0 3 * * *", cron.OnOneRunner()).Command(j.Daily)
-			a.Cron("@every 5m", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(j.Sync)
+			a.CRON("0 3 * * *", cron.OnOneRunner()).Command(j.Daily)
+			a.CRON("@every 5m", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(j.Sync)
 		},
 	}
 }

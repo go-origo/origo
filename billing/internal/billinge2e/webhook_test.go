@@ -132,13 +132,13 @@ func startStub(t *testing.T, vars map[string]string) (*env, *stub, *events) {
 			list, err := billing.For(in.User).Invoices(ctx)
 			return list, err
 		})
-		a.On(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
+		a.ON(billing.CheckoutCompleted).Command(func(_ context.Context, in billing.CompletedCheckout) (core.NoOutput, core.NoErrors) {
 			got.mu.Lock()
 			defer got.mu.Unlock()
 			got.completed = append(got.completed, in)
 			return core.NoOutput{}, nil
 		})
-		a.On(billing.WebhookReceived).Command(func(_ context.Context, in billing.WebhookEvent) (core.NoOutput, core.NoErrors) {
+		a.ON(billing.WebhookReceived).Command(func(_ context.Context, in billing.WebhookEvent) (core.NoOutput, core.NoErrors) {
 			got.mu.Lock()
 			defer got.mu.Unlock()
 			got.received = append(got.received, in.ID+" "+in.Type+" "+in.Customer)

@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	github.com/getsentry/sentry-go v0.50.1
-	github.com/go-origo/origo v0.4.1-0.20261229093402-f504746677fe
+	github.com/go-origo/origo v0.4.1-0.20261229084755-ab797e400cbc
 )
 
 require (

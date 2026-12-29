@@ -26,9 +26,9 @@ func TestJobLocation(t *testing.T) {
 	}
 	s := New(Config{})
 	app := boot.New(core.App{}, s)
-	utc := app.Cron("0 9 * * *").Command(noopJob)
-	roman := app.Cron("0 9 * * *", Location(rome)).Command(noopJob)
-	own := app.Cron("@daily", Location(tokyo)).Command(noopJob)
+	utc := app.CRON("0 9 * * *").Command(noopJob)
+	roman := app.CRON("0 9 * * *", Location(rome)).Command(noopJob)
+	own := app.CRON("@daily", Location(tokyo)).Command(noopJob)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestJobOverlap(t *testing.T) {
 			if tc.set != nil {
 				opts = append(opts, Overlap(tc.set.(bool)))
 			}
-			cmd := app.Cron("@hourly", opts...).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+			cmd := app.CRON("@hourly", opts...).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 				started <- struct{}{}
 				<-release
 				return core.NoOutput{}, nil
@@ -98,7 +98,7 @@ func TestJobOverlap(t *testing.T) {
 
 func TestNilLocationRejectedAtBuild(t *testing.T) {
 	app := boot.New(core.App{}, New(Config{}))
-	app.Cron("@hourly", Location(nil)).Command(noopJob)
+	app.CRON("@hourly", Location(nil)).Command(noopJob)
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "cron.Location") {
 		t.Fatalf("err = %v", err)
 	}

@@ -474,7 +474,7 @@ func TestWorkerBroadcast(t *testing.T) {
 	app, err := New(Options[core.App]{
 		Config: cfg, Env: NewEnv(nil),
 		Routes: func(a *core.App) {
-			a.On(private).On(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) {
+			a.ON(private).ON(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) {
 				local++
 				return core.NoOutput{}, nil
 			})

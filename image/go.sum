@@ -1,4 +1,4 @@
-github.com/go-origo/origo v0.4.1-0.20261229093402-f504746677fe h1:PUk8T4IPCA91X+fbABUaJ/ai+JbRo5OxVY8TKS8LWK4=
-github.com/go-origo/origo v0.4.1-0.20261229093402-f504746677fe/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
+github.com/go-origo/origo v0.4.1-0.20261229095000-4c3689fcab2e h1:YqnlrqK/jg5k5Opb48BQjfOvpflUgNItUkzs9CJFYHA=
+github.com/go-origo/origo v0.4.1-0.20261229095000-4c3689fcab2e/go.mod h1:9dHdxQJmlYC+hjNSv0o81WJFI3ZGXCm2bh/fnxmz0lE=
 golang.org/x/image v0.49.0 h1:Qtqdy1fMtVp/Lg1555q6Xv/m6KmImY62ehi5b+qsbxI=
 golang.org/x/image v0.49.0/go.mod h1:Z/n6QWDp5NMaE+pq/cGnoSYXTDNMrrvXbw32qa2azgM=

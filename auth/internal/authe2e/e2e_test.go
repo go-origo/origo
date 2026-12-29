@@ -320,7 +320,7 @@ func TestValidateIsThrottled(t *testing.T) {
 			user, err := auth.Validate[models.User](ctx, in.Email, in.Password)
 			return user != nil, err
 		})
-		a.On(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
 			throttled = append(throttled, ev)
 			return core.NoOutput{}, nil
 		})
@@ -714,7 +714,7 @@ func TestNestedCallsSeeTheSameUser(t *testing.T) {
 			return name{http.StatusText(w.Code)}, nil
 		})
 		// A cron job has no user until it says whose work it does.
-		a.Cron("@daily").CLI("nightly").Command(func(ctx context.Context, _ core.NoInput) (name, core.NoErrors) {
+		a.CRON("@daily").CLI("nightly").Command(func(ctx context.Context, _ core.NoInput) (name, core.NoErrors) {
 			if auth.ID(ctx) != "" {
 				t.Error("a cron job has a user")
 			}
@@ -807,7 +807,7 @@ func TestValidateAndRehash(t *testing.T) {
 func TestRegister(t *testing.T) {
 	seen := ""
 	e := start(t, setup{routes: func(a *app.App) {
-		a.On(auth.Event[auth.Registered[models.User]]()).Command(func(_ context.Context, ev auth.Registered[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.Registered[models.User]]()).Command(func(_ context.Context, ev auth.Registered[models.User]) (core.NoOutput, core.NoErrors) {
 			seen = ev.User.Name
 			return core.NoOutput{}, nil
 		})
@@ -934,33 +934,33 @@ func TestEvents(t *testing.T) {
 		return core.NoOutput{}, nil
 	}
 	e := start(t, setup{routes: func(a *app.App) {
-		a.On(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
 			return note("throttled %s %s %s", ev.Login, ev.IP, ev.RetryAfter)
 		})
-		a.On(auth.Event[auth.AttemptingLogin]()).Command(func(_ context.Context, ev auth.AttemptingLogin) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.AttemptingLogin]()).Command(func(_ context.Context, ev auth.AttemptingLogin) (core.NoOutput, core.NoErrors) {
 			return note("attempting %s %v", ev.Login, ev.Remember)
 		})
-		a.On(auth.Event[auth.CredentialsValidated[models.User]]()).Command(func(_ context.Context, ev auth.CredentialsValidated[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.CredentialsValidated[models.User]]()).Command(func(_ context.Context, ev auth.CredentialsValidated[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("validated %s", ev.User.Name)
 		})
-		a.On(auth.Event[auth.LoginFailed[models.User]]()).Command(func(_ context.Context, ev auth.LoginFailed[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.LoginFailed[models.User]]()).Command(func(_ context.Context, ev auth.LoginFailed[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("failed %s %v", ev.Login, ev.User != nil)
 		})
 		// A listener sees the user who did it, and its error does not stop the login.
-		a.On(auth.Event[auth.LoggedIn[models.User]]()).Command(func(ctx context.Context, ev auth.LoggedIn[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.LoggedIn[models.User]]()).Command(func(ctx context.Context, ev auth.LoggedIn[models.User]) (core.NoOutput, core.NoErrors) {
 			_, _ = note("in %s %v %s", ev.User.Name, ev.Remember, auth.User[models.User](ctx).Name)
 			return core.NoOutput{}, errors.New("the listener failed")
 		})
-		a.On(auth.Event[auth.UserAuthenticated[models.User]]()).Command(func(_ context.Context, ev auth.UserAuthenticated[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.UserAuthenticated[models.User]]()).Command(func(_ context.Context, ev auth.UserAuthenticated[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("authenticated %s", ev.User.Name)
 		})
-		a.On(auth.Event[auth.LoggedOut[models.User]]()).Command(func(_ context.Context, ev auth.LoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.LoggedOut[models.User]]()).Command(func(_ context.Context, ev auth.LoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("out %s", ev.User.Name)
 		})
-		a.On(auth.Event[auth.CurrentDeviceLoggedOut[models.User]]()).Command(func(_ context.Context, ev auth.CurrentDeviceLoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.CurrentDeviceLoggedOut[models.User]]()).Command(func(_ context.Context, ev auth.CurrentDeviceLoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("device out %s", ev.User.Name)
 		})
-		a.On(auth.Event[auth.OtherDevicesLoggedOut[models.User]]()).Command(func(_ context.Context, ev auth.OtherDevicesLoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.OtherDevicesLoggedOut[models.User]]()).Command(func(_ context.Context, ev auth.OtherDevicesLoggedOut[models.User]) (core.NoOutput, core.NoErrors) {
 			return note("others out %s", ev.User.Name)
 		})
 		a.Public().HTTP("POST /once").Command(func(ctx context.Context, in users.LoginInput) (core.NoOutput, core.NoErrors) {

@@ -488,15 +488,15 @@ func TestTwoFactorIsThrottled(t *testing.T) {
 	var events []string
 	record := func(name string) { events = append(events, name) }
 	e := startMembers(t, true, nil, func(a *memberApp) {
-		a.On(auth.Event[auth.TwoFactorFailed[Member]]()).Command(func(_ context.Context, ev auth.TwoFactorFailed[Member]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.TwoFactorFailed[Member]]()).Command(func(_ context.Context, ev auth.TwoFactorFailed[Member]) (core.NoOutput, core.NoErrors) {
 			record("failed " + ev.User.Name)
 			return core.NoOutput{}, nil
 		})
-		a.On(auth.Event[auth.TwoFactorThrottled[Member]]()).Command(func(_ context.Context, ev auth.TwoFactorThrottled[Member]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.TwoFactorThrottled[Member]]()).Command(func(_ context.Context, ev auth.TwoFactorThrottled[Member]) (core.NoOutput, core.NoErrors) {
 			record("throttled " + ev.RetryAfter.String())
 			return core.NoOutput{}, nil
 		})
-		a.On(auth.Event[auth.RecoveryCodeUsed[Member]]()).Command(func(_ context.Context, ev auth.RecoveryCodeUsed[Member]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.RecoveryCodeUsed[Member]]()).Command(func(_ context.Context, ev auth.RecoveryCodeUsed[Member]) (core.NoOutput, core.NoErrors) {
 			if ev.Remaining != 7 {
 				t.Errorf("remaining = %d", ev.Remaining)
 			}

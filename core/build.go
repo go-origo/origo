@@ -110,7 +110,7 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 }
 
 // QueueListeners sets the function with which Dispatch queues the event listeners that
-// have a Queue address.
+// have a QUEUE address.
 func (b *Built) QueueListeners(_ channel.Key, enqueue func(ctx context.Context, listener *Info, in any) error) {
 	b.s.events.enqueue = enqueue
 }

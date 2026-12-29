@@ -180,7 +180,7 @@ func serve(t *testing.T, cfg cron.Config, routes func(*core.App)) (stop func()) 
 func TestOnOneRunner(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks, r := useLocks(t), &runs{}
-		routes := func(a *core.App) { a.Cron("0 3 * * *", cron.OnOneRunner()).Command(r.Job) }
+		routes := func(a *core.App) { a.CRON("0 3 * * *", cron.OnOneRunner()).Command(r.Job) }
 		for range 3 {
 			defer serve(t, cron.Config{}, routes)()
 		}
@@ -205,7 +205,7 @@ func TestOnOneRunnerEvery(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				useLocks(t)
 				r := &runs{}
-				routes := func(a *core.App) { a.Cron("@every "+every.String(), cron.OnOneRunner()).Command(r.Job) }
+				routes := func(a *core.App) { a.CRON("@every "+every.String(), cron.OnOneRunner()).Command(r.Job) }
 				defer serve(t, cron.Config{}, routes)()
 				time.Sleep(every / 4)
 				defer serve(t, cron.Config{}, routes)()
@@ -236,7 +236,7 @@ func TestOnOneRunnerDaylightSaving(t *testing.T) {
 			useLocks(t)
 			r := &runs{}
 			routes := func(a *core.App) {
-				a.Cron("30 * * * *", cron.OnOneRunner(), cron.Location(rome)).Command(r.Job)
+				a.CRON("30 * * * *", cron.OnOneRunner(), cron.Location(rome)).Command(r.Job)
 			}
 			time.Sleep(time.Until(day))
 			for range 2 {
@@ -261,7 +261,7 @@ func TestLockErrorSkipsTheRun(t *testing.T) {
 				locks.err = down
 				var errs []error
 				defer serve(t, cron.Config{OnError: func(_ *core.Info, err error) { errs = append(errs, err) }}, func(a *core.App) {
-					a.Cron("@hourly", opt).Command(r.Job)
+					a.CRON("@hourly", opt).Command(r.Job)
 				})()
 				time.Sleep(90 * time.Minute)
 				synctest.Wait()
@@ -278,7 +278,7 @@ func TestWithoutOverlapping(t *testing.T) {
 		useLocks(t)
 		// Each run outlasts the next tick, so every second one is skipped, on both copies.
 		r := &runs{takes: 90 * time.Minute}
-		routes := func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job) }
+		routes := func(a *core.App) { a.CRON("@hourly", cron.WithoutOverlapping()).Command(r.Job) }
 		for range 2 {
 			defer serve(t, cron.Config{Overlap: true}, routes)()
 		}
@@ -296,7 +296,7 @@ func TestOverlapLockComesFirst(t *testing.T) {
 		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
 		for range 2 {
 			defer serve(t, cron.Config{}, func(a *core.App) {
-				a.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+				a.CRON("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
 			})()
 		}
 		time.Sleep(2*time.Hour + time.Minute)
@@ -313,7 +313,7 @@ func TestLostElectionReleasesOverlapLock(t *testing.T) {
 		locks, r := useLocks(t), &runs{}
 		for range 2 {
 			defer serve(t, cron.Config{}, func(a *core.App) {
-				a.Cron("@every 1h", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+				a.CRON("@every 1h", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
 			})()
 			time.Sleep(time.Minute)
 		}
@@ -342,7 +342,7 @@ func TestOverlapLockReleased(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				locks, r := useLocks(t), &runs{takes: tc.takes, then: tc.then}
 				stop := serve(t, cron.Config{OnError: func(*core.Info, error) {}}, func(a *core.App) {
-					a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job)
+					a.CRON("@hourly", cron.WithoutOverlapping()).Command(r.Job)
 				})
 				time.Sleep(time.Hour + time.Minute)
 				synctest.Wait()
@@ -377,7 +377,7 @@ func TestSlowCacheDoesNotBlockShutdown(t *testing.T) {
 				locks.lockDelay, locks.releaseDelay = tc.lock, tc.release
 				var errs []error
 				stop := serve(t, cron.Config{OnError: func(_ *core.Info, err error) { errs = append(errs, err) }}, func(a *core.App) {
-					a.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+					a.CRON("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
 				})
 				time.Sleep(time.Hour + time.Second)
 				asked := time.Now()
@@ -410,7 +410,7 @@ func TestSkippedRunLogsTheLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks, r := useLocks(t), &runs{}
 		stop := serve(t, cron.Config{}, func(a *core.App) {
-			a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job)
+			a.CRON("@hourly", cron.WithoutOverlapping()).Command(r.Job)
 		})
 		time.Sleep(90 * time.Minute)
 		synctest.Wait()
@@ -430,7 +430,7 @@ func TestRunOutlastsItsLimit(t *testing.T) {
 	buf := logged(t)
 	synctest.Test(t, func(t *testing.T) {
 		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
-		routes := func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlappingFor(30*time.Minute)).Command(r.Job) }
+		routes := func(a *core.App) { a.CRON("@hourly", cron.WithoutOverlappingFor(30*time.Minute)).Command(r.Job) }
 		for range 2 {
 			defer serve(t, cron.Config{}, routes)()
 		}
@@ -454,7 +454,7 @@ func TestRunOutlastsItsLimit(t *testing.T) {
 func TestOverlapLockIsShort(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
-		defer serve(t, cron.Config{}, func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job) })()
+		defer serve(t, cron.Config{}, func(a *core.App) { a.CRON("@hourly", cron.WithoutOverlapping()).Command(r.Job) })()
 		for _, after := range []time.Duration{time.Hour + time.Second, 80 * time.Minute} {
 			time.Sleep(after)
 			synctest.Wait()
@@ -472,7 +472,7 @@ func TestOverlapLockIsTakenAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
 		for range 2 {
-			defer serve(t, cron.Config{}, func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlapping()).Command(r.Job) })()
+			defer serve(t, cron.Config{}, func(a *core.App) { a.CRON("@hourly", cron.WithoutOverlapping()).Command(r.Job) })()
 		}
 		time.Sleep(70 * time.Minute)
 		locks.fail(errors.New("cache down"))
@@ -497,7 +497,7 @@ func TestOverlapLockIsTakenAgain(t *testing.T) {
 func TestTriggerAndLocks(t *testing.T) {
 	locks, r := useLocks(t), &runs{}
 	app := boot.New(core.App{}, cron.New(cron.Config{OnError: func(*core.Info, error) {}}))
-	cmd := app.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
+	cmd := app.CRON("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job)
 	// Someone asks for each run, so OnOneRunner does not count.
 	for range 2 {
 		if err := cron.Trigger(t.Context(), app, cmd.Info()); err != nil {
@@ -530,25 +530,25 @@ func TestLockBuildErrors(t *testing.T) {
 		noCache bool
 		want    string
 	}{
-		"no cache": {func(a *core.App) { a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job) }, true, "go get github.com/go-origo/origo/cache@latest"},
+		"no cache": {func(a *core.App) { a.CRON("@hourly", cron.OnOneRunner()).Command(r.Job) }, true, "go get github.com/go-origo/origo/cache@latest"},
 		"overlap": {func(a *core.App) {
-			a.Cron("@hourly", cron.Overlap(true), cron.WithoutOverlapping()).Command(r.Job)
+			a.CRON("@hourly", cron.Overlap(true), cron.WithoutOverlapping()).Command(r.Job)
 		}, false, "contradict"},
-		"limit": {func(a *core.App) { a.Cron("@hourly", cron.WithoutOverlappingFor(0)).Command(r.Job) }, false, "WithoutOverlappingFor(0s)"},
+		"limit": {func(a *core.App) { a.CRON("@hourly", cron.WithoutOverlappingFor(0)).Command(r.Job) }, false, "WithoutOverlappingFor(0s)"},
 		"same job": {func(a *core.App) {
-			a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job)
-			a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job)
+			a.CRON("@hourly", cron.OnOneRunner()).Command(r.Job)
+			a.CRON("@hourly", cron.OnOneRunner()).Command(r.Job)
 		}, false, "cannot tell them apart"},
 		"literals": {func(a *core.App) {
 			for range 2 {
-				a.Cron("@hourly", cron.WithoutOverlapping()).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+				a.CRON("@hourly", cron.WithoutOverlapping()).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 			}
 		}, false, "cannot tell them apart"},
 		"other schedule or location": {func(a *core.App) {
-			a.Cron("@hourly", cron.OnOneRunner()).Command(r.Job)
-			a.Cron("@daily", cron.OnOneRunner()).Command(r.Job)
-			a.Cron("@daily", cron.OnOneRunner(), cron.Location(time.FixedZone("EST", -5*3600))).Command(r.Job)
-			a.Cron("@daily").Command(r.Job)
+			a.CRON("@hourly", cron.OnOneRunner()).Command(r.Job)
+			a.CRON("@daily", cron.OnOneRunner()).Command(r.Job)
+			a.CRON("@daily", cron.OnOneRunner(), cron.Location(time.FixedZone("EST", -5*3600))).Command(r.Job)
+			a.CRON("@daily").Command(r.Job)
 		}, false, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -569,7 +569,7 @@ func TestJobsReportLocks(t *testing.T) {
 	useLocks(t)
 	r := &runs{}
 	app := boot.New(core.App{}, cron.New(cron.Config{Overlap: true}))
-	app.Cron("@daily", cron.WithoutOverlapping()).Command(r.Job)
+	app.CRON("@daily", cron.WithoutOverlapping()).Command(r.Job)
 	jobs, err := cron.Jobs(app)
 	if err != nil {
 		t.Fatal(err)
@@ -587,7 +587,7 @@ func TestClearLocksFreesARunningJob(t *testing.T) {
 		locks, r := useLocks(t), &runs{takes: 90 * time.Minute}
 		var infos []*core.Info
 		routes := func(a *core.App) {
-			infos = append(infos, a.Cron("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job).Info())
+			infos = append(infos, a.CRON("@hourly", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(r.Job).Info())
 		}
 		defer serve(t, cron.Config{}, routes)()
 		time.Sleep(time.Minute)
@@ -632,7 +632,7 @@ func TestClearLocksSlowCache(t *testing.T) {
 		app := boot.New(core.App{}, cron.New(cron.Config{}))
 		var last *core.Info
 		for minute := range 10 {
-			last = app.Cron(strconv.Itoa(minute)+" * * * *", cron.WithoutOverlapping()).Command(r.Job).Info()
+			last = app.CRON(strconv.Itoa(minute)+" * * * *", cron.WithoutOverlapping()).Command(r.Job).Info()
 		}
 		r.then = func() { // during the run, which holds its lock
 			locks.heldDelay = time.Second
@@ -655,7 +655,7 @@ func TestClearLocksErrors(t *testing.T) {
 	locks := useLocks(t)
 	locks.err = errors.New("cache down")
 	app := boot.New(core.App{}, cron.New(cron.Config{}))
-	app.Cron("@daily", cron.WithoutOverlapping()).Command((&runs{}).Job)
+	app.CRON("@daily", cron.WithoutOverlapping()).Command((&runs{}).Job)
 	for name, f := range map[string]func(context.Context, cron.App) ([]*core.Info, error){"Locked": cron.Locked, "ClearLocks": func(ctx context.Context, app cron.App) ([]*core.Info, error) { return cron.ClearLocks(ctx, app) }} {
 		if _, err := f(t.Context(), app); !errors.Is(err, locks.err) || !strings.Contains(err.Error(), "runs.Job (@daily)") {
 			t.Errorf("%s = %v, want the job and the error of the cache", name, err)

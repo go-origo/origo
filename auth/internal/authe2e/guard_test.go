@@ -48,7 +48,7 @@ func TestNestedCallsAndTheRequestGuard(t *testing.T) {
 			return err
 		}
 		a.With(ask).HTTP("GET /me2").Command(users.Me)
-		a.On(auth.Event[auth.UserAuthenticated[models.User]]()).Command(func(_ context.Context, in struct {
+		a.ON(auth.Event[auth.UserAuthenticated[models.User]]()).Command(func(_ context.Context, in struct {
 			auth.UserAuthenticated[models.User]
 			Viewer *models.User `ext:"auth"`
 		}) (core.NoOutput, core.NoErrors) {
@@ -136,7 +136,7 @@ func TestGuardInputThatDoesNotBind(t *testing.T) {
 			return auth.Found(&user, err)
 		}).Or(func(_ context.Context, in failing) (*models.User, error) { return nil, nil })
 	}, routes: func(a *app.App) {
-		a.Cron("@daily").CLI("who").Command(func(_ context.Context, in viewer) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.CRON("@daily").CLI("who").Command(func(_ context.Context, in viewer) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	}, options: []origotest.Option{origotest.WithConfig(func(c *origo.Config) { c.Channels = append(c.Channels, cron.New(cron.Config{})) })}})
 	bad := origotest.Header("X-Key", "abc")
 	e.HTTP("GET /me", token(anaToken), bad).OK().JSON("name", "Ana")

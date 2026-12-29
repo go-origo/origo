@@ -216,7 +216,7 @@ func wsApp(t *testing.T, url, p string, listened *atomic.Int64) (*core.App, *htt
 			}
 			return core.NoOutput{}, nil
 		})
-		a.On(wsAudit).Command(func(context.Context, wsNote) (core.NoOutput, core.NoErrors) {
+		a.ON(wsAudit).Command(func(context.Context, wsNote) (core.NoOutput, core.NoErrors) {
 			listened.Add(1)
 			return core.NoOutput{}, nil
 		})

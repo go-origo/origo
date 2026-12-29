@@ -42,8 +42,8 @@ func scheduleOptions(log *lifeLog, job *purgeJob) Options[core.App] {
 	berlin, _ := time.LoadLocation("Europe/Berlin")
 	o.Config = Config{Channels: []core.Channel{web.New(web.Config{}), cron.New(cron.Config{Location: time.UTC})}}
 	o.Routes = func(a *core.App) {
-		a.HTTP("POST /purge").Cron("@every 1h").Command(job.Purge)
-		a.Cron("0 3 * * *", cron.Location(berlin)).Command(job.Report)
+		a.HTTP("POST /purge").CRON("@every 1h").Command(job.Purge)
+		a.CRON("0 3 * * *", cron.Location(berlin)).Command(job.Report)
 		a.HTTP("GET /x").Command(greet)
 	}
 	return o
@@ -125,7 +125,7 @@ func TestBuiltinEventList(t *testing.T) {
 		Env:    NewEnv(nil),
 		Config: Config{Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}, Broker: core.NewMemoryBroker()},
 		Routes: func(a *core.App) {
-			a.On(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			a.ON(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 			a.HTTP("GET /x").Command(greet)
 			a.WS("todo.moved").Subscribe(moved, func(context.Context, core.NoInput) (string, core.NoErrors) { return "7", nil })
 		},
@@ -151,7 +151,7 @@ func TestBuiltinEventList(t *testing.T) {
 		Env:    NewEnv(nil),
 		Config: Config{Channels: []core.Channel{web.New(web.Config{})}, Broker: core.NewMemoryBroker(), Broadcast: []core.EventSpec{pinged}},
 		Routes: func(a *core.App) {
-			a.On(archived).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			a.ON(archived).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
 	}, "event:list", "--json")
 	if code != 0 || !strings.Contains(out, `{"name":"todo.archived","keyed":true,"payload":`) || !strings.Contains(out, `{"name":"todo.pinged","broadcast":true,"payload":`) {
@@ -193,8 +193,8 @@ func TestScheduleListLocks(t *testing.T) {
 	o := scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}})
 	o.Routes = func(a *core.App) {
 		job := &purgeJob{}
-		a.Cron("0 3 * * *", cron.OnOneRunner()).Command(job.Report)
-		a.Cron("@every 5m", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(job.Purge)
+		a.CRON("0 3 * * *", cron.OnOneRunner()).Command(job.Report)
+		a.CRON("@every 5m", cron.OnOneRunner(), cron.WithoutOverlapping()).Command(job.Purge)
 	}
 	for _, shared := range []bool{true, false} {
 		lockCache(t, shared)
@@ -234,8 +234,8 @@ func TestScheduleClearCache(t *testing.T) {
 	o := scheduleOptions(&lifeLog{}, &purgeJob{log: &lifeLog{}})
 	o.Routes = func(a *core.App) {
 		job := &purgeJob{}
-		a.Cron("0 3 * * *", cron.WithoutOverlapping()).Command(job.Report)
-		a.Cron("@every 5m", cron.WithoutOverlapping()).Command(job.Purge)
+		a.CRON("0 3 * * *", cron.WithoutOverlapping()).Command(job.Report)
+		a.CRON("@every 5m", cron.WithoutOverlapping()).Command(job.Purge)
 	}
 	_, code, out, errOut := runBuiltin(t, o, "schedule:list")
 	want := "JOB                             SCHEDULE   OPTIONS              NEXT\n" +
@@ -288,7 +288,7 @@ func TestDeployCheckIgnoresLocks(t *testing.T) {
 	lockCache(t, false)
 	log := &lifeLog{}
 	o := scheduleOptions(log, nil)
-	o.Routes = func(a *core.App) { a.Cron("@daily", cron.OnOneRunner()).Command((&purgeJob{}).Report) }
+	o.Routes = func(a *core.App) { a.CRON("@daily", cron.OnOneRunner()).Command((&purgeJob{}).Report) }
 	_, code, out, errOut := runBuiltin(t, o, "deploy:check")
 	if code != 0 || len(log.get()) != 0 {
 		t.Fatalf("deploy:check = %d, calls = %v, want no module started\n%s%s", code, log.get(), out, errOut)

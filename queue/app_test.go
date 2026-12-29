@@ -74,7 +74,7 @@ func bootstrap(env map[string]string, sent *atomic.Int64) origo.Options[userApp]
 		},
 		Routes: func(a *userApp) {
 			a.HTTP("POST /register").Command(register)
-			a.Queue("emails.welcome", queue.Attempts(5)).Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
+			a.QUEUE("emails.welcome", queue.Attempts(5)).Command(func(_ context.Context, in welcome) (core.NoOutput, core.NoErrors) {
 				sent.Add(int64(in.UserID))
 				return core.NoOutput{}, nil
 			})

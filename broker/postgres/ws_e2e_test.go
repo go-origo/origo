@@ -59,7 +59,7 @@ func wsApp(t *testing.T, url, ch string) (*core.App, *httptest.Server) {
 			}
 			return core.NoOutput{}, nil
 		})
-		a.On(wsAudit).Command(func(context.Context, wsNote) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.ON(wsAudit).Command(func(context.Context, wsNote) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	}})
 	if err != nil {
 		t.Fatal(err)

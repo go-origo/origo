@@ -38,26 +38,26 @@ func options(env map[string]string, routes func(*core.App)) origo.Options[core.A
 
 func TestBuildErrors(t *testing.T) {
 	for want, routes := range map[string]func(*core.App){
-		`queue "mail" is not in queue.Config.Queues`: func(a *core.App) { a.Queue("x.y", queue.On("mail")).Command(nop) },
-		"queue.Attempts must be between":             func(a *core.App) { a.Queue("x.y", queue.Attempts(0)).Command(nop) },
-		"queue.Priority must be between":             func(a *core.App) { a.Queue("x.y", queue.Priority(5)).Command(nop) },
-		"queue.Timeout must be positive":             func(a *core.App) { a.Queue("x.y", queue.Timeout(0)).Command(nop) },
-		"queue x.y is already used at":               func(a *core.App) { a.Queue("x.y").Command(nop); a.Queue("x.y").Command(nop) },
-		`isn't an address such as "emails.welcome"`:  func(a *core.App) { a.Queue("x y").Command(nop) },
-		"a job name can't start with -":              func(a *core.App) { a.Queue("-bad").Command(nop) },
+		`queue "mail" is not in queue.Config.Queues`: func(a *core.App) { a.QUEUE("x.y", queue.On("mail")).Command(nop) },
+		"queue.Attempts must be between":             func(a *core.App) { a.QUEUE("x.y", queue.Attempts(0)).Command(nop) },
+		"queue.Priority must be between":             func(a *core.App) { a.QUEUE("x.y", queue.Priority(5)).Command(nop) },
+		"queue.Timeout must be positive":             func(a *core.App) { a.QUEUE("x.y", queue.Timeout(0)).Command(nop) },
+		"queue x.y is already used at":               func(a *core.App) { a.QUEUE("x.y").Command(nop); a.QUEUE("x.y").Command(nop) },
+		`isn't an address such as "emails.welcome"`:  func(a *core.App) { a.QUEUE("x y").Command(nop) },
+		"a job name can't start with -":              func(a *core.App) { a.QUEUE("-bad").Command(nop) },
 		`requires "tenant", which the command's input does not have`: func(a *core.App) {
 			a.Branch().Before(func(ctx context.Context, _ tenant) (context.Context, core.NoErrors) { return ctx, nil }).
-				Queue("x.y").Command(nop)
+				QUEUE("x.y").Command(nop)
 		},
-		"queue.Backoff can't be negative": func(a *core.App) { a.Queue("x.y", queue.Backoff(-1)).Command(nop) },
+		"queue.Backoff can't be negative": func(a *core.App) { a.QUEUE("x.y", queue.Backoff(-1)).Command(nop) },
 		"queue.OnFailure takes int": func(a *core.App) {
-			a.Queue("x.y", queue.OnFailure(func(context.Context, int, error) error { return nil })).Command(nop)
+			a.QUEUE("x.y", queue.OnFailure(func(context.Context, int, error) error { return nil })).Command(nop)
 		},
 		"a listener of queue.Processed can't be queued": func(a *core.App) {
-			a.On(queue.Processed).Queue("x.y").Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+			a.ON(queue.Processed).QUEUE("x.y").Command(func(context.Context, queue.Result) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 		},
 		"queue can't run a stream command": func(a *core.App) {
-			a.Queue("x.y").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })
+			a.QUEUE("x.y").Stream(func(context.Context, core.NoInput, *core.Stream[int]) core.NoErrors { return nil })
 		},
 	} {
 		_, err := origo.New(options(nil, routes))
@@ -110,7 +110,7 @@ func call(t *testing.T, o origo.Options[core.App], f func(context.Context) error
 }
 
 func TestDispatchChecks(t *testing.T) {
-	bind := func(a *core.App) { a.Queue("emails.welcome").Command(nop) }
+	bind := func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) }
 	o, jobs := queuetest.Isolate(options(nil, bind))
 	err := call(t, o, func(ctx context.Context) error {
 		if err := welcomeJob.Dispatch(ctx, welcome{}); err == nil {
@@ -141,7 +141,7 @@ func TestDispatchChecks(t *testing.T) {
 
 func TestDelayUsesTheAppClock(t *testing.T) {
 	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) { a.Queue("emails.welcome").Command(nop) }))
+	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) }))
 	o.Clock = func() time.Time { return now }
 	if err := call(t, o, func(ctx context.Context) error {
 		return welcomeJob.Dispatch(ctx, welcome{UserID: 1}, queue.Delay(time.Minute))
@@ -159,7 +159,7 @@ type reserved struct {
 
 func TestReservedInputField(t *testing.T) {
 	_, err := origo.New(options(nil, func(a *core.App) {
-		a.Queue("reserved").Command(func(context.Context, reserved) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
+		a.QUEUE("reserved").Command(func(context.Context, reserved) (core.NoOutput, core.NoErrors) { return core.NoOutput{}, nil })
 	}))
 	if err == nil || !strings.Contains(err.Error(), "is reserved by queue.UniqueBy") {
 		t.Errorf("New = %v", err)
@@ -168,7 +168,7 @@ func TestReservedInputField(t *testing.T) {
 
 func TestDispatchOptions(t *testing.T) {
 	now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
-	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) { a.Queue("emails.welcome").Command(nop) }))
+	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) }))
 	o.Clock = func() time.Time { return now }
 	if err := call(t, o, func(ctx context.Context) error {
 		in, debounce := welcome{UserID: 1}, queue.Debounce("k", time.Hour, time.Minute)
@@ -194,7 +194,7 @@ func TestDispatchOptions(t *testing.T) {
 }
 
 func TestChannelServesOneApp(t *testing.T) {
-	o := options(nil, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
+	o := options(nil, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) })
 	if _, err := origo.New(o); err != nil {
 		t.Fatal(err)
 	}
