@@ -48,7 +48,7 @@ func setupOptions(log *lifeLog, out *bytes.Buffer, do func(*core.App) error) Opt
 	return Options[setupApp]{
 		App:    setupApp{Ext: setupExt[setupApp]{log: log}},
 		Env:    NewEnv(nil),
-		Config: Config{App: AppConfig{Name: "shop"}, CLI: &cli.Config{Out: out}},
+		Config: Config{Name: "shop", Channels: []core.Channel{cli.New(cli.Config{Out: out})}},
 		Configure: func(cfg *Config, _ *Env) {
 			*Section[setupConfig](cfg) = setupConfig{Log: log, Do: do}
 		},
@@ -102,7 +102,7 @@ func TestModuleJobWithAnOldQueue(t *testing.T) {
 		}
 		return err
 	})
-	o.Config.Channels = []core.Channel{oldQueue{}}
+	o.Channels = []core.Channel{oldQueue{}}
 	if _, err := New(o); err == nil || !strings.Contains(err.Error(), `origo: setup: setup: the app has a queue channel, but its origo/queue is too old to run the job "setup.deliver"`) {
 		t.Errorf("New = %v", err)
 	}

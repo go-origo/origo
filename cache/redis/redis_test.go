@@ -305,13 +305,13 @@ func TestCronLocksAcrossInstances(t *testing.T) {
 	start := func() *core.App {
 		app, err := origo.New(origo.Options[core.App]{
 			Env:    origo.NewEnv(map[string]string{"CACHE_DRIVER": "redis", "CACHE_URL": url, "CACHE_PREFIX": prefix}),
-			Config: origo.Config{Cron: &cron.Config{}},
+			Config: origo.Config{Channels: []core.Channel{cron.New(cron.Config{})}},
 			Configure: func(cfg *origo.Config, _ *origo.Env) {
 				origo.Section[cache.Config](cfg).Drivers = []cache.Driver{redis.Driver}
 			},
 			Routes: func(a *core.App) {
-				a.Cron("@every 300ms", cron.OnOneRunner()).Command(job.Count)
-				a.Cron("@yearly", cron.WithoutOverlappingFor(time.Minute)).Command(job.Wait)
+				a.CRON("@every 300ms", cron.OnOneRunner()).Command(job.Count)
+				a.CRON("@yearly", cron.WithoutOverlappingFor(time.Minute)).Command(job.Wait)
 			},
 		})
 		if err != nil {

@@ -658,7 +658,7 @@ func byID(_ context.Context, in checkoutInput) (*User, error) {
 func options(configure func(*feature.Config)) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(nil),
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{Path: "/mcp"}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{Path: "/mcp"})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			if configure != nil {
 				configure(origo.Section[feature.Config](cfg))

@@ -23,7 +23,7 @@ import (
 
 func TestOperations(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	opts := origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{HTTP: &web.Config{}},
+	opts := origo.Options[core.App]{Env: origo.NewEnv(nil), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[drive.Config](cfg)
 			c.Disks = map[string]drive.DiskConfig{"public": {Visibility: drive.Public, BaseURL: "https://example.com/files"}}
@@ -326,7 +326,7 @@ func TestEnvironment(t *testing.T) {
 func TestLocalRoot(t *testing.T) {
 	t.Chdir(t.TempDir())
 	opts := func(vars map[string]string) origo.Options[core.App] {
-		return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
+		return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
 			a.HTTP("POST /files").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				err := drive.Put(ctx, "a.txt", []byte("a"))
 				return core.NoOutput{}, err

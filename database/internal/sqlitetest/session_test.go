@@ -82,7 +82,7 @@ func TestDatabaseSessions(t *testing.T) {
 			clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
 			opts, d := dbtest.Isolate(t, origo.Options[core.App]{
 				Env:    origo.NewEnv(map[string]string{"DATABASE_URL": target.url, "SESSION_DRIVER": "database", "SESSION_URL": table}),
-				Config: origo.Config{HTTP: &web.Config{}},
+				Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 				Configure: func(cfg *origo.Config, _ *origo.Env) {
 					origo.Section[db.Config](cfg).Drivers = []db.Driver{target.driver}
 					origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver}
@@ -197,7 +197,7 @@ func TestWebSocketSessionInATransaction(t *testing.T) {
 					"DATABASE_URL": target.url, "DATABASE_MAX_CONNECTIONS": "1", "DATABASE_MAX_IDLE_CONNECTIONS": "1",
 					"SESSION_DRIVER": "database",
 				}),
-				Config: origo.Config{HTTP: &web.Config{}, WS: &ws.Config{}},
+				Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}},
 				Configure: func(cfg *origo.Config, _ *origo.Env) {
 					origo.Section[db.Config](cfg).Drivers = []db.Driver{target.driver}
 					origo.Section[session.Config](cfg).Drivers = []session.Driver{database.Driver}
@@ -299,7 +299,7 @@ func TestDatabaseSessionsIgnoreTheNamedConnection(t *testing.T) {
 			"DATABASE_URL": "sqlite://" + dir + "/app.db", "DATABASE_CONNECTIONS": "reports",
 			"DATABASE_REPORTS_URL": "sqlite://" + dir + "/reports.db",
 		}),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = []db.Driver{sqlite.Driver}
 		},

@@ -1,7 +1,7 @@
 // Package redis is the Redis driver of origo/session, on go-redis. Every instance of
 // an app that uses the same server shares the sessions:
 //
-//	origo.Section[session.Config](cfg).Drivers = []session.Driver{redis.Driver}
+//	import _ "github.com/go-origo/origo/session/redis" // in bootstrap
 //
 // with SESSION_DRIVER=redis and SESSION_URL=redis://user:password@host:6379/1, or
 // rediss:// for TLS. The query takes the options of go-redis's ParseURL, such as
@@ -26,7 +26,7 @@ import (
 )
 
 // Driver connects origo/session to Redis.
-var Driver = session.Driver{
+var Driver = session.RegisterDriver(session.Driver{
 	Name: "redis",
 	Validate: func(url string) error {
 		_, err := parse(url)
@@ -40,7 +40,7 @@ var Driver = session.Driver{
 		client := goredis.NewClient(opts)
 		return &closingStore{Store: NewStore(client, prefix), client: client}, nil
 	},
-}
+})
 
 func parse(url string) (*goredis.Options, error) {
 	opts, err := goredis.ParseURL(url)

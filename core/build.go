@@ -110,7 +110,7 @@ func (b *Built) HasChannel(_ channel.Key, name string) bool {
 }
 
 // QueueListeners sets the function with which Dispatch queues the event listeners that
-// have a Queue address.
+// have a QUEUE address.
 func (b *Built) QueueListeners(_ channel.Key, enqueue func(ctx context.Context, listener *Info, in any) error) {
 	b.s.events.enqueue = enqueue
 }
@@ -204,7 +204,7 @@ func (s *shared) validateBuild() error {
 		}
 		for _, m := range n.middlewares {
 			if m.channel != "" && s.channelNames[m.channel] == nil {
-				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: enable it in origo.Config", m.at, strings.ToUpper(m.channel)))
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: add %s to Channels", m.at, strings.ToUpper(m.channel), constructor(m.channel)))
 			}
 			var err error
 			m.input, err = s.compileInput(m.in, false)
@@ -269,7 +269,7 @@ func (s *shared) validateBuild() error {
 				}
 			}
 			if s.channelNames[ch] == nil {
-				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: enable it in origo.Config", c.At, strings.ToUpper(ch)))
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: add %s to Channels", c.At, strings.ToUpper(ch), constructor(ch)))
 			}
 		}
 	}
@@ -290,7 +290,7 @@ func (s *shared) validateBuild() error {
 				subPlaces[place] = c.At
 			}
 			if s.channelNames[ch] == nil {
-				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: enable it in origo.Config", c.At, strings.ToUpper(ch)))
+				errs = append(errs, fmt.Errorf("%s: the app doesn't have the channel %s: add %s to Channels", c.At, strings.ToUpper(ch), constructor(ch)))
 			}
 		}
 	}
@@ -404,4 +404,12 @@ func (b *Built) Events() []EventDecl {
 	}
 	slices.SortFunc(out, func(a, b EventDecl) int { return strings.Compare(a.Name, b.Name) })
 	return out
+}
+
+// constructor names the function that returns the channel called name.
+func constructor(name string) string {
+	if name == "http" {
+		return "web.New"
+	}
+	return name + ".New"
 }

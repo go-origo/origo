@@ -1,7 +1,7 @@
 // Package meilisearch is the Meilisearch driver of origo/database/search, on
 // net/http. Register it in bootstrap and select it in the environment:
 //
-//	origo.Section[search.Config](cfg).Drivers = []search.Driver{meilisearch.Driver}
+//	import _ "github.com/go-origo/origo/database/search/meilisearch" // in bootstrap
 //
 //	SEARCH_DRIVER=meilisearch
 //	SEARCH_URL=https://:KEY@search.example.com
@@ -46,9 +46,8 @@ import (
 	"github.com/go-origo/origo/database/search"
 )
 
-// Driver connects origo/database/search to Meilisearch. Register it in
-// search.Config.Drivers.
-var Driver = search.Driver{Name: "meilisearch", Open: open, Validate: validate, Deploy: deploy}
+// Driver connects origo/database/search to Meilisearch. Importing the package registers it.
+var Driver = search.RegisterDriver(search.Driver{Name: "meilisearch", Open: open, Validate: validate, Deploy: deploy})
 
 const (
 	// timeout bounds each request of a command. Those of the app end after

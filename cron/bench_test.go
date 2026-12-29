@@ -35,7 +35,7 @@ func benchmarkScheduleNext(b *testing.B, spec string) {
 
 func BenchmarkTrigger(b *testing.B) {
 	app := boot.New(core.App{}, cron.New(cron.Config{}))
-	cmd := app.Cron("@daily").Command(emptyCmd)
+	cmd := app.CRON("@daily").Command(emptyCmd)
 	if err := app.Build(); err != nil {
 		b.Fatal(err)
 	}

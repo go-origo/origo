@@ -46,13 +46,13 @@ func TestChannelsFollowConfig(t *testing.T) {
 		want []string
 	}{
 		{"none", Config{}, nil},
-		{"http", Config{HTTP: &web.Config{}}, []string{"http"}},
-		{"cli", Config{CLI: &cli.Config{}}, []string{"cli"}},
-		{"mcp", Config{MCP: &mcp.Config{}}, []string{"mcp"}},
-		{"ws", Config{WS: &ws.Config{}}, []string{"ws"}},
-		{"cron", Config{Cron: &cron.Config{}}, []string{"cron"}},
+		{"http", Config{Channels: []core.Channel{web.New(web.Config{})}}, []string{"http"}},
+		{"cli", Config{Channels: []core.Channel{cli.New(cli.Config{})}}, []string{"cli"}},
+		{"mcp", Config{Channels: []core.Channel{mcp.New(mcp.Config{})}}, []string{"mcp"}},
+		{"ws", Config{Channels: []core.Channel{ws.New(ws.Config{})}}, []string{"ws"}},
+		{"cron", Config{Channels: []core.Channel{cron.New(cron.Config{})}}, []string{"cron"}},
 		{"all", Config{
-			HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}, WS: &ws.Config{}, Cron: &cron.Config{},
+			Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{}), ws.New(ws.Config{}), cron.New(cron.Config{})},
 		}, []string{"http", "cli", "mcp", "ws", "cron"}},
 		{"extra", Config{Channels: []core.Channel{customChannel{}}}, []string{"custom"}},
 	}
@@ -88,10 +88,12 @@ func TestNoChannelsHasNothingToServe(t *testing.T) {
 
 func TestAppConfigFillsChannels(t *testing.T) {
 	cfg := Config{
-		App:  AppConfig{Name: "Greeter", Version: "1.2.3", Description: "Says hi"},
-		HTTP: &web.Config{},
-		CLI:  &cli.Config{},
-		MCP:  &mcp.Config{},
+		Name: "Greeter", Version: "1.2.3", Description: "Says hi",
+		Channels: []core.Channel{
+			web.New(web.Config{}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{}),
+		},
 	}
 	app := newApp(cfg)
 	register(app)
@@ -118,17 +120,19 @@ func TestAppConfigFillsChannels(t *testing.T) {
 		t.Errorf("MCP serverInfo = %+v", info)
 	}
 
-	if cfg.HTTP.Title != "" || cfg.CLI.Name != "" || cfg.MCP.Name != "" || cfg.MCP.Version != "" {
-		t.Error("New changed the caller's channel configs")
+	if h := cfg.Channels[0].(*web.Server).Config(channel.Key{}); h.Title != "" {
+		t.Errorf("New changed the caller's channel: Title = %q", h.Title)
 	}
 }
 
 func TestChannelValuesWinOverAppConfig(t *testing.T) {
 	app := newApp(Config{
-		App:  AppConfig{Name: "Greeter", Version: "1.2.3"},
-		HTTP: &web.Config{Title: "API title", Version: "9.9.9"},
-		CLI:  &cli.Config{},
-		MCP:  &mcp.Config{Name: "tools", Version: "2.0.0"},
+		Name: "Greeter", Version: "1.2.3",
+		Channels: []core.Channel{
+			web.New(web.Config{Title: "API title", Version: "9.9.9"}),
+			cli.New(cli.Config{}),
+			mcp.New(mcp.Config{Name: "tools", Version: "2.0.0"}),
+		},
 	})
 	register(app)
 	spec, err := web.Spec(app)
@@ -152,30 +156,67 @@ func TestDuplicateChannelFailsBuild(t *testing.T) {
 	}
 }
 
-func TestBuiltinChannelInChannelsFailsBuild(t *testing.T) {
-	tests := []struct {
-		ch    core.Channel
-		field string
-	}{
-		{web.New(web.Config{}), "HTTP"},
-		{cli.New(cli.Config{}), "CLI"},
-		{mcp.New(mcp.Config{}), "MCP"},
-		{ws.New(ws.Config{}), "WS"},
-		{cron.New(cron.Config{}), "Cron"},
+// Configure sees the configurations of the listed channels as sections, and may change the list.
+func TestConfigureChannels(t *testing.T) {
+	names := func(a *core.App) string {
+		var out []string
+		for _, name := range []string{"http", "cli", "mcp"} {
+			if a.HasChannel(channel.Key{}, name) {
+				out = append(out, name)
+			}
+		}
+		return strings.Join(out, " ")
 	}
-	for _, tc := range tests {
-		t.Run(tc.field, func(t *testing.T) {
-			err := newApp(Config{Channels: []core.Channel{tc.ch}}).Build()
-			want := "configured with Config." + tc.field + ", not Config.Channels"
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Build = %v, want %q", err, want)
+	for name, tc := range map[string]struct {
+		configure   func(*Config)
+		want, title string
+		err         string
+	}{
+		"as listed": {func(*Config) {}, "http cli", "listed", ""},
+		"section":   {func(c *Config) { Section[web.Config](c).Title = "changed" }, "http cli", "changed", ""},
+		"added":     {func(c *Config) { c.Channels = append(c.Channels, mcp.New(mcp.Config{})) }, "http cli mcp", "listed", ""},
+		"removed":   {func(c *Config) { c.Channels = c.Channels[:1] }, "http", "listed", ""},
+		"replaced":  {func(c *Config) { c.Channels[0] = web.New(web.Config{Title: "other"}) }, "http cli", "other", ""},
+		"not there": {func(c *Config) { Section[mcp.Config](c).Path = "/mcp" }, "", "", "Section[mcp.Config]: Channels does not list this channel"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The same Options twice: nothing Configure does stays in the caller's.
+			o := Options[core.App]{
+				Env:      NewEnv(nil),
+				Channels: []core.Channel{web.New(web.Config{Title: "listed"}), cli.New(cli.Config{})},
+			}
+			o.Configure = func(c *Config, _ *Env) { tc.configure(c) }
+			for range 2 {
+				app, err := New(o)
+				if tc.err != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.err) {
+						t.Fatalf("New = %v, want %q", err, tc.err)
+					}
+					continue
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := names(app); got != tc.want {
+					t.Errorf("channels %q, want %q", got, tc.want)
+				}
+				spec, err := web.Spec(app)
+				if err != nil || !bytes.Contains(spec, []byte(`"title":"`+tc.title+`"`)) {
+					t.Errorf("no title %q (%v): %s", tc.title, err, spec)
+				}
+				if err := app.Close(t.Context()); err != nil {
+					t.Error(err)
+				}
+			}
+			if got := o.Channels[0].(*web.Server).Config(channel.Key{}).Title; len(o.Channels) != 2 || got != "listed" {
+				t.Errorf("the caller's channels changed: %d, title %q", len(o.Channels), got)
 			}
 		})
 	}
 }
 
 func TestBuiltinChannelTwiceFailsBuild(t *testing.T) {
-	err := newApp(Config{HTTP: &web.Config{}, Channels: []core.Channel{web.New(web.Config{})}}).Build()
+	err := newApp(Config{Channels: []core.Channel{web.New(web.Config{}), web.New(web.Config{})}}).Build()
 	if err == nil || !strings.Contains(err.Error(), `channel "http" is registered twice`) {
 		t.Fatalf("Build = %v", err)
 	}
@@ -189,7 +230,7 @@ func (customChannel) Attach(channel.Key, *core.Built) error { return nil }
 func TestBuildCallsRoutes(t *testing.T) {
 	called := false
 	a, _, err := build(Options[core.App]{
-		Config: Config{HTTP: &web.Config{}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    NewEnv(nil),
 		Routes: func(app *core.App) {
 			called = true
@@ -236,7 +277,7 @@ func TestRun(t *testing.T) {
 		// The child gets the test flags first; Run reads what follows "--".
 		os.Args = append(os.Args[:1], os.Args[slices.Index(os.Args, "--")+1:]...)
 		Run(Options[core.App]{
-			Config: Config{CLI: &cli.Config{}},
+			Config: Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 			Routes: func(app *core.App) {
 				app.CLI("fail").Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[notFound]) {
 					return core.NoOutput{}, notFound{}
@@ -315,7 +356,7 @@ func mcpServerInfo(t *testing.T, app mcp.App) serverInfo {
 }
 
 func TestDisabledChannelFailsBuild(t *testing.T) {
-	app := newApp(Config{HTTP: &web.Config{}})
+	app := newApp(Config{Channels: []core.Channel{web.New(web.Config{})}})
 	app.HTTP("POST /greet").CLI("greet").Command(greet)
 	if err := app.Build(); err == nil || !strings.Contains(err.Error(), "channel CLI") {
 		t.Fatalf("Build = %v, want a missing CLI channel error", err)
@@ -326,9 +367,11 @@ func TestNewBuildsAppWithoutRunning(t *testing.T) {
 	var out bytes.Buffer
 	app, err := New(Options[core.App]{
 		Config: Config{
-			App:  AppConfig{Name: "greeter"},
-			HTTP: &web.Config{},
-			CLI:  &cli.Config{Out: &out},
+			Name: "greeter",
+			Channels: []core.Channel{
+				web.New(web.Config{}),
+				cli.New(cli.Config{Out: &out}),
+			},
 		},
 		Routes: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").Command(greet)
@@ -365,7 +408,7 @@ func TestNewAllowsNilRoutes(t *testing.T) {
 
 func TestNewReturnsBuildErrorWithCallerLine(t *testing.T) {
 	app, err := New(Options[core.App]{
-		Config: Config{HTTP: &web.Config{}},
+		Config: Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Routes: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").Command(greet)
 		},
@@ -402,7 +445,7 @@ func TestNewWithCustomAppAndExtension(t *testing.T) {
 	app, err := New(Options[customApp]{
 		App: customApp{CustomExt: CustomExt[customApp]{prefix: "/api"}},
 		Config: Config{
-			HTTP: &web.Config{},
+			Channels: []core.Channel{web.New(web.Config{})},
 		},
 		Routes: func(a *customApp) {
 			a.HTTP("POST /greet").Command(greet)
@@ -426,12 +469,12 @@ func TestWorkerBroadcast(t *testing.T) {
 		}
 		t.Cleanup(unsub)
 	}
-	cfg := Config{CLI: &cli.Config{}, Broker: hub, Broadcast: []core.EventSpec{created, updated}}
+	cfg := Config{Channels: []core.Channel{cli.New(cli.Config{})}, Broker: hub, Broadcast: []core.EventSpec{created, updated}}
 	var local int
 	app, err := New(Options[core.App]{
 		Config: cfg, Env: NewEnv(nil),
 		Routes: func(a *core.App) {
-			a.On(private).On(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) {
+			a.ON(private).ON(created).Command(func(context.Context, greetIn) (core.NoOutput, core.NoErrors) {
 				local++
 				return core.NoOutput{}, nil
 			})
@@ -492,7 +535,7 @@ func TestBroadcastWithWS(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unsub()
-	cfg := Config{WS: &ws.Config{}, HTTP: &web.Config{}, Broadcast: []core.EventSpec{core.Event[greetIn]("original")}}
+	cfg := Config{Channels: []core.Channel{ws.New(ws.Config{}), web.New(web.Config{})}, Broadcast: []core.EventSpec{core.Event[greetIn]("original")}}
 	opts := Options[core.App]{Config: cfg, Env: NewEnv(nil), Configure: func(c *Config, _ *Env) {
 		c.Broker = hub
 		c.Broadcast[0] = event

@@ -29,7 +29,7 @@ func (q *fakeQueue) Attach(_ channel.Key, b *core.Built) error {
 }
 
 func options(vars map[string]string, channels ...core.Channel) origo.Options[core.App] {
-	return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{CLI: &cli.Config{}, Channels: channels}}
+	return origo.Options[core.App]{Env: origo.NewEnv(vars), Config: origo.Config{Channels: append(channels, cli.New(cli.Config{}))}}
 }
 
 func TestSetup(t *testing.T) {
@@ -41,7 +41,7 @@ func TestSetup(t *testing.T) {
 			return nil, nil
 		}
 		bound = o
-		return app.Queue(name), nil
+		return app.QUEUE(name), nil
 	}
 	key := base64.StdEncoding.EncodeToString(make([]byte, 32))
 	for _, tt := range []struct {
@@ -89,7 +89,7 @@ func TestSetupNeedsANewQueue(t *testing.T) {
 func TestDeployWarnings(t *testing.T) {
 	bind := job.Bind
 	defer func() { job.Bind = bind }()
-	job.Bind = func(app *core.App, name string, _ job.Options) (*core.App, error) { return app.Queue(name), nil }
+	job.Bind = func(app *core.App, name string, _ job.Options) (*core.App, error) { return app.QUEUE(name), nil }
 	for _, tt := range []struct {
 		allow, queue string
 		want         []string

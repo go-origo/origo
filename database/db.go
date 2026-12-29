@@ -5,14 +5,11 @@
 //
 // Importing the package registers the "database" module in every origo app.
 // An app that configures nothing keeps it dormant: its database calls return
-// ErrNotConfigured. To use it, add a driver and a URL:
+// ErrNotConfigured. To use it, import a driver in bootstrap:
 //
-//	Configure: func(cfg *origo.Config, env *origo.Env) {
-//		c := origo.Section[db.Config](cfg)
-//		c.Drivers = []db.Driver{postgres.Driver}
-//	},
+//	import _ "github.com/go-origo/origo/database/postgres"
 //
-// with DATABASE_URL (after Options.EnvPrefix) set in the environment. The pool
+// and set DATABASE_URL (after Options.EnvPrefix) in the environment. The pool
 // opens connections lazily and is closed by Core.Close or when origo.Run returns.
 //
 // Every operation takes the context of a command (or of a function a command
@@ -49,6 +46,7 @@ import (
 	"github.com/go-origo/origo/database/internal/plan"
 	"github.com/go-origo/origo/internal/channel"
 	"github.com/go-origo/origo/internal/commit"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // Dialect identifies the SQL a driver speaks.
@@ -66,7 +64,7 @@ const (
 )
 
 // Driver connects the module to a database. Driver packages, such as
-// origo/database/postgres, export one; applications list it in Config.Drivers.
+// origo/database/postgres, export one, which importing them adds to Config.Drivers.
 type Driver struct {
 	// Name appears in diagnostics.
 	Name string
@@ -87,6 +85,14 @@ type Driver struct {
 	SQLState func(err error) string
 }
 
+// RegisterDriver adds d to the Config.Drivers of every app of the program, and returns d. A
+// driver package calls it, so that importing the package is enough:
+//
+//	var Driver = db.RegisterDriver(db.Driver{...})
+func RegisterDriver(d Driver) Driver {
+	return drivers.Register(d, func(c *Config) *[]Driver { return &c.Drivers })
+}
+
 // Model is a model registration for Config.Models; model.Of returns one.
 type Model = plan.Model
 
@@ -104,7 +110,7 @@ type PoolConfig struct {
 // CONNECTIONS and <NAME>_URL for each name CONNECTIONS lists.
 type Config struct {
 	// URL selects the database and, by its scheme, the driver. Empty keeps the
-	// default connection dormant; Drivers without a URL or Connections fails.
+	// default connection dormant.
 	URL string
 	// Connections are named databases besides the default one, name to URL,
 	// that Connection selects. They share Drivers and the pool limits, each
@@ -115,6 +121,8 @@ type Config struct {
 	// ConnectionPools overrides pool limits for named connections.
 	ConnectionPools map[string]PoolConfig
 	// Drivers are the drivers the URL may use.
+	// Importing the package of one adds it. Append one of the app's own, which
+	// replaces an imported one with its name.
 	Drivers []Driver
 	// MaxConnections bounds open connections. Default 10.
 	MaxConnections int
@@ -312,8 +320,6 @@ func validate(cfg Config) error {
 	switch {
 	case cfg.emptyURL && cfg.URL == "":
 		errs = append(errs, errors.New("the URL variable is set but empty"))
-	case cfg.URL == "" && len(cfg.Drivers) > 0 && len(cfg.Connections) == 0:
-		errs = append(errs, errors.New("a driver is configured without a URL"))
 	case cfg.URL != "":
 		if err := checkURL(cfg.URL, cfg.Drivers); err != nil {
 			errs = append(errs, err)
@@ -345,8 +351,8 @@ func validate(cfg Config) error {
 
 // checkURL picks the driver of rawURL and lets it check the URL, without
 // connecting. The driver error is dropped, since it can quote the URL.
-func checkURL(rawURL string, drivers []Driver) error {
-	drv, err := pick(rawURL, drivers)
+func checkURL(rawURL string, from []Driver) error {
+	drv, err := pick(rawURL, from)
 	if err != nil {
 		return err
 	}
@@ -452,14 +458,14 @@ func Connection(ctx context.Context, name string) context.Context {
 }
 
 // pick returns the one driver accepting the scheme of url.
-func pick(rawURL string, drivers []Driver) (*Driver, error) {
+func pick(rawURL string, from []Driver) (*Driver, error) {
 	scheme, _, ok := strings.Cut(rawURL, "://")
 	if !ok || scheme == "" || len(scheme) > 32 || strings.Trim(scheme, "abcdefghijklmnopqrstuvwxyz0123456789+.-") != "" {
 		return nil, errors.New("the URL has no valid scheme")
 	}
 	var found *Driver
-	for i := range drivers {
-		d := &drivers[i]
+	for i := range from {
+		d := &from[i]
 		for _, s := range d.Schemes {
 			if s != scheme {
 				continue
@@ -472,7 +478,7 @@ func pick(rawURL string, drivers []Driver) (*Driver, error) {
 	}
 	switch {
 	case found == nil:
-		return nil, fmt.Errorf("no driver in Drivers accepts URL scheme %q", scheme)
+		return nil, fmt.Errorf("no driver accepts the URL scheme %q: %s", scheme, drivers.Import("database", strings.TrimSuffix(scheme, "ql"), "postgres", "sqlite"))
 	case found.Connect == nil:
 		return nil, fmt.Errorf("driver %s has no Connect", found.Name)
 	case !found.Dialect.Known():
@@ -497,7 +503,7 @@ func resolve(ctx context.Context) (*state, *frame, error) {
 		}
 	}
 	if st.pool == nil {
-		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "set Config.Drivers and DATABASE_URL")
+		return nil, nil, plan.Fail(ErrNotConfigured, "", "", "set DATABASE_URL and import its driver")
 	}
 	if st.closed.Load() {
 		return nil, nil, plan.Fail(ErrClosed, "", "", "")
@@ -735,6 +741,9 @@ func Ping(ctx context.Context) error {
 // which holds the password.
 func deploy(c Config) []string {
 	var out []string
+	if c.URL == "" && len(c.Connections) == 0 && len(c.Models) > 0 {
+		out = append(out, "DATABASE_URL is not set, but the app has models: every query will fail")
+	}
 	if w := urlWarning("DATABASE_URL", c.URL); w != "" {
 		out = append(out, w)
 	}

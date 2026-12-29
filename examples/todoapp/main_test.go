@@ -60,11 +60,13 @@ func newTestApp(t *testing.T, register func(*app.App)) *testApp {
 		}
 		return config.FindUser(ctx, token)
 	}}, origo.Config{
-		HTTP: &web.Config{Title: "Todos", Version: "test"},
-		CLI:  &cli.Config{Out: x.out},
-		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
-		Cron: &cron.Config{},
-		WS:   &ws.Config{},
+		Channels: []core.Channel{
+			web.New(web.Config{Title: "Todos", Version: "test"}),
+			cli.New(cli.Config{Out: x.out}),
+			mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
+			cron.New(cron.Config{}),
+			ws.New(ws.Config{}),
+		},
 	}, register)
 	if err != nil {
 		t.Fatal(err)
@@ -322,11 +324,13 @@ func TestLazyStartupSkippedOnHelpAndSpec(t *testing.T) {
 	svc := &todos.Service{Audit: audit}
 	var out bytes.Buffer
 	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
-		HTTP: &web.Config{Title: "Todos", Version: "test"},
-		CLI:  &cli.Config{Out: &out},
-		MCP:  &mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"},
-		Cron: &cron.Config{},
-		WS:   &ws.Config{},
+		Channels: []core.Channel{
+			web.New(web.Config{Title: "Todos", Version: "test"}),
+			cli.New(cli.Config{Out: &out}),
+			mcp.New(mcp.Config{Path: "/mcp", Name: "todoapp", Version: "test"}),
+			cron.New(cron.Config{}),
+			ws.New(ws.Config{}),
+		},
 	}, func(a *app.App) {
 		routes.Register(a, svc)
 	})
@@ -364,17 +368,19 @@ func TestNewFeaturesShowcase(t *testing.T) {
 	var errOut bytes.Buffer
 	inBuf := strings.NewReader("n\n")
 	a, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
-		App:  origo.AppConfig{Name: "Todos", Version: config.Version},
-		HTTP: &web.Config{Docs: &web.DocsConfig{}},
-		CLI:  &cli.Config{In: inBuf, Out: &out, Err: &errOut},
-		MCP: &mcp.Config{
-			Path:      "/mcp",
-			Name:      "todoapp",
-			Resources: config.MCPResources(svc, config.Version),
-			Prompts:   config.MCPPrompts(),
+		Name: "Todos", Version: config.Version,
+		Channels: []core.Channel{
+			web.New(web.Config{Docs: &web.DocsConfig{}}),
+			cli.New(cli.Config{In: inBuf, Out: &out, Err: &errOut}),
+			mcp.New(mcp.Config{
+				Path:      "/mcp",
+				Name:      "todoapp",
+				Resources: config.MCPResources(svc, config.Version),
+				Prompts:   config.MCPPrompts(),
+			}),
+			cron.New(cron.Config{}),
+			ws.New(ws.Config{}),
 		},
-		Cron: &cron.Config{},
-		WS:   &ws.Config{},
 	}, func(a *app.App) {
 		routes.Register(a, svc)
 	})

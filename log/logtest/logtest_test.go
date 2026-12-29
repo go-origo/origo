@@ -48,7 +48,7 @@ func place(ctx context.Context, in newOrder) (order, core.NoErrors) {
 func options(env map[string]string) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    origo.NewEnv(env),
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
 		Routes: func(a *core.App) {
 			v1 := a.Before(func(ctx context.Context, in tenant) (context.Context, core.NoErrors) {
 				return log.With(ctx, "tenant", in.ID), nil
@@ -105,7 +105,7 @@ func TestRequestLine(t *testing.T) {
 func TestRequestLineOfAWebSocket(t *testing.T) {
 	t.Parallel()
 	o := options(nil)
-	o.Config.WS = &ws.Config{}
+	o.Channels = append(o.Channels, ws.New(ws.Config{}))
 	o, logs := logtest.Isolate(o)
 	app, err := origo.New(o)
 	if err != nil {
@@ -171,7 +171,7 @@ func TestIncomingRequestID(t *testing.T) {
 			env["LOG_INCOMING_REQUEST_ID"] = value
 		}
 		o := options(env)
-		o.Config.HTTP.Middleware = []func(http.Handler) http.Handler{middleware.RequestID()}
+		o.Channels[0] = web.New(web.Config{Middleware: []func(http.Handler) http.Handler{middleware.RequestID()}})
 		o, logs := logtest.Isolate(o)
 		origotest.New(t, o).HTTP("GET /raw/cup", origotest.Header("X-Request-Id", "chosen-by-client")).Status(http.StatusTeapot)
 		if got := strings.Contains(logs.String(), "request_id=chosen-by-client"); got != kept || !strings.Contains(logs.String(), "request_id=") {
@@ -185,7 +185,7 @@ func TestIncomingRequestID(t *testing.T) {
 func TestMiddlewareOfTheApp(t *testing.T) {
 	t.Parallel()
 	o := options(nil)
-	o.Config.HTTP.Middleware = []func(http.Handler) http.Handler{
+	o.Channels[0] = web.New(web.Config{Middleware: []func(http.Handler) http.Handler{
 		middleware.RequestID(middleware.WithRequestIDHeader("X-Trace")),
 		func(http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +193,7 @@ func TestMiddlewareOfTheApp(t *testing.T) {
 				w.WriteHeader(http.StatusTooManyRequests)
 			})
 		},
-	}
+	}})
 	o, logs := logtest.Isolate(o)
 	origotest.New(t, o).HTTP("POST /orders", origotest.Header("X-Request-Id", "req-1")).
 		Status(http.StatusTooManyRequests).Header("X-Request-Id", "req-1").Header("X-Trace", "req-1")

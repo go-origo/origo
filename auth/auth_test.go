@@ -61,7 +61,7 @@ func me(_ context.Context, in account) (user, core.NoErrors) { return in.User, n
 func options[S any](app S, ana *user, routes func(*S)) origo.Options[S] {
 	return origo.Options[S]{
 		App:    app,
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Env:    origo.NewEnv(map[string]string{"HASH_DRIVER": "bcrypt", "HASH_BCRYPT_COST": "4"}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = oneUser{ana}
@@ -115,7 +115,7 @@ func TestLoginAndLogout(t *testing.T) {
 func TestFailedListenerIsReported(t *testing.T) {
 	broken := errors.New("the mail server is down")
 	opts := options(app{}, &user{Name: "ana"}, func(a *app) {
-		a.On(auth.Event[auth.LoggedIn[user]]()).Command(func(context.Context, auth.LoggedIn[user]) (core.NoOutput, core.NoErrors) {
+		a.ON(auth.Event[auth.LoggedIn[user]]()).Command(func(context.Context, auth.LoggedIn[user]) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, broken
 		})
 		a.Public().HTTP("POST /login").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {

@@ -505,18 +505,14 @@ func TestEnvCheck(t *testing.T) {
 	}
 }
 
-// MAIL_DRIVER=resend without registering resend.Driver in Go.
-func TestUnregisteredDriver(t *testing.T) {
+// Importing the package is all an app does: MAIL_DRIVER, or the scheme of MAIL_URL, selects it.
+func TestImportedDriver(t *testing.T) {
 	_, err := origo.New(origo.Options[core.App]{
-		Env:       origo.NewEnv(map[string]string{"MAIL_DRIVER": "resend", "MAIL_URL": "resend://re_x@default"}),
+		Env:       origo.NewEnv(map[string]string{"MAIL_URL": "resend://re_x@default"}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) { origo.Section[mail.Config](cfg) },
 	})
-	if err == nil {
-		t.Fatal("started")
-	}
-	t.Logf("error: %v", err)
-	if !strings.Contains(err.Error(), "available: log, smtp, failover") || !strings.Contains(err.Error(), "mail.Config.Drivers") {
-		t.Error("the error does not say the driver must be added to mail.Config.Drivers")
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

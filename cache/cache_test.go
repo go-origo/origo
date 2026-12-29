@@ -586,7 +586,7 @@ func TestConfiguration(t *testing.T) {
 		url, want string
 		drivers   []cache.Driver
 	}{
-		{"redis://x", "Config.Drivers", nil},
+		{"redis://x", `_ "github.com/go-origo/origo/cache/redis"`, nil},
 		{"redis://x", "one of memory, discard, failover, other", []cache.Driver{{Name: "other", Open: open}}},
 		{"", "CACHE_URL is not set", []cache.Driver{{Name: "redis", Open: open}}},
 		{"redis://x", "CACHE_URL: no such host", []cache.Driver{{Name: "redis", Open: open}}},

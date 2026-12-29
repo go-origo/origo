@@ -146,7 +146,7 @@ func (a *adder) resolve(features []string) ([]Recipe, error) {
 	if err != nil {
 		return nil, err
 	}
-	keys, err := configKeys(cfg)
+	channels, err := configChannels(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +156,7 @@ func (a *adder) resolve(features []string) ([]Recipe, error) {
 	}
 	base := path.Base(a.m.Path)
 	a.data = appData{
-		Module: a.m.Path, HTTP: want["http"] || keys["HTTP"], SQLite: want["sqlite"], Auth: want["auth"], NewModels: models == "" || len(declared) == 0,
+		Module: a.m.Path, HTTP: want["http"] || channels["http"], SQLite: want["sqlite"], Auth: want["auth"], NewModels: models == "" || len(declared) == 0,
 		Snake: strings.Map(func(r rune) rune {
 			if r == '~' || r == '+' {
 				return '_'
@@ -192,23 +192,37 @@ func withNeeds(features []string) map[string]bool {
 	return want
 }
 
-// configKeys lists the fields the origo.Config literal of src sets.
-func configKeys(src []byte) (map[string]bool, error) {
+// configChannels lists the channels of the origo.Config literal of src by name, as in http
+// for web.New(...). It returns nil when Channels is not a literal, which it cannot read.
+func configChannels(src []byte) (map[string]bool, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), "", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
-	keys := map[string]bool{}
+	names := map[string]bool{}
 	for _, node := range anchorNodes(f, ConfigOrigo) {
-		for _, el := range node.(*ast.CompositeLit).Elts {
-			if kv, ok := el.(*ast.KeyValueExpr); ok {
-				if id, ok := kv.Key.(*ast.Ident); ok {
-					keys[id.Name] = true
+		kv := setField(node.(*ast.CompositeLit), "Channels")
+		if kv == nil {
+			continue
+		}
+		list, ok := kv.Value.(*ast.CompositeLit)
+		if !ok {
+			return nil, nil
+		}
+		for _, el := range list.Elts {
+			call, ok := el.(*ast.CallExpr)
+			if !ok {
+				continue
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "New" {
+				if pkg, ok := sel.X.(*ast.Ident); ok {
+					names[pkg.Name] = true
 				}
 			}
 		}
 	}
-	return keys, nil
+	names["http"] = names["web"]
+	return names, nil
 }
 
 // scan reads what the Go files of the app import and refer to, without its tests.

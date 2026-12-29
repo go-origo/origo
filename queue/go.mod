@@ -3,11 +3,11 @@ module github.com/go-origo/origo/queue
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.4.1-0.20261228152750-8f1b9248687f
-	github.com/go-origo/origo/database/migrate v0.4.0
-	github.com/go-origo/origo/database/postgres v0.4.0
-	github.com/go-origo/origo/database/sqlite v0.4.0
-	github.com/go-origo/origo/mail v0.4.1-0.20261228142436-d47d3b752c82
+	github.com/go-origo/origo v0.4.1-0.20261229095343-26e8383aa373
+	github.com/go-origo/origo/database/migrate v0.4.1-0.20261229095343-26e8383aa373
+	github.com/go-origo/origo/database/postgres v0.4.1-0.20261229095343-26e8383aa373
+	github.com/go-origo/origo/database/sqlite v0.4.1-0.20261229095343-26e8383aa373
+	github.com/go-origo/origo/mail v0.4.1-0.20261229095343-26e8383aa373
 	github.com/riverqueue/river v0.51.3
 	github.com/riverqueue/river/riverdriver v0.51.3
 	github.com/riverqueue/river/riverdriver/riverdatabasesql v0.51.3

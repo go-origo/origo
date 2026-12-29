@@ -61,7 +61,7 @@ func user(_ context.Context, in caller) (*customer, error) { return in.User, nil
 func shopOptions(url string, drivers []db.Driver) origo.Options[flagShop] {
 	return origo.Options[flagShop]{
 		Env:    origo.NewEnv(map[string]string{"DATABASE_URL": url}),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[db.Config](cfg).Drivers = drivers
 		},

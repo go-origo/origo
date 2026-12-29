@@ -87,7 +87,7 @@ func newApp(t *testing.T, schemaName string, opts migrate.Options) *testApp {
 	u.RawQuery = q.Encode()
 	a := &testApp{}
 	app, err := origo.New(origo.Options[core.App]{
-		Config: origo.Config{CLI: &cli.Config{Out: &a.out, Err: &a.out, In: strings.NewReader("")}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{Out: &a.out, Err: &a.out, In: strings.NewReader("")})}},
 		Env:    origo.NewEnv(map[string]string{"DATABASE_URL": u.String()}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)

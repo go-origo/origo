@@ -106,8 +106,9 @@ const (
 	unsubscribeMethod = "$unsubscribe"
 )
 
-// Server is the WebSocket channel. origo.New and origo.Run build it from origo.Config.WS.
+// Server is the WebSocket channel. List it in origo.Config.Channels.
 type Server struct {
+	given      Config // what New received
 	attached   atomic.Bool
 	cfg        Config
 	broker     core.Broker
@@ -129,6 +130,7 @@ type method struct {
 
 // New returns a WebSocket channel.
 func New(cfg Config) *Server {
+	given := cfg
 	if cfg.Path == "" {
 		cfg.Path = "/ws"
 	}
@@ -153,7 +155,7 @@ func New(cfg Config) *Server {
 	cfg.AllowedHosts = slices.Clone(cfg.AllowedHosts)
 	cfg.AllowedOrigins = slices.Clone(cfg.AllowedOrigins)
 	cfg.Subprotocols = slices.Clone(cfg.Subprotocols)
-	return &Server{cfg: cfg, drain: make(chan struct{}), recheckEvery: recheckEvery}
+	return &Server{given: given, cfg: cfg, drain: make(chan struct{}), recheckEvery: recheckEvery}
 }
 
 func (c *Config) validate() error {
@@ -178,6 +180,10 @@ func (c *Config) validate() error {
 	}
 	return errors.Join(errs...)
 }
+
+// Config returns the configuration New received, before its defaults. origo.New reads it to
+// apply the environment and Options.Configure to a copy.
+func (s *Server) Config(channel.Key) Config { return s.given }
 
 // Name returns "ws".
 func (*Server) Name() string { return "ws" }

@@ -49,7 +49,7 @@ type env struct {
 
 func options(e *env, vars map[string]string, configure func(*social.Config)) origo.Options[app] {
 	return origo.Options[app]{
-		Config: origo.Config{App: origo.AppConfig{Name: "shop"}, HTTP: &web.Config{}, CLI: &cli.Config{}},
+		Config: origo.Config{Name: "shop", Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})}},
 		Env:    origo.NewEnv(vars),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			if configure != nil {

@@ -26,11 +26,11 @@ func TestTriggerEdgeCases(t *testing.T) {
 	app := boot.New(core.App{}, web.New(web.Config{}), cron.New(cron.Config{Location: ny}))
 	httpOnly := app.HTTP("GET /ping").Command(emptyCmd)
 	var firstCount, secondCount int
-	first := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	first := app.CRON("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		firstCount++
 		return core.NoOutput{}, nil
 	})
-	second := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	second := app.CRON("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		secondCount++
 		return core.NoOutput{}, nil
 	})
@@ -75,7 +75,7 @@ func TestTriggerWhileTickRunning(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	app := boot.New(core.App{}, cron.New(cron.Config{}))
-	cmd := app.Cron("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	cmd := app.CRON("@every 5ms").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		once.Do(func() { close(started) })
 		<-release
 		return core.NoOutput{}, nil
@@ -97,7 +97,7 @@ func TestTriggerWhileTickRunning(t *testing.T) {
 func TestTriggerOverlapAllowsConcurrentRuns(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	app := boot.New(core.App{}, cron.New(cron.Config{Overlap: true}))
-	cmd := app.Cron("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+	cmd := app.CRON("@hourly").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 		started <- struct{}{}
 		<-release
 		return core.NoOutput{}, nil
@@ -129,8 +129,8 @@ func TestJobs(t *testing.T) {
 	}
 	app := boot.New(core.App{}, web.New(web.Config{}), cron.New(cron.Config{}))
 	app.HTTP("GET /ping").Command(emptyCmd)
-	every := app.Cron("@every 90s").Command(emptyCmd)
-	daily := app.Cron("0 3 * * *", cron.Location(ny), cron.Overlap(true)).Command(emptyCmd)
+	every := app.CRON("@every 90s").Command(emptyCmd)
+	daily := app.CRON("0 3 * * *", cron.Location(ny), cron.Overlap(true)).Command(emptyCmd)
 	if err := app.Build(); err != nil {
 		t.Fatal(err)
 	}

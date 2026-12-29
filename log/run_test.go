@@ -77,24 +77,26 @@ func runApp() {
 	origo.Run(origo.Options[core.App]{
 		Env: origo.NewEnv(map[string]string{"LOG_CHANNEL": "stdout", "LOG_LEVEL": os.Getenv("ORIGO_TEST_LEVEL")}),
 		Config: origo.Config{
-			HTTP: &web.Config{
-				Addr:                  "127.0.0.1:0",
-				DisableStartupMessage: true,
-				OnReady:               func(addr string) { fmt.Println("ready " + addr) },
-				Middleware: []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
-					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						if r.URL.Path == "/panic" {
-							panic("in a middleware")
-						}
-						if r.URL.Path == "/abort" {
-							panic(http.ErrAbortHandler)
-						}
-						next.ServeHTTP(w, r)
-					})
-				}},
+			Channels: []core.Channel{
+				web.New(web.Config{
+					Addr:                  "127.0.0.1:0",
+					DisableStartupMessage: true,
+					OnReady:               func(addr string) { fmt.Println("ready " + addr) },
+					Middleware: []func(http.Handler) http.Handler{func(next http.Handler) http.Handler {
+						return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+							if r.URL.Path == "/panic" {
+								panic("in a middleware")
+							}
+							if r.URL.Path == "/abort" {
+								panic(http.ErrAbortHandler)
+							}
+							next.ServeHTTP(w, r)
+						})
+					}},
+				}),
+				cli.New(cli.Config{}),
+				mcp.New(mcp.Config{}),
 			},
-			CLI: &cli.Config{},
-			MCP: &mcp.Config{},
 		},
 		Routes: func(a *core.App) {
 			a.CLI("ping").MCP("ping").HTTP("GET /ping").Command(func(ctx context.Context, _ core.NoInput) (ping, core.NoErrors) {

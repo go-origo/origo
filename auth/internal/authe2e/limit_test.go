@@ -15,6 +15,7 @@ import (
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/database/model"
 	origotest "github.com/go-origo/origo/testing"
+	"github.com/go-origo/origo/web"
 	"github.com/go-origo/origo/web/middleware"
 
 	"github.com/go-origo/origo/auth/internal/authe2e/app"
@@ -39,7 +40,7 @@ func TestSimilarLoginKeepsTheCount(t *testing.T) {
 				var throttled []auth.LoginThrottled
 				e := start(t, setup{options: []origotest.Option{origotest.WithClock(clock)}, routes: func(a *app.App) {
 					validateRoute(a)
-					a.On(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
+					a.ON(auth.Event[auth.LoginThrottled]()).Command(func(_ context.Context, ev auth.LoginThrottled) (core.NoOutput, core.NoErrors) {
 						throttled = append(throttled, ev)
 						return core.NoOutput{}, nil
 					})
@@ -113,7 +114,8 @@ func TestLimitDoesNotTellAccounts(t *testing.T) {
 func TestPasswordChecksAreThrottled(t *testing.T) {
 	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
 	e := start(t, setup{options: []origotest.Option{origotest.WithClock(clock)}, configure: func(c *origo.Config, _ *auth.Config) {
-		c.HTTP.Middleware = append(c.HTTP.Middleware, middleware.RealIP(netip.MustParsePrefix("192.0.2.0/24")))
+		h := origo.Section[web.Config](c)
+		h.Middleware = append(h.Middleware, middleware.RealIP(netip.MustParsePrefix("192.0.2.0/24")))
 	}})
 	a, b, bob := e.browser().login(false), e.browser().login(false), e.browser()
 	bob.post("POST /login", users.LoginInput{Email: "bob@example.com", Password: password}).OK()

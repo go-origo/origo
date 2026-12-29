@@ -272,11 +272,11 @@ func TestPartialFailureAndEvents(t *testing.T) {
 	url, _ := receiver(t, 200, nil, "")
 	var got []string
 	o, sent := mailtest.Isolate(options(setup{env: private, routes: func(a *core.App) {
-		a.On(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
+		a.ON(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
 			got = append(got, "sent "+d.Notification+" "+d.Channel+" "+d.Recipient)
 			return core.NoOutput{}, errors.New("a listener's error is only logged")
 		})
-		a.On(notification.Failed).Command(func(_ context.Context, f notification.Failure) (core.NoOutput, core.NoErrors) {
+		a.ON(notification.Failed).Command(func(_ context.Context, f notification.Failure) (core.NoOutput, core.NoErrors) {
 			got = append(got, "failed "+f.Channel+" "+f.Error)
 			return core.NoOutput{}, nil
 		})
@@ -431,7 +431,7 @@ func TestHTTPFailures(t *testing.T) {
 	} {
 		url, hits := receiver(t, c.status, c.header, "no_service\n")
 		o := options(setup{env: private})
-		o.Config.Clock = func() time.Time { return now }
+		o.Clock = func() time.Time { return now }
 		run(t, o, func(ctx context.Context) {
 			err := notification.Send[any](ctx, on(slack.Message{Text: "x"}), notification.Route("slack", url))
 			if !errors.Is(err, c.is) || !errors.Is(err, notification.ErrDelivery) || fate(err) != c.fate || !strings.Contains(err.Error(), `"no_service\n"`) {
@@ -562,7 +562,7 @@ func TestMailHasAnIdempotencyKey(t *testing.T) {
 	o := options(setup{
 		configure: func(cfg *origo.Config, _ *notification.Config) { origo.Section[mail.Config](cfg).Transport = tr },
 		routes: func(a *core.App) {
-			a.On(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
+			a.ON(notification.Sent).Command(func(_ context.Context, d notification.Delivery) (core.NoOutput, core.NoErrors) {
 				ids = append(ids, d.ID)
 				return core.NoOutput{}, nil
 			})
@@ -788,7 +788,7 @@ func TestBroadcastReachesTheBroker(t *testing.T) {
 	o, _ := mailtest.Isolate(options(setup{routes: func(a *core.App) {
 		a.WS("notifications").Subscribe(broadcast.Event, func(context.Context, core.NoInput) (string, core.NoErrors) { return "user:1", nil })
 	}}))
-	o.Config = origo.Config{Broker: broker, HTTP: &web.Config{}, WS: &ws.Config{}, Clock: func() time.Time { return time.Unix(0, 0).UTC() }}
+	o.Config = origo.Config{Broker: broker, Channels: []core.Channel{web.New(web.Config{}), ws.New(ws.Config{})}, Clock: func() time.Time { return time.Unix(0, 0).UTC() }}
 	run(t, o, func(ctx context.Context) {
 		if err := notification.Send(ctx, paid{3}, ana, &user{ID: 2}); err != nil {
 			t.Error(err)

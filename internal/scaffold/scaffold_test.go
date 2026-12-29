@@ -199,7 +199,7 @@ func TestNewProjectAccepts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range p.Files {
-		if f.Path == "config/origo.go" && !strings.Contains(string(f.Body), "HTTP: &web.Config{") {
+		if f.Path == "config/origo.go" && !strings.Contains(string(f.Body), "web.New(web.Config{") {
 			t.Fatalf("ws without HTTP:\n%s", f.Body)
 		}
 	}

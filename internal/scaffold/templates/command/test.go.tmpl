@@ -27,15 +27,15 @@ import (
 func Test{{.Func}}(t *testing.T) {
 	var cmd *core.{{if .Stream}}StreamCommand{{else}}Command{{end}}[{{.In}}, {{.Out}}]
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{
+		Channels: []core.Channel{
 {{- if or .HTTP .MCP}}
-			HTTP: &web.Config{},
+			web.New(web.Config{}),
 {{- end}}
 {{- if .CLI}}
-			CLI: &cli.Config{},
+			cli.New(cli.Config{}),
 {{- end}}
 {{- if .MCP}}
-			MCP: &mcp.Config{Path: "/mcp"},
+			mcp.New(mcp.Config{Path: "/mcp"}),
 {{- end}}
 		},
 		Routes: func(a *core.App) {

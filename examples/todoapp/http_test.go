@@ -125,11 +125,13 @@ func TestForgedUser(t *testing.T) {
 
 	var out bytes.Buffer
 	stdio, err := newApp(auth.Config{FindUser: config.FindUser}, origo.Config{
-		HTTP: &web.Config{},
-		CLI:  &cli.Config{Out: io.Discard},
-		MCP:  &mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out},
-		Cron: &cron.Config{},
-		WS:   &ws.Config{},
+		Channels: []core.Channel{
+			web.New(web.Config{}),
+			cli.New(cli.Config{Out: io.Discard}),
+			mcp.New(mcp.Config{In: strings.NewReader(call("me", `{`+forged+`}`) + "\n" + call("todo_list", `{"query":""}`) + "\n"), Out: &out}),
+			cron.New(cron.Config{}),
+			ws.New(ws.Config{}),
+		},
 	}, func(a *app.App) {
 		routes.Register(a, &todos.Service{})
 	})

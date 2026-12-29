@@ -131,7 +131,7 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 
 	clock := origotest.FreezeTime(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))
 	o := origo.Options[verifiableApp]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{})}},
 		Env: origo.NewEnv(map[string]string{
 			"HASH_DRIVER":      "bcrypt",
 			"HASH_BCRYPT_COST": "4",
@@ -141,11 +141,11 @@ func TestEmailVerificationWithoutADatabase(t *testing.T) {
 			origo.Section[auth.Config](cfg).Users = store
 		},
 		Routes: func(a *verifiableApp) {
-			a.On(auth.Event[auth.EmailVerificationSent[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[verifiableUser]) (core.NoOutput, core.NoErrors) {
+			a.ON(auth.Event[auth.EmailVerificationSent[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerificationSent[verifiableUser]) (core.NoOutput, core.NoErrors) {
 				sentCount++
 				return core.NoOutput{}, nil
 			})
-			a.On(auth.Event[auth.EmailVerified[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerified[verifiableUser]) (core.NoOutput, core.NoErrors) {
+			a.ON(auth.Event[auth.EmailVerified[verifiableUser]]()).Command(func(_ context.Context, _ auth.EmailVerified[verifiableUser]) (core.NoOutput, core.NoErrors) {
 				verifiedCount++
 				return core.NoOutput{}, nil
 			})
@@ -292,7 +292,7 @@ func TestSendVerificationLinkWithRejectsWrongUserModel(t *testing.T) {
 			return core.NoOutput{}, nil
 		})
 	})
-	o.Config.CLI = &cli.Config{}
+	o.Channels = append(o.Channels, cli.New(cli.Config{}))
 	origotest.New(t, o).CLI("check").OK()
 	if wrongModelErr == nil || !strings.Contains(wrongModelErr.Error(), "embed auth.Auth") {
 		t.Errorf("wrong user model = %v, want embed auth.Auth error", wrongModelErr)
@@ -343,7 +343,7 @@ func TestEmailVerificationConfigAndMissingDependencies(t *testing.T) {
 	}}
 	var sendErr, verifyErr error
 	o := origo.Options[verifiableApp]{
-		Config: origo.Config{CLI: &cli.Config{}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Env:    origo.NewEnv(map[string]string{"HASH_DRIVER": "bcrypt", "HASH_BCRYPT_COST": "4"}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = store
@@ -367,7 +367,7 @@ func TestEmailVerificationConfigAndMissingDependencies(t *testing.T) {
 	// Users without EmailVerifier fails closed with a descriptive error.
 	var noVerifierErr error
 	o2 := origo.Options[verifiableApp]{
-		Config: origo.Config{CLI: &cli.Config{}},
+		Config: origo.Config{Channels: []core.Channel{cli.New(cli.Config{})}},
 		Env:    origo.NewEnv(map[string]string{"HASH_DRIVER": "bcrypt", "HASH_BCRYPT_COST": "4", "HASH_KEY": testKey()}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[auth.Config](cfg).Users = &nonVerifierUsers{users: map[string]verifiableUser{

@@ -513,7 +513,7 @@ func TestQueueDispatchesTheJob(t *testing.T) {
 	var attempts []sms.Message
 	c := origotest.New(t, origo.Options[core.App]{
 		Env:    origo.NewEnv(map[string]string{"SMS_QUEUE": "texts", "SMS_SENDERS": "alerts", "SMS_ALERTS_DRIVER": "log", "SMS_ALWAYS_TO": "+15555550199"}),
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[sms.Config](cfg)
 			c.Senders["alerts"] = sms.SenderConfig{Transport: transportFunc(func(_ context.Context, m sms.Message) error {

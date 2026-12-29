@@ -265,7 +265,7 @@ func TestMakeMore(t *testing.T) {
 	}{
 		{[]string{"make:event", "--keyed", "todos.Completed"}, "create todos/completed.go\ncreate todos/completed_test.go\n", `"todos.completed/<key>"`},
 		{[]string{"make:middleware", "auth.RequireAdmin"}, "create auth/require_admin.go\ncreate auth/require_admin_test.go\n", "a.With(auth.RequireAdmin)"},
-		{[]string{"make:job", "--schedule=@daily", "todos.Purge"}, "create todos/purge.go\ncreate todos/purge_test.go\n", `a.Cron("@daily")`},
+		{[]string{"make:job", "--schedule=@daily", "todos.Purge"}, "create todos/purge.go\ncreate todos/purge_test.go\n", `a.CRON("@daily")`},
 		{[]string{"make:module", "payments"}, "create payments/payments.go\ncreate payments/payments_test.go\n", "PAYMENTS_URL="},
 	} {
 		code, out, errOut := runOrigo(t, append([]string{"-C", dir, tc.args[0], "--dry-run"}, tc.args[1:]...)...)
@@ -436,7 +436,7 @@ func TestAdd(t *testing.T) {
 	if code != 0 || len(ran) != 2 || !strings.HasPrefix(ran[0], "mod edit ") || ran[1] != "mod tidy" || !strings.Contains(out, "run go mod tidy\n") {
 		t.Fatalf("add: exit %d, ran %q:\n%s%s", code, ran, out, errOut)
 	}
-	if !strings.Contains(read("config/origo.go"), "WS:") || !strings.Contains(read("bootstrap/bootstrap.go"), "[]mail.Driver{resend.Driver}") {
+	if !strings.Contains(read("config/origo.go"), "ws.New(") || !strings.Contains(read("bootstrap/bootstrap.go"), "[]mail.Driver{resend.Driver}") {
 		t.Fatalf("add changed nothing:\n%s", out)
 	}
 
@@ -451,7 +451,7 @@ func TestAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out, errOut = origo("add", "mail/ses", "cron")
-	if code != 1 || !strings.Contains(out, "By hand:") || !strings.Contains(out, "ses.Driver") || !strings.Contains(errOut, "1 left to do by hand") || !strings.Contains(read("config/origo.go"), "Cron:") {
+	if code != 1 || !strings.Contains(out, "By hand:") || !strings.Contains(out, "ses.Driver") || !strings.Contains(errOut, "1 left to do by hand") || !strings.Contains(read("config/origo.go"), "cron.New(") {
 		t.Fatalf("edited bootstrap: exit %d:\n%s%s", code, out, errOut)
 	}
 

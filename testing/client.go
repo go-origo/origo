@@ -51,8 +51,7 @@ func WithConfig(fn func(*origo.Config)) Option {
 // WithHTTP enables or overrides the HTTP channel configuration for the test client.
 func WithHTTP(cfg web.Config) Option {
 	return func(c *origo.Config) {
-		cp := cfg
-		c.HTTP = &cp
+		replaceChannel(c, web.New(cfg))
 	}
 }
 
@@ -60,17 +59,31 @@ func WithHTTP(cfg web.Config) Option {
 // Out and Err are still redirected to in-memory buffers so Client.CLI captures them.
 func WithCLI(cfg cli.Config) Option {
 	return func(c *origo.Config) {
-		cp := cfg
-		c.CLI = &cp
+		replaceChannel(c, cli.New(cfg))
 	}
 }
 
 // WithMCP enables or overrides the MCP channel configuration for the test client.
 func WithMCP(cfg mcp.Config) Option {
 	return func(c *origo.Config) {
-		cp := cfg
-		c.MCP = &cp
+		replaceChannel(c, mcp.New(cfg))
 	}
+}
+
+// replaceChannel puts ch in the place of the channel of its type, or adds it.
+func replaceChannel[T core.Channel](c *origo.Config, ch T) {
+	if i := channelIndex[T](c.Channels); i >= 0 {
+		c.Channels[i] = ch
+		return
+	}
+	c.Channels = append(c.Channels, ch)
+}
+
+func channelIndex[T core.Channel](chs []core.Channel) int {
+	return slices.IndexFunc(chs, func(ch core.Channel) bool {
+		_, ok := ch.(T)
+		return ok
+	})
 }
 
 // RequestOption customizes an HTTP or MCP request sent through Client.
@@ -187,7 +200,8 @@ func New[S any, P interface {
 }](t testing.TB, o origo.Options[S], opts ...Option) *Client {
 	t.Helper()
 
-	cfg := cloneConfig(o.Config)
+	cfg := o.Config
+	cfg.Channels = slices.Clone(cfg.Channels)
 	appClock := cfg.Clock
 	cfg.Clock = nil
 	for _, opt := range opts {
@@ -207,14 +221,16 @@ func New[S any, P interface {
 	}
 
 	var cliOut, cliErr *bytes.Buffer
-	if cfg.CLI != nil {
+	cliIndex := channelIndex[*cli.CommandLine](cfg.Channels)
+	if cliIndex >= 0 {
 		cliOut = &bytes.Buffer{}
 		cliErr = &bytes.Buffer{}
-		cfg.CLI.Out = cliOut
-		cfg.CLI.Err = cliErr
-		if cfg.CLI.In == nil {
-			cfg.CLI.In = strings.NewReader("")
+		c := cfg.Channels[cliIndex].(*cli.CommandLine).Config(channel.Key{})
+		c.Out, c.Err = cliOut, cliErr
+		if c.In == nil {
+			c.In = strings.NewReader("")
 		}
+		cfg.Channels[cliIndex] = cli.New(c)
 	}
 	o.Config = cfg
 	o.Configure = recordReports(o.Configure)
@@ -232,7 +248,7 @@ func New[S any, P interface {
 	c := &Client{
 		t:          t,
 		app:        P(app),
-		hasCLI:     cfg.CLI != nil,
+		hasCLI:     cliIndex >= 0,
 		cliOut:     cliOut,
 		cliErr:     cliErr,
 		errsByCode: make(map[string]errMeta),
@@ -240,14 +256,14 @@ func New[S any, P interface {
 		mcpErrors:  make(map[string][]errMeta),
 	}
 
-	if cfg.HTTP != nil {
+	if channelIndex[*web.Server](cfg.Channels) >= 0 {
 		h, err := web.Handler(P(app))
 		if err != nil {
 			t.Fatalf("origotest.New: web.Handler: %v", err)
 		}
 		c.httpHandler = h
 	}
-	if cfg.MCP != nil {
+	if channelIndex[*mcp.Server](cfg.Channels) >= 0 {
 		h, err := mcp.Handler(P(app))
 		if err != nil {
 			t.Fatalf("origotest.New: mcp.Handler: %v", err)
@@ -257,34 +273,6 @@ func New[S any, P interface {
 
 	c.indexErrors()
 	return c
-}
-
-func cloneConfig(c origo.Config) origo.Config {
-	out := c
-	if c.HTTP != nil {
-		v := *c.HTTP
-		out.HTTP = &v
-	}
-	if c.CLI != nil {
-		v := *c.CLI
-		out.CLI = &v
-	}
-	if c.MCP != nil {
-		v := *c.MCP
-		out.MCP = &v
-	}
-	if c.WS != nil {
-		v := *c.WS
-		out.WS = &v
-	}
-	if c.Cron != nil {
-		v := *c.Cron
-		out.Cron = &v
-	}
-	if c.Channels != nil {
-		out.Channels = slices.Clone(c.Channels)
-	}
-	return out
 }
 
 func (c *Client) indexErrors() {
@@ -314,7 +302,7 @@ func (c *Client) indexErrors() {
 func (c *Client) HTTP(target string, opts ...RequestOption) *Result {
 	c.t.Helper()
 	if c.httpHandler == nil {
-		c.t.Fatal("origotest: HTTP channel is not enabled in origo.Config")
+		c.t.Fatal("origotest: Channels does not list the HTTP channel")
 	}
 	method, path, ok := strings.Cut(strings.TrimSpace(target), " ")
 	path = strings.TrimSpace(path)
@@ -456,7 +444,7 @@ func (c *Client) CLI(args ...string) *Result {
 func (c *Client) CLIContext(ctx context.Context, args ...string) *Result {
 	c.t.Helper()
 	if !c.hasCLI {
-		c.t.Fatal("origotest: CLI channel is not enabled in origo.Config")
+		c.t.Fatal("origotest: Channels does not list the CLI channel")
 	}
 	c.cliMu.Lock()
 	defer c.cliMu.Unlock()
@@ -496,7 +484,7 @@ func (c *Client) CLIContext(ctx context.Context, args ...string) *Result {
 func (c *Client) MCP(tool string, args any, opts ...RequestOption) *Result {
 	c.t.Helper()
 	if c.mcpHandler == nil {
-		c.t.Fatal("origotest: MCP channel is not enabled in origo.Config")
+		c.t.Fatal("origotest: Channels does not list the MCP channel")
 	}
 
 	rc := requestConfig{ctx: c.t.Context()}

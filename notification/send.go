@@ -42,7 +42,7 @@ type Failure struct {
 
 // The events dispatched after each delivery, for metrics and alerts:
 //
-//	a.On(notification.Failed).Command(ops.Alert)
+//	a.ON(notification.Failed).Command(ops.Alert)
 //
 // An error of a listener is logged. As every event, one dispatched in db.Transaction
 // reaches its listeners after the commit, and none after a rollback. A queued delivery

@@ -38,7 +38,7 @@ func throttled(t *testing.T, c *clock, limits ...cache.Limit) (*origotest.Client
 	t.Helper()
 	var cmd *core.Command[caller, greeting]
 	client := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}, WS: &ws.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{}), ws.New(ws.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[cache.Config](cfg).Now = c.Now
 		},

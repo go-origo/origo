@@ -105,7 +105,7 @@ func newSearch(t *testing.T, target target, env map[string]string, engine search
 	env["DATABASE_URL"] = target.url
 	opts, d := dbtest.Isolate(t, origo.Options[shop]{
 		Env:    origo.NewEnv(env),
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{Name: "shop"}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{Name: "shop"})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			c := origo.Section[db.Config](cfg)
 			c.Drivers = []db.Driver{target.driver}

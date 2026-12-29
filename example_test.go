@@ -28,11 +28,12 @@ func Greet(_ context.Context, in GreetInput) (Greeting, core.NoErrors) {
 
 func ExampleRun() {
 	origo.Run(origo.Options[core.App]{
-		Config: origo.Config{
-			App:  origo.AppConfig{Name: "greetings", Version: "1.0.0"},
-			HTTP: &web.Config{},
-			CLI:  &cli.Config{},
-			// MCP, WS and Cron are nil, so the app has no such channels.
+		Name:    "greetings",
+		Version: "1.0.0",
+		// MCP, WS and cron are not listed, so nothing calls the app through them.
+		Channels: []core.Channel{
+			web.New(web.Config{}),
+			cli.New(cli.Config{}),
 		},
 		Routes: func(app *core.App) {
 			app.HTTP("POST /greet").CLI("greet").Command(Greet)
@@ -44,7 +45,7 @@ func ExampleNew() {
 	var out bytes.Buffer
 	app, err := origo.New(origo.Options[core.App]{
 		Config: origo.Config{
-			CLI: &cli.Config{Out: &out},
+			Channels: []core.Channel{cli.New(cli.Config{Out: &out})},
 		},
 		Routes: func(app *core.App) {
 			app.CLI("greet").Command(Greet)
@@ -71,7 +72,7 @@ func ExampleReport() {
 	slog.SetDefault(slog.New(slog.DiscardHandler))
 	app, err := origo.New(origo.Options[core.App]{
 		Config: origo.Config{
-			CLI: &cli.Config{Out: io.Discard},
+			Channels: []core.Channel{cli.New(cli.Config{Out: io.Discard})},
 			Errors: origo.Errors{Report: func(ctx context.Context, err error) {
 				fmt.Printf("%s: %v\n", core.Current(ctx).Command, err)
 			}},

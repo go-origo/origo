@@ -27,7 +27,7 @@ type payIn struct {
 func TestParityErrKind(t *testing.T) {
 	var cmd *core.Command[payIn, core.NoOutput]
 	c := origotest.New(t, origo.Options[core.App]{
-		Config: origo.Config{HTTP: &web.Config{}, CLI: &cli.Config{}, MCP: &mcp.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{}), cli.New(cli.Config{}), mcp.New(mcp.Config{})}},
 		Routes: func(a *core.App) {
 			cmd = a.HTTP("POST /pay").CLI("pay").MCP("pay").Command(func(context.Context, payIn) (core.NoOutput, core.Err[outOfCredit]) {
 				return core.NoOutput{}, outOfCredit{}

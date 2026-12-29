@@ -27,7 +27,7 @@ type answer struct {
 func TestIsolate(t *testing.T) {
 	var failed error
 	o, fake := socialtest.Isolate(origo.Options[app]{
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		// Isolate also replaces the local driver, whatever APP_ENV is.
 		Env: origo.NewEnv(map[string]string{"SOCIAL_DRIVER": "local", "APP_URL": "https://api.example.com"}),
 		Routes: func(a *app) {

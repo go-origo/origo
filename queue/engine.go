@@ -10,6 +10,7 @@ import (
 	"github.com/go-origo/origo/core"
 	db "github.com/go-origo/origo/database"
 	"github.com/go-origo/origo/internal/commit"
+	"github.com/go-origo/origo/internal/drivers"
 )
 
 // The values of Config.Driver.
@@ -89,7 +90,7 @@ func (c Config) driver() (*Driver, error) {
 		}
 		return &c.Drivers[i], nil
 	}
-	return nil, errors.New("QUEUE_DRIVER must be database, sync or discard, or a driver that bootstrap lists in queue.Config.Drivers")
+	return nil, fmt.Errorf("QUEUE_DRIVER is unknown: use database, sync or discard, or %s", drivers.Import("queue", c.Driver, "redis"))
 }
 
 // pickEngine settles an empty Config.Driver, once ctx reaches the database module.

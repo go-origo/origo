@@ -529,7 +529,7 @@ func storeAvatar(w http.ResponseWriter, r *http.Request) {
 func bootstrapOptions(env *origo.Env) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env:    env,
-		Config: origo.Config{HTTP: &web.Config{}},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
 			origo.Section[drive.Config](cfg).Drivers = []drive.Driver{Driver}
 		},

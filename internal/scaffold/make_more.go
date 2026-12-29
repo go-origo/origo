@@ -103,7 +103,7 @@ func NewEvent(m Module, me MakeEvent) (*Plan, error) {
 
 Listen to it in routes.Register, with a command whose input is the payload:
 
-	a.On(%s.%s).Command(%s)
+	a.ON(%s.%s).Command(%s)
 
 To push it to clients, add it to origo.Config.Broadcast in config, and a WS
 channel: they subscribe with {"method":"$subscribe","input":{"topic":%s}}.
@@ -166,9 +166,9 @@ func NewJob(m Module, mj MakeJob) (*Plan, error) {
 	}
 	p.Next = fmt.Sprintf(`Schedule it in routes.Register, importing %q:
 
-	a.Cron(%s).Doc(core.Doc{Summary: %s}).Command(%s.%s)
+	a.CRON(%s).Doc(core.Doc{Summary: %s}).Command(%s.%s)
 
-The app needs the cron channel: Cron: &cron.Config{} in origo.Config (config),
+The app needs the cron channel: cron.New(cron.Config{}) in Channels (config),
 importing "github.com/go-origo/origo/cron". "origo schedule:list" shows its
 next run, "origo schedule:run %s.%s" runs it now.
 `, d.Import, strconv.Quote(mj.Schedule), strconv.Quote(sentence(d.Summary)), d.Package, d.Name, d.Package, d.Name)

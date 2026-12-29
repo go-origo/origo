@@ -233,7 +233,7 @@ type PruneOutput struct {
 // Prune is a command that deletes the events older than 90 days from billing_events, which
 // only serve to recognize the ones a provider sends again:
 //
-//	a.Cron("@daily").CLI("billing:prune").Command(billing.Prune)
+//	a.CRON("@daily").CLI("billing:prune").Command(billing.Prune)
 //
 //origo:ignore unregistered
 func Prune(ctx context.Context, _ core.NoInput) (PruneOutput, core.NoErrors) {

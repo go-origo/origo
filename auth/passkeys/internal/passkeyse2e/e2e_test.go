@@ -532,15 +532,15 @@ func TestEvents(t *testing.T) {
 		return core.NoOutput{}, errors.New("a listener that fails")
 	}
 	e := start(t, setup{routes: func(a *app.App) {
-		a.On(passkeys.Event[passkeys.Registered[models.User]]()).Command(func(_ context.Context, in passkeys.Registered[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(passkeys.Event[passkeys.Registered[models.User]]()).Command(func(_ context.Context, in passkeys.Registered[models.User]) (core.NoOutput, core.NoErrors) {
 			out, err := record("registered", in.User, in.Passkey)
 			return out, err
 		})
-		a.On(passkeys.Event[passkeys.Verified[models.User]]()).Command(func(_ context.Context, in passkeys.Verified[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(passkeys.Event[passkeys.Verified[models.User]]()).Command(func(_ context.Context, in passkeys.Verified[models.User]) (core.NoOutput, core.NoErrors) {
 			out, err := record("verified", in.User, in.Passkey)
 			return out, err
 		})
-		a.On(passkeys.Event[passkeys.Deleted[models.User]]()).Command(func(_ context.Context, in passkeys.Deleted[models.User]) (core.NoOutput, core.NoErrors) {
+		a.ON(passkeys.Event[passkeys.Deleted[models.User]]()).Command(func(_ context.Context, in passkeys.Deleted[models.User]) (core.NoOutput, core.NoErrors) {
 			out, err := record("deleted", in.User, in.Passkey)
 			return out, err
 		})

@@ -2,7 +2,7 @@
 // database/sql adapter. It is a separate module so the root module keeps no
 // dependencies:
 //
-//	origo.Section[db.Config](cfg).Drivers = []db.Driver{postgres.Driver}
+//	import _ "github.com/go-origo/origo/database/postgres" // in bootstrap
 //
 // with DATABASE_URL=postgres://user:password@host:5432/name. It accepts the
 // postgres and postgresql schemes and any pgx connection parameter. No global
@@ -28,14 +28,14 @@ import (
 )
 
 // Driver connects origo/database to PostgreSQL.
-var Driver = db.Driver{
+var Driver = db.RegisterDriver(db.Driver{
 	Name:     "postgres",
 	Schemes:  []string{"postgres", "postgresql"},
 	Dialect:  db.Postgres,
 	Connect:  connect,
 	Check:    check,
 	SQLState: sqlState,
-}
+})
 
 // check parses url as connect does. A TLS or service file the URL names
 // that cannot be read is no error here: it lives where the app connects, and

@@ -53,7 +53,7 @@ func serveFiles(t *testing.T, vars map[string]string, routes ...func(*core.App))
 	var cmd *core.Command[core.NoInput, core.NoOutput]
 	app, err := origo.New(origo.Options[core.App]{
 		Env:    origo.NewEnv(vars),
-		Config: origo.Config{HTTP: &web.Config{}, Clock: clock.Now},
+		Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}, Clock: clock.Now},
 		Routes: func(a *core.App) {
 			cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 				body(ctx)
@@ -615,8 +615,8 @@ func TestHandMountedServeHandlerWins(t *testing.T) {
 	}
 	opts := drive.ServeOptions{AllowPublic: true, AllowUpload: true}
 	for name, o := range map[string]origo.Options[core.App]{
-		"mount": {Config: origo.Config{HTTP: &web.Config{Mounts: []web.Mount{{Path: "/files/", Handler: byHand(opts)}}}}},
-		"route": {Config: origo.Config{HTTP: &web.Config{}}, Routes: func(a *core.App) {
+		"mount": {Config: origo.Config{Channels: []core.Channel{web.New(web.Config{Mounts: []web.Mount{{Path: "/files/", Handler: byHand(opts)}}})}}},
+		"route": {Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}}, Routes: func(a *core.App) {
 			a.HTTP("GET /files/{path...}").Handler(byHand(opts))
 			a.HTTP("PUT /files/{path...}").Handler(byHand(opts))
 		}},
@@ -666,7 +666,7 @@ func TestRouteListShowsServedDisks(t *testing.T) {
 		t.Helper()
 		var out, errOut bytes.Buffer
 		_, code := origo.Builtin(origo.Options[core.App]{
-			Env: origo.NewEnv(vars), Config: origo.Config{HTTP: &web.Config{}},
+			Env: origo.NewEnv(vars), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 			Configure: func(cfg *origo.Config, _ *origo.Env) { configure(origo.Section[drive.Config](cfg)) },
 		}, []string{"route:list"}, &out, &errOut)
 		if code != 0 {
@@ -748,7 +748,7 @@ func TestAvatarUpload(t *testing.T) {
 			disk := vars["DRIVE_DISKS"]
 			opts, files := drivetest.Isolate(origo.Options[core.App]{
 				Env:    origo.NewEnv(vars),
-				Config: origo.Config{HTTP: &web.Config{}},
+				Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 				Routes: func(a *core.App) {
 					a.HTTP("POST /avatar/upload").Command(func(ctx context.Context, _ core.NoInput) (drive.SignedUpload, core.NoErrors) {
 						if disk != "" {
@@ -790,7 +790,7 @@ func FuzzServedPath(f *testing.F) {
 		f.Skipf("symlink: %v", err)
 	}
 	app, err := origo.New(origo.Options[core.App]{
-		Env: origo.NewEnv(env("DRIVE_DRIVER", "local", "DRIVE_ROOT", root, "DRIVE_VISIBILITY", "public")), Config: origo.Config{HTTP: &web.Config{}},
+		Env: origo.NewEnv(env("DRIVE_DRIVER", "local", "DRIVE_ROOT", root, "DRIVE_VISIBILITY", "public")), Config: origo.Config{Channels: []core.Channel{web.New(web.Config{})}},
 	})
 	if err != nil {
 		f.Fatal(err)

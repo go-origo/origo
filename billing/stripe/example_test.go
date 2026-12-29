@@ -29,9 +29,6 @@ func Example() {
 			"BILLING_RETURN_URL":     "https://app.example.com/billing",
 			"BILLING_PRICES":         "pro=price_1Pro,team=price_1Team",
 		}),
-		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			origo.Section[billing.Config](cfg).Drivers = []billing.Driver{stripe.Driver}
-		},
 	}
 	_, err := origo.New(options)
 	fmt.Println(err)
@@ -53,7 +50,7 @@ func ExampleParam() {
 }
 
 // An event of Stripe that origo/billing does not model reaches the listeners of
-// billing.WebhookReceived, such as a.On(billing.WebhookReceived).Queue("billing.webhook").
+// billing.WebhookReceived, such as a.ON(billing.WebhookReceived).QUEUE("billing.webhook").
 func Example_webhookReceived() {
 	_ = func(ctx context.Context, in billing.WebhookEvent) (core.NoOutput, core.NoErrors) {
 		if in.Type != "charge.dispute.created" {

@@ -32,8 +32,7 @@ const (
 	MigrationsAll
 	// BootstrapModels is the literal assigned to <cfg>.Models, in the bootstrap package.
 	BootstrapModels
-	// ConfigOrigo is the origo.Config{...} literal, in the config package. An entry whose
-	// field the literal already sets is there.
+	// ConfigOrigo is the origo.Config{...} literal, in the config package. No entry goes there.
 	ConfigOrigo
 	// ConfigChannels is the Channels field of that literal, which the first entry adds.
 	ConfigChannels
@@ -516,13 +515,6 @@ func (s *source) place(node ast.Node, r Registration, entry string) (string, err
 		s.before(fn.Body.Rbrace, entry)
 	case MigrationsAll, BootstrapModels:
 		s.element(node.(*ast.CompositeLit), entry, false)
-		entry += ","
-	case ConfigOrigo:
-		lit := node.(*ast.CompositeLit)
-		if setField(lit, key) != nil {
-			return "", nil
-		}
-		s.element(lit, entry, false)
 		entry += ","
 	case ConfigChannels:
 		lit := node.(*ast.CompositeLit)

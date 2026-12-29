@@ -51,7 +51,7 @@ var stepJob = queue.Job[step]("step")
 // steps binds a job that logs its name, and fails while broken.
 func steps(l *trace, broken *atomic.Bool) func(*core.App) {
 	return func(a *core.App) {
-		a.Queue("step", queue.Attempts(1)).Command(func(_ context.Context, in step) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("step", queue.Attempts(1)).Command(func(_ context.Context, in step) (core.NoOutput, core.NoErrors) {
 			if in.Fail && (broken == nil || broken.Load()) {
 				l.add(in.Name + " failed")
 				return core.NoOutput{}, errors.New("broken")
@@ -82,19 +82,19 @@ func testAttemptsAndHooks(t *testing.T, on target) {
 			l.add("gave up")
 			panic("only logged")
 		})
-		a.Queue("emails.welcome", queue.Attempts(2), queue.Backoff(0), hook).
+		a.QUEUE("emails.welcome", queue.Attempts(2), queue.Backoff(0), hook).
 			Command(func(context.Context, welcome) (core.NoOutput, core.NoErrors) {
 				l.add("run")
 				return core.NoOutput{}, errors.New("smtp is down")
 			})
-		a.Queue("limited", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[tooMany]) {
+		a.QUEUE("limited", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[tooMany]) {
 			if limited.Swap(false) {
 				return core.NoOutput{}, tooMany{After: 1}
 			}
 			l.add("within the limit")
 			return core.NoOutput{}, nil
 		})
-		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			l.add(r.Attempt.Job + " " + string(r.Outcome))
 			return core.NoOutput{}, nil
 		})
@@ -123,23 +123,23 @@ func testFailuresAreReported(t *testing.T, on target) {
 	var l trace
 	errSMTP := errors.New("smtp is down")
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("fails", queue.Attempts(2), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("fails", queue.Attempts(2), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, fmt.Errorf("send: %w", errSMTP)
 		})
-		a.Queue("crashes", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { panic("boom") })
-		a.Queue("discards").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("crashes", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) { panic("boom") })
+		a.QUEUE("discards").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, queue.Discard(errSMTP)
 		})
-		a.Queue("recovers", queue.Attempts(2), queue.Backoff(0)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("recovers", queue.Attempts(2), queue.Backoff(0)).Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			if at, _ := queue.AttemptOf(ctx); at.Number == 1 {
 				return core.NoOutput{}, errSMTP
 			}
 			return core.NoOutput{}, nil
 		})
-		a.Queue("declares", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[closed]) {
+		a.QUEUE("declares", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[closed]) {
 			return core.NoOutput{}, closed{}
 		})
-		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			if r.Outcome != queue.Retrying {
 				l.add(r.Attempt.Job)
 			}
@@ -179,13 +179,13 @@ func TestReportFirstFailure(t *testing.T) { onEvery(t, testReportFirstFailure) }
 func testReportFirstFailure(t *testing.T, on target) {
 	var l trace
 	h := start(t, on, true, func(a *core.App) {
-		a.Queue("fails", queue.Attempts(3), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("fails", queue.Attempts(3), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 			return core.NoOutput{}, errors.New("smtp is down")
 		})
-		a.Queue("declares", queue.Attempts(2), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[closed]) {
+		a.QUEUE("declares", queue.Attempts(2), queue.Backoff(0)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.Err[closed]) {
 			return core.NoOutput{}, closed{}
 		})
-		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			if r.Outcome == queue.Failed {
 				l.add(r.Attempt.Job)
 			}
@@ -223,7 +223,7 @@ func testJobsThatPanic(t *testing.T, on target) {
 	h := start(t, on, true, func(a *core.App) {
 		steps(&l, nil)(a)
 		breaks := func(name, text string, run func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors)) {
-			a.Queue(name, queue.Attempts(2), queue.Backoff(0), queue.OnFailure(func(_ context.Context, _ core.NoInput, err error) error {
+			a.QUEUE(name, queue.Attempts(2), queue.Backoff(0), queue.OnFailure(func(_ context.Context, _ core.NoInput, err error) error {
 				if !strings.Contains(err.Error(), text) {
 					t.Errorf("OnFailure of %s = %v, want %q", name, err, text)
 				}
@@ -260,7 +260,7 @@ func testJobsThatPanic(t *testing.T, on target) {
 func TestDispatchManyAndUniqueBy(t *testing.T) { onEvery(t, testDispatchManyAndUniqueBy) }
 
 func testDispatchManyAndUniqueBy(t *testing.T, on target) {
-	h := start(t, on, true, func(a *core.App) { a.Queue("emails.welcome").Command(nop) })
+	h := start(t, on, true, func(a *core.App) { a.QUEUE("emails.welcome").Command(nop) })
 	count := func(ctx context.Context, want int64) {
 		t.Helper()
 		if n := stored(ctx, t); n != want {
@@ -460,13 +460,13 @@ func TestQueuedListener(t *testing.T) { onEach(t, testQueuedListener) }
 func testQueuedListener(t *testing.T, on target) {
 	var queued, direct atomic.Int64
 	h := start(t, on, true, func(a *core.App) {
-		a.On(orderPaid).Queue("orders.invoice").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
+		a.ON(orderPaid).QUEUE("orders.invoice").Command(func(ctx context.Context, in paid) (core.NoOutput, core.NoErrors) {
 			if core.Current(ctx).Channel == "queue" {
 				queued.Add(int64(in.Order))
 			}
 			return core.NoOutput{}, nil
 		})
-		a.On(orderPaid).Command(func(_ context.Context, in paid) (core.NoOutput, core.NoErrors) {
+		a.ON(orderPaid).Command(func(_ context.Context, in paid) (core.NoOutput, core.NoErrors) {
 			direct.Add(int64(in.Order))
 			return core.NoOutput{}, nil
 		})
@@ -574,7 +574,7 @@ func TestFakeRunsJobs(t *testing.T) {
 	var l trace
 	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
 		steps(&l, nil)(a)
-		a.Queue("parent").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		a.QUEUE("parent").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			at, _ := queue.AttemptOf(ctx)
 			if at.Number == 3 {
 				return core.NoOutput{}, queue.Snooze(time.Minute)
@@ -611,7 +611,7 @@ func TestFakeRunsJobs(t *testing.T) {
 func TestFakeOnlySomeJobs(t *testing.T) {
 	var l trace
 	o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
-		a.Queue("emails.welcome").Command(nop)
+		a.QUEUE("emails.welcome").Command(nop)
 		steps(&l, nil)(a)
 	}), welcomeJob)
 	err := call(t, o, func(ctx context.Context) error {
@@ -817,7 +817,7 @@ func testStaleAttempt(t *testing.T, on target) {
 			var once sync.Once
 			h := start(t, on, true, func(a *core.App) {
 				steps(&l, &broken)(a)
-				a.Queue("slow", queue.Attempts(1)).Command(func(context.Context, step) (core.NoOutput, core.NoErrors) {
+				a.QUEUE("slow", queue.Attempts(1)).Command(func(context.Context, step) (core.NoOutput, core.NoErrors) {
 					once.Do(func() { close(started) })
 					<-release
 					if fail {
@@ -825,7 +825,7 @@ func testStaleAttempt(t *testing.T, on target) {
 					}
 					return core.NoOutput{}, nil
 				})
-				a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+				a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 					l.add(r.Attempt.Job + " " + string(r.Outcome))
 					return core.NoOutput{}, nil
 				})
@@ -901,7 +901,7 @@ func testBatchCountIsRetried(t *testing.T, on target) {
 	var l trace
 	h := start(t, on, true, func(a *core.App) {
 		steps(&l, nil)(a)
-		a.On(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
+		a.ON(queue.Processed).Command(func(_ context.Context, r queue.Result) (core.NoOutput, core.NoErrors) {
 			if r.Outcome == queue.Snoozed {
 				l.add("snoozed")
 			}
@@ -959,7 +959,7 @@ func TestRetryAfterErrors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
-				a.Queue("limited", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+				a.QUEUE("limited", queue.Attempts(1)).Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 					return core.NoOutput{}, tt.err
 				})
 			}))
@@ -987,7 +987,7 @@ func TestPermanentErrors(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			o, jobs := queuetest.Isolate(options(nil, func(a *core.App) {
-				a.Queue("refused").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
+				a.QUEUE("refused").Command(func(context.Context, core.NoInput) (core.NoOutput, core.NoErrors) {
 					return core.NoOutput{}, tt.err
 				})
 			}))

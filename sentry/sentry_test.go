@@ -178,9 +178,11 @@ func options(dsn string, env map[string]string) origo.Options[core.App] {
 	return origo.Options[core.App]{
 		Env: origo.NewEnv(vars),
 		Config: origo.Config{
-			HTTP: &web.Config{Middleware: []func(http.Handler) http.Handler{middleware.RequestID()}},
-			CLI:  &cli.Config{Out: io.Discard, Err: io.Discard},
-			MCP:  &mcp.Config{},
+			Channels: []core.Channel{
+				web.New(web.Config{Middleware: []func(http.Handler) http.Handler{middleware.RequestID()}}),
+				cli.New(cli.Config{Out: io.Discard, Err: io.Discard}),
+				mcp.New(mcp.Config{}),
+			},
 		},
 		Routes: routes,
 	}
@@ -317,10 +319,10 @@ func TestJobTag(t *testing.T) {
 	quiet(t)
 	s := newServer(t)
 	o, ch := options(s.dsn, nil), &jobs{}
-	o.Config.Channels = []core.Channel{ch}
+	o.Channels = []core.Channel{ch}
 	var info *core.Info
 	o.Routes = func(a *core.App) {
-		info = a.Queue("imports.run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+		info = a.QUEUE("imports.run").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
 			refresh(ctx)
 			return core.NoOutput{}, nil
 		}).Info()

@@ -88,7 +88,7 @@
 // nothing has succeeded for 5 days. EndpointDisabled then tells your app, and
 // UpdateEndpoint enables it again:
 //
-//	a.On(webhook.EndpointDisabled).Command(hooks.TellOwner)
+//	a.ON(webhook.EndpointDisabled).Command(hooks.TellOwner)
 //
 // Deliveries is the log to show the customer, with the status and the start of the last
 // answer, and Redeliver sends one again. Each message is stored as plain text, with what it

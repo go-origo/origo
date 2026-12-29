@@ -182,7 +182,7 @@ func TestModuleCloseOnceAndConcurrent(t *testing.T) {
 func TestModuleLiveAcrossExecUntilClose(t *testing.T) {
 	log := &lifeLog{}
 	o := lifeOptions(log, nil)
-	o.Config.CLI = &cli.Config{Out: io.Discard}
+	o.Channels = append(o.Channels, cli.New(cli.Config{Out: io.Discard}))
 	var seen []bool
 	o.Routes = func(a *core.App) {
 		a.CLI("probe").Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
