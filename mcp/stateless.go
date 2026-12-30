@@ -48,7 +48,8 @@ type unsupportedData struct {
 // requestMeta reads the version of a request and whether it declares the capabilities of the
 // client. The version is "" when params has none or it isn't a string.
 func requestMeta(params jsontext.Value) (version string, capabilities bool) {
-	if !bytes.Contains(params, []byte(`"_meta"`)) { // the common case of the older versions
+	// The common case of the older versions. The key can also be written with \u escapes.
+	if !bytes.Contains(params, []byte(`"_meta"`)) && !bytes.Contains(params, []byte(`\u`)) {
 		return "", false
 	}
 	return readMeta(params)
@@ -145,13 +146,23 @@ func (s *Server) buildPrefixes() error {
 	return nil
 }
 
+// checkVersion refuses a version that origo does not speak, for any kind of message, and more
+// than one: a proxy may read another one than origo.
+func checkVersion(h http.Header) *rpcError {
+	values := h.Values(versionHeader)
+	if len(values) > 1 {
+		return errHeaderMismatch(versionHeader)
+	}
+	if len(values) == 1 && values[0] != "" && !slices.Contains(supportedVersions, values[0]) {
+		return errUnsupportedVersion(values[0])
+	}
+	return nil
+}
+
 // checkHeaders compares the headers of a request with its body. Proxies route on the headers
 // and origo runs the body, so the two must agree.
 func checkHeaders(h http.Header, req request) *rpcError {
 	version, _ := requestMeta(req.Params)
-	if got := h.Get(versionHeader); got != "" && !slices.Contains(supportedVersions, got) {
-		return errUnsupportedVersion(got)
-	}
 	if version != "" && !hasHeader(h, versionHeader, version) {
 		return errHeaderMismatch(versionHeader)
 	}
@@ -173,12 +184,17 @@ func checkHeaders(h http.Header, req request) *rpcError {
 	case "resources/read":
 		_ = channel.UnmarshalJSON(req.Params, &p)
 		raw = p.URI
+	case "tools/list", "prompts/list", "resources/list", "server/discover": // no name
+	default:
+		return nil // an unknown method, whose error says so
 	}
 	var name string
-	if channel.UnmarshalJSON(raw, &name) != nil || name == "" {
-		return nil // not a method with a name, or invalid params that the method refuses
+	_ = channel.UnmarshalJSON(raw, &name)
+	values := h.Values(nameHeader)
+	if name == "" && len(values) == 0 {
+		return nil // the method refuses params without the name it needs
 	}
-	if values := h.Values(nameHeader); len(values) != 1 || !headerIs(values[0], name) {
+	if len(values) != 1 || !headerIs(values[0], name) {
 		return errHeaderMismatch(nameHeader)
 	}
 	return nil
@@ -193,7 +209,7 @@ func hasHeader(h http.Header, name, want string) bool {
 	return len(values) == 1 && values[0] == want
 }
 
-// headerIs reports whether a header value, plain ASCII or "=?base64?...?=", stands for want.
+// headerIs reports whether a header value, printable ASCII or "=?base64?...?=", stands for want.
 func headerIs(value, want string) bool {
 	if encoded, ok := strings.CutPrefix(value, "=?base64?"); ok {
 		if encoded, ok = strings.CutSuffix(encoded, "?="); ok {
@@ -201,7 +217,7 @@ func headerIs(value, want string) bool {
 			return err == nil && string(b) == want
 		}
 	}
-	return value == want && !strings.ContainsFunc(value, func(r rune) bool { return r > '~' })
+	return value == want && !strings.ContainsFunc(value, func(r rune) bool { return r < ' ' || r > '~' })
 }
 
 // errorStatus is the HTTP status of an error of protocolVersion.
@@ -215,12 +231,16 @@ func errorStatus(e *rpcError) int {
 	return http.StatusBadRequest
 }
 
-// encodeWithoutID encodes the error of a message whose ID can't be read. The older versions
-// use a null ID instead.
-func encodeWithoutID(e *rpcError) []byte {
+// writeError writes an error of protocolVersion. It has no ID when that of the message can't
+// be read, where the older versions use a null one.
+func writeError(w http.ResponseWriter, id jsontext.Value, e *rpcError) {
+	if len(id) > 0 && validID(id) {
+		writeJSON(w, errorStatus(e), encode(id, nil, e))
+		return
+	}
 	b, _ := channel.MarshalJSON(struct {
 		Version string    `json:"jsonrpc"`
 		Error   *rpcError `json:"error"`
 	}{"2.0", e})
-	return b
+	writeJSON(w, errorStatus(e), b)
 }

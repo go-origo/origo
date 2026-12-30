@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -121,6 +122,10 @@ func TestStatelessErrors(t *testing.T) {
 		{"no name header", call, statelessHeaders("tools/call", ""), 400, -32020},
 		{"other name header", call, statelessHeaders("tools/call", "missing"), 400, -32020},
 		{"broken name header", call, statelessHeaders("tools/call", "=?base64?!?="), 400, -32020},
+		{"name header with nothing to name", list, statelessHeaders("tools/list", "echo"), 400, -32020},
+		{"name header without a name", statelessReq("tools/call", ""), statelessHeaders("tools/call", "echo"), 400, -32020},
+		{"unknown method with a name", statelessReq("nope", ""), statelessHeaders("nope", "x"), 404, -32601},
+		{"tab in the name header", statelessReq("tools/call", `"name":"a\tb"`), statelessHeaders("tools/call", "a\tb"), 400, -32020},
 		{"newer version", strings.Replace(list, "2026-07-28", "2099-01-01", 1), []string{"MCP-Protocol-Version", "2099-01-01"}, 400, -32022},
 		{"older unsupported version", listReq, []string{"MCP-Protocol-Version", "2024-11-05"}, 400, -32022},
 	} {
@@ -137,8 +142,21 @@ func TestStatelessErrors(t *testing.T) {
 		t.Errorf("unsupported version = %s, want %s", w.Body, want)
 	}
 
+	// Every kind of message says no to a version that origo does not speak.
+	for _, body := range []string{`[` + listReq + `]`, `{"jsonrpc":"2.0","method":"notifications/x"}`, `{"jsonrpc":"2.0","id":1,"result":{}}`, `{`} {
+		w := post(h, body, "MCP-Protocol-Version", "2024-11-05")
+		if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), `"id"`) {
+			t.Errorf("%s = %d %s", body, w.Code, w.Body)
+		}
+		wantCode(t, w.Body.Bytes(), -32022)
+	}
+
 	// The ID of these can't be read, and this version has no null ID. It has no batches either.
-	for body, code := range map[string]int{`{`: -32700, `[` + list + `]`: -32600, `{"jsonrpc":"2.0","id":1,"result":{}}`: -32600} {
+	for body, code := range map[string]int{
+		`{`: -32700, `[` + list + `]`: -32600, `{"jsonrpc":"2.0","id":1,"result":{}}`: -32600,
+		`{"jsonrpc":"1.0","id":null,"error":{"code":-32600,"message":"x"}}`:             -32600,
+		`{"jsonrpc":"2.0","id":null,"result":{},"error":{"code":-32600,"message":"x"}}`: -32600,
+	} {
 		w := post(h, body, listHeaders...)
 		if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), `"id"`) {
 			t.Errorf("%s = %d %s", body, w.Code, w.Body)
@@ -151,6 +169,35 @@ func TestStatelessErrors(t *testing.T) {
 
 	if w := post(h, `{"jsonrpc":"2.0","method":"notifications/x"}`, listHeaders...); w.Code != http.StatusAccepted || w.Body.Len() != 0 {
 		t.Errorf("notification = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestTwoVersionHeaders(t *testing.T) {
+	h := httpServer(t, statelessConfig())
+	r := httptest.NewRequest(http.MethodPost, "http://localhost/mcp", strings.NewReader(listReq))
+	r.Header = http.Header{"Content-Type": {"application/json"}, "Mcp-Protocol-Version": {"2025-11-25", "2026-07-28"}}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("status = %d", w.Code)
+	}
+	wantCode(t, w.Body.Bytes(), -32020)
+}
+
+// TestStatelessEscapedMeta writes the key _meta with an escape, which is the same JSON.
+func TestStatelessEscapedMeta(t *testing.T) {
+	h := httpServer(t, statelessConfig())
+	list := strings.Replace(statelessReq("tools/list", ""), "_meta", `\u005fmeta`, 1)
+	if w := post(h, list, statelessHeaders("tools/list", "")...); w.Code != http.StatusOK {
+		t.Errorf("over HTTP = %d %s", w.Code, w.Body)
+	}
+	w := post(h, list)
+	wantCode(t, w.Body.Bytes(), -32020)
+	if w := post(h, `[`+list+`]`); !strings.Contains(w.Body.String(), "-32600") {
+		t.Errorf("in a batch = %s", w.Body)
+	}
+	if out := stdio(t, statelessConfig(), list); !strings.Contains(out[0], "resultType") {
+		t.Errorf("over stdio = %s", out[0])
 	}
 }
 

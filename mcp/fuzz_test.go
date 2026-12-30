@@ -43,6 +43,8 @@ func FuzzMCPAnswer(f *testing.F) {
 		`[{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":1,"result":{}}]`,
 		statelessReq("server/discover", ""),
 		statelessReq("tools/call", `"name":"echo","arguments":{"name":"Ada"}`),
+		`{"jsonrpc":"1.0","id":null,"error":{"code":-32600,"message":"x"}}`,
+		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"\u005fmeta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`,
 		`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":1}}}`,
 	} {
 		f.Add([]byte(payload))

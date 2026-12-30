@@ -129,6 +129,14 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := context.WithValue(r.Context(), channel.RemoteAddrKey{}, r.RemoteAddr)
 	trimmed := bytes.TrimSpace(body)
+	if rerr := checkVersion(r.Header); rerr != nil {
+		req, kind, _ := decodeMessage(trimmed)
+		if kind != msgRequest {
+			req.ID = nil
+		}
+		writeError(w, req.ID, rerr)
+		return
+	}
 	if !stateless && len(trimmed) > 0 && trimmed[0] == '[' {
 		resp := s.handleBatch(ctx, trimmed, r.Header.Values, sid != "")
 		if resp == nil {
@@ -143,13 +151,10 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		req.ID, rerr = nil, errInvalidRequest // a client answers with a new request instead
 	}
 	if rerr != nil {
-		switch {
-		case !stateless:
+		if stateless {
+			writeError(w, req.ID, rerr)
+		} else {
 			writeJSON(w, http.StatusOK, encode(req.ID, nil, rerr))
-		case len(req.ID) == 0:
-			writeJSON(w, errorStatus(rerr), encodeWithoutID(rerr))
-		default:
-			writeJSON(w, errorStatus(rerr), encode(req.ID, nil, rerr))
 		}
 		return
 	}
@@ -158,7 +163,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rerr := checkHeaders(r.Header, req); rerr != nil {
-		writeJSON(w, errorStatus(rerr), encode(req.ID, nil, rerr))
+		writeError(w, req.ID, rerr)
 		return
 	}
 	if stateless || req.stateless() {
