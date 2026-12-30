@@ -15,6 +15,10 @@ What users of origo notice in each release, all modules together. The notes of a
 
 - **Jobs run in the tests of new apps.** `tests.New` of an app made by `origo new` sets `QUEUE_DRIVER=sync`, so a job runs as soon as it is dispatched. It ignores delays and does not retry: test those with `queuetest.Isolate` or `QUEUE_DRIVER=database`. Existing apps keep their `tests/tests.go`.
 
+### `ai`
+
+- **Saved conversations.** `agent.Prompt(in.Message).Conversation(in.ConversationID, in.User).Run(ctx)` keeps a chat in the app's database: an empty ID starts one, and `res.ConversationID` goes on with it. The model gets the last 100 messages, or those of `MaxConversationMessages`. The ID of someone else's chat answers 404; a command that declares `core.Err[ai.ConversationNotFound]` has it in its OpenAPI document too. Add `ai.CreateTables` to the migrations. `ai.Conversations(user)` lists, reads and deletes the chats of a user, and `ai.PruneConversations` deletes old ones. A stream of a saved chat starts with a `stream_start` event that has the ID.
+
 ### `origo` command
 
 - **A template repository.** [go-origo/starter](https://github.com/go-origo/starter) is the app that `origo new` creates, published again at each release: click **Use this template** on GitHub to start from it.

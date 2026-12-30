@@ -33,7 +33,20 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 	if maxSteps < 1 {
 		maxSteps = DefaultMaxSteps
 	}
-	res := &Response[T]{Messages: append(slices.Clone(p.history), UserMessage(p.prompt))}
+	rec, before, err := p.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := &Response[T]{Messages: slices.Concat(before, p.history, []Message{UserMessage(p.prompt)})}
+	if err := rec.save(ctx, res.Messages, Usage{}); err != nil {
+		return nil, err
+	}
+	if rec != nil {
+		res.ConversationID = rec.id
+		if err := emit(Event{Type: EventStart, ConversationID: rec.id}); err != nil {
+			return res, err
+		}
+	}
 	retried := false
 	for {
 		req.Messages = res.Messages
@@ -51,8 +64,7 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 			}
 		}
 		res.Steps++
-		res.Usage.InputTokens += step.Usage.InputTokens
-		res.Usage.OutputTokens += step.Usage.OutputTokens
+		res.Usage = res.Usage.plus(step.Usage)
 		res.Text, res.Finish, res.Messages = step.Message.Text, step.Finish, append(res.Messages, step.Message)
 		last := res.Steps == maxSteps
 		if len(step.Message.Calls) > 0 {
@@ -67,14 +79,14 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 				results.Results = append(results.Results, Result{ID: c.ID, Name: c.Name, Content: "the run ended before this tool ran", IsError: true})
 			}
 			res.Messages = append(res.Messages, results)
-			if err != nil {
+			if err := rec.saveAfter(ctx, res.Messages, step.Usage, err); err != nil {
 				return res, err
 			}
 			continue
 		}
 		if !structured {
 			reflect.ValueOf(&res.Output).Elem().SetString(res.Text)
-			return res, nil
+			return res, rec.save(ctx, res.Messages, step.Usage)
 		}
 		if step.Finish != FinishStop {
 			return res, fmt.Errorf("%w: the model stopped before the end: %s", ErrInvalidOutput, step.Finish)
@@ -88,13 +100,14 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 		}
 		if err == nil {
 			res.Output = out
-			return res, nil
+			return res, rec.save(ctx, res.Messages, step.Usage)
 		}
 		if retried || last {
 			return res, fmt.Errorf("%w: %w", ErrInvalidOutput, &hidden{err})
 		}
 		retried = true
 		res.Messages = append(res.Messages, UserMessage("That answer does not fit the schema: "+err.Error()+"\nAnswer again."))
+		rec.leaveOut(res.Messages, step.Usage)
 	}
 }
 
