@@ -34,9 +34,27 @@ const (
 )
 
 // ErrConversationNotFound is returned for a conversation that does not exist or belongs to
-// someone else. Clients see 404 on HTTP, with the code conversation_not_found.
-var ErrConversationNotFound error = core.ChannelError(channel.Key{}, core.CategoryNotFound,
+// someone else. Clients see 404 on HTTP, with the code conversation_not_found, whether or not
+// the command declares ConversationNotFound.
+var ErrConversationNotFound error = conversationNotFound{}
+
+// ConversationNotFound is ErrConversationNotFound for the errors that a command declares, so
+// that its OpenAPI document and generated clients have it:
+//
+//	func Chat(ctx context.Context, in ChatInput) (ChatOutput, core.Err[ai.ConversationNotFound])
+type ConversationNotFound struct {
+	core.NotFound[ConversationNotFound] `message:"The conversation does not exist."`
+}
+
+// publicNotFound is what clients see from a command that does not declare it.
+var publicNotFound = core.ChannelError(channel.Key{}, core.CategoryNotFound,
 	"conversation_not_found", "The conversation does not exist.")
+
+type conversationNotFound struct{}
+
+func (conversationNotFound) Error() string { return "ai: the conversation does not exist" }
+
+func (conversationNotFound) Unwrap() []error { return []error{publicNotFound, ConversationNotFound{}} }
 
 // errNoTables is a mistake in the app, which clients see as an internal error.
 var errNoTables = errors.New("ai: the tables of the conversations do not exist: add ai.CreateTables to the migrations and run them")
@@ -87,7 +105,8 @@ type conversation struct {
 // client: that of someone else's conversation fails with ErrConversationNotFound.
 //
 // The prompt is saved before the model is asked, and each answer, with the results of its
-// tools, as soon as it is there. What a failed run did is in the conversation too. The writes
+// tools, as soon as it is there. What a failed run did is in the conversation too, except an
+// answer that is no valid Output, which nobody got. The writes
 // join the transaction of ctx, so don't run an agent in one: it would stay open while the
 // model writes.
 //
@@ -157,7 +176,7 @@ func CreateTables(ctx context.Context) error {
 		t.Text("agent")
 		t.Text("title")
 		t.Timestamps()
-		t.Index("user_id", "updated_at")
+		t.Index("user_id", "updated_at", "id")
 		t.Index("updated_at")
 	})
 	if err != nil {
@@ -181,7 +200,10 @@ func CreateTables(ctx context.Context) error {
 
 // DropTables drops the tables of the conversations in a migration.
 func DropTables(ctx context.Context) error {
-	return errors.Join(schema.Drop(ctx, messagesTable), schema.Drop(ctx, conversationsTable))
+	if err := schema.Drop(ctx, messagesTable); err != nil {
+		return err
+	}
+	return schema.Drop(ctx, conversationsTable)
 }
 
 // storage selects the default connection, and keeps its transaction.
@@ -256,6 +278,9 @@ func (c ConversationStore) Find(ctx context.Context, id string) (Conversation, e
 // in the order they were written. They hold the inputs and results of the tools, and the
 // reasoning of the model: choose what a client gets.
 func (c ConversationStore) Messages(ctx context.Context, id string, limit int) ([]Message, error) {
+	if limit < 0 {
+		return nil, errors.New("ai: Messages needs a limit of 0 or more")
+	}
 	if _, err := c.Find(ctx, id); err != nil {
 		return nil, err
 	}
@@ -309,8 +334,10 @@ type record struct {
 	owner, agent string
 	meta         *string
 	isNew        bool
-	// saved is how many of the messages of the run are in the database.
+	// saved is how many of the messages of the run are in the database, or left out of it.
 	saved int
+	// leftOut is the usage of the answers left out, which the next one saved adds to its own.
+	leftOut Usage
 }
 
 // open returns the record of a run and the messages before it.
@@ -356,6 +383,15 @@ func (p Pending[T]) open(ctx context.Context) (*record, []Message, error) {
 	return r, messages, nil
 }
 
+// leaveOut keeps the messages not saved yet out of the conversation: an answer that is no
+// valid Output, and what the model was told about it.
+func (r *record) leaveOut(messages []Message, usage Usage) {
+	if r != nil {
+		r.saved = len(messages)
+		r.leftOut = r.leftOut.plus(usage)
+	}
+}
+
 // save writes the messages of the run that are not in the database yet, also when the caller
 // has left: their tools have already run. usage is that of the last answer among them.
 func (r *record) save(ctx context.Context, messages []Message, usage Usage) error {
@@ -364,11 +400,13 @@ func (r *record) save(ctx context.Context, messages []Message, usage Usage) erro
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
 	defer cancel()
-	err := db.Transaction(storage(ctx), func(ctx context.Context) error { return r.write(ctx, messages[r.saved:], usage) })
+	err := db.Transaction(storage(ctx), func(ctx context.Context) error {
+		return r.write(ctx, messages[r.saved:], usage.plus(r.leftOut))
+	})
 	if err != nil {
 		return noTables(err)
 	}
-	r.isNew, r.saved = false, len(messages)
+	r.isNew, r.saved, r.leftOut = false, len(messages), Usage{}
 	return nil
 }
 

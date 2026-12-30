@@ -175,6 +175,10 @@ type Usage struct {
 	OutputTokens int `json:"output_tokens"`
 }
 
+func (u Usage) plus(v Usage) Usage {
+	return Usage{InputTokens: u.InputTokens + v.InputTokens, OutputTokens: u.OutputTokens + v.OutputTokens}
+}
+
 // Driver opens a Provider for a URL without connecting. Its errors must never quote url.
 type Driver struct {
 	Name string

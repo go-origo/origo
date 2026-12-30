@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"errors"
+	"iter"
 	"net/http"
 	"reflect"
 	"strings"
@@ -47,6 +48,24 @@ type chatInput struct {
 type chatOutput struct {
 	Reply          string `json:"reply"`
 	ConversationID string `json:"conversation_id"`
+}
+
+// metered is a scripted model whose steps use 10 tokens in and 1 out.
+type metered struct{ *aitest.Model }
+
+func (m metered) Generate(ctx context.Context, req ai.Request) iter.Seq2[ai.Chunk, error] {
+	return func(yield func(ai.Chunk, error) bool) {
+		for chunk, err := range m.Model.Generate(ctx, req) {
+			if chunk.Done != nil {
+				step := *chunk.Done
+				step.Usage = ai.Usage{InputTokens: 10, OutputTokens: 1}
+				chunk.Done = &step
+			}
+			if !yield(chunk, err) {
+				return
+			}
+		}
+	}
 }
 
 type aiEnv struct {
@@ -104,6 +123,10 @@ func onAI(t *testing.T, f func(*testing.T, *aiEnv)) {
 						}
 						return chatOutput{res.Text, res.ConversationID}, nil
 					})
+					a.HTTP("POST /declared").Command(func(ctx context.Context, in chatInput) (chatOutput, core.Err[ai.ConversationNotFound]) {
+						_, err := clerk.Prompt(in.Message).Conversation(in.ConversationID, ai.OwnerFor(in.User)).Run(ctx)
+						return chatOutput{}, err
+					})
 					a.HTTP("POST /stream").Stream(func(ctx context.Context, in chatInput, s *core.Stream[ai.Event]) core.NoErrors {
 						_, err := clerk.Prompt(in.Message).Conversation(in.ConversationID, ai.OwnerFor(in.User)).StreamTo(ctx, s)
 						return err
@@ -111,6 +134,11 @@ func onAI(t *testing.T, f func(*testing.T, *aiEnv)) {
 				},
 			})
 			opts, e.model = aitest.Isolate(opts)
+			configure := opts.Configure
+			opts.Configure = func(cfg *origo.Config, env *origo.Env) {
+				configure(cfg, env)
+				origo.Section[ai.Config](cfg).Provider = metered{e.model}
+			}
 			e.d, e.Client = d, origotest.New(t, opts, origotest.WithClock(e.clock))
 			f(t, e)
 		})
@@ -181,6 +209,9 @@ func TestAIConversationOfSomeoneElse(t *testing.T) {
 				bob := ai.Conversations(ai.OwnerFor("bob"))
 				_, find := bob.Find(ctx, id)
 				_, messages := bob.Messages(ctx, id, 0)
+				if _, ok := errors.AsType[ai.ConversationNotFound](find); !ok {
+					t.Errorf("%v is no ai.ConversationNotFound", find)
+				}
 				for _, err := range []error{find, messages, bob.Delete(ctx, id)} {
 					if !errors.Is(err, ai.ErrConversationNotFound) {
 						t.Errorf("%q: %v", id, err)
@@ -192,6 +223,15 @@ func TestAIConversationOfSomeoneElse(t *testing.T) {
 				}
 				return err
 			})
+		}
+		// The same answer from a command that declares the error, whose document has it.
+		undeclared := e.chat("bob", "x", "Hello").Status(http.StatusNotFound)
+		declared := e.HTTP("POST /declared", origotest.JSON(chatInput{"bob", "x", "Hello"})).Status(http.StatusNotFound)
+		if string(declared.Body) != string(undeclared.Body) {
+			t.Errorf("declared = %s, undeclared = %s", declared.Body, undeclared.Body)
+		}
+		if doc := string(e.HTTP("GET /openapi.json").OK().Body); strings.Count(doc, "conversation_not_found") == 0 {
+			t.Error("the document does not have the declared error")
 		}
 		e.chat("", "", "Hello").Status(http.StatusInternalServerError) // a guest
 		if n := len(e.model.Requests()); n != 1 {
@@ -349,6 +389,65 @@ func TestAIConversationRows(t *testing.T) {
 				t.Errorf("metas = %v", metas)
 			}
 			return err
+		})
+	})
+}
+
+type verdict struct {
+	Score int `json:"score" validate:"min=1,max=5"`
+}
+
+func TestAIConversationWithOutput(t *testing.T) {
+	onTables(t, func(t *testing.T, e *aiEnv) {
+		ana := ai.OwnerFor("ana")
+		rate := clerk.Output[verdict]()
+		e.run(func(ctx context.Context) error {
+			e.model.Respond(aitest.Structured(verdict{9}), aitest.Call("stock", stockInput{"a"}), aitest.Structured(verdict{4}))
+			res, err := rate.Prompt("Rate it").Conversation("", ana).Run(ctx)
+			if err != nil {
+				return err
+			}
+			messages, err := ai.Conversations(ana).Messages(ctx, res.ConversationID, 0)
+			if got := texts(messages); got != `user:Rate it|assistant:|tool:|assistant:{"score":4}` {
+				t.Errorf("saved %s", got)
+			}
+			if err != nil {
+				return err
+			}
+			used, err := db.Sum[int64](ctx, db.Table("agent_conversation_messages"), "input_tokens")
+			if err != nil || used == nil || *used != int64(res.Usage.InputTokens) || *used != 30 {
+				t.Errorf("used %v, want %d: %v", used, res.Usage.InputTokens, err)
+			}
+
+			// Two bad answers: the prompt stays, as in any failed run.
+			e.model.Respond(aitest.Structured(verdict{9}), aitest.Structured(verdict{8}))
+			if _, err = rate.Prompt("Again").Conversation(res.ConversationID, ana).Run(ctx); !errors.Is(err, ai.ErrInvalidOutput) {
+				t.Errorf("err = %v", err)
+			}
+			messages, err = ai.Conversations(ana).Messages(ctx, res.ConversationID, 1)
+			if got := texts(messages); got != "user:Again" {
+				t.Errorf("last = %s", got)
+			}
+			if _, err := ai.Conversations(ana).Messages(ctx, res.ConversationID, -1); err == nil {
+				t.Error("Messages(-1) succeeded")
+			}
+			return err
+		})
+	})
+}
+
+func TestAIDropTables(t *testing.T) {
+	onTables(t, func(t *testing.T, e *aiEnv) {
+		e.model.Respond(aitest.Text("Hi."))
+		e.chat("ana", "", "Hello").OK()
+		e.run(func(ctx context.Context) error {
+			if err := db.Transaction(ctx, ai.DropTables); err != nil {
+				return err
+			}
+			if err := ai.DropTables(ctx); err == nil || strings.Contains(err.Error(), "25P02") {
+				t.Errorf("dropping them again: %v", err)
+			}
+			return ai.CreateTables(ctx)
 		})
 	})
 }
