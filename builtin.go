@@ -68,8 +68,7 @@ var builtins = []string{"about", "command:call", "deploy:check", "env:check", "e
 // production, no APP_VERSION, no APP_URL, an APP_URL or APP_FRONTEND_URL that is
 // localhost or not https, variables read from .env, CLI_YES, HTTP on loopback only,
 // no health route, the docs UI, no CrossOrigin protection, disabled timeouts, MCP and WebSocket
-// that accept only loopback hosts, MCP without RequireInitialize, and each
-// module's Deploy messages.
+// that accept only loopback hosts, and each module's Deploy messages.
 //
 // openapi:dump writes the HTTP channel's OpenAPI document. proto:dump writes the
 // proto3 files of the gRPC channel (or of any channel that exports files): the

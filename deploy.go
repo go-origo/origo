@@ -144,9 +144,6 @@ func deployFindings(cfg Config, env *Env, cfgErr error, dotEnv bool) []deployFin
 		if len(m.AllowedHosts) == 0 {
 			add("warning", "deploy-hosts", "MCP over HTTP accepts loopback Host headers only, so requests through a public name are rejected: set MCP_ALLOWED_HOSTS")
 		}
-		if !m.RequireInitialize {
-			add("warning", "deploy-mcp-init", "MCP over HTTP answers tools/call before initialize: set MCP_REQUIRE_INITIALIZE=true")
-		}
 	}
 	if s := cfg.ws; s != nil && s.Path != "-" && cfg.http != nil {
 		if len(s.AllowedHosts) == 0 {

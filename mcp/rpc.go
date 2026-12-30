@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"slices"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
@@ -37,8 +38,9 @@ type (
 		Error   *rpcError      `json:"error,omitzero"`
 	}
 	rpcError struct {
-		Code    int    `json:"code"`
-		Message string `json:"message"`
+		Code    int              `json:"code"`
+		Message string           `json:"message"`
+		Data    *unsupportedData `json:"data,omitzero"`
 	}
 	toolList struct {
 		Tools []toolInfo `json:"tools"`
@@ -66,12 +68,12 @@ type (
 )
 
 var (
-	errParse           = &rpcError{-32700, "invalid JSON"}
-	errInvalidRequest  = &rpcError{-32600, "invalid Request"}
-	errRequestTooLarge = &rpcError{-32600, "request too large"}
-	errUnknownMethod   = &rpcError{-32601, "unknown method"}
-	errInvalidParams   = &rpcError{-32602, "invalid params"}
-	errNotInitialized  = &rpcError{-32002, "server not initialized"}
+	errParse           = &rpcError{Code: -32700, Message: "invalid JSON"}
+	errInvalidRequest  = &rpcError{Code: -32600, Message: "invalid Request"}
+	errRequestTooLarge = &rpcError{Code: -32600, Message: "request too large"}
+	errUnknownMethod   = &rpcError{Code: -32601, Message: "unknown method"}
+	errInvalidParams   = &rpcError{Code: -32602, Message: "invalid params"}
+	errNotInitialized  = &rpcError{Code: -32002, Message: "server not initialized"}
 )
 
 func decodeMessage(body []byte) (request, messageKind, *rpcError) {
@@ -129,8 +131,8 @@ func responseID(id jsontext.Value) jsontext.Value {
 	return id
 }
 
-// cachedList holds immutable JSON produced by channel.MarshalJSON at build time.
-// Only the request ID needs encoding when serving a discovery response.
+// cachedList holds JSON produced by channel.MarshalJSON, such as the lists of build time.
+// Only the request ID needs encoding when serving it.
 type cachedList []byte
 
 func (list cachedList) reply(id jsontext.Value) []byte {
@@ -141,7 +143,7 @@ func (list cachedList) reply(id jsontext.Value) []byte {
 	b = append(b, prefix...)
 	b, err := jsontext.AppendFormat(b, id, channel.JSONOptions())
 	if err != nil {
-		return encode(nil, nil, &rpcError{-32603, "internal error"})
+		return encode(nil, nil, &rpcError{Code: -32603, Message: "internal error"})
 	}
 	b = append(b, result...)
 	b = append(b, list...)
@@ -151,7 +153,7 @@ func (list cachedList) reply(id jsontext.Value) []byte {
 func encode(id jsontext.Value, result jsontext.Value, e *rpcError) []byte {
 	b, err := channel.MarshalJSON(response{Version: "2.0", ID: responseID(id), Result: result, Error: e})
 	if err != nil { // only a bad result can fail: say so instead of staying silent
-		b, _ = channel.MarshalJSON(response{Version: "2.0", ID: jsontext.Value("null"), Error: &rpcError{-32603, "internal error"}})
+		b, _ = channel.MarshalJSON(response{Version: "2.0", ID: jsontext.Value("null"), Error: &rpcError{Code: -32603, Message: "internal error"}})
 	}
 	return b
 }
@@ -164,22 +166,13 @@ func marshalResult(v any) jsontext.Value {
 	return b
 }
 
+// reply answers a request of sessionVersions.
 func (s *Server) reply(ctx context.Context, req request, header func(string) []string, ready bool) (resp []byte, initialized bool) {
-	if isNotification(req) {
-		return nil, false
-	}
 	switch req.Method {
 	case "initialize":
-		caps := map[string]any{"tools": map[string]any{}}
-		if len(s.resources) > 0 {
-			caps["resources"] = map[string]any{}
-		}
-		if len(s.prompts) > 0 {
-			caps["prompts"] = map[string]any{}
-		}
 		return encode(req.ID, marshalResult(map[string]any{
-			"protocolVersion": protocolVersion,
-			"capabilities":    caps,
+			"protocolVersion": sessionVersion(req.Params),
+			"capabilities":    s.capabilities(),
 			"serverInfo":      serverInfo{s.cfg.Name, s.cfg.Version},
 		}), nil), true
 	case "ping":
@@ -188,46 +181,69 @@ func (s *Server) reply(ctx context.Context, req request, header func(string) []s
 		if s.cfg.RequireInitialize && !ready {
 			return encode(req.ID, nil, errNotInitialized), false
 		}
-		switch req.Method {
-		case "tools/list":
-			toolsList := s.list
-			if toolsList == nil {
-				toolsList = cachedList(`{"tools":[]}`)
-			}
-			return toolsList.reply(req.ID), false
-		case "tools/call":
-			res, rerr := s.call(ctx, req.Params, header)
-			if rerr != nil {
-				return encode(req.ID, nil, rerr), false
-			}
-			return encode(req.ID, marshalResult(res), nil), false
-		case "resources/list":
-			resList := s.resourcesList
-			if resList == nil {
-				resList = cachedList(`{"resources":[]}`)
-			}
-			return resList.reply(req.ID), false
-		case "resources/read":
-			res, rerr := s.readResource(ctx, req.Params)
-			if rerr != nil {
-				return encode(req.ID, nil, rerr), false
-			}
-			return encode(req.ID, res, nil), false
-		case "prompts/list":
-			prList := s.promptsList
-			if prList == nil {
-				prList = cachedList(`{"prompts":[]}`)
-			}
-			return prList.reply(req.ID), false
-		case "prompts/get":
-			res, rerr := s.getPrompt(ctx, req.Params)
-			if rerr != nil {
-				return encode(req.ID, nil, rerr), false
-			}
-			return encode(req.ID, res, nil), false
-		}
 	}
-	return encode(req.ID, nil, errUnknownMethod), false
+	result, rerr := s.answer(ctx, req, header)
+	if rerr != nil {
+		return encode(req.ID, nil, rerr), false
+	}
+	return cachedList(result).reply(req.ID), false
+}
+
+// answer runs the methods that every version has. A result is a JSON object.
+func (s *Server) answer(ctx context.Context, req request, header func(string) []string) (jsontext.Value, *rpcError) {
+	switch req.Method {
+	case "tools/list":
+		return listOr(s.list, `{"tools":[]}`), nil
+	case "tools/call":
+		res, rerr := s.call(ctx, req.Params, header)
+		if rerr != nil {
+			return nil, rerr
+		}
+		result := marshalResult(res)
+		if result == nil {
+			return nil, &rpcError{Code: codeInternal, Message: "internal error"}
+		}
+		return result, nil
+	case "resources/list":
+		return listOr(s.resourcesList, `{"resources":[]}`), nil
+	case "resources/read":
+		return s.readResource(ctx, req.Params)
+	case "prompts/list":
+		return listOr(s.promptsList, `{"prompts":[]}`), nil
+	case "prompts/get":
+		return s.getPrompt(ctx, req.Params)
+	}
+	return nil, errUnknownMethod
+}
+
+func listOr(list cachedList, empty string) jsontext.Value {
+	if list == nil {
+		return jsontext.Value(empty)
+	}
+	return jsontext.Value(list)
+}
+
+// sessionVersion is the version that initialize agrees on: the one the client asks for when
+// it is supported, the newest one otherwise.
+func sessionVersion(params jsontext.Value) string {
+	var p struct {
+		Version string `json:"protocolVersion"`
+	}
+	if channel.UnmarshalJSON(params, &p) == nil && slices.Contains(sessionVersions, p.Version) {
+		return p.Version
+	}
+	return sessionVersions[0]
+}
+
+func (s *Server) capabilities() map[string]any {
+	caps := map[string]any{"tools": map[string]any{}}
+	if len(s.resources) > 0 {
+		caps["resources"] = map[string]any{}
+	}
+	if len(s.prompts) > 0 {
+		caps["prompts"] = map[string]any{}
+	}
+	return caps
 }
 
 func (s *Server) handleBatch(ctx context.Context, trimmed []byte, header func(string) []string, ready bool) []byte {
@@ -263,6 +279,8 @@ func (s *Server) handleBatch(ctx context.Context, trimmed []byte, header func(st
 		case rerr != nil:
 			resps = append(resps, encode(req.ID, nil, rerr))
 		case kind == msgRequest && req.Method == "initialize":
+			resps = append(resps, encode(req.ID, nil, errInvalidRequest))
+		case kind == msgRequest && req.stateless(): // it has no batches
 			resps = append(resps, encode(req.ID, nil, errInvalidRequest))
 		case kind == msgRequest:
 			itemResp, _ := s.reply(ctx, req, header, ready)

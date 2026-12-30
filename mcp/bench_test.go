@@ -30,6 +30,17 @@ func BenchmarkHTTPTools(b *testing.B) {
 	}
 }
 
+func BenchmarkHTTPStateless(b *testing.B) {
+	h := httpServer(b, mcp.Config{})
+	body := statelessReq("tools/call", `"name":"echo","arguments":{"name":"demo"}`)
+	b.ReportAllocs()
+	for b.Loop() {
+		if w := post(h, body, statelessHeaders("tools/call", "echo")...); w.Code != http.StatusOK {
+			b.Fatalf("status = %d", w.Code)
+		}
+	}
+}
+
 func BenchmarkHTTPDiscovery(b *testing.B) {
 	for _, n := range []int{10, 100, 1000} {
 		var cfg mcp.Config
