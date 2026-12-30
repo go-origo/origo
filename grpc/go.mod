@@ -3,7 +3,7 @@ module github.com/go-origo/origo/grpc
 go 1.27
 
 require (
-	github.com/go-origo/origo v0.5.1-0.20261229142452-09d9be8b1400
+	github.com/go-origo/origo v0.6.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260921155816-b14227669459
 	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
