@@ -37,6 +37,17 @@
 //
 // StreamTo sends the answer while the model writes it, from a stream command.
 //
+// # Conversations
+//
+// A run remembers nothing by default. Conversation keeps a chat in the app's database, for its
+// user, and gives the model the last messages of it:
+//
+//	res, err := agent.Prompt(in.Message).Conversation(in.ConversationID, in.User).Run(ctx)
+//	// res.ConversationID goes to the client, which sends it back with the next message
+//
+// Create the tables in a migration, with ai.CreateTables. Conversations(in.User) lists, reads
+// and deletes the chats of a user, and PruneConversations the old ones of all.
+//
 // # Drivers
 //
 // Import the drivers in bootstrap once, and the environment switches between them:

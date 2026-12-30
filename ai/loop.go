@@ -33,7 +33,20 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 	if maxSteps < 1 {
 		maxSteps = DefaultMaxSteps
 	}
-	res := &Response[T]{Messages: append(slices.Clone(p.history), UserMessage(p.prompt))}
+	rec, before, err := p.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	res := &Response[T]{Messages: slices.Concat(before, p.history, []Message{UserMessage(p.prompt)})}
+	if err := rec.save(ctx, res.Messages, Usage{}); err != nil {
+		return nil, err
+	}
+	if rec != nil {
+		res.ConversationID = rec.id
+		if err := emit(Event{Type: EventStart, ConversationID: rec.id}); err != nil {
+			return res, err
+		}
+	}
 	retried := false
 	for {
 		req.Messages = res.Messages
@@ -67,10 +80,13 @@ func (p Pending[T]) run(ctx context.Context, emit func(Event) error) (*Response[
 				results.Results = append(results.Results, Result{ID: c.ID, Name: c.Name, Content: "the run ended before this tool ran", IsError: true})
 			}
 			res.Messages = append(res.Messages, results)
-			if err != nil {
+			if err := rec.saveAfter(ctx, res.Messages, step.Usage, err); err != nil {
 				return res, err
 			}
 			continue
+		}
+		if err := rec.save(ctx, res.Messages, step.Usage); err != nil {
+			return res, err
 		}
 		if !structured {
 			reflect.ValueOf(&res.Output).Elem().SetString(res.Text)
