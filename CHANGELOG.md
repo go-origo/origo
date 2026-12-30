@@ -4,6 +4,8 @@ What users of origo notice in each release, all modules together. The notes of a
 
 ## Unreleased
 
+## v0.6.0 - 2026-12-30
+
 ### Breaking changes
 
 - `Routes` of `origo.Options` is now `Register`: rename `Routes: routes.Register` to `Register: routes.Register`. It receives the whole app, so events and queued and scheduled jobs go there too.
