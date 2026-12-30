@@ -15,6 +15,8 @@ What users of origo notice in each release, all modules together. The notes of a
 
 - **Jobs run in the tests of new apps.** `tests.New` of an app made by `origo new` sets `QUEUE_DRIVER=sync`, so a job runs as soon as it is dispatched. It ignores delays and does not retry: test those with `queuetest.Isolate` or `QUEUE_DRIVER=database`. Existing apps keep their `tests/tests.go`.
 
+- **MCP speaks the current version of the protocol**, `2026-07-28`, next to `2025-03-26`, `2025-06-18` and `2025-11-25`. The client picks the version and apps change nothing. `RequireInitialize` holds for the older versions only, because the new one has no `initialize`: `deploy:check` no longer asks for it.
+
 ### `ai`
 
 - **Saved conversations.** `agent.Prompt(in.Message).Conversation(in.ConversationID, in.User).Run(ctx)` keeps a chat in the app's database: an empty ID starts one, and `res.ConversationID` goes on with it. The model gets the last 100 messages, or those of `MaxConversationMessages`. The ID of someone else's chat answers 404; a command that declares `core.Err[ai.ConversationNotFound]` has it in its OpenAPI document too. Add `ai.CreateTables` to the migrations. `ai.Conversations(user)` lists, reads and deletes the chats of a user, and `ai.PruneConversations` deletes old ones. A stream of a saved chat starts with a `stream_start` event that has the ID.

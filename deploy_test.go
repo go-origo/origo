@@ -52,7 +52,6 @@ func TestBuiltinDeployCheck(t *testing.T) {
 		"warning deploy-csrf",
 		"warning deploy-timeouts: HTTP_READ_TIMEOUT",
 		"warning deploy-hosts: MCP",
-		"warning deploy-mcp-init",
 		"warning deploy-hosts: WebSocket",
 		"warning deploy-timeouts: the WebSocket IdleTimeout",
 	} {
@@ -67,7 +66,7 @@ func TestBuiltinDeployCheck(t *testing.T) {
 	ready := Config{
 		Channels: []core.Channel{
 			web.New(web.Config{Addr: ":8080", Health: "/up", CrossOrigin: http.NewCrossOriginProtection()}),
-			mcp.New(mcp.Config{Path: "/mcp", AllowedHosts: []string{"api.example.com"}, RequireInitialize: true}),
+			mcp.New(mcp.Config{Path: "/mcp", AllowedHosts: []string{"api.example.com"}}),
 			ws.New(ws.Config{AllowedHosts: []string{"api.example.com"}}),
 		},
 	}

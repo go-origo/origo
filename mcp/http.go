@@ -111,8 +111,10 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "a JSON Content-Type is required", http.StatusUnsupportedMediaType)
 		return
 	}
+	version := r.Header.Get(versionHeader)
+	stateless := version != "" && isStateless("", version)
 	sid := r.Header.Get(sessionHeader)
-	if sid != "" && !s.hasSession(sid) {
+	if !stateless && sid != "" && !s.hasSession(sid) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
@@ -127,22 +129,46 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := context.WithValue(r.Context(), channel.RemoteAddrKey{}, r.RemoteAddr)
 	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) > 0 && trimmed[0] == '[' {
+	if rerr := checkVersion(r.Header); rerr != nil {
+		req, kind, _ := decodeMessage(trimmed)
+		if kind != msgRequest {
+			req.ID = nil
+		}
+		writeError(w, req.ID, rerr)
+		return
+	}
+	if !stateless && len(trimmed) > 0 && trimmed[0] == '[' {
 		resp := s.handleBatch(ctx, trimmed, r.Header.Values, sid != "")
 		if resp == nil {
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		writeJSON(w, resp)
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 	req, kind, rerr := decodeMessage(trimmed)
+	if stateless && kind == msgResponse {
+		req.ID, rerr = nil, errInvalidRequest // a client answers with a new request instead
+	}
 	if rerr != nil {
-		writeJSON(w, encode(req.ID, nil, rerr))
+		if stateless {
+			writeError(w, req.ID, rerr)
+		} else {
+			writeJSON(w, http.StatusOK, encode(req.ID, nil, rerr))
+		}
 		return
 	}
 	if kind != msgRequest {
 		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if rerr := checkHeaders(r.Header, req); rerr != nil {
+		writeError(w, req.ID, rerr)
+		return
+	}
+	if stateless || req.stateless() {
+		resp, rerr := s.replyStateless(ctx, req, r.Header.Values)
+		writeJSON(w, errorStatus(rerr), resp)
 		return
 	}
 	resp, initialized := s.reply(ctx, req, r.Header.Values, sid != "")
@@ -157,7 +183,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	writeJSON(w, resp)
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) closeSession(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +210,8 @@ func (s *Server) closeSession(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func writeJSON(w http.ResponseWriter, b []byte) {
+func writeJSON(w http.ResponseWriter, status int, b []byte) {
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(b)
+	w.WriteHeader(status)
+	_, _ = w.Write(b) //nolint:gosec // G705: JSON with its Content-Type, not HTML
 }

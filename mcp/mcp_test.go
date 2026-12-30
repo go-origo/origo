@@ -177,7 +177,7 @@ func TestInitializeAndPing(t *testing.T) {
 	if err := json.Unmarshal(parse(t, w.Body.Bytes()).Result, &res); err != nil {
 		t.Fatal(err)
 	}
-	if res.ProtocolVersion != "2025-03-26" || res.Capabilities["tools"] == nil || res.ServerInfo.Name != "demo" || res.ServerInfo.Version != "9.9" {
+	if res.ProtocolVersion != "2025-11-25" || res.Capabilities["tools"] == nil || res.ServerInfo.Name != "demo" || res.ServerInfo.Version != "9.9" {
 		t.Fatalf("initialize result = %+v", res)
 	}
 	w = post(h, `{"jsonrpc":"2.0","id":"x","method":"ping"}`)

@@ -23,6 +23,10 @@ func (s *Server) handleLine(ctx context.Context, line []byte, ready bool) (resp 
 	if kind != msgRequest {
 		return nil, false
 	}
+	if req.stateless() {
+		resp, _ := s.replyStateless(ctx, req, nil)
+		return resp, false
+	}
 	return s.reply(ctx, req, nil, ready)
 }
 

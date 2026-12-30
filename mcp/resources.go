@@ -162,7 +162,7 @@ func (s *Server) readResource(ctx context.Context, params jsontext.Value) (jsont
 	}
 	res, ok := s.resources[p.URI]
 	if !ok {
-		return nil, &rpcError{-32002, "unknown resource"}
+		return nil, &rpcError{Code: -32002, Message: "unknown resource"}
 	}
 	items, failure := runCallback(ctx, s, "resources/read", res.URI, res.Read)
 	if failure != nil {
@@ -204,11 +204,11 @@ func (s *Server) getPrompt(ctx context.Context, params jsontext.Value) (jsontext
 	}
 	pr, ok := s.prompts[p.Name]
 	if !ok {
-		return nil, &rpcError{-32602, "unknown prompt"}
+		return nil, &rpcError{Code: -32602, Message: "unknown prompt"}
 	}
 	for _, arg := range pr.Arguments {
 		if arg.Required && p.Arguments[arg.Name] == "" {
-			return nil, &rpcError{-32602, fmt.Sprintf("missing required argument %q", arg.Name)}
+			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("missing required argument %q", arg.Name)}
 		}
 	}
 	args := p.Arguments
@@ -241,7 +241,7 @@ func (s *Server) callbackContext(ctx context.Context) context.Context {
 // fail reports err, which the client sees as an internal error.
 func (s *Server) fail(ctx context.Context, method, name string, err error) *rpcError {
 	core.ReportFailure(channel.Key{}, s.callbackContext(ctx), "MCP callback failed", err, "channel", "mcp", "method", method, "name", name)
-	return &rpcError{-32603, "internal error"}
+	return &rpcError{Code: -32603, Message: "internal error"}
 }
 
 // encodeResult encodes what a callback returned.

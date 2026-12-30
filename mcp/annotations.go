@@ -7,7 +7,7 @@ import (
 	"github.com/go-origo/origo/internal/channel"
 )
 
-// ToolAnnotations are the tool hints of MCP 2025-03-26, set on a command or a
+// ToolAnnotations are the tool hints of MCP, set on a command or a
 // branch with MCP("todo_delete", mcp.Annotations(mcp.ToolAnnotations{...})). Clients must
 // treat them as untrusted hints, never as a security boundary. A nil hint is
 // left out of tools/list, so the client applies the spec default noted on each

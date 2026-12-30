@@ -2,8 +2,14 @@
 // tool. It speaks JSON-RPC 2.0 on stdin/stdout ("app mcp") and over HTTP (Streamable HTTP,
 // POST only), either through Handler or mounted on the web server with Config.Path.
 //
+// It speaks MCP 2026-07-28, where every request stands on its own, and the versions from
+// 2025-03-26 to 2025-11-25, where a client starts with initialize. The version of a request
+// decides; an app does nothing. resources/subscribe, subscriptions/listen and requests to the
+// client are not supported, and capabilities say so.
+//
 // Both transports reject unknown methods and invalid requests with JSON-RPC errors. HTTP also
-// checks Host and Origin and keeps Mcp-Session-Id sessions.
+// checks Host and Origin, that the headers of a 2026-07-28 request match its body, and keeps
+// Mcp-Session-Id sessions for the older versions.
 //
 // A stream command is a tool whose result collects every item as {"items":[...]}. More than
 // Config.MaxStreamItems items fail the call instead of truncating the list.
@@ -33,7 +39,6 @@ import (
 )
 
 const (
-	protocolVersion    = "2025-03-26"
 	sessionHeader      = "Mcp-Session-Id"
 	maxBody            = 1 << 20
 	maxBatchSize       = 64
@@ -60,7 +65,8 @@ type Config struct {
 	// AllowedOrigins lists the HTTP origins permitted besides the request's own
 	// host and port.
 	AllowedOrigins []string
-	// RequireInitialize rejects tools/list, tools/call, resources/*, and prompts/* until initialize has completed.
+	// RequireInitialize rejects tools/list, tools/call, resources/*, and prompts/* until initialize
+	// has completed. It is for the versions before 2026-07-28, which has no initialize.
 	RequireInitialize bool
 	// SessionTTL sets idle session expiration for HTTP sessions (default: 30m).
 	// It cannot be disabled; a negative value makes Build fail.
@@ -103,6 +109,8 @@ type Server struct {
 	resourcesList cachedList
 	prompts       map[string]Prompt
 	promptsList   cachedList
+	// What protocolVersion adds at the start of a result; see buildPrefixes.
+	resultPrefix, cacheablePrefix []byte
 
 	mu        sync.Mutex
 	sessions  map[string]*list.Element
@@ -271,6 +279,9 @@ func (s *Server) Attach(_ channel.Key, b *core.Built) error {
 		return fmt.Errorf("mcp: tools/list: %w", err)
 	}
 	s.list = encoded
+	if err := s.buildPrefixes(); err != nil {
+		return err
+	}
 	return s.attachResourcesAndPrompts()
 }
 
@@ -370,7 +381,7 @@ func (s *Server) call(ctx context.Context, params jsontext.Value, header func(st
 	}
 	t := s.tools[p.Name]
 	if t == nil {
-		return toolResult{}, &rpcError{-32602, "unknown tool"}
+		return toolResult{}, &rpcError{Code: -32602, Message: "unknown tool"}
 	}
 	read, checkEmpty := core.JSONRequest(channel.Key{}, p.Arguments, t.fieldSet)
 	req := channel.Request{
