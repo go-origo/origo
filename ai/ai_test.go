@@ -516,3 +516,35 @@ func TestMessageKeepsNative(t *testing.T) {
 		t.Errorf("%s: %+v, %v", data, out, err)
 	}
 }
+
+type account struct{ id string }
+
+func (a account) AuthIdentifier() string { return a.id }
+
+func TestConversationMisuse(t *testing.T) {
+	ana := ai.OwnerFor("ana")
+	for name, tt := range map[string]struct {
+		p    ai.Pending[string]
+		want string
+	}{
+		"nil owner":     {support.Prompt("hi").Conversation("", nil), "no owner"},
+		"nil user":      {support.Prompt("hi").Conversation("", (*account)(nil)), "no owner"},
+		"unsaved user":  {support.Prompt("hi").Conversation("", ai.OwnerFor(0)), "no owner"},
+		"empty ID":      {support.Prompt("hi").Conversation("", account{}), "no owner"},
+		"only a title":  {support.Prompt("hi").ConversationTitle("Orders"), "need Conversation"},
+		"only metadata": {support.Prompt("hi").Meta("a", 1), "need Conversation"},
+		"bad metadata":  {support.Prompt("hi").Conversation("", ana).Meta("a", func() {}), "encode the Meta"},
+		"no database":   {support.Prompt("hi").Conversation("", ana), "DATABASE_URL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, err := run(t, func(ctx context.Context) error {
+				_, err := tt.p.Run(ctx)
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+			aitest.AssertNothingPrompted(t, m)
+		})
+	}
+}

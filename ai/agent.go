@@ -19,6 +19,7 @@ type options struct {
 	agent, instructions, model string
 	tools                      []Tool
 	maxSteps, maxOutputTokens  int
+	maxMessages                int
 }
 
 // Agent starts the definition of an agent. The name appears in errors and tests.
@@ -70,6 +71,7 @@ type Pending[T any] struct {
 	o       options
 	history []Message
 	prompt  string
+	conv    conversation
 }
 
 // Prompt starts a run without an agent.
@@ -91,7 +93,7 @@ func (p Pending[T]) Model(name string) Pending[T] {
 func (p Pending[T]) Output[O any]() Pending[O] { return Pending[O](p) }
 
 // Messages adds what was said before the prompt, such as Response.Messages of the last run.
-// Store them on the server: a client that sends its own can put words in the mouth of the
+// Conversation does this from the database. Store them on the server: a client that sends its own can put words in the mouth of the
 // model and of the tools. Go on with the same Instructions and Tools, and put what changes, such
 // as the date, in the prompt: the reasoning of some models is only valid after the ones it was
 // written for, and is dropped otherwise.
@@ -107,7 +109,10 @@ type Response[T any] struct {
 	// Text is what the model wrote in the last step.
 	Text string
 	// Messages is the whole conversation: the history, the prompt, the tools and the answer.
+	// Of a saved one, it has only what the model got.
 	Messages []Message
+	// ConversationID is that of the saved conversation, after Pending.Conversation.
+	ConversationID string
 	// Finish says whether the answer is complete: FinishStop, FinishLength or FinishRefusal. It
 	// is FinishToolCalls, or empty, only along with an error.
 	Finish Finish
@@ -119,6 +124,8 @@ type Response[T any] struct {
 
 // The types of an Event.
 const (
+	// EventStart is sent first in a saved conversation, with its ID in ConversationID.
+	EventStart = "stream_start"
 	// EventTextDelta is a piece of the text, in Delta.
 	EventTextDelta = "text_delta"
 	// EventToolCall is a tool about to run, in Call.
@@ -129,10 +136,11 @@ const (
 
 // Event is something that happens in a run, for StreamTo.
 type Event struct {
-	Type   string  `json:"type"`
-	Delta  string  `json:"delta,omitzero"`
-	Call   *Call   `json:"call,omitzero"`
-	Result *Result `json:"result,omitzero"`
+	Type           string  `json:"type"`
+	ConversationID string  `json:"conversation_id,omitzero"`
+	Delta          string  `json:"delta,omitzero"`
+	Call           *Call   `json:"call,omitzero"`
+	Result         *Result `json:"result,omitzero"`
 }
 
 // Run runs the agent to the end of its answer. Tools run one at a time, in the order the model

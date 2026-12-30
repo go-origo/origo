@@ -45,8 +45,8 @@ GOWORK=off go -C "$workspace" work init "$PWD" "$PWD/grpc" "$PWD/hash" "$PWD/cac
 # The modules in workspace_modules are vetted and linted only here, against the
 # local modules; the others are also checked on their own. database/internal/pgparse (the cgo
 # differential test of db.Raw against libpg_query), database/internal/sqlitetest
-# (database/migrate, database/search, cache/database, session/database and the database store of
-# feature on SQLite),
+# (database/migrate, database/search, cache/database, session/database, the database store of
+# feature and the conversations of ai on SQLite),
 # auth/internal/authe2e and auth/passkeys/internal/passkeyse2e (auth and auth/passkeys in
 # an app on SQLite, PostgreSQL and Redis) and
 # billing/internal/billinge2e (billing in an app on SQLite and PostgreSQL) and
