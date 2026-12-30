@@ -3,6 +3,7 @@
 What users of origo notice in each release, all modules together. The notes of a release on GitHub are its section here.
 
 ## Unreleased
+
 ## v0.6.0 - 2026-12-30
 
 ### Breaking changes
