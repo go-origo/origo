@@ -116,6 +116,7 @@ type Server struct {
 	list       []byte // the $methods output, encoded once in Attach
 	topics     map[string]*topicSub
 	topicsList []byte // the $topics output, encoded once in Attach
+	hub        topicHub
 	drain      chan struct{}
 	drainOnce  sync.Once
 

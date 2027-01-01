@@ -250,10 +250,20 @@ func (c *conn) readFrame(limit int64, deadline time.Time) (fin, rsv1 bool, op by
 	if _, err := io.ReadFull(c.br, payload); err != nil {
 		return false, false, 0, nil, err
 	}
-	for i := range payload {
-		payload[i] ^= key[i&3]
-	}
+	unmask(payload, key)
 	return fin, rsv1, op, payload, nil
+}
+
+func unmask(p []byte, key [4]byte) {
+	k := uint64(binary.LittleEndian.Uint32(key[:]))
+	k |= k << 32
+	for len(p) >= 8 {
+		binary.LittleEndian.PutUint64(p, binary.LittleEndian.Uint64(p)^k)
+		p = p[8:]
+	}
+	for i := range p {
+		p[i] ^= key[i&3]
+	}
 }
 
 // answerClose echoes the peer's close frame, as RFC 6455 section 5.5.1 requires.

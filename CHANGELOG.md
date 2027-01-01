@@ -4,6 +4,10 @@ What users of origo notice in each release, all modules together. The notes of a
 
 ## Unreleased
 
+### WebSocket
+
+- Connections on the same server share one broker subscription per topic and key. The server encodes each broadcast once and compresses it once when needed.
+
 ## v0.6.0 - 2026-12-30
 
 ### Breaking changes
