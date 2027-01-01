@@ -400,8 +400,9 @@ func otherScope(s reflect.Type, flags []Definition) error {
 //
 //	err := feature.Load(ctx, teams, features.NewBilling)
 //
-// The DatabaseStore reads them in one statement, which takes a bind parameter for each scope
-// and flag, at most 65535 on PostgreSQL and 32766 on SQLite: load more in parts.
+// The DatabaseStore reads them in one statement. For F different flags and S different scopes
+// it takes 2F + S + 1 bind parameters, at most 65535 on PostgreSQL and 32766 on SQLite: load
+// more in parts.
 func Load[S any](ctx context.Context, scopes []S, flags ...DefinitionOf[S]) error {
 	return answers(ctx, scopes, flags, func(string, any) {}, nil)
 }
@@ -461,17 +462,21 @@ func answers[S any](ctx context.Context, scopes []S, flags []DefinitionOf[S], us
 				continue
 			}
 			open = append(open, question{f, scope, Pair{f.Name(), key}})
-			names, keys = append(names, f.Name()), append(keys, key, f.Name()) // the name for pausedFeature
+			if len(names) == 0 || names[len(names)-1] != f.Name() {
+				names = append(names, f.Name())
+			}
+			if len(keys) == 0 || keys[len(keys)-1] != key {
+				keys = append(keys, key)
+			}
 		}
 	}
 	if len(open) == 0 {
 		return nil
 	}
-	names = append(names, pausedFeature)
 	slices.Sort(names)
 	slices.Sort(keys)
 	store := st.store
-	stored, err := store.Get(ctx, slices.Compact(names), slices.Compact(keys))
+	stored, err := getAnswers(ctx, store, slices.Compact(names), slices.Compact(keys))
 	if err != nil {
 		return failed(ctx, err)
 	}
@@ -492,6 +497,25 @@ func answers[S any](ctx context.Context, scopes []S, flags []DefinitionOf[S], us
 		use(q.flag.Name(), answer)
 	}
 	return nil
+}
+
+// getAnswers returns the answers of features for scopes, and which features are paused, in one
+// read. Store.Get would also look for an answer of each feature for the name of every other
+// one, so the stores of this package have a read of their own. It asks for their types, not
+// for a method, which a store that embeds one of them and replaces its Get would have too.
+func getAnswers(ctx context.Context, store Store, features, scopes []string) (map[Pair][]byte, error) {
+	switch s := store.(type) {
+	case *MemoryStore:
+		return s.getAnswers(features, scopes), nil
+	case DatabaseStore:
+		return s.getAnswers(ctx, features, scopes)
+	case *DatabaseStore:
+		return s.getAnswers(ctx, features, scopes)
+	}
+	names, keys := append([]string{pausedFeature}, features...), slices.Concat(scopes, features)
+	slices.Sort(names)
+	slices.Sort(keys)
+	return store.Get(ctx, names, slices.Compact(keys))
 }
 
 func (f Flag[S, V]) lookup(ctx context.Context, st *state, m *memo, scope S) (answer any, key string, known bool, err error) {

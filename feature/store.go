@@ -48,21 +48,35 @@ type Store interface {
 // MemoryStore keeps the answers in the process, without a limit. Make it with
 // NewMemoryStore.
 type MemoryStore struct {
-	mu      sync.Mutex
-	answers map[Pair][]byte
+	mu        sync.RWMutex
+	byFeature map[string]map[string][]byte
 }
 
 // NewMemoryStore returns an empty store.
-func NewMemoryStore() *MemoryStore { return &MemoryStore{answers: map[Pair][]byte{}} }
+func NewMemoryStore() *MemoryStore { return &MemoryStore{byFeature: map[string]map[string][]byte{}} }
+
+// scopeMap returns the answers of feature by scope, to write to. The caller holds the lock.
+func (m *MemoryStore) scopeMap(feature string) map[string][]byte {
+	byScope := m.byFeature[feature]
+	if byScope == nil {
+		if m.byFeature == nil {
+			m.byFeature = map[string]map[string][]byte{}
+		}
+		byScope = map[string][]byte{}
+		m.byFeature[feature] = byScope
+	}
+	return byScope
+}
 
 // Get implements Store.
 func (m *MemoryStore) Get(_ context.Context, features, scopes []string) (map[Pair][]byte, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	found := map[Pair][]byte{}
 	for _, feature := range features {
+		byScope := m.byFeature[feature]
 		for _, scope := range scopes {
-			if value, ok := m.answers[Pair{feature, scope}]; ok {
+			if value, ok := byScope[scope]; ok {
 				found[Pair{feature, scope}] = slices.Clone(value)
 			}
 		}
@@ -70,14 +84,36 @@ func (m *MemoryStore) Get(_ context.Context, features, scopes []string) (map[Pai
 	return found, nil
 }
 
+// getAnswers is the read of the function getAnswers. The caller must not change the values,
+// which are those of the store: it replaces a value and never writes to one.
+func (m *MemoryStore) getAnswers(features, scopes []string) map[Pair][]byte {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	found := make(map[Pair][]byte, len(features))
+	paused := m.byFeature[pausedFeature]
+	for _, feature := range features {
+		if value, ok := paused[feature]; ok {
+			found[Pair{pausedFeature, feature}] = value
+		}
+		byScope := m.byFeature[feature]
+		for _, scope := range scopes {
+			if value, ok := byScope[scope]; ok {
+				found[Pair{feature, scope}] = value
+			}
+		}
+	}
+	return found
+}
+
 // Add implements Store.
 func (m *MemoryStore) Add(_ context.Context, feature, scope string, value []byte) ([]byte, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if earlier, ok := m.answers[Pair{feature, scope}]; ok {
+	byScope := m.scopeMap(feature)
+	if earlier, ok := byScope[scope]; ok {
 		return slices.Clone(earlier), nil
 	}
-	m.answers[Pair{feature, scope}] = slices.Clone(value)
+	byScope[scope] = slices.Clone(value)
 	return nil, nil
 }
 
@@ -85,7 +121,7 @@ func (m *MemoryStore) Add(_ context.Context, feature, scope string, value []byte
 func (m *MemoryStore) Set(_ context.Context, feature, scope string, value []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.answers[Pair{feature, scope}] = slices.Clone(value)
+	m.scopeMap(feature)[scope] = slices.Clone(value)
 	return nil
 }
 
@@ -93,10 +129,10 @@ func (m *MemoryStore) Set(_ context.Context, feature, scope string, value []byte
 func (m *MemoryStore) UpdateAll(_ context.Context, feature string, value []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for pair := range m.answers {
-		if pair.Feature == feature {
-			m.answers[pair] = slices.Clone(value)
-		}
+	value = slices.Clone(value)
+	byScope := m.byFeature[feature]
+	for scope := range byScope {
+		byScope[scope] = value
 	}
 	return nil
 }
@@ -105,7 +141,11 @@ func (m *MemoryStore) UpdateAll(_ context.Context, feature string, value []byte)
 func (m *MemoryStore) Forget(_ context.Context, feature, scope string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.answers, Pair{feature, scope})
+	byScope := m.byFeature[feature]
+	delete(byScope, scope)
+	if len(byScope) == 0 { // Names returns the keys
+		delete(m.byFeature, feature)
+	}
 	return nil
 }
 
@@ -113,19 +153,17 @@ func (m *MemoryStore) Forget(_ context.Context, feature, scope string) error {
 func (m *MemoryStore) Purge(_ context.Context, features ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	maps.DeleteFunc(m.answers, func(pair Pair, _ []byte) bool { return slices.Contains(features, pair.Feature) })
+	for _, feature := range features {
+		delete(m.byFeature, feature)
+	}
 	return nil
 }
 
 // Names implements Store.
 func (m *MemoryStore) Names(context.Context) ([]string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	names := map[string]bool{}
-	for pair := range m.answers {
-		names[pair.Feature] = true
-	}
-	return slices.Collect(maps.Keys(names)), nil
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.AppendSeq(make([]string, 0, len(m.byFeature)), maps.Keys(m.byFeature)), nil
 }
 
 const table = "features"
@@ -182,16 +220,26 @@ func one(feature, scope string) db.Builder {
 
 // Get implements Store.
 func (DatabaseStore) Get(ctx context.Context, features, scopes []string) (map[Pair][]byte, error) {
-	found := map[Pair][]byte{}
 	if len(features) == 0 || len(scopes) == 0 {
-		return found, nil
+		return map[Pair][]byte{}, nil
 	}
+	return find(ctx, db.And(db.In("name", features...), db.In("scope", scopes...)))
+}
+
+// getAnswers is the read of the function getAnswers.
+func (DatabaseStore) getAnswers(ctx context.Context, features, scopes []string) (map[Pair][]byte, error) {
+	return find(ctx, db.Or(
+		db.And(db.In("name", features...), db.In("scope", scopes...)),
+		db.And(db.Eq("name", pausedFeature), db.In("scope", features...)),
+	))
+}
+
+func find(ctx context.Context, where db.Predicate) (map[Pair][]byte, error) {
 	var rows []struct{ Name, Scope, Value string }
-	err := db.Table(table).Select("name", "scope", "value").
-		Where(db.In("name", features...), db.In("scope", scopes...)).Get(defaultConnection(ctx), &rows)
-	if err != nil {
+	if err := db.Table(table).Select("name", "scope", "value").Where(where).Get(defaultConnection(ctx), &rows); err != nil {
 		return nil, noTable(err)
 	}
+	found := make(map[Pair][]byte, len(rows))
 	for _, r := range rows {
 		found[Pair{r.Name, r.Scope}] = []byte(r.Value)
 	}
