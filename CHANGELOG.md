@@ -4,8 +4,13 @@ What users of origo notice in each release, all modules together. The notes of a
 
 ## Unreleased
 
+### WebSocket
+
+- Connections on the same server share one broker subscription per topic and key. The server encodes each broadcast once and compresses it once when needed.
+
 ### Changed behavior
 
+- **SQLite file databases in WAL mode** now default to `synchronous=NORMAL`. A power loss or system crash can undo recent commits. Pass `?synchronous=full` to `fsync` on every commit.
 - **`Hit` and `Throttle` on the memory store fail on a canceled ctx**, returning its error without counting as on Redis. `cache.NewMemoryStore(now)` also counts limits on `now`.
 
 ### Cache and sessions

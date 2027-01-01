@@ -115,18 +115,27 @@ func (s *store) stored(ctx context.Context, t *testing.T, name, scope string) st
 
 // app is an app whose command runs a function, which is one call.
 type app struct {
-	t   *testing.T
+	t   testing.TB
 	s   *store
 	cmd *core.Command[core.NoInput, core.NoOutput]
 }
 
 func newApp(t *testing.T) *app {
 	t.Helper()
-	a := &app{t: t, s: newStore()}
+	s := newStore()
+	a := newAppOn(t, s)
+	a.s = s
+	return a
+}
+
+// newAppOn returns an app on the store s. Its field s is nil.
+func newAppOn(t testing.TB, s feature.Store) *app {
+	t.Helper()
+	a := &app{t: t}
 	_, err := origo.New(origo.Options[core.App]{
 		Env: origo.NewEnv(map[string]string{"FEATURE_STORE": "own"}),
 		Configure: func(cfg *origo.Config, _ *origo.Env) {
-			origo.Section[feature.Config](cfg).Stores = map[string]feature.Store{"own": a.s}
+			origo.Section[feature.Config](cfg).Stores = map[string]feature.Store{"own": s}
 		},
 		Register: func(c *core.App) { a.cmd = c.Command(run) },
 	})
@@ -164,7 +173,7 @@ func active[S, V any](t *testing.T, ctx context.Context, f feature.Flag[S, V], s
 	return on
 }
 
-func must(t *testing.T, err error) {
+func must(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Fatal(err)

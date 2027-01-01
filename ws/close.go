@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -124,8 +125,9 @@ func (ws *watched) remove(w *watch) {
 
 func (ws *watched) close(key string) {
 	ws.mu.Lock()
-	defer ws.mu.Unlock()
-	for w := range ws.conns[key] {
+	conns := slices.Collect(maps.Keys(ws.conns[key]))
+	ws.mu.Unlock()
+	for _, w := range conns {
 		w.revoke()
 	}
 }

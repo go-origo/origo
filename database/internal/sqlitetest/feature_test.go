@@ -148,6 +148,30 @@ func TestFeatures(t *testing.T) {
 			if s := d.Stats(); s.Selects != 1 || s.Writes != 0 {
 				t.Errorf("Load and two questions ran %v", s.Statements)
 			}
+
+			// One read for many flags too, also when one of them is paused.
+			run(func(ctx context.Context) error {
+				return errors.Join(drawn.For(&ana).ActivateWith(ctx, 1), drawn.For(&bob).ActivateWith(ctx, 2), newCheckout.Pause(ctx))
+			})
+			d.Reset()
+			run(func(ctx context.Context) error {
+				if err := feature.Load(ctx, users, newCheckout, drawn); err != nil {
+					return err
+				}
+				for i, u := range users {
+					on, err := newCheckout.For(u).Active(ctx)
+					n, err2 := drawn.For(u).Value(ctx)
+					if on || n != int64(i+1) || err != nil || err2 != nil {
+						t.Errorf("answers for %s = %v, %d, %v, %v", u.Name, on, n, err, err2)
+					}
+				}
+				return nil
+			})
+			if s := d.Stats(); s.Selects != 1 || s.Writes != 0 {
+				t.Errorf("Load of two flags and four questions ran %v", s.Statements)
+			}
+			run(newCheckout.Resume)
+			c.HTTP("POST /checkout", as(bob)).OK()
 			run(func(ctx context.Context) error { return feature.Purge(ctx, newCheckout) })
 			c.HTTP("POST /checkout", as(bob)).Status(400)
 		})
@@ -223,7 +247,7 @@ func TestParallelFeatures(t *testing.T) {
 }
 
 // The answers of this feature differ on each run of its function.
-var _ = feature.Define("drawn", func(context.Context, *customer) (int64, error) { return time.Now().UnixNano(), nil })
+var drawn = feature.Define("drawn", func(context.Context, *customer) (int64, error) { return time.Now().UnixNano(), nil })
 
 func TestFeatureStoreContract(t *testing.T) {
 	for name, target := range sessionTargets(t) {
