@@ -129,6 +129,35 @@ func (m *MemoryStore) Delete(ctx context.Context, p string) error {
 	return nil
 }
 
+func (m *MemoryStore) move(ctx context.Context, from, to string, maxBytes int64) error {
+	return m.relocate(ctx, "move", from, to, maxBytes, false)
+}
+
+func (m *MemoryStore) copy(ctx context.Context, from, to string, maxBytes int64) error {
+	return m.relocate(ctx, "copy", from, to, maxBytes, true)
+}
+
+func (m *MemoryStore) relocate(ctx context.Context, op, from, to string, maxBytes int64, keep bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	f, ok := m.files[from]
+	if !ok {
+		return fail(ErrNotFound, "", op, from, "", nil)
+	}
+	if maxBytes > 0 && int64(len(f.data)) > maxBytes {
+		return fail(ErrFileTooLarge, "", op, from, "file exceeds maximum allowed bytes", nil)
+	}
+	f.modTime = m.now(ctx).UTC()
+	if !keep {
+		delete(m.files, from)
+	}
+	m.files[to] = f
+	return nil
+}
+
 // List implements Store.
 func (m *MemoryStore) List(ctx context.Context, prefix string, recursive bool) ([]FileInfo, error) {
 	if err := ctx.Err(); err != nil {

@@ -17,6 +17,10 @@ What users of origo notice in each release, all modules together. The notes of a
 
 - **Limits are faster in the memory store.** `Throttle` and `Hit` count a call in one step without retrying, fixing stalls at very high rates.
 
+### Mail and files
+
+- `drive.Move` on a local disk renames the file when it can (falling back to copy-and-delete for symlinks, multiply linked files, or cross-device moves; `LocalStore` still derives `ContentType` from the destination path extension and content), and `drive.Move` and `drive.Copy` on a memory disk share the file's immutable data while preserving stored `ContentType`, avoiding reading or copying large files.
+
 ## v0.6.0 - 2026-12-30
 
 ### Breaking changes
