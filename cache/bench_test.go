@@ -20,24 +20,71 @@ func BenchmarkDefaultStore(b *testing.B) {
 		"Increment": func(ctx context.Context) error { _, err := cache.Increment(ctx, "n", 1, time.Hour); return err },
 	} {
 		b.Run(name, func(b *testing.B) {
-			var cmd *core.Command[core.NoInput, core.NoOutput]
-			_, err := origo.New(origo.Options[core.App]{Register: func(a *core.App) {
-				cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
-					b.ReportAllocs()
-					for b.Loop() {
-						if err := op(ctx); err != nil {
-							return core.NoOutput{}, err
-						}
+			inApp(b, func(ctx context.Context) {
+				b.ReportAllocs()
+				for b.Loop() {
+					if err := op(ctx); err != nil {
+						b.Fatal(err)
 					}
-					return core.NoOutput{}, nil
-				})
-			}})
-			if err != nil {
-				b.Fatal(err)
-			}
-			if _, err := cmd.Call(b.Context(), core.NoInput{}); err != nil {
-				b.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func BenchmarkHitLimits(b *testing.B) {
+	high := cache.Limit{Max: 1_000_000_000, Per: time.Hour}
+	inApp(b, func(ctx context.Context) {
+		b.Run("Serial", func(b *testing.B) {
+			_ = cache.Clear(ctx, "hit", "k")
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := cache.Hit(ctx, "hit", "k", high); err != nil {
+					b.Fatal(err)
+				}
 			}
 		})
+		b.Run("Parallel", func(b *testing.B) {
+			_ = cache.Clear(ctx, "hit", "k")
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.RunParallel(func(pb *testing.PB) {
+				for pb.Next() {
+					if err := cache.Hit(ctx, "hit", "k", high); err != nil {
+						b.Error(err)
+						return
+					}
+				}
+			})
+		})
+		b.Run("Refused", func(b *testing.B) {
+			once := cache.Limit{Max: 1, Per: 24 * time.Hour}
+			_ = cache.Clear(ctx, "refused", "k")
+			_ = cache.Hit(ctx, "refused", "k", once)
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := cache.Hit(ctx, "refused", "k", once); err == nil {
+					b.Fatal("the call was let through")
+				}
+			}
+		})
+	})
+}
+
+// inApp runs f inside a command of an app with the default configuration.
+func inApp(b *testing.B, f func(ctx context.Context)) {
+	b.Helper()
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	_, err := origo.New(origo.Options[core.App]{Register: func(a *core.App) {
+		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			f(ctx)
+			return core.NoOutput{}, nil
+		})
+	}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	if _, err := cmd.Call(b.Context(), core.NoInput{}); err != nil {
+		b.Fatal(err)
 	}
 }

@@ -282,9 +282,10 @@ type bucket struct {
 }
 
 // take counts a call at now in the bucket of each limit and returns the new
-// buckets, or the longest wait when some limit refuses it.
-func take(old []bucket, limits []Limit, now int64) ([]bucket, time.Duration) {
-	buckets := slices.DeleteFunc(slices.Clone(old), func(b bucket) bool { return b.Full <= now })
+// buckets, which reuse the array of the old ones, and the longest wait when some
+// limit refuses it: the buckets then must not be stored.
+func take(buckets []bucket, limits []Limit, now int64) ([]bucket, time.Duration) {
+	buckets = slices.DeleteFunc(buckets, func(b bucket) bool { return b.Full <= now })
 	var wait time.Duration
 	for _, l := range limits {
 		i := slices.IndexFunc(buckets, func(b bucket) bool { return b.Per == int64(l.Per) })

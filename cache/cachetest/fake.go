@@ -85,7 +85,7 @@ func (f *Fake) open(name string, now func() time.Time) *store {
 	defer f.mu.Unlock()
 	s := f.stores[name]
 	if s == nil {
-		s = &store{memory: cache.NewMemoryStore(now), keys: map[string]bool{}}
+		s = &store{memory: cache.NewMemoryStore(now).(cache.StatusLimiter), keys: map[string]bool{}}
 		f.stores[name] = s
 	}
 	return s
@@ -128,7 +128,7 @@ func (f *Fake) Len(name string) int {
 
 // store is a memory store that can be down.
 type store struct {
-	memory cache.Store
+	memory cache.StatusLimiter
 
 	mu   sync.Mutex
 	down bool
@@ -202,4 +202,20 @@ func (s *store) ForgetIf(ctx context.Context, key string, value []byte) (bool, e
 		return false, err
 	}
 	return s.memory.ForgetIf(ctx, key, value)
+}
+
+var _ cache.StatusLimiter = (*store)(nil)
+
+func (s *store) Take(ctx context.Context, key string, limits []cache.Limit) (time.Duration, error) {
+	if err := s.write(ctx, key); err != nil {
+		return 0, err
+	}
+	return s.memory.Take(ctx, key, limits)
+}
+
+func (s *store) TakeStatus(ctx context.Context, key string, limits []cache.Limit) (cache.LimitStatus, error) {
+	if err := s.write(ctx, key); err != nil {
+		return cache.LimitStatus{}, err
+	}
+	return s.memory.TakeStatus(ctx, key, limits)
 }

@@ -5,9 +5,12 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/go-origo/origo/internal/channel"
 )
 
 // Store keeps the bytes behind the package functions. Each method is atomic, also
@@ -87,16 +90,39 @@ type memory struct {
 
 // The heaps of memory.expiry.
 const (
-	kept = iota // written by CompareAndSwap or Increment
+	kept = iota // written by CompareAndSwap, Increment or TakeStatus
 	puts        // written by Put: may be dropped to make room
 )
 
 type entry struct {
 	key     string
-	value   []byte
+	value   []byte   // nil while buckets has the count of a limit
+	buckets []bucket // of TakeStatus, which changes them in place: never hand them out
 	expires time.Time
 	kind    int // kept or puts
 	index   int // in memory.expiry[kind]
+}
+
+// bytes returns the value of e. The count of a limit reads as what Hit writes to a store
+// that is no Limiter, so the methods of Store see one value, whoever counted.
+func (e *entry) bytes() []byte {
+	if e.buckets == nil {
+		return e.value
+	}
+	value, _ := channel.MarshalJSON(e.buckets) // integers always encode
+	return value
+}
+
+// count returns the buckets of e, which are still its own unless Hit wrote them as a value.
+func (e *entry) count() ([]bucket, error) {
+	if e.buckets != nil {
+		return e.buckets, nil
+	}
+	var buckets []bucket
+	if err := channel.UnmarshalJSON(e.value, &buckets); err != nil {
+		return nil, fmt.Errorf("cache: decode the count of a limit: %w", err)
+	}
+	return buckets, nil
 }
 
 // sweepPerWrite must exceed the one entry a write can add, or a backlog of
@@ -105,7 +131,7 @@ const sweepPerWrite = 4
 
 // NewMemoryStore returns a store like the memory driver's, for up to DefaultMaxEntries
 // entries: for Config.Store and StoreConfig.Store in tests, as cachetest.Isolate does. A
-// nil now is the app's clock, as for Config.Now.
+// nil now is the app's clock, as for Config.Now. The store counts limits on that clock too.
 func NewMemoryStore(now func() time.Time) Store { return newMemory(clockOf(now), DefaultMaxEntries) }
 
 func newMemory(now func(context.Context) time.Time, limit int) *memory {
@@ -123,11 +149,22 @@ func (m *memory) live(key string, now time.Time) *entry {
 
 // set replaces the entry of key. m.mu is held.
 func (m *memory) set(key string, value []byte, now time.Time, ttl time.Duration, kind int) error {
+	e, err := m.hold(key, now, ttl, kind)
+	if err != nil {
+		return err
+	}
+	e.value, e.buckets = value, nil
+	return nil
+}
+
+// hold returns the entry of key, a new one if there is none, kept for ttl from now on.
+// The caller sets what it holds. m.mu is held.
+func (m *memory) hold(key string, now time.Time, ttl time.Duration, kind int) (*entry, error) {
 	m.sweep(now)
 	// Forever needs no case of its own: it is 292 years.
 	expires := now.Add(ttl)
 	if e := m.entries[key]; e != nil {
-		e.value, e.expires = value, expires
+		e.expires = expires
 		if e.kind == kind {
 			heap.Fix(&m.expiry[kind], e.index)
 		} else {
@@ -135,7 +172,7 @@ func (m *memory) set(key string, value []byte, now time.Time, ttl time.Duration,
 			e.kind = kind
 			heap.Push(&m.expiry[kind], e)
 		}
-		return nil
+		return e, nil
 	}
 	if len(m.entries) >= m.limit {
 		// The sweep stops early, so an expired entry may be left in either heap.
@@ -145,13 +182,13 @@ func (m *memory) set(key string, value []byte, now time.Time, ttl time.Duration,
 		case len(m.expiry[puts]) > 0:
 			m.remove(m.expiry[puts][0])
 		default:
-			return ErrFull
+			return nil, ErrFull
 		}
 	}
-	e := &entry{key: key, value: value, expires: expires, kind: kind}
+	e := &entry{key: key, expires: expires, kind: kind}
 	m.entries[key] = e
 	heap.Push(&m.expiry[kind], e)
-	return nil
+	return e, nil
 }
 
 // sweep drops up to sweepPerWrite expired entries. m.mu is held.
@@ -174,7 +211,7 @@ func (m *memory) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if e := m.live(key, m.now(ctx)); e != nil {
-		return e.value, true, nil
+		return e.bytes(), true, nil
 	}
 	return nil, false, nil
 }
@@ -190,7 +227,7 @@ func (m *memory) CompareAndSwap(ctx context.Context, key string, old, value []by
 	defer m.mu.Unlock()
 	now := m.now(ctx)
 	e := m.live(key, now)
-	if (e == nil) != (old == nil) || (e != nil && !bytes.Equal(e.value, old)) {
+	if (e == nil) != (old == nil) || (e != nil && !bytes.Equal(e.bytes(), old)) {
 		return false, nil
 	}
 	if err := m.set(key, value, now, ttl, kept); err != nil {
@@ -210,7 +247,7 @@ func (m *memory) Increment(ctx context.Context, key string, by int64, ttl time.D
 		}
 		return by, nil
 	}
-	n, err := add(e.value, by)
+	n, err := add(e.bytes(), by)
 	if err != nil {
 		return 0, err
 	}
@@ -237,11 +274,54 @@ func (m *memory) ForgetIf(ctx context.Context, key string, value []byte) (bool, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	e := m.live(key, m.now(ctx))
-	if e == nil || !bytes.Equal(e.value, value) {
+	if e == nil || !bytes.Equal(e.bytes(), value) {
 		return false, nil
 	}
 	m.remove(e)
 	return true, nil
+}
+
+var _ StatusLimiter = (*memory)(nil)
+
+func (m *memory) Take(ctx context.Context, key string, limits []Limit) (time.Duration, error) {
+	status, err := m.TakeStatus(ctx, key, limits)
+	return status.Wait, err
+}
+
+// TakeStatus counts under the lock. Hit could do the same with Get and CompareAndSwap, but
+// calls for one key would keep getting in each other's way, and a count that is used up
+// for less time than that takes, as with 1e9 calls an hour, would expire in between.
+func (m *memory) TakeStatus(ctx context.Context, key string, limits []Limit) (LimitStatus, error) {
+	if err := ctx.Err(); err != nil {
+		return LimitStatus{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return LimitStatus{}, err
+	}
+	now := m.now(ctx)
+	// A copy, since a refused call changes nothing. The array keeps it off the heap.
+	var few [4]bucket
+	buckets := few[:0]
+	if e := m.live(key, now); e != nil {
+		count, err := e.count()
+		if err != nil {
+			return LimitStatus{}, err
+		}
+		buckets = append(buckets, count...)
+	}
+	nano := now.UnixNano()
+	buckets, wait := take(buckets, limits, nano)
+	if wait > 0 {
+		return quota(buckets, limits, nano, true), nil
+	}
+	e, err := m.hold(key, now, lifetime(buckets, nano), kept)
+	if err != nil {
+		return LimitStatus{}, err
+	}
+	e.value, e.buckets = nil, append(e.buckets[:0], buckets...)
+	return quota(buckets, limits, nano, false), nil
 }
 
 // expiryHeap implements heap.Interface with the soonest expiry first.
