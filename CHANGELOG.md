@@ -12,6 +12,7 @@ What users of origo notice in each release, all modules together. The notes of a
 
 - **SQLite file databases in WAL mode** now default to `synchronous=NORMAL`. A power loss or system crash can undo recent commits. Pass `?synchronous=full` to `fsync` on every commit.
 - **`Hit` and `Throttle` on the memory store fail on a canceled ctx**, returning its error without counting as on Redis. `cache.NewMemoryStore(now)` also counts limits on `now`.
+- `database` now keeps up to 10 idle connections by default (`MaxIdleConnections: 10`, capped at `MaxConnections`) and closes them after 5 idle minutes (`MaxIdleTime: 5m`).
 
 ### Cache and sessions
 

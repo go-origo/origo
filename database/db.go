@@ -126,11 +126,12 @@ type Config struct {
 	Drivers []Driver
 	// MaxConnections bounds open connections. Default 10.
 	MaxConnections int
-	// MaxIdleConnections bounds idle connections, between 0 and MaxConnections. Default 2.
+	// MaxIdleConnections bounds idle connections, between 0 and MaxConnections.
+	// Default 10, or MaxConnections if lower.
 	MaxIdleConnections int
 	// MaxLifetime closes connections older than this; 0 keeps them. Default 30m.
 	MaxLifetime time.Duration
-	// MaxIdleTime closes connections idle for longer; 0 keeps them. Default 0.
+	// MaxIdleTime closes connections idle for longer; 0 keeps them. Default 5m.
 	MaxIdleTime time.Duration
 	// Models are checked when the app starts, without connecting. Other
 	// models are checked on first use with the same rules.
@@ -157,22 +158,29 @@ type Config struct {
 	// the commit and the version table of database/migrate.
 	QueryListener Listener
 
-	emptyURL bool
+	emptyURL   bool
+	maxIdleSet bool
 }
+
+const defaultMaxIdleConnections = 10
 
 var module = origo.Register(origo.Module[Config, *state]{
 	Name: "database",
 	Default: Config{
 		MaxConnections:     10,
-		MaxIdleConnections: 2,
+		MaxIdleConnections: defaultMaxIdleConnections,
 		MaxLifetime:        30 * time.Minute,
+		MaxIdleTime:        5 * time.Minute,
 	},
 	Env: func(c *Config, env *origo.Env) {
 		if v, ok := env.Lookup("URL"); ok {
 			c.URL, c.emptyURL = v, v == ""
 		}
 		c.MaxConnections = env.Int("MAX_CONNECTIONS", c.MaxConnections)
-		c.MaxIdleConnections = env.Int("MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
+		if raw, ok := env.Lookup("MAX_IDLE_CONNECTIONS"); ok && raw != "" {
+			c.MaxIdleConnections = env.Int("MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
+			c.maxIdleSet = true
+		}
 		c.MaxLifetime = env.Duration("MAX_LIFETIME", c.MaxLifetime)
 		c.MaxIdleTime = env.Duration("MAX_IDLE_TIME", c.MaxIdleTime)
 		for _, name := range env.List("CONNECTIONS") {
@@ -210,6 +218,12 @@ var module = origo.Register(origo.Module[Config, *state]{
 			}
 			// An invalid name fails in validate.
 			c.Connections[name] = env.Require(strings.ToUpper(name) + "_URL")
+		}
+	},
+	// Lowering MaxConnections alone must not fail on the inherited default idle limit.
+	Defaults: func(c *Config, _ origo.AppConfig) {
+		if !c.maxIdleSet && c.MaxConnections > 0 && c.MaxIdleConnections == defaultMaxIdleConnections {
+			c.MaxIdleConnections = min(c.MaxIdleConnections, c.MaxConnections)
 		}
 	},
 	Validate: validate,

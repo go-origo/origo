@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
@@ -100,6 +101,58 @@ func TestNamedConnectionValidation(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), "fake://") {
 				t.Errorf("error quotes the URL: %v", err)
+			}
+		})
+	}
+}
+
+func TestPoolDefaults(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		env               map[string]string
+		configure         func(*db.Config)
+		wantMax, wantIdle int
+		wantErr           bool
+	}{
+		{"defaults", nil, nil, 10, 10, false},
+		{"lower max", map[string]string{"DATABASE_MAX_CONNECTIONS": "4"}, nil, 4, 4, false},
+		{"lower max in configure", nil, func(c *db.Config) { c.MaxConnections = 4 }, 4, 4, false},
+		{"empty idle inherits", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": ""}, nil, 4, 4, false},
+		{"explicit below default", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "9"}, nil, 4, 9, true},
+		{"explicit default", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "10"}, nil, 4, 10, true},
+		{"explicit default with configure max", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "10"}, func(c *db.Config) { c.MaxConnections = 4 }, 4, 10, true},
+		{"explicit above default", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "11"}, nil, 4, 11, true},
+		{"too many idle", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "20"}, nil, 4, 20, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c *db.Config
+			app, err := origo.New(origo.Options[core.App]{
+				Env: origo.NewEnv(tc.env),
+				Configure: func(cfg *origo.Config, _ *origo.Env) {
+					c = origo.Section[db.Config](cfg)
+					c.URL = "fake://host/db"
+					c.Drivers = []db.Driver{fakeDriver(&recorder{})}
+					if tc.configure != nil {
+						tc.configure(c)
+					}
+				},
+			})
+			if app != nil {
+				defer app.Close(t.Context())
+			}
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "MaxIdleConnections") {
+					t.Fatalf("New = %v, want MaxIdleConnections error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.MaxConnections != tc.wantMax || c.MaxIdleConnections != tc.wantIdle ||
+				c.MaxLifetime != 30*time.Minute || c.MaxIdleTime != 5*time.Minute {
+				t.Errorf("pool = %d/%d/%v/%v, want %d/%d/30m/5m",
+					c.MaxConnections, c.MaxIdleConnections, c.MaxLifetime, c.MaxIdleTime, tc.wantMax, tc.wantIdle)
 			}
 		})
 	}
