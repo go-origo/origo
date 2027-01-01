@@ -357,6 +357,135 @@ func TestPackageLevelAndTheLevelOfAChannel(t *testing.T) {
 	}
 }
 
+// Two channels with their own levels share what is known of each place that logs.
+func TestPackageLevelsOfTwoChannels(t *testing.T) {
+	for name, tt := range map[string]struct {
+		levels     map[string]slog.Level
+		noPC       bool
+		info, warn string
+	}{
+		"another package":  {levels: map[string]slog.Level{"web/middleware": slog.LevelDebug}, info: "INFO WARN", warn: "WARN"},
+		"a lower level":    {levels: map[string]slog.Level{"origo/log": slog.LevelDebug}, info: "DEBUG INFO WARN", warn: "DEBUG INFO WARN"},
+		"a higher level":   {levels: map[string]slog.Level{"origo/log": slog.LevelError}},
+		"no known package": {levels: map[string]slog.Level{"origo/log": slog.LevelDebug}, noPC: true, info: "INFO WARN", warn: "WARN"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var info, warn strings.Builder
+			l := open(t, Config{
+				Levels:   tt.levels,
+				Channels: []Channel{{Name: "warn", Level: slog.LevelWarn}, {Name: "info"}},
+				Drivers:  []Driver{textDriver("warn", &warn), textDriver("info", &info)},
+			})
+			// The second round finds the level of the line in the cache.
+			for range 2 {
+				info.Reset()
+				warn.Reset()
+				for _, level := range []slog.Level{slog.LevelDebug, slog.LevelInfo, slog.LevelWarn} {
+					if !tt.noPC {
+						l.Log(t.Context(), level, level.String())
+					} else if err := l.Handler().Handle(t.Context(), slog.NewRecord(time.Now(), level, level.String(), 0)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := messages(info.String()); got != tt.info {
+					t.Errorf("info got %q, want %q", got, tt.info)
+				}
+				if got := messages(warn.String()); got != tt.warn {
+					t.Errorf("warn got %q, want %q", got, tt.warn)
+				}
+			}
+		})
+	}
+}
+
+func textDriver(name string, w io.Writer) Driver {
+	return Driver{Name: name, Open: func(level slog.Level) (slog.Handler, error) {
+		return slog.NewTextHandler(w, &slog.HandlerOptions{Level: level}), nil
+	}}
+}
+
+// messages returns the message of each text line.
+func messages(text string) string {
+	var out []string
+	for line := range strings.Lines(text) {
+		out = append(out, parseText(line)["msg"].(string))
+	}
+	return strings.Join(out, " ")
+}
+
+// verbose enables debug only for the loggers derived from it.
+type verbose struct {
+	slog.Handler
+	derived bool
+}
+
+func (h verbose) Enabled(_ context.Context, level slog.Level) bool {
+	return h.derived || level >= slog.LevelInfo
+}
+
+func (h verbose) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return verbose{h.Handler.WithAttrs(attrs), true}
+}
+
+func (h verbose) WithGroup(name string) slog.Handler { return verbose{h.Handler.WithGroup(name), true} }
+
+func TestDerivedHandlerOfADriverEnablesMore(t *testing.T) {
+	var out strings.Builder
+	l := open(t, Config{
+		Levels:   map[string]slog.Level{"origo/log": slog.LevelDebug},
+		Channels: []Channel{{Name: "verbose"}},
+		Drivers: []Driver{{Name: "verbose", Open: func(level slog.Level) (slog.Handler, error) {
+			return verbose{Handler: slog.NewTextHandler(&out, &slog.HandlerOptions{Level: level})}, nil
+		}}},
+	})
+	l.Debug("root")
+	l.WithGroup("g").Debug("group")
+	l.With("k", 1).Debug("attrs")
+	if got := messages(out.String()); got != "group attrs" {
+		t.Errorf("logged %q, want the lines of the derived loggers", got)
+	}
+}
+
+// Config.Handler gets the lines that the levels of the channels drop.
+func TestHandlerGetsWhatPackageLevelsDrop(t *testing.T) {
+	var own, all strings.Builder
+	l := open(t, Config{
+		Levels:   map[string]slog.Level{"web/middleware": slog.LevelDebug},
+		Channels: []Channel{{Name: "own"}},
+		Drivers:  []Driver{textDriver("own", &own)},
+		Handler: func(next slog.Handler) slog.Handler {
+			return slog.NewMultiHandler(next, slog.NewTextHandler(&all, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		},
+	})
+	l.DebugContext(With(t.Context(), "tenant", 7), "debug")
+	if own.Len() != 0 || !strings.Contains(all.String(), "msg=debug tenant=7") {
+		t.Errorf("channel got %q, Config.Handler got %q", own.String(), all.String())
+	}
+}
+
+func TestPackageLevelsConcurrency(t *testing.T) {
+	var out strings.Builder
+	l := open(t, Config{
+		Levels:   map[string]slog.Level{"web/middleware": slog.LevelDebug},
+		Channels: []Channel{{Name: "out"}},
+		Drivers:  []Driver{textDriver("out", &out)},
+	})
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				l.Debug("debug")
+				l.Info("info")
+				func() { l.Debug("debug") }()
+			}
+		})
+	}
+	wg.Wait()
+	if got := out.String(); strings.Count(got, "msg=info") != 400 || strings.Contains(got, "msg=debug") {
+		t.Errorf("logged %d lines, want the 400 of info", strings.Count(got, "\n"))
+	}
+}
+
 func TestDailyRotation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := dailyConfig(t, Text)
@@ -652,6 +781,56 @@ func BenchmarkDisabledLevel(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
 			st.logger.InfoContext(ctx, "query", "rows", 3)
+		}
+	})
+}
+
+func BenchmarkPackageLevels(b *testing.B) {
+	logger := func(b *testing.B, channels ...Channel) *slog.Logger {
+		st, err := start(Config{
+			Levels:   map[string]slog.Level{"web/middleware": slog.LevelDebug},
+			Channels: channels,
+			Drivers:  []Driver{textDriver("one", io.Discard), textDriver("two", io.Discard)},
+		})
+		if err != nil {
+			b.Fatal(err)
+		}
+		return st.logger
+	}
+	one, two := Channel{Name: "one"}, Channel{Name: "two", Level: slog.LevelWarn}
+	ctx := With(channel.WithRequestID(b.Context(), "req-1"), "tenant", 7)
+	b.Run("DroppedDebug/1ch", func(b *testing.B) {
+		l := logger(b, one)
+		b.ReportAllocs()
+		for b.Loop() {
+			l.DebugContext(ctx, "query", "rows", 3)
+		}
+	})
+	b.Run("DroppedDebug/2ch", func(b *testing.B) {
+		l := logger(b, one, two)
+		b.ReportAllocs()
+		for b.Loop() {
+			l.DebugContext(ctx, "query", "rows", 3)
+		}
+	})
+	b.Run("EnabledInfo", func(b *testing.B) {
+		l := logger(b, one)
+		b.ReportAllocs()
+		for b.Loop() {
+			l.InfoContext(ctx, "query", "rows", 3)
+		}
+	})
+	// A new logger that meets 1000 places that log.
+	b.Run("Cold1000", func(b *testing.B) {
+		first := reflect.ValueOf(start).Pointer() + 1
+		b.ReportAllocs()
+		for b.Loop() {
+			h := logger(b, one).Handler()
+			for pc := range uintptr(1000) {
+				if err := h.Handle(ctx, slog.NewRecord(time.Time{}, slog.LevelDebug, "query", first+pc)); err != nil {
+					b.Fatal(err)
+				}
+			}
 		}
 	})
 }

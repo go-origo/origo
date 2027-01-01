@@ -365,12 +365,20 @@ func start(cfg Config) (_ *state, err error) {
 	}()
 	var channels []slog.Handler
 	var about []string
-	for _, ch := range cfg.Channels {
+	var packages *packageCache
+	if len(cfg.Levels) > 0 {
+		packages = &packageCache{levels: cfg.Levels}
+	}
+	var minBase slog.Level
+	for i, ch := range cfg.Channels {
 		base := cfg.Level
 		if ch.Level != nil {
 			base = ch.Level.Level()
 		}
-		h := levels{base: base, lowest: base, packages: cfg.Levels}
+		if i == 0 || base < minBase {
+			minBase = base
+		}
+		h := levels{base: base, lowest: base, packages: packages}
 		for _, l := range cfg.Levels {
 			h.lowest = min(h.lowest, l)
 		}
@@ -386,7 +394,12 @@ func start(cfg Config) (_ *state, err error) {
 			return nil, errors.New("the function in Config.Handler returned nil")
 		}
 	}
-	st.logger = slog.New(newHandler(h))
+	root := newHandler(h)
+	// Config.Handler may keep what every channel drops.
+	if cfg.Handler == nil {
+		root.packages, root.minBase = packages, minBase
+	}
+	st.logger = slog.New(root)
 	st.about = strings.Join(about, ", ")
 	return st, nil
 }
