@@ -126,30 +126,38 @@ func TestEnvCheckAndDeploy(t *testing.T) {
 }
 
 func TestConnectionDefaults(t *testing.T) {
-	file := "sqlite://" + filepath.ToSlash(filepath.Join(t.TempDir(), "app.db"))
-	for _, url := range []string{file, sqlite.Memory} {
-		_, cmd, body := newApp(t, url, 2)
+	file := func() string { return "sqlite://" + filepath.ToSlash(filepath.Join(t.TempDir(), "app.db")) }
+	for _, c := range []struct {
+		url, journal string
+		synchronous  int64
+	}{
+		{file(), "wal", 1},
+		{file() + "?synchronous=full", "wal", 2},
+		{file() + "?journal_mode=delete", "delete", 2},
+		{file() + "?journal_mode=delete&synchronous=normal", "delete", 1},
+		{sqlite.Memory, "memory", 2},
+	} {
+		_, cmd, body := newApp(t, c.url, 2)
 		err := run(t, cmd, body, func(ctx context.Context) error {
 			var p struct {
 				ForeignKeys int64
 				BusyTimeout int64
 				JournalMode string
+				Synchronous int64
 			}
 			if err := db.SelectOne(ctx, &p, `SELECT (SELECT foreign_keys FROM pragma_foreign_keys) AS foreign_keys,
 				(SELECT timeout FROM pragma_busy_timeout) AS busy_timeout,
-				(SELECT journal_mode FROM pragma_journal_mode) AS journal_mode`); err != nil {
+				(SELECT journal_mode FROM pragma_journal_mode) AS journal_mode,
+				(SELECT synchronous FROM pragma_synchronous) AS synchronous`); err != nil {
 				return err
 			}
-			wantJournal := "wal"
-			if url == sqlite.Memory {
-				wantJournal = "memory"
-			}
-			if p.ForeignKeys != 1 || p.BusyTimeout != 5000 || p.JournalMode != wantJournal {
-				t.Errorf("%s: pragmas %+v", url, p)
+			if p.ForeignKeys != 1 || p.BusyTimeout != 5000 ||
+				p.JournalMode != c.journal || p.Synchronous != c.synchronous {
+				t.Errorf("%s: pragmas %+v, want journal_mode=%s synchronous=%d", c.url, p, c.journal, c.synchronous)
 			}
 			// Double-quoted strings are identifiers only.
 			if _, err := db.Exec(ctx, `SELECT "no_such_column"`); err == nil {
-				t.Errorf("%s: a double-quoted string read as text", url)
+				t.Errorf("%s: a double-quoted string read as text", c.url)
 			}
 			return nil
 		})

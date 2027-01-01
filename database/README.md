@@ -116,7 +116,11 @@ import _ "github.com/go-origo/origo/database/sqlite"
 | `sqlite://storage/app.db` | a file relative to the working directory; its directory must exist |
 | `sqlite://:memory:` | a new in-memory database for each pool, lost when the app stops; `deploy:check` warns about it |
 
-Each connection turns on foreign keys, waits up to 5 seconds for a lock (`busy_timeout=5000`), makes `LIKE` match case as PostgreSQL does, and rejects double-quoted string literals, so a misspelled `"column"` fails instead of reading as text. A file database uses WAL, so readers do not block the writer. A new database file is created readable by its owner only (`0600`), and its `-wal` and `-shm` files take the same mode; an existing file keeps its own. The URL may set `busy_timeout`, `journal_mode` (`wal`, `delete`, `truncate`, `persist`) and `synchronous` (`off`, `normal`, `full`, `extra`); any other parameter fails startup, and no error or message quotes the URL. An in-memory database is shared by every connection of its pool, so `MaxConnections` applies to it too, but without WAL a write waits for every open read (see Locks below).
+Each connection turns on foreign keys, waits up to 5 seconds for a lock (`busy_timeout=5000`), makes `LIKE` match case as PostgreSQL does, and rejects double-quoted string literals, so a misspelled `"column"` fails instead of reading as text.
+
+A file database defaults to WAL with `synchronous=NORMAL`. Readers do not block the writer, but a power loss or system crash can undo recent commits. Pass `?synchronous=full` to `fsync` on every commit. Other journal modes default to `synchronous=FULL`.
+
+A new database file is created readable by its owner only (`0600`), and its `-wal` and `-shm` files take the same mode; an existing file keeps its own. The URL may set `busy_timeout`, `journal_mode` (`wal`, `delete`, `truncate`, `persist`) and `synchronous` (`off`, `normal`, `full`, `extra`); any other parameter fails startup, and no error or message quotes the URL. An in-memory database is shared by every connection of its pool, so `MaxConnections` applies to it too, but without WAL a write waits for every open read (see Locks below).
 
 The builder, models, schema builder, `dbtest.Isolate` and migrations run unchanged. These differences remain:
 
