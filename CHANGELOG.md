@@ -8,6 +8,10 @@ What users of origo notice in each release, all modules together. The notes of a
 
 - Connections on the same server share one broker subscription per topic and key. The server encodes each broadcast once and compresses it once when needed.
 
+### Changed behavior
+
+- **SQLite file databases in WAL mode** now default to `synchronous=NORMAL`. A power loss or system crash can undo recent commits. Pass `?synchronous=full` to `fsync` on every commit.
+
 ## v0.6.0 - 2026-12-30
 
 ### Breaking changes

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/go-origo/origo/core"
 	"github.com/go-origo/origo/internal/channel"
@@ -22,6 +23,10 @@ type handler struct {
 	grouped   []func(slog.Handler) slog.Handler
 	// top are the attributes the logger has at the top level.
 	top []slog.Attr
+	// packages, when not nil, lets Handle drop a record that no channel keeps
+	// before it does any work. minBase is the lowest base of the channels.
+	packages *packageCache
+	minBase  slog.Level
 }
 
 func newHandler(next slog.Handler) handler { return handler{next: next, ungrouped: next} }
@@ -31,6 +36,11 @@ func (h handler) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h handler) Handle(ctx context.Context, record slog.Record) error {
+	// Only the levels of the configuration: the handler of a driver may enable
+	// more once it has attributes or a group.
+	if h.packages != nil && record.Level < h.packages.level(record.PC, h.minBase) {
+		return nil
+	}
 	record = sameCommand(ctx, record)
 	attrs := h.attrs(ctx, record)
 	switch {
@@ -172,8 +182,8 @@ func commandName(c *core.Info) string {
 type levels struct {
 	slog.Handler
 	base     slog.Level
-	lowest   slog.Level // of base and packages
-	packages map[string]slog.Level
+	lowest   slog.Level    // of base and packages
+	packages *packageCache // nil without Config.Levels
 }
 
 func (h levels) Enabled(ctx context.Context, level slog.Level) bool {
@@ -181,7 +191,7 @@ func (h levels) Enabled(ctx context.Context, level slog.Level) bool {
 }
 
 func (h levels) Handle(ctx context.Context, record slog.Record) error {
-	if len(h.packages) > 0 && record.Level < h.levelOf(callerPackage(record.PC)) {
+	if h.packages != nil && record.Level < h.packages.level(record.PC, h.base) {
 		return nil
 	}
 	return h.Handler.Handle(ctx, record)
@@ -197,18 +207,41 @@ func (h levels) WithGroup(name string) slog.Handler {
 	return h
 }
 
-// levelOf returns the level of the longest entry that is pkg or its last segments.
-func (h levels) levelOf(pkg string) slog.Level {
-	if pkg == "" {
-		return h.base
+// packageCache keeps the entry of Config.Levels for each place that logs, since
+// finding its package is slow. All the channels share it.
+type packageCache struct {
+	levels map[string]slog.Level
+	byPC   sync.Map // of uintptr to override
+}
+
+// override is the level of a package, when it has one.
+type override struct {
+	level slog.Level
+	ok    bool
+}
+
+// level returns the level of the package that logs at pc, or base without one.
+func (c *packageCache) level(pc uintptr, base slog.Level) slog.Level {
+	v, found := c.byPC.Load(pc)
+	if !found {
+		v, _ = c.byPC.LoadOrStore(pc, c.find(callerPackage(pc)))
 	}
-	level, longest := h.base, 0
-	for name, l := range h.packages {
+	if o := v.(override); o.ok {
+		return o.level
+	}
+	return base
+}
+
+// find returns the longest entry that is pkg or its last segments.
+func (c *packageCache) find(pkg string) override {
+	var out override
+	longest := 0
+	for name, l := range c.levels {
 		if len(name) > longest && (pkg == name || strings.HasSuffix(pkg, "/"+name)) {
-			level, longest = l, len(name)
+			out, longest = override{l, true}, len(name)
 		}
 	}
-	return level
+	return out
 }
 
 // callerPackage returns the import path of the function at pc, or "".
