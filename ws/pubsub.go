@@ -51,6 +51,132 @@ type outFrame struct {
 	payload []byte
 }
 
+// Like core.Fanout, topicHub keeps the broker subscription until the last
+// waiter or subscriber leaves. Here they share the encoded push as well.
+type topicHub struct {
+	mu     sync.Mutex
+	topics map[subKey]*hubTopic
+}
+
+type hubTopic struct {
+	key      subKey
+	ready    chan struct{}
+	err      error
+	cancel   context.CancelFunc
+	unsub    func()
+	subs     map[*connSub]struct{}
+	snapshot []*connSub
+}
+
+func (h *topicHub) subscribe(broker core.Broker, key subKey, brokerTopic string, sub *connSub) (func(), error) {
+	if err := sub.ctx.Err(); err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	if h.topics == nil {
+		h.topics = make(map[subKey]*hubTopic)
+	}
+	ht := h.topics[key]
+	if ht == nil {
+		// The shared setup can outlive any one connection and its session.
+		ctx, cancel := context.WithCancel(context.Background())
+		ht = &hubTopic{
+			key: key, ready: make(chan struct{}), cancel: cancel,
+			subs: make(map[*connSub]struct{}),
+		}
+		h.topics[key] = ht
+		go h.connect(ctx, broker, brokerTopic, ht)
+	}
+	ht.subs[sub] = struct{}{}
+	ht.snapshot = nil
+	h.mu.Unlock()
+
+	select {
+	case <-ht.ready:
+	case <-sub.ctx.Done():
+	}
+	err := sub.ctx.Err()
+	if err == nil {
+		err = ht.err
+	}
+	if err != nil {
+		h.remove(ht, sub)
+		return nil, err
+	}
+	return func() { h.remove(ht, sub) }, nil
+}
+
+func (h *topicHub) connect(ctx context.Context, broker core.Broker, topic string, ht *hubTopic) {
+	unsub, err := broker.Subscribe(ctx, topic, func(data []byte) {
+		h.deliver(ht, data)
+	})
+	h.mu.Lock()
+	ht.err = err
+	// A retry may already own the topic if all waiters canceled during setup.
+	if h.topics[ht.key] == ht {
+		if err != nil {
+			delete(h.topics, ht.key)
+		} else {
+			ht.unsub = unsub
+			unsub = nil
+		}
+	}
+	close(ht.ready)
+	h.mu.Unlock()
+	if err != nil {
+		ht.cancel()
+	} else if unsub != nil {
+		unsub()
+	}
+}
+
+func (h *topicHub) remove(ht *hubTopic, sub *connSub) {
+	h.mu.Lock()
+	delete(ht.subs, sub)
+	ht.snapshot = nil
+	if len(ht.subs) != 0 || h.topics[ht.key] != ht {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.topics, ht.key)
+	unsub := ht.unsub
+	h.mu.Unlock()
+	ht.cancel()
+	if unsub != nil {
+		unsub()
+	}
+}
+
+func (h *topicHub) deliver(ht *hubTopic, data []byte) {
+	// Reuse an immutable snapshot until membership changes. Encoding, compression
+	// and closing a slow connection must not block subscription changes.
+	h.mu.Lock()
+	if ht.snapshot == nil {
+		ht.snapshot = make([]*connSub, 0, len(ht.subs))
+		for sub := range ht.subs {
+			ht.snapshot = append(ht.snapshot, sub)
+		}
+	}
+	subs := ht.snapshot
+	h.mu.Unlock()
+
+	plain := encodePush(ht.key.topic, ht.key.key, data)
+	var compressed []byte
+	for _, sub := range subs {
+		if sub.ctx.Err() != nil {
+			continue
+		}
+		if sub.deflate && len(plain) >= compressMin {
+			if compressed == nil {
+				compressed = deflate(plain)
+			}
+			sub.cs.enqueue(sub.op|rsv1Bit, compressed)
+		} else {
+			sub.cs.enqueue(sub.op, plain)
+		}
+	}
+}
+
 var (
 	errUnknownTopic         = core.ChannelError(channel.Key{}, core.CategoryNotFound, "unknown_topic", "unknown topic")
 	errTooManySubscriptions = core.ChannelError(channel.Key{}, core.CategoryLimited, "too_many_subscriptions", "too many subscriptions")
@@ -122,10 +248,14 @@ func (s *Server) attachTopics(b *core.Built) error {
 }
 
 type connSub struct {
-	ready  chan struct{}
-	err    error
-	cancel context.CancelFunc
-	unsub  func()
+	ready   chan struct{}
+	err     error
+	cancel  context.CancelFunc
+	ctx     context.Context
+	cs      *connSubs
+	op      byte
+	deflate bool
+	unsub   func()
 }
 
 func (sub *connSub) stop() {
@@ -138,6 +268,7 @@ func (sub *connSub) stop() {
 type connSubs struct {
 	mu           sync.Mutex
 	closed       bool
+	deflate      bool
 	subs         map[subKey]*connSub
 	outbound     chan outFrame
 	slowConsumer atomic.Bool
@@ -222,13 +353,13 @@ func (s *Server) handleSubscribe(ctx context.Context, r *http.Request, op byte, 
 	if ts.sub.Keyed {
 		brokerTopic += "/" + key
 	}
-	if err := cs.subscribe(ctx, sk, s.cfg.MaxSubscriptions, s.broker, brokerTopic, op); err != nil {
+	if err := cs.subscribe(ctx, s, sk, brokerTopic, op); err != nil {
 		return encodeError(req.ID, err)
 	}
 	return reply(req.ID, "output", encodeSubAck(p.Topic, key))
 }
 
-func (cs *connSubs) subscribe(ctx context.Context, sk subKey, limit int, broker core.Broker, topic string, op byte) error {
+func (cs *connSubs) subscribe(ctx context.Context, s *Server, sk subKey, brokerTopic string, op byte) error {
 	cs.mu.Lock()
 	if cs.closed {
 		cs.mu.Unlock()
@@ -243,21 +374,20 @@ func (cs *connSubs) subscribe(ctx context.Context, sk subKey, limit int, broker 
 			return errShuttingDown
 		}
 	}
-	if len(cs.subs) >= limit {
+	if len(cs.subs) >= s.cfg.MaxSubscriptions {
 		cs.mu.Unlock()
 		return errTooManySubscriptions
 	}
 	// Reserve the slot before Subscribe can deliver or another request can join.
 	subCtx, cancel := context.WithCancel(ctx)
-	sub := &connSub{ready: make(chan struct{}), cancel: cancel}
+	sub := &connSub{
+		ready: make(chan struct{}), ctx: subCtx, cancel: cancel,
+		cs: cs, op: op, deflate: cs.deflate,
+	}
 	cs.subs[sk] = sub
 	cs.mu.Unlock()
 
-	unsub, err := broker.Subscribe(subCtx, topic, func(data []byte) {
-		if subCtx.Err() == nil {
-			cs.enqueue(op, encodePush(sk.topic, sk.key, data))
-		}
-	})
+	unsub, err := s.hub.subscribe(s.broker, sk, brokerTopic, sub)
 
 	cs.mu.Lock()
 	switch {
@@ -281,7 +411,7 @@ func (cs *connSubs) subscribe(ctx context.Context, sk subKey, limit int, broker 
 			unsub()
 		}
 		if errors.Is(sub.err, errBrokerUnavailable) {
-			slog.ErrorContext(ctx, "broker subscribe failed", "topic", topic, "error", err)
+			slog.ErrorContext(ctx, "broker subscribe failed", "topic", brokerTopic, "error", err)
 		}
 	}
 	return sub.err

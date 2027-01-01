@@ -79,13 +79,14 @@ func (s *Server) serve(r *http.Request, keys []string, c *conn) {
 	var subs *connSubs
 	if len(s.topics) > 0 {
 		subs = newConnSubs(s.cfg.MaxPending, cancel, c.stop)
+		subs.deflate = c.deflate
 		wg.Go(func() {
 			for {
 				select {
 				case <-ctx.Done():
 					return
 				case frame := <-subs.outbound:
-					if c.writeMessage(frame.op, frame.payload) != nil {
+					if c.write(frame.op, frame.payload) != nil {
 						cancel()
 						c.stop()
 						return
