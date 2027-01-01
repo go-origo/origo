@@ -28,12 +28,14 @@
 // Every connection sets foreign_keys=ON, busy_timeout=5000 (milliseconds),
 // case_sensitive_like=ON (LIKE matches case as on PostgreSQL), and turns off
 // double-quoted string literals, so a misspelled "column" fails instead of
-// reading as text. A file database uses journal_mode=WAL, so readers and the
-// writer do not block each other; synchronous stays SQLite's FULL. Times are
-// written as UTC text (2006-01-02 15:04:05.999999999-07:00), which sorts in
-// time order, and read back as time.Time from timestamp columns. An
-// expression such as max(at) or coalesce(at, ...) has no declared type, so
-// its value comes back as that text and does not scan into a time.Time:
+// reading as text. In WAL mode, synchronous defaults to NORMAL. A power
+// loss or system crash can undo recent commits. Pass ?synchronous=full to
+// fsync on every commit.
+//
+// Times are written as UTC text (2006-01-02 15:04:05.999999999-07:00), which
+// sorts in time order, and read back as time.Time from timestamp columns.
+// An expression such as max(at) or coalesce(at, ...) has no declared type,
+// so its value comes back as that text and does not scan into a time.Time:
 // select the column itself (ORDER BY at DESC LIMIT 1), or scan into a string
 // and parse it with that layout.
 //
@@ -51,7 +53,8 @@
 //	busy_timeout   milliseconds to wait for a lock (default 5000)
 //	journal_mode   wal (default), delete, truncate or persist; a memory
 //	               database keeps its own journal
-//	synchronous    off, normal, full (default) or extra
+//	synchronous    off, normal, full or extra (default normal for WAL,
+//	               full otherwise)
 //
 // SQLite errors keep their category: SQLState reports 23505 for unique and
 // primary key violations (db.ErrConflict), 23503 for foreign keys, 23502 for
@@ -166,6 +169,9 @@ func parse(rawURL string) (target, error) {
 		default:
 			return target{}, errURL
 		}
+	}
+	if t.params.Get("_journal_mode") == "WAL" && !t.params.Has("_synchronous") {
+		t.params.Set("_synchronous", "NORMAL")
 	}
 	return t, nil
 }
