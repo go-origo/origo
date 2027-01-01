@@ -149,8 +149,8 @@ type Config struct {
 	MaxEntries int
 	// Store replaces Driver with a store of your own. Whoever sets it closes it.
 	Store Store
-	// Now is the clock of the memory driver's expiry and of limits, unless the
-	// store is a Limiter, which counts on its own clock. Nil uses core.Now: the
+	// Now is the clock of the memory driver and of the limits in any other store,
+	// unless it is a Limiter, which counts on its own clock. Nil uses core.Now: the
 	// app's clock (origo.Config.Clock, origotest.FreezeTime). It must be safe for
 	// concurrent use.
 	Now func() time.Time

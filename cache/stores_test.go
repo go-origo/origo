@@ -875,3 +875,53 @@ func TestFakeContract(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIsolateLimits(t *testing.T) {
+	clock := origotest.FreezeTime(time.Date(2026, 12, 28, 10, 0, 0, 0, time.UTC))
+	o, stores := cachetest.Isolate(origo.Options[core.App]{
+		Config: origo.Config{Clock: clock.Now},
+	})
+	var cmd *core.Command[core.NoInput, core.NoOutput]
+	o.Register = func(a *core.App) {
+		cmd = a.Command(func(ctx context.Context, _ core.NoInput) (core.NoOutput, core.NoErrors) {
+			s, err := cache.StoreOf(ctx, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := s.(cache.StatusLimiter); !ok {
+				t.Fatal("isolated store does not implement StatusLimiter")
+			}
+			limit := cache.Limit{Max: 1, Per: time.Minute}
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			if err := cache.Hit(canceled, "api", "ada", limit); !errors.Is(err, context.Canceled) {
+				t.Errorf("Hit with canceled ctx = %v, want context.Canceled", err)
+			}
+			if n := stores.Len("memory"); n != 0 {
+				t.Errorf("Len after canceled Hit = %d, want 0", n)
+			}
+			if err := cache.Hit(ctx, "api", "ada", limit); err != nil {
+				t.Fatal(err)
+			}
+			if n := stores.Len("memory"); n != 1 {
+				t.Errorf("Len after Hit = %d, want 1", n)
+			}
+			stores.Fail("memory")
+			if err := cache.Hit(ctx, "api", "ada", limit); !errors.Is(err, cachetest.ErrDown) {
+				t.Errorf("Hit while down = %v, want ErrDown", err)
+			}
+			stores.Restore("memory")
+			clock.Travel(time.Minute)
+			if n := stores.Len("memory"); n != 0 {
+				t.Errorf("Len after expiry = %d, want 0", n)
+			}
+			return core.NoOutput{}, nil
+		})
+	}
+	if _, err := origo.New(o); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cmd.Call(t.Context(), core.NoInput{}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -242,6 +242,27 @@ func TestHitUnderContention(t *testing.T) {
 	})
 }
 
+// A count that is used up for less time than a call takes must not expire under it: Hit
+// reads the clock once, and so never tries again.
+func TestHitHighRate(t *testing.T) {
+	var reads atomic.Int64
+	start := time.Now()
+	slow := func() time.Time { return start.Add(time.Duration(reads.Add(1)) * 10 * time.Microsecond) }
+	const calls = 1000
+	if err := run(t, nil, func(cfg *cache.Config) { cfg.Now = slow }, func(ctx context.Context) {
+		for range calls {
+			if err := cache.Hit(ctx, "api", "k", cache.Limit{Max: 1_000_000_000, Per: time.Hour}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n := reads.Load(); n != calls {
+		t.Errorf("%d calls read the clock %d times: some were counted again", calls, n)
+	}
+}
+
 // wait returns the seconds Hit asks to wait, or 0 when it lets the call through.
 func wait(t *testing.T, ctx context.Context, limits ...cache.Limit) int {
 	t.Helper()
