@@ -387,7 +387,7 @@ func (cs *connSubs) subscribe(ctx context.Context, s *Server, sk subKey, brokerT
 	cs.subs[sk] = sub
 	cs.mu.Unlock()
 
-	unsub, err := s.hub.subscribe(s.broker, sk, brokerTopic, sub)
+	unsub, err := s.hub.subscribe(s.broker, sk, brokerTopic, sub) //nolint:contextcheck // sub.ctx ends the wait; the shared setup outlives this connection
 
 	cs.mu.Lock()
 	switch {
