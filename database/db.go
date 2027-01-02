@@ -126,13 +126,13 @@ type Config struct {
 	Drivers []Driver
 	// MaxConnections bounds open connections. Default 10.
 	MaxConnections int
-	// MaxIdleConnections bounds idle connections, between 0 and MaxConnections.
-	// Default 10, or MaxConnections if lower. The default is resolved after
-	// Configure, which reads a negative placeholder until something sets a limit.
+	// MaxIdleConnections bounds idle connections, between 0 and MaxConnections. Default 2.
+	// A higher limit saves reconnecting between bursts of concurrent queries;
+	// origo new sets 10 in the .env of a new app.
 	MaxIdleConnections int
 	// MaxLifetime closes connections older than this; 0 keeps them. Default 30m.
 	MaxLifetime time.Duration
-	// MaxIdleTime closes connections idle for longer; 0 keeps them. Default 5m.
+	// MaxIdleTime closes connections idle for longer; 0 keeps them. Default 0.
 	MaxIdleTime time.Duration
 	// Models are checked when the app starts, without connecting. Other
 	// models are checked on first use with the same rules.
@@ -162,28 +162,19 @@ type Config struct {
 	emptyURL bool
 }
 
-const (
-	defaultMaxIdleConnections = 10
-	// inheritIdle is MaxIdleConnections until something sets it. A limit an app
-	// assigns, 10 included, differs from it, so validate checks that limit as it
-	// is. It is not -1, which an app could assign to mean no idle connections.
-	inheritIdle = -1 << 30
-)
-
 var module = origo.Register(origo.Module[Config, *state]{
 	Name: "database",
 	Default: Config{
 		MaxConnections:     10,
-		MaxIdleConnections: inheritIdle,
+		MaxIdleConnections: 2,
 		MaxLifetime:        30 * time.Minute,
-		MaxIdleTime:        5 * time.Minute,
 	},
 	Env: func(c *Config, env *origo.Env) {
 		if v, ok := env.Lookup("URL"); ok {
 			c.URL, c.emptyURL = v, v == ""
 		}
 		c.MaxConnections = env.Int("MAX_CONNECTIONS", c.MaxConnections)
-		c.MaxIdleConnections = envIdle(env, "MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
+		c.MaxIdleConnections = env.Int("MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
 		c.MaxLifetime = env.Duration("MAX_LIFETIME", c.MaxLifetime)
 		c.MaxIdleTime = env.Duration("MAX_IDLE_TIME", c.MaxIdleTime)
 		for _, name := range env.List("CONNECTIONS") {
@@ -199,7 +190,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 				hasPool = true
 			}
 			if raw, ok := env.Lookup(prefix + "MAX_IDLE_CONNECTIONS"); ok && raw != "" {
-				v := envIdle(env, prefix+"MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
+				v := env.Int(prefix+"MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
 				p.MaxIdleConnections = &v
 				hasPool = true
 			}
@@ -223,7 +214,6 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.Connections[name] = env.Require(strings.ToUpper(name) + "_URL")
 		}
 	},
-	Defaults: defaults,
 	Validate: validate,
 	Start:    start,
 	Deploy:   deploy,
@@ -372,36 +362,6 @@ func checkURL(rawURL string, from []Driver) error {
 		return fmt.Errorf("invalid URL for driver %s", drv.Name)
 	}
 	return nil
-}
-
-// defaults resolves the idle limits that nothing set.
-func defaults(c *Config, _ origo.AppConfig) {
-	// Configure may have given a named pool the shared limit, or its
-	// address, while it was unresolved: such a pool inherits.
-	c.ConnectionPools = maps.Clone(c.ConnectionPools)
-	for name, p := range c.ConnectionPools {
-		if p.MaxIdleConnections != nil && *p.MaxIdleConnections == inheritIdle {
-			p.MaxIdleConnections = nil
-			c.ConnectionPools[name] = p
-		}
-	}
-	if c.MaxIdleConnections != inheritIdle {
-		return
-	}
-	c.MaxIdleConnections = defaultMaxIdleConnections
-	// validate reports a MaxConnections below 1.
-	if c.MaxConnections > 0 {
-		c.MaxIdleConnections = min(defaultMaxIdleConnections, c.MaxConnections)
-	}
-}
-
-// envIdle reads an idle limit. A negative one becomes -1, so that validate
-// rejects it even when it is inheritIdle.
-func envIdle(env *origo.Env, name string, fallback int) int {
-	if raw, ok := env.Lookup(name); !ok || raw == "" {
-		return fallback
-	}
-	return max(env.Int(name, -1), -1)
 }
 
 func effectivePool(cfg Config, name string) Config {

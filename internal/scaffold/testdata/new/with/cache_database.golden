@@ -9,6 +9,9 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 DATABASE_URL=postgres://localhost:5432/demo
+# Idle connections the pool may keep open, at most DATABASE_MAX_CONNECTIONS (10 by default).
+# Without this setting it keeps up to 2. Set it in production too.
+DATABASE_MAX_IDLE_CONNECTIONS=10
 
 CACHE_DRIVER=memory
 
@@ -26,6 +29,9 @@ APP_ENV=local
 # APP_FRONTEND_URL=http://localhost:5173
 HTTP_ADDR=127.0.0.1:8080
 DATABASE_URL=postgres://localhost:5432/demo
+# Idle connections the pool may keep open, at most DATABASE_MAX_CONNECTIONS (10 by default).
+# Without this setting it keeps up to 2. Set it in production too.
+DATABASE_MAX_IDLE_CONNECTIONS=10
 
 CACHE_DRIVER=memory
 

@@ -12,11 +12,14 @@ What users of origo notice in each release, all modules together. The notes of a
 
 - **SQLite file databases in WAL mode** now default to `synchronous=NORMAL`. A power loss or system crash can undo recent commits. Pass `?synchronous=full` to `fsync` on every commit.
 - **`Hit` and `Throttle` on the memory store fail on a canceled ctx**, returning its error without counting as on Redis. `cache.NewMemoryStore(now)` also counts limits on `now`.
-- `database` now keeps up to 10 idle connections by default (`MaxIdleConnections: 10`, capped at `MaxConnections`) and closes them after 5 idle minutes (`MaxIdleTime: 5m`). A limit you set yourself above `MaxConnections` still fails at startup. `Configure` no longer sees the default in `MaxIdleConnections`, but a negative placeholder: assign a limit instead of computing one from it.
 
 ### Cache and sessions
 
 - **Limits are faster in the memory store.** `Throttle` and `Hit` count a call in one step without retrying, fixing stalls at very high rates.
+
+### `origo` command
+
+- **New apps keep more database connections open.** `origo new` sets `DATABASE_MAX_IDLE_CONNECTIONS=10` in `.env`, so an app reconnects less between bursts of concurrent queries. The default of 2 stays, and existing apps do not change: [add the line](database/README.md#keep-more-connections-open) to opt in.
 
 ## v0.6.0 - 2026-12-30
 

@@ -246,6 +246,11 @@ func TestNewProjectGoMod(t *testing.T) {
 		if want := "\n# APP_URL=http://localhost:8080\n# APP_FRONTEND_URL=http://localhost:5173\n"; !strings.Contains(files[".env.example"], want) {
 			t.Errorf("%v: .env.example lacks %q:\n%s", c.with, want, files[".env.example"])
 		}
+		for _, path := range []string{".env", ".env.example"} {
+			if !strings.Contains(files[path], "\nDATABASE_MAX_IDLE_CONNECTIONS=10\n") {
+				t.Errorf("%v: %s does not set the idle connections:\n%s", c.with, path, files[path])
+			}
+		}
 		if strings.Contains(files["go.mod"], "database/postgres v0.4.0") != c.postgres {
 			t.Errorf("%v: go.mod:\n%s", c.with, files["go.mod"])
 		}

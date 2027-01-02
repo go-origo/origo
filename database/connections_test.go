@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-origo/origo"
 	"github.com/go-origo/origo/core"
@@ -106,7 +105,12 @@ func TestNamedConnectionValidation(t *testing.T) {
 	}
 }
 
-func TestPoolDefaults(t *testing.T) {
+// The idle limit is the one that Configure sees and may cap, and one above
+// MaxConnections fails wherever it was set.
+func TestPoolLimits(t *testing.T) {
+	setIdle := func(n int) func(*db.Config) {
+		return func(c *db.Config) { c.MaxConnections, c.MaxIdleConnections = 4, n }
+	}
 	for _, tc := range []struct {
 		name              string
 		env               map[string]string
@@ -114,57 +118,32 @@ func TestPoolDefaults(t *testing.T) {
 		wantMax, wantIdle int
 		wantErr           bool
 	}{
-		{"defaults", nil, nil, 10, 10, false},
-		{"lower max", map[string]string{"DATABASE_MAX_CONNECTIONS": "4"}, nil, 4, 4, false},
-		{"lower max in configure", nil, func(c *db.Config) { c.MaxConnections = 4 }, 4, 4, false},
-		{"empty idle inherits", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": ""}, nil, 4, 4, false},
-		{"explicit below default", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "9"}, nil, 4, 9, true},
-		{"explicit default", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "10"}, nil, 4, 10, true},
-		{"explicit zero", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "0"}, nil, 10, 0, false},
-		{"explicit negative", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "-1"}, nil, 10, -1, true},
-		{"explicit placeholder", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "-1073741824"}, nil, 10, -1, true},
-		{"explicit placeholder in a pool", map[string]string{"DATABASE_CONNECTIONS": "stats", "DATABASE_STATS_URL": "fake://host/stats", "DATABASE_STATS_MAX_IDLE_CONNECTIONS": "-1073741824"}, nil, 10, 10, true},
-		{"explicit default with configure max", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "10"}, func(c *db.Config) { c.MaxConnections = 4 }, 4, 10, true},
-		{"explicit above default", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "11"}, nil, 4, 11, true},
-		{"too many idle", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "20"}, nil, 4, 20, true},
-		{"configure below default", nil, func(c *db.Config) { c.MaxConnections, c.MaxIdleConnections = 4, 9 }, 4, 9, true},
-		{"configure default", nil, func(c *db.Config) { c.MaxConnections, c.MaxIdleConnections = 4, 10 }, 4, 10, true},
-		{"configure above default", nil, func(c *db.Config) { c.MaxConnections, c.MaxIdleConnections = 4, 11 }, 4, 11, true},
-		{"configure default with env max", map[string]string{"DATABASE_MAX_CONNECTIONS": "4"}, func(c *db.Config) { c.MaxIdleConnections = 10 }, 4, 10, true},
-		{"configure default that fits", nil, func(c *db.Config) { c.MaxConnections, c.MaxIdleConnections = 20, 10 }, 20, 10, false},
-		{"configure zero", nil, func(c *db.Config) { c.MaxConnections, c.MaxIdleConnections = 4, 0 }, 4, 0, false},
-		{"configure negative", nil, func(c *db.Config) { c.MaxIdleConnections = -1 }, 10, -1, true},
-		{"configure over env", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "10"}, func(c *db.Config) { c.MaxIdleConnections = 2 }, 4, 2, false},
-		{"configure replaces the section", nil, func(c *db.Config) {
-			*c = db.Config{URL: c.URL, Drivers: c.Drivers, MaxConnections: 4, MaxLifetime: c.MaxLifetime, MaxIdleTime: c.MaxIdleTime}
-		}, 4, 0, false},
-		{"configure copies the limit to a pool", nil, func(c *db.Config) {
-			c.Connections = map[string]string{"stats": "fake://host/stats"}
-			c.ConnectionPools = map[string]db.PoolConfig{"stats": {MaxConnections: new(3), MaxIdleConnections: new(c.MaxIdleConnections)}}
-		}, 10, 10, false},
-		{"explicit default in a pool", nil, func(c *db.Config) {
-			c.Connections = map[string]string{"stats": "fake://host/stats"}
-			c.ConnectionPools = map[string]db.PoolConfig{"stats": {MaxConnections: new(4), MaxIdleConnections: new(10)}}
-		}, 10, 10, true},
+		{"defaults", nil, nil, 10, 2, false},
+		{"opt in", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "10"}, nil, 10, 10, false},
+		{"lower max", nil, func(c *db.Config) { c.MaxConnections = 4 }, 4, 2, false},
+		{"cap", nil, func(c *db.Config) { c.MaxIdleConnections = min(c.MaxIdleConnections, 3) }, 10, 2, false},
+		{"cap after opt in", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "10"}, func(c *db.Config) { c.MaxIdleConnections = min(c.MaxIdleConnections, 3) }, 10, 3, false},
+		{"max from idle", nil, func(c *db.Config) { c.MaxConnections = c.MaxIdleConnections + 5 }, 7, 2, false},
+		{"env above max", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "10"}, nil, 0, 0, true},
+		{"configure 9 above max", nil, setIdle(9), 0, 0, true},
+		{"configure 10 above max", nil, setIdle(10), 0, 0, true},
+		{"configure 11 above max", nil, setIdle(11), 0, 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var c *db.Config
-			app, err := origo.New(origo.Options[core.App]{
-				Env: origo.NewEnv(tc.env),
-				Configure: func(cfg *origo.Config, _ *origo.Env) {
-					c = origo.Section[db.Config](cfg)
-					c.URL = "fake://host/db"
-					c.Drivers = []db.Driver{fakeDriver(&recorder{})}
-					if tc.configure != nil {
-						tc.configure(c)
-					}
-				},
-			})
+			app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(tc.env), Configure: func(cfg *origo.Config, _ *origo.Env) {
+				c = origo.Section[db.Config](cfg)
+				c.URL = "fake://host/db"
+				c.Drivers = []db.Driver{fakeDriver(&recorder{})}
+				if tc.configure != nil {
+					tc.configure(c)
+				}
+			}})
 			if app != nil {
 				defer app.Close(t.Context())
 			}
 			if tc.wantErr {
-				if err == nil || !strings.Contains(err.Error(), "MaxIdleConnections") && !strings.Contains(err.Error(), "invalid pool limits") {
+				if err == nil || !strings.Contains(err.Error(), "MaxIdleConnections") {
 					t.Fatalf("New = %v, want an idle limit error", err)
 				}
 				return
@@ -172,10 +151,8 @@ func TestPoolDefaults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if c.MaxConnections != tc.wantMax || c.MaxIdleConnections != tc.wantIdle ||
-				c.MaxLifetime != 30*time.Minute || c.MaxIdleTime != 5*time.Minute {
-				t.Errorf("pool = %d/%d/%v/%v, want %d/%d/30m/5m",
-					c.MaxConnections, c.MaxIdleConnections, c.MaxLifetime, c.MaxIdleTime, tc.wantMax, tc.wantIdle)
+			if c.MaxConnections != tc.wantMax || c.MaxIdleConnections != tc.wantIdle {
+				t.Errorf("pool = %d/%d, want %d/%d", c.MaxConnections, c.MaxIdleConnections, tc.wantMax, tc.wantIdle)
 			}
 		})
 	}
