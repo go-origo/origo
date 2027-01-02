@@ -268,11 +268,13 @@ func tempName(dir string) string {
 	return name
 }
 
-// move renames from to to within the storage root. It falls back to copying and
-// deleting from when rename cannot preserve semantics (such as symbolic links,
-// multiply linked files, or cross-device moves) and refreshes to's ModTime after
-// the rename succeeds. As with Put, LocalStore derives ContentType from the
-// destination path extension and content rather than storing it separately.
+// move renames from to to within the storage root when from is a regular file
+// known to have a single link, and then refreshes to's ModTime. It copies and
+// deletes from instead for symbolic links, for cross-device moves, and for files
+// with other hard links or an unknown link count (always the case outside Unix):
+// renamed, such a file would go on sharing its permissions with the other links.
+// As with Put, LocalStore derives ContentType from the destination path extension
+// and content rather than storing it separately.
 func (l *LocalStore) move(ctx context.Context, from, to string, maxBytes int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -297,7 +299,7 @@ func (l *LocalStore) move(ctx context.Context, from, to string, maxBytes int64) 
 	if maxBytes > 0 && fi.Size() > maxBytes {
 		return fail(ErrFileTooLarge, "", "move", from, "file exceeds maximum allowed bytes", nil)
 	}
-	if hasMultipleLinks(fi) {
+	if !singleLink(fi) {
 		return l.copyAndDelete(ctx, from, to, maxBytes)
 	}
 	if dir := path.Dir(to); dir != "." {
@@ -363,14 +365,42 @@ func (l *LocalStore) refreshModTime(ctx context.Context, root *os.Root, to strin
 	return nil
 }
 
+// copyAndDelete moves from by writing to as a new file. Both paths may name one
+// directory entry, through a linked directory or on a case-insensitive file
+// system: the copy has then replaced from, and deleting it would lose the file.
 func (l *LocalStore) copyAndDelete(ctx context.Context, from, to string, maxBytes int64) error {
 	if err := copyFile(ctx, l, from, to, maxBytes); err != nil {
 		return err
 	}
-	if from != to {
-		return l.Delete(ctx, from)
+	root, err := l.ensureRoot()
+	if err != nil {
+		return fail(nil, "", "move", from, "open storage root", err)
 	}
-	return nil
+	same, err := sameEntry(root, from, to)
+	if err != nil {
+		return fail(nil, "", "move", from, "compare source and destination", err)
+	}
+	if same {
+		return nil
+	}
+	return l.Delete(ctx, from)
+}
+
+// sameEntry reports whether from and to, just written, name one file. An error
+// means that it is not known, and from must not be deleted.
+func sameEntry(root *os.Root, from, to string) (bool, error) {
+	src, err := root.Lstat(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // Already gone, which Delete accepts.
+	}
+	if err != nil {
+		return false, err
+	}
+	dst, err := root.Lstat(to)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(src, dst), nil
 }
 
 // List implements Store.

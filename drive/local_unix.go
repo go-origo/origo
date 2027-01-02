@@ -7,9 +7,9 @@ import (
 	"syscall"
 )
 
-// hasMultipleLinks reports whether fi refers to an inode with more than one
-// directory entry (hard link).
-func hasMultipleLinks(fi fs.FileInfo) bool {
+// singleLink reports whether the file of fi is known to have no other hard
+// link. An unknown link count is false.
+func singleLink(fi fs.FileInfo) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && st.Nlink > 1
+	return ok && st.Nlink == 1
 }

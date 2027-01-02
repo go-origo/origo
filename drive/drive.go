@@ -997,9 +997,9 @@ func Move(ctx context.Context, from, to string) error {
 
 // Move moves from to to on d, preserving Visibility and, on stores that keep it
 // (such as MemoryStore), ContentType; LocalStore derives ContentType from the
-// destination path extension and content. Built-in local disks rename
-// single-link regular files when possible and memory disks move the entry
-// without copying; other stores copy the file and then delete from.
+// destination path extension and content. Memory disks move the entry without
+// copying. Local disks rename a regular file on Unix when it has no other hard
+// link. Every other move copies the file and then deletes from.
 func (d DiskRef) Move(ctx context.Context, from, to string) error {
 	cleanFrom, err := cleanPath(from)
 	if err != nil {

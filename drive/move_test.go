@@ -242,7 +242,7 @@ func TestLocalMove(t *testing.T) {
 	}
 
 	inApp(t, drive.Config{Store: s}, func(ctx context.Context) {
-		t.Run("renames a file", func(t *testing.T) {
+		t.Run("moves a file", func(t *testing.T) {
 			data := bytes.Repeat([]byte("a"), 4096)
 			if err := drive.Put(ctx, "file", data, drive.WithVisibility(drive.Public)); err != nil {
 				t.Fatal(err)
@@ -251,13 +251,12 @@ func TestLocalMove(t *testing.T) {
 			if err := os.Chtimes(filepath.Join(root, "file"), old, old); err != nil {
 				t.Fatal(err)
 			}
-			before := lstat(t, "file")
 			if err := drive.Move(ctx, "file", "new/dir/file"); err != nil {
 				t.Fatal(err)
 			}
 			after := lstat(t, "new/dir/file")
-			if !os.SameFile(before, after) || after.Size() != int64(len(data)) {
-				t.Errorf("the file was copied: %v", after)
+			if after.Size() != int64(len(data)) {
+				t.Errorf("Size = %d, want %d", after.Size(), len(data))
 			}
 			// ETag and Last-Modified of the served file come from its time.
 			if time.Since(after.ModTime()) > time.Minute {
@@ -344,6 +343,28 @@ func TestLocalMove(t *testing.T) {
 			}
 			if info, err := drive.Stat(ctx, "link-b"); err != nil || info.Visibility != drive.Public {
 				t.Errorf("Stat = %+v, %v", info, err)
+			}
+		})
+
+		// Deleting the source after a copy would delete the destination.
+		t.Run("keeps a file whose two paths name the same entry", func(t *testing.T) {
+			mustPut(t, ctx, "real/one", "one link")
+			mustPut(t, ctx, "real/two", "two links")
+			if err := os.Link(filepath.Join(root, "real/two"), filepath.Join(root, "two-link")); err != nil {
+				t.Skipf("link: %v", err)
+			}
+			if err := os.Symlink("real", filepath.Join(root, "alias")); err != nil {
+				t.Skipf("symlink: %v", err)
+			}
+			for name, data := range map[string]string{"one": "one link", "two": "two links"} {
+				if err := drive.Move(ctx, "real/"+name, "alias/"+name); err != nil {
+					t.Fatal(err)
+				}
+				wantFile(t, ctx, "alias/"+name, data)
+			}
+			wantFile(t, ctx, "two-link", "two links")
+			if os.SameFile(lstat(t, "alias/two"), lstat(t, "two-link")) {
+				t.Error("moved file still shares inode with the other hard link")
 			}
 		})
 

@@ -4,8 +4,8 @@ package drive
 
 import "io/fs"
 
-// hasMultipleLinks reports whether fi refers to an inode with more than one
-// directory entry. On non-Unix platforms it conservatively returns false.
-func hasMultipleLinks(fs.FileInfo) bool {
+// singleLink reports whether the file of fi is known to have no other hard
+// link. Here the link count is unknown, since fs.FileInfo does not have it.
+func singleLink(fs.FileInfo) bool {
 	return false
 }
