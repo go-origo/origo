@@ -127,7 +127,8 @@ type Config struct {
 	// MaxConnections bounds open connections. Default 10.
 	MaxConnections int
 	// MaxIdleConnections bounds idle connections, between 0 and MaxConnections.
-	// Default 10, or MaxConnections if lower.
+	// Default 10, or MaxConnections if lower. The default is resolved after
+	// Configure, which reads a negative placeholder until something sets a limit.
 	MaxIdleConnections int
 	// MaxLifetime closes connections older than this; 0 keeps them. Default 30m.
 	MaxLifetime time.Duration
@@ -158,17 +159,22 @@ type Config struct {
 	// the commit and the version table of database/migrate.
 	QueryListener Listener
 
-	emptyURL   bool
-	maxIdleSet bool
+	emptyURL bool
 }
 
-const defaultMaxIdleConnections = 10
+const (
+	defaultMaxIdleConnections = 10
+	// inheritIdle is MaxIdleConnections until something sets it. A limit an app
+	// assigns, 10 included, differs from it, so validate checks that limit as it
+	// is. It is not -1, which an app could assign to mean no idle connections.
+	inheritIdle = -1 << 30
+)
 
 var module = origo.Register(origo.Module[Config, *state]{
 	Name: "database",
 	Default: Config{
 		MaxConnections:     10,
-		MaxIdleConnections: defaultMaxIdleConnections,
+		MaxIdleConnections: inheritIdle,
 		MaxLifetime:        30 * time.Minute,
 		MaxIdleTime:        5 * time.Minute,
 	},
@@ -177,10 +183,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.URL, c.emptyURL = v, v == ""
 		}
 		c.MaxConnections = env.Int("MAX_CONNECTIONS", c.MaxConnections)
-		if raw, ok := env.Lookup("MAX_IDLE_CONNECTIONS"); ok && raw != "" {
-			c.MaxIdleConnections = env.Int("MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
-			c.maxIdleSet = true
-		}
+		c.MaxIdleConnections = envIdle(env, "MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
 		c.MaxLifetime = env.Duration("MAX_LIFETIME", c.MaxLifetime)
 		c.MaxIdleTime = env.Duration("MAX_IDLE_TIME", c.MaxIdleTime)
 		for _, name := range env.List("CONNECTIONS") {
@@ -196,7 +199,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 				hasPool = true
 			}
 			if raw, ok := env.Lookup(prefix + "MAX_IDLE_CONNECTIONS"); ok && raw != "" {
-				v := env.Int(prefix+"MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
+				v := envIdle(env, prefix+"MAX_IDLE_CONNECTIONS", c.MaxIdleConnections)
 				p.MaxIdleConnections = &v
 				hasPool = true
 			}
@@ -220,12 +223,7 @@ var module = origo.Register(origo.Module[Config, *state]{
 			c.Connections[name] = env.Require(strings.ToUpper(name) + "_URL")
 		}
 	},
-	// Lowering MaxConnections alone must not fail on the inherited default idle limit.
-	Defaults: func(c *Config, _ origo.AppConfig) {
-		if !c.maxIdleSet && c.MaxConnections > 0 && c.MaxIdleConnections == defaultMaxIdleConnections {
-			c.MaxIdleConnections = min(c.MaxIdleConnections, c.MaxConnections)
-		}
-	},
+	Defaults: defaults,
 	Validate: validate,
 	Start:    start,
 	Deploy:   deploy,
@@ -374,6 +372,36 @@ func checkURL(rawURL string, from []Driver) error {
 		return fmt.Errorf("invalid URL for driver %s", drv.Name)
 	}
 	return nil
+}
+
+// defaults resolves the idle limits that nothing set.
+func defaults(c *Config, _ origo.AppConfig) {
+	// Configure may have given a named pool the shared limit, or its
+	// address, while it was unresolved: such a pool inherits.
+	c.ConnectionPools = maps.Clone(c.ConnectionPools)
+	for name, p := range c.ConnectionPools {
+		if p.MaxIdleConnections != nil && *p.MaxIdleConnections == inheritIdle {
+			p.MaxIdleConnections = nil
+			c.ConnectionPools[name] = p
+		}
+	}
+	if c.MaxIdleConnections != inheritIdle {
+		return
+	}
+	c.MaxIdleConnections = defaultMaxIdleConnections
+	// validate reports a MaxConnections below 1.
+	if c.MaxConnections > 0 {
+		c.MaxIdleConnections = min(defaultMaxIdleConnections, c.MaxConnections)
+	}
+}
+
+// envIdle reads an idle limit. A negative one becomes -1, so that validate
+// rejects it even when it is inheritIdle.
+func envIdle(env *origo.Env, name string, fallback int) int {
+	if raw, ok := env.Lookup(name); !ok || raw == "" {
+		return fallback
+	}
+	return max(env.Int(name, -1), -1)
 }
 
 func effectivePool(cfg Config, name string) Config {
