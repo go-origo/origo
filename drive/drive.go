@@ -941,12 +941,16 @@ func (d DiskRef) List(ctx context.Context, prefix string, opts ...ListOption) ([
 	return entry.store.List(ctx, clean, lo.Recursive)
 }
 
-// Copy copies from to to on the default disk, preserving ContentType and Visibility.
+// Copy copies from to to on the default disk, preserving Visibility and, on
+// stores that keep it (such as MemoryStore), ContentType; LocalStore derives
+// ContentType from the destination path extension and content.
 func Copy(ctx context.Context, from, to string) error {
 	return (DiskRef{}).Copy(ctx, from, to)
 }
 
-// Copy copies from to to on d, preserving ContentType and Visibility.
+// Copy copies from to to on d, preserving Visibility and, on stores that keep
+// it (such as MemoryStore), ContentType; LocalStore derives ContentType from
+// the destination path extension and content.
 func (d DiskRef) Copy(ctx context.Context, from, to string) error {
 	cleanFrom, err := cleanPath(from)
 	if err != nil {
@@ -960,24 +964,42 @@ func (d DiskRef) Copy(ctx context.Context, from, to string) error {
 	if err != nil {
 		return err
 	}
-	rc, info, err := entry.store.Open(ctx, cleanFrom)
+	return d.copyEntry(ctx, st, entry, cleanFrom, cleanTo)
+}
+
+func (d DiskRef) copyEntry(ctx context.Context, st *state, entry diskEntry, cleanFrom, cleanTo string) error {
+	if s, ok := entry.store.(*MemoryStore); ok {
+		return s.copy(ctx, cleanFrom, cleanTo, st.maxFileBytes)
+	}
+	return copyFile(ctx, entry.store, cleanFrom, cleanTo, st.maxFileBytes)
+}
+
+// copyFile copies from to to on s by reading it, up to maxBytes when positive.
+func copyFile(ctx context.Context, s Store, from, to string, maxBytes int64) error {
+	rc, info, err := s.Open(ctx, from)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = rc.Close() }()
-	return entry.store.Put(ctx, cleanTo, rc, PutOptions{
+	return s.Put(ctx, to, rc, PutOptions{
 		ContentType: info.ContentType,
 		Visibility:  info.Visibility,
-		MaxBytes:    st.maxFileBytes,
+		MaxBytes:    maxBytes,
 	})
 }
 
-// Move copies from to to and deletes from on the default disk.
+// Move moves from to to on the default disk, preserving Visibility and, on
+// stores that keep it (such as MemoryStore), ContentType; LocalStore derives
+// ContentType from the destination path extension and content.
 func Move(ctx context.Context, from, to string) error {
 	return (DiskRef{}).Move(ctx, from, to)
 }
 
-// Move copies from to to and deletes from on d.
+// Move moves from to to on d, preserving Visibility and, on stores that keep it
+// (such as MemoryStore), ContentType; LocalStore derives ContentType from the
+// destination path extension and content. Memory disks move the entry without
+// copying. Local disks rename a regular file on Unix when it has no other hard
+// link. Every other move copies the file and then deletes from.
 func (d DiskRef) Move(ctx context.Context, from, to string) error {
 	cleanFrom, err := cleanPath(from)
 	if err != nil {
@@ -990,10 +1012,21 @@ func (d DiskRef) Move(ctx context.Context, from, to string) error {
 	if cleanFrom == cleanTo {
 		return nil
 	}
-	if err := d.Copy(ctx, cleanFrom, cleanTo); err != nil {
+	st, entry, err := d.resolve(ctx)
+	if err != nil {
 		return err
 	}
-	return d.Delete(ctx, cleanFrom)
+	switch s := entry.store.(type) {
+	case *MemoryStore:
+		return s.move(ctx, cleanFrom, cleanTo, st.maxFileBytes)
+	case *LocalStore:
+		return s.move(ctx, cleanFrom, cleanTo, st.maxFileBytes)
+	default:
+		if err := d.copyEntry(ctx, st, entry, cleanFrom, cleanTo); err != nil {
+			return err
+		}
+		return entry.store.Delete(ctx, cleanFrom)
+	}
 }
 
 // SetVisibility changes the visibility of path on the default disk.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 // LocalStore is a local filesystem Store sandboxed to rootDir via os.Root
@@ -107,10 +108,7 @@ func (l *LocalStore) Put(ctx context.Context, p string, r io.Reader, opts PutOpt
 			return fail(nil, "", "put", p, "create parent directory", err)
 		}
 	}
-	tmpName := ".origo-tmp-" + strings.ToLower(rand.Text())
-	if dir != "." {
-		tmpName = dir + "/" + tmpName
-	}
+	tmpName := tempName(dir)
 	f, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, filePerm(vis))
 	if err != nil {
 		return fail(nil, "", "put", p, "create temp file", err)
@@ -260,6 +258,149 @@ func (l *LocalStore) Delete(ctx context.Context, p string) error {
 		return fail(nil, "", "delete", p, "remove file", err)
 	}
 	return nil
+}
+
+func tempName(dir string) string {
+	name := ".origo-tmp-" + strings.ToLower(rand.Text())
+	if dir != "." {
+		return dir + "/" + name
+	}
+	return name
+}
+
+// move renames from to to within the storage root when from is a regular file
+// known to have a single link, and then refreshes to's ModTime. It copies and
+// deletes from instead for symbolic links, for cross-device moves, and for files
+// with other hard links or an unknown link count (always the case outside Unix):
+// renamed, such a file would go on sharing its permissions with the other links.
+// As with Put, LocalStore derives ContentType from the destination path extension
+// and content rather than storing it separately.
+func (l *LocalStore) move(ctx context.Context, from, to string, maxBytes int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	root, err := l.ensureRoot()
+	if err != nil {
+		return fail(nil, "", "move", from, "open storage root", err)
+	}
+	fi, err := root.Lstat(from)
+	if err != nil {
+		if missing(err) {
+			return fail(ErrNotFound, "", "move", from, "", err)
+		}
+		return fail(nil, "", "move", from, "stat file", err)
+	}
+	if fi.Mode().Type() == fs.ModeSymlink {
+		return l.copyAndDelete(ctx, from, to, maxBytes)
+	}
+	if !fi.Mode().IsRegular() {
+		return fail(ErrNotFound, "", "move", from, "path is not a regular file", nil)
+	}
+	if maxBytes > 0 && fi.Size() > maxBytes {
+		return fail(ErrFileTooLarge, "", "move", from, "file exceeds maximum allowed bytes", nil)
+	}
+	if !singleLink(fi) {
+		return l.copyAndDelete(ctx, from, to, maxBytes)
+	}
+	if dir := path.Dir(to); dir != "." {
+		if err := root.MkdirAll(dir, dirPerm(visibilityFromMode(fi.Mode()))); err != nil {
+			return fail(nil, "", "move", to, "create parent directory", err)
+		}
+	}
+	if from != to {
+		if dstInfo, err := root.Lstat(to); err == nil && os.SameFile(fi, dstInfo) {
+			if err := l.moveSameFile(root, fi, from, to); err != nil {
+				return err
+			}
+			return l.refreshModTime(ctx, root, to, maxBytes)
+		}
+	}
+	if err := root.Rename(from, to); err != nil {
+		if errors.Is(err, syscall.EXDEV) {
+			return l.copyAndDelete(ctx, from, to, maxBytes)
+		}
+		if _, lerr := root.Lstat(from); lerr != nil && missing(lerr) {
+			return fail(ErrNotFound, "", "move", from, "", err)
+		}
+		return fail(nil, "", "move", to, "rename file", err)
+	}
+	return l.refreshModTime(ctx, root, to, maxBytes)
+}
+
+// moveSameFile handles from != to when both paths resolve to the same inode: on
+// Unix Rename is a no-op for distinct hard links, leaving from behind, while on
+// a case-insensitive file system both names may refer to the same directory entry.
+func (l *LocalStore) moveSameFile(root *os.Root, srcInfo fs.FileInfo, from, to string) error {
+	tmp := tempName(path.Dir(from))
+	if err := root.Rename(from, tmp); err != nil {
+		if _, lerr := root.Lstat(from); lerr != nil && missing(lerr) {
+			return fail(ErrNotFound, "", "move", from, "", err)
+		}
+		return fail(nil, "", "move", to, "rename file", err)
+	}
+	if dstInfo, err := root.Lstat(to); err == nil && os.SameFile(srcInfo, dstInfo) {
+		if err := root.Remove(tmp); err != nil {
+			_ = root.Rename(tmp, from)
+			return fail(nil, "", "move", from, "remove file", err)
+		}
+		return nil
+	}
+	if err := root.Rename(tmp, to); err != nil {
+		_ = root.Rename(tmp, from)
+		return fail(nil, "", "move", to, "rename file", err)
+	}
+	return nil
+}
+
+// refreshModTime updates to's ModTime so caches and conditional requests see a
+// newly written file. Only the owner may set times; if Chtimes fails, rewrite to
+// in place via a sibling temp file without deleting it.
+func (l *LocalStore) refreshModTime(ctx context.Context, root *os.Root, to string, maxBytes int64) error {
+	if err := root.Chtimes(to, time.Time{}, time.Now()); err != nil {
+		if missing(err) {
+			return nil
+		}
+		return copyFile(ctx, l, to, to, maxBytes)
+	}
+	return nil
+}
+
+// copyAndDelete moves from by writing to as a new file. Both paths may name one
+// directory entry, through a linked directory or on a case-insensitive file
+// system: the copy has then replaced from, and deleting it would lose the file.
+func (l *LocalStore) copyAndDelete(ctx context.Context, from, to string, maxBytes int64) error {
+	if err := copyFile(ctx, l, from, to, maxBytes); err != nil {
+		return err
+	}
+	root, err := l.ensureRoot()
+	if err != nil {
+		return fail(nil, "", "move", from, "open storage root", err)
+	}
+	same, err := sameEntry(root, from, to)
+	if err != nil {
+		return fail(nil, "", "move", from, "compare source and destination", err)
+	}
+	if same {
+		return nil
+	}
+	return l.Delete(ctx, from)
+}
+
+// sameEntry reports whether from and to, just written, name one file. An error
+// means that it is not known, and from must not be deleted.
+func sameEntry(root *os.Root, from, to string) (bool, error) {
+	src, err := root.Lstat(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil // Already gone, which Delete accepts.
+	}
+	if err != nil {
+		return false, err
+	}
+	dst, err := root.Lstat(to)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(src, dst), nil
 }
 
 // List implements Store.

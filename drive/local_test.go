@@ -193,6 +193,30 @@ func TestLocalStatSniffsMIME(t *testing.T) {
 	}
 }
 
+func TestLocalCopyAndDeleteSamePath(t *testing.T) {
+	ctx := t.Context()
+	s, err := NewLocalStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	if err := s.Put(ctx, "same", strings.NewReader("keep"), PutOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.copyAndDelete(ctx, "same", "same", 0); err != nil {
+		t.Fatal(err)
+	}
+	r, _, err := s.Open(ctx, "same")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	got, err := io.ReadAll(r)
+	if err != nil || string(got) != "keep" {
+		t.Fatalf("same = %q, %v, want keep", got, err)
+	}
+}
+
 func FuzzCleanPath(f *testing.F) {
 	for _, s := range []string{"a/b", "../x", "", "x//y", "x\\y", "a\x00b"} {
 		f.Add(s)
