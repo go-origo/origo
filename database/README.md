@@ -136,6 +136,21 @@ The [database cache driver](../cache/database/) works on SQLite too. Its calls i
 
 These parts need PostgreSQL and say so on SQLite: `schema.CreateIndexConcurrently` fails with `db.ErrUnsupported`, and the [PostgreSQL broker](../broker/postgres/) refuses a `sqlite://` URL with `ErrSQLite` (use [broker/redis](../broker/redis/) or the in-process broker). The differential fuzz test of `db.Raw` against PostgreSQL's parser covers PostgreSQL only; a second check in `FuzzRaw` keeps fragments within their bounds for SQLite's lexer.
 
+## Keep more connections open
+
+A pool opens at most 10 connections and keeps up to 2 of them open while they are idle. After a burst of concurrent queries it closes the others, and the next burst opens them again. To keep them, set:
+
+```sh
+DATABASE_MAX_IDLE_CONNECTIONS=10
+```
+
+`origo new` writes this line to the `.env` of a new app. An existing app adds it to its own, and every app sets it in production, where there is no `.env`. Two limits to know:
+
+- It must not exceed `DATABASE_MAX_CONNECTIONS`, 10 by default, or the app does not start. Lower both together.
+- Each pool of each instance of the app, one for every named connection too, then holds up to 10 connections of a PostgreSQL server while it is idle. `DATABASE_MAX_IDLE_TIME=5m` closes those unused for five minutes.
+
+In Go, set `MaxIdleConnections` and `MaxIdleTime` in `Configure` through `origo.Section[db.Config](cfg)`.
+
 ## Choose a query API
 
 Inside a command, pass its context to every database operation. The following reads use the same pool. A table query can scan a projection into a smaller struct. A model query loads the model's mapped fields.

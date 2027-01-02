@@ -105,6 +105,59 @@ func TestNamedConnectionValidation(t *testing.T) {
 	}
 }
 
+// The idle limit is the one that Configure sees and may cap, and one above
+// MaxConnections fails wherever it was set.
+func TestPoolLimits(t *testing.T) {
+	setIdle := func(n int) func(*db.Config) {
+		return func(c *db.Config) { c.MaxConnections, c.MaxIdleConnections = 4, n }
+	}
+	for _, tc := range []struct {
+		name              string
+		env               map[string]string
+		configure         func(*db.Config)
+		wantMax, wantIdle int
+		wantErr           bool
+	}{
+		{"defaults", nil, nil, 10, 2, false},
+		{"opt in", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "10"}, nil, 10, 10, false},
+		{"lower max", nil, func(c *db.Config) { c.MaxConnections = 4 }, 4, 2, false},
+		{"cap", nil, func(c *db.Config) { c.MaxIdleConnections = min(c.MaxIdleConnections, 3) }, 10, 2, false},
+		{"cap after opt in", map[string]string{"DATABASE_MAX_IDLE_CONNECTIONS": "10"}, func(c *db.Config) { c.MaxIdleConnections = min(c.MaxIdleConnections, 3) }, 10, 3, false},
+		{"max from idle", nil, func(c *db.Config) { c.MaxConnections = c.MaxIdleConnections + 5 }, 7, 2, false},
+		{"env above max", map[string]string{"DATABASE_MAX_CONNECTIONS": "4", "DATABASE_MAX_IDLE_CONNECTIONS": "10"}, nil, 0, 0, true},
+		{"configure 9 above max", nil, setIdle(9), 0, 0, true},
+		{"configure 10 above max", nil, setIdle(10), 0, 0, true},
+		{"configure 11 above max", nil, setIdle(11), 0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c *db.Config
+			app, err := origo.New(origo.Options[core.App]{Env: origo.NewEnv(tc.env), Configure: func(cfg *origo.Config, _ *origo.Env) {
+				c = origo.Section[db.Config](cfg)
+				c.URL = "fake://host/db"
+				c.Drivers = []db.Driver{fakeDriver(&recorder{})}
+				if tc.configure != nil {
+					tc.configure(c)
+				}
+			}})
+			if app != nil {
+				defer app.Close(t.Context())
+			}
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "MaxIdleConnections") {
+					t.Fatalf("New = %v, want an idle limit error", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.MaxConnections != tc.wantMax || c.MaxIdleConnections != tc.wantIdle {
+				t.Errorf("pool = %d/%d, want %d/%d", c.MaxConnections, c.MaxIdleConnections, tc.wantMax, tc.wantIdle)
+			}
+		})
+	}
+}
+
 func TestNamedPoolValidation(t *testing.T) {
 	zero, one, three, negative := 0, 1, 3, -1
 	for _, tc := range []struct {

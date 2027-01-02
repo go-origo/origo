@@ -127,6 +127,8 @@ type Config struct {
 	// MaxConnections bounds open connections. Default 10.
 	MaxConnections int
 	// MaxIdleConnections bounds idle connections, between 0 and MaxConnections. Default 2.
+	// A higher limit saves reconnecting between bursts of concurrent queries;
+	// origo new sets 10 in the .env of a new app.
 	MaxIdleConnections int
 	// MaxLifetime closes connections older than this; 0 keeps them. Default 30m.
 	MaxLifetime time.Duration
